@@ -10,6 +10,13 @@ import type { MfaService, MfaServiceError } from '../../services/MfaService'
 import type { MfaVerificationService, MfaVerificationServiceError } from '../../services/MfaVerificationService'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  AUTH_DEVICE_COOKIE,
+  buildAuthDeviceCookieOptions,
+  resolveOrCreateLoginDevice,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
+import type { SignInActivityService } from '../../services/SignInActivityService'
 import { issueStaffSessionToken } from '../../../../lib/staffSessionToken'
 
 const logger = createLogger('security').child({ component: 'mfa' })
@@ -168,4 +175,42 @@ export function setAuthCookie(response: NextResponse, token: string): void {
     secure: process.env.NODE_ENV === 'production',
     maxAge: 60 * 60 * 8,
   })
+}
+
+export async function completeMfaDeviceRecognition(
+  req: Request,
+  response: NextResponse,
+  context: Pick<MfaRequestContext, 'auth' | 'container'>,
+): Promise<void> {
+  const loginDevice = resolveOrCreateLoginDevice(req)
+  if (!loginDevice) return
+  response.cookies.set(AUTH_DEVICE_COOKIE, loginDevice.cookieValue, buildAuthDeviceCookieOptions())
+
+  const tenantId = typeof context.auth.tenantId === 'string' && context.auth.tenantId.length > 0
+    ? context.auth.tenantId
+    : null
+  if (!tenantId) return
+
+  try {
+    const activityService = context.container.resolve<SignInActivityService>('signInActivityService')
+    if (activityService && typeof activityService.reconcileVerifiedMfaDevice === 'function') {
+      const attemptId = typeof context.auth.sid === 'string' && z.string().uuid().safeParse(context.auth.sid).success
+        ? context.auth.sid
+        : null
+      await activityService.reconcileVerifiedMfaDevice({
+        tenantId,
+        organizationId: context.auth.orgId ?? null,
+        userId: context.auth.sub,
+        attemptId,
+        userAgent: req.headers.get('user-agent'),
+        deviceId: loginDevice.deviceId,
+      })
+    }
+  } catch (error) {
+    logger.warn('Unable to reconcile verified MFA device recognition', { err: error })
+    reportTelemetryError(error, {
+      module: 'security',
+      code: 'security.mfa_device_reconcile_failed',
+    })
+  }
 }

@@ -36,7 +36,7 @@ function readCookieHeaderValues(req: Request, cookieName: string): string[] {
 export function buildAuthDeviceCookieOptions() {
   return {
     httpOnly: true,
-    path: '/api/auth',
+    path: '/api',
     sameSite: 'lax' as const,
     secure: process.env.NODE_ENV === 'production',
     maxAge: AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,

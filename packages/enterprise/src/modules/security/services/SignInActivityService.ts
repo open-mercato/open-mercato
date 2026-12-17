@@ -20,7 +20,18 @@ export type SignInEvent = {
   ip: string | null
   userAgent: string | null
   deviceId?: string | null
+  mfaPending?: boolean
   occurredAt: Date
+}
+
+export type VerifiedMfaDeviceInput = {
+  tenantId: string
+  organizationId: string | null
+  userId: string
+  attemptId: string | null
+  userAgent: string | null
+  deviceId: string
+  occurredAt?: Date
 }
 
 export class SignInActivityService {
@@ -75,10 +86,48 @@ export class SignInActivityService {
         .join('|').toLowerCase()
       const deviceId = typeof event.deviceId === 'string' && /^[a-f0-9]{32}$/.test(event.deviceId) ? event.deviceId : null
       const deviceKey = deviceId ? `tok:${deviceId}|${uaFingerprint}` : uaFingerprint
-      const device = result === 'success' && receipt?.status !== 'pending'
-        ? await this.recordDevice(em, event, deviceKey, deviceId ? uaFingerprint : null)
+      const mfaCompleted = receipt?.status === 'verified'
+      const isProvisionalMfa = result === 'success'
+        && ((event.mfaPending === true && !mfaCompleted) || receipt?.status === 'pending')
+
+      let isNewDevice = false
+      let notificationKnownDeviceId: string | null = null
+
+      if (result === 'success') {
+        if (isProvisionalMfa) {
+          // Server-authoritative pending MFA: never insert or adopt into `security_known_devices`
+          // before the second factor succeeds, while preserving read-only new-device alerting.
+          const existingKnown = deviceId
+            ? await findOneWithDecryption(em, KnownDevice, { tenantId, userId, deviceKey }, undefined, { tenantId })
+            : null
+          if (!existingKnown) {
+            const hasBaseline = await em.count(KnownDevice, { tenantId, userId }) > 0
+            if (hasBaseline) {
+              isNewDevice = true
+              notificationKnownDeviceId = attemptId
+            }
+          }
+        } else if (event.mfaPending === true && mfaCompleted) {
+          // Out-of-order delivery: MFA already completed and reconciled the verified device.
+          const existingIntent = await findOneWithDecryption(
+            em,
+            SignInNotificationIntent,
+            { tenantId, sourceAttemptId: attemptId, userId },
+            undefined,
+            scope,
+          )
+          isNewDevice = Boolean(existingIntent)
+        } else {
+          const device = await this.recordDevice(em, event, deviceKey, deviceId ? uaFingerprint : null)
+          isNewDevice = device?.isNew ?? false
+          if (device?.isNew) notificationKnownDeviceId = device.id
+        }
+      }
+
+      const resolvedMfaStatus = result === 'success'
+        ? (receipt?.status ?? (event.mfaPending === true ? 'pending' : 'unknown'))
         : null
-      const isNewDevice = device?.isNew ?? false
+
       em.persist(em.create(SignInAttempt, {
         ...key,
         organizationId,
@@ -96,17 +145,17 @@ export class SignInActivityService {
         deviceType: parsedAgent.deviceType,
         deviceKey,
         isNewDevice,
-        mfaStatus: result === 'success' ? receipt?.status ?? 'unknown' : null,
+        mfaStatus: resolvedMfaStatus,
         occurredAt,
         createdAt: new Date(),
       }))
 
-      if (device?.isNew && config.notifyNewDevice) {
+      if (notificationKnownDeviceId && config.notifyNewDevice) {
         em.persist(em.create(SignInNotificationIntent, {
           ...key,
           organizationId,
           userId,
-          knownDeviceId: device.id,
+          knownDeviceId: notificationKnownDeviceId,
           status: 'pending',
           createdAt: new Date(),
         }))
@@ -115,7 +164,74 @@ export class SignInActivityService {
     })
   }
 
-  private async recordDevice(em: EntityManager, event: SignInEvent, deviceKey: string, legacyDeviceKey: string | null) {
+  /**
+   * Idempotently register/adopt a verified device after MFA completion and reconcile any
+   * recorded attempt row, independent of whether `auth.login.success` landed first.
+   */
+  async reconcileVerifiedMfaDevice(input: VerifiedMfaDeviceInput): Promise<void> {
+    const config = readSignInActivityConfig()
+    if (!config.enabled) return
+    if (!/^[a-f0-9]{32}$/.test(input.deviceId)) return
+
+    const { tenantId, organizationId, userId, attemptId } = input
+    const occurredAt = input.occurredAt ?? new Date()
+    const userAgent = input.userAgent?.slice(0, 512) || null
+    const parsedAgent = parseUserAgent(userAgent)
+    const uaFingerprint = [parsedAgent.browserName ?? 'unknown', parsedAgent.osName ?? 'unknown', parsedAgent.deviceType]
+      .join('|').toLowerCase()
+    const deviceKey = `tok:${input.deviceId}|${uaFingerprint}`
+
+    await this.em.transactional(async (em) => {
+      await lockSignInDevice(em, tenantId, userId)
+      if (attemptId) await lockSignInAttempt(em, tenantId, attemptId)
+
+      const device = await this.recordDevice(
+        em,
+        { tenantId, userId, occurredAt },
+        deviceKey,
+        uaFingerprint,
+      )
+      const isNewDevice = device?.isNew ?? false
+
+      if (attemptId) {
+        await em.execute(
+          `update security_sign_in_attempts
+           set device_key = ?, mfa_status = 'verified', is_new_device = (is_new_device or ?)
+           where tenant_id = ? and source_attempt_id = ? and user_id = ? and result = 'success'`,
+          [deviceKey, isNewDevice, tenantId, attemptId, userId],
+        )
+        if (device?.isNew && config.notifyNewDevice) {
+          const existingIntent = await findOneWithDecryption(
+            em,
+            SignInNotificationIntent,
+            { tenantId, sourceAttemptId: attemptId, userId },
+            undefined,
+            { tenantId, organizationId },
+          )
+          if (!existingIntent) {
+            em.persist(em.create(SignInNotificationIntent, {
+              tenantId,
+              sourceAttemptId: attemptId,
+              organizationId,
+              userId,
+              knownDeviceId: device.id,
+              status: 'pending',
+              createdAt: new Date(),
+            }))
+          }
+        }
+      }
+
+      await em.flush()
+    })
+  }
+
+  private async recordDevice(
+    em: EntityManager,
+    event: Pick<SignInEvent, 'tenantId' | 'userId' | 'occurredAt'>,
+    deviceKey: string,
+    legacyDeviceKey: string | null,
+  ) {
     const { tenantId, userId, occurredAt } = event
     const existing = await findOneWithDecryption(em, KnownDevice, {
       tenantId, userId, deviceKey,

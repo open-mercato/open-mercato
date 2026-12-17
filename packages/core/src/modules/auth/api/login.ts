@@ -26,6 +26,7 @@ import {
   AUTH_DEVICE_COOKIE,
   buildAuthDeviceCookieOptions,
   resolveOrCreateLoginDevice,
+  resolveVerifiedDeviceId,
 } from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
@@ -227,7 +228,7 @@ async function handleLoginRequest(req: Request) {
   }
   async function emitLoginEvent(
     event: 'auth.login.success' | 'auth.login.failed',
-    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null },
+    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null; mfaPending?: boolean },
     attemptId: string,
   ): Promise<void> {
     try {
@@ -394,11 +395,17 @@ async function handleLoginRequest(req: Request) {
   // Device identity issuance and adoption are likewise deferred until authentication completes.
   const authTokenReplacedByInterceptor = authTokenForCookie !== token
   const loginDevice = authTokenReplacedByInterceptor ? null : resolveOrCreateLoginDevice(req)
+  const existingVerifiedDeviceId = authTokenReplacedByInterceptor ? resolveVerifiedDeviceId(req) : null
+  const eventDeviceId = loginDevice ? loginDevice.deviceId : existingVerifiedDeviceId
   const successPayload = { id: String(user.id), email: sessionEmail }
   if (signInEventsEnabled) {
     void emitLoginEvent(
       'auth.login.success',
-      { ...successPayload, ...(loginDevice ? { deviceId: loginDevice.deviceId } : {}) },
+      {
+        ...successPayload,
+        ...(eventDeviceId ? { deviceId: eventDeviceId } : {}),
+        ...(authTokenReplacedByInterceptor ? { mfaPending: true } : {}),
+      },
       String(loginSession.id),
     )
   } else {

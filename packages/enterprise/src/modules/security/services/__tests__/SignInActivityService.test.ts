@@ -40,7 +40,19 @@ describe('SignInActivityService device recognition', () => {
         [...knownDevices.values()].filter((d) => d.tenantId === where.tenantId && d.userId === where.userId).length,
       ),
       execute: jest.fn(async (sql: string, params: unknown[]) => {
-        if (sql.trim().startsWith('update')) {
+        const normalizedSql = sql.trim().toLowerCase()
+        if (normalizedSql.startsWith('update security_sign_in_attempts')) {
+          const [deviceKey, isNewDevice, tId, attemptId, uId] = params as [string, boolean, string, string, string]
+          for (const attempt of persistedAttempts) {
+            if (attempt.tenantId === tId && attempt.sourceAttemptId === attemptId && attempt.userId === uId) {
+              attempt.deviceKey = deviceKey
+              attempt.mfaStatus = 'verified'
+              attempt.isNewDevice = Boolean(attempt.isNewDevice) || isNewDevice
+            }
+          }
+          return []
+        }
+        if (normalizedSql.startsWith('update')) {
           const [newKey, seenAt, tId, uId, legacyKey] = params as [string, Date, string, string, string]
           const legacy = knownDevices.get(`${tId}:${uId}:${legacyKey}`)
           if (!legacy) return []
@@ -232,7 +244,7 @@ describe('SignInActivityService device recognition', () => {
     expect(harness.persistedIntents).toHaveLength(1)
   })
 
-  it('does not adopt or insert a known device row while the MFA receipt is pending', async () => {
+  it('keeps provisional MFA sign-ins out of security_known_devices even when receipt persistence failed, preserves new-device alert, and reconciles on MFA completion', async () => {
     const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
     const { SignInMfaReceipt } = await import('../../data/entities')
     const harness = createHarness()
@@ -245,34 +257,117 @@ describe('SignInActivityService device recognition', () => {
     })
     ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
       if (entity === SignInMfaReceipt) {
-        return { status: 'pending' }
+        return null
       }
       if (entity === KnownDevice) {
         return harness.knownDevices.get(`${where.tenantId}:${where.userId}:${where.deviceKey}`) ?? null
       }
+      if (entity === SignInNotificationIntent) {
+        return harness.persistedIntents.find((i) => i.sourceAttemptId === where.sourceAttemptId) ?? null
+      }
       return null
     })
 
+    const attemptId = '44444444-4444-4444-8444-444444444460'
     await harness.service.recordSignInAttempt({
       tenantId,
       organizationId: orgId,
       userId,
-      attemptId: '44444444-4444-4444-8444-444444444460',
+      attemptId,
       email: 'alice@example.test',
       result: 'success',
       reason: null,
       ip: '198.51.100.77',
       userAgent: chromeUa,
-      deviceId: deviceA,
+      deviceId: null,
+      mfaPending: true,
       occurredAt: new Date(),
     })
 
     expect(harness.persistedAttempts[0]).toMatchObject({
       mfaStatus: 'pending',
-      isNewDevice: false,
+      isNewDevice: true,
     })
-    expect(harness.persistedIntents).toHaveLength(0)
+    expect(harness.persistedIntents).toHaveLength(1)
     expect(harness.knownDevices.has(`${tenantId}:${userId}:chrome|windows|desktop`)).toBe(true)
     expect(harness.knownDevices.has(`${tenantId}:${userId}:tok:${deviceA}|chrome|windows|desktop`)).toBe(false)
+
+    // Once MFA completes, reconcileVerifiedMfaDevice adopts the legacy device and updates the attempt idempotently
+    await harness.service.reconcileVerifiedMfaDevice({
+      tenantId,
+      organizationId: orgId,
+      userId,
+      attemptId,
+      userAgent: chromeUa,
+      deviceId: deviceA,
+    })
+
+    expect(harness.knownDevices.has(`${tenantId}:${userId}:chrome|windows|desktop`)).toBe(false)
+    expect(harness.knownDevices.get(`${tenantId}:${userId}:tok:${deviceA}|chrome|windows|desktop`)?.id).toBe('legacy-device')
+    expect(harness.persistedAttempts[0]).toMatchObject({
+      deviceKey: `tok:${deviceA}|chrome|windows|desktop`,
+      mfaStatus: 'verified',
+    })
+    expect(harness.persistedIntents).toHaveLength(1)
+  })
+
+  it('handles out-of-order MFA completion (verify before auth.login.success) idempotently without duplicate alerts', async () => {
+    const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+    const { SignInMfaReceipt } = await import('../../data/entities')
+    const harness = createHarness()
+    harness.knownDevices.set(`${tenantId}:${userId}:tok:${deviceA}|chrome|windows|desktop`, {
+      id: 'existing-device',
+      tenantId,
+      userId,
+      deviceKey: `tok:${deviceA}|chrome|windows|desktop`,
+      lastSeenAt: new Date('2026-01-01T00:00:00Z'),
+    })
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === SignInMfaReceipt) {
+        return { status: 'verified' }
+      }
+      if (entity === KnownDevice) {
+        return harness.knownDevices.get(`${where.tenantId}:${where.userId}:${where.deviceKey}`) ?? null
+      }
+      if (entity === SignInNotificationIntent) {
+        return harness.persistedIntents.find((i) => i.sourceAttemptId === where.sourceAttemptId) ?? null
+      }
+      return null
+    })
+
+    const attemptId = '44444444-4444-4444-8444-444444444461'
+    await harness.service.reconcileVerifiedMfaDevice({
+      tenantId,
+      organizationId: orgId,
+      userId,
+      attemptId,
+      userAgent: chromeUa,
+      deviceId: deviceB,
+    })
+    expect(harness.knownDevices.has(`${tenantId}:${userId}:tok:${deviceB}|chrome|windows|desktop`)).toBe(true)
+    expect(harness.persistedIntents).toHaveLength(1)
+
+    // Async auth.login.success arrives AFTER MFA verify
+    await harness.service.recordSignInAttempt({
+      tenantId,
+      organizationId: orgId,
+      userId,
+      attemptId,
+      email: 'alice@example.test',
+      result: 'success',
+      reason: null,
+      ip: '198.51.100.77',
+      userAgent: chromeUa,
+      deviceId: null,
+      mfaPending: true,
+      occurredAt: new Date(),
+    })
+
+    expect(harness.persistedAttempts[0]).toMatchObject({
+      mfaStatus: 'verified',
+      isNewDevice: true,
+    })
+    expect(harness.persistedIntents).toHaveLength(1)
+    expect(harness.knownDevices.has(`${tenantId}:${userId}:chrome|windows|desktop`)).toBe(false)
   })
 })

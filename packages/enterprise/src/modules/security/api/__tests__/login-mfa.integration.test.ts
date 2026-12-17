@@ -320,6 +320,7 @@ describe('login route with the registered MFA interceptor and verification servi
     expect(mockAuthService.deleteSessionById).not.toHaveBeenCalled()
     expectScopedLoginSuccess()
     const successCall = mockEmitAuthEvent.mock.calls.find(([eventId]) => eventId === 'auth.login.success')
+    expect(successCall?.[1]).toMatchObject({ mfaPending: true })
     expect(successCall?.[1]).not.toHaveProperty('deviceId')
   })
 
