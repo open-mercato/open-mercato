@@ -21,7 +21,7 @@
 | 1 | 1.4 | Typecheck guard: the four reads stay optional members | inline | done | 56c46fb6ec |
 | 1 | 1.5 | Real-PostgreSQL suite for the four reads | inline | done | 8e27847598 |
 | 1 | 1.6 | Upgrade note fragment cart-service-reads | inline | done | 87ba646dd5 |
-| 1 | 1.7-review-fix | Review fixes: malformed ids, §8.3 wording, staff-principal note, cross-tenant proposal cases | inline | done | — |
+| 1 | 1.7-review-fix | Review fixes: malformed ids, §8.3 wording, staff-principal note, cross-tenant proposal cases | inline | done | 7c81e929d9 |
 
 ## Goal
 
