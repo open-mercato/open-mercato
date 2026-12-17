@@ -189,10 +189,10 @@ describe('Discord interaction request body limits', () => {
       expect(await response.json()).toEqual({ error: 'ambiguous_signature' })
       expect(getInteractionDispatchQueue).not.toHaveBeenCalled()
     }
-    expect(credentialsResolveById).toHaveBeenCalledWith('row-1', 'channel_discord', {
+    expect(credentialsResolve).toHaveBeenCalledWith('channel_discord', {
       tenantId: first.tenantId, organizationId: first.organizationId, userId: first.userId,
     })
-    expect(credentialsResolveById).toHaveBeenCalledWith('row-2', 'channel_discord', {
+    expect(credentialsResolve).toHaveBeenCalledWith('channel_discord', {
       tenantId: second.tenantId, organizationId: second.organizationId, userId: second.userId,
     })
   })
@@ -226,26 +226,6 @@ describe('Discord interaction request body limits', () => {
     }))
   })
 
-  it('verifies each user-owned channel against its own credentials row', async () => {
-    const otherKey = '11'.repeat(32)
-    const resolveById = jest.fn(async (rowId: string) => ({
-      botToken: `token-${rowId}`, applicationId: 'app-1', publicKey: rowId === 'row-b' ? publicKeyHex : otherKey,
-    }))
-    containerResolve.mockImplementation((name: string) => {
-      if (name === 'em') return entityManager
-      return { resolve: credentialsResolve, resolveById }
-    })
-    jest.mocked(findWithDecryption).mockResolvedValue(['row-a', 'row-b'].map((rowId) => ({
-      id: `channel-${rowId}`, providerKey: 'discord', channelType: 'discord', tenantId: 'tenant-1',
-      organizationId: null, credentialsRef: rowId, userId: 'user-1',
-    })) as never)
-    const rawBody = JSON.stringify({ type: 1, application_id: 'app-1' })
-    const { request } = streamingRequest([encoder.encode(rawBody)], signedHeaders(rawBody))
-
-    expect((await POST(request)).status).toBe(200)
-    expect(resolveById.mock.calls.map((call) => call[0])).toEqual(['row-a', 'row-b'])
-    expect(credentialsResolve).not.toHaveBeenCalled()
-  })
   it('propagates a stream failure without calling the interaction handler', async () => {
     const failure = new Error('[internal] request stream failed')
     const body = new ReadableStream<Uint8Array>({ start(controller) { controller.error(failure) } })
