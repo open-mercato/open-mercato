@@ -81,7 +81,7 @@ The earlier checked 3.3 records two historical rounds, not the three fresh round
 - [x] 3.7 Prepare F4 exception/spec/client/operator migration documentation. Named human core-member acknowledgment remains PENDING; automation cannot grant it.
 - [x] 3.8 Read actual failed CI logs and repair only scoped fixture/custom-record causes without skipping coverage checks.
 - [ ] 3.9 Complete three substantive fresh review/autofix rounds and three managed native headless API/UI QA rounds with raw logs, screenshots and exact source heads.
-- [ ] 3.10 Publish ordinary non-force commits to existing PR12984, record current-head CI and all finding dispositions; preserve credits/backports/human-QA requirements and changes-requested while the human exception is pending.
+- [x] 3.10 Publish ordinary non-force commits to existing PR12984, record current-head CI and all finding dispositions; preserve credits/backports/human-QA requirements and changes-requested while the human exception is pending.
 - [ ] 3.11 Stop only owned resources, deliver durable artifacts to parent, release only own claim/ref last.
 
 
@@ -107,3 +107,14 @@ Three eight-case native runs passed on runtime `abd9ae1ac8` with no retries, ski
 Runtime/test source `966324c33c` includes the shared organization target-scope fix and main `2bccd517`. The managed private-dependency build passed all normal gates at 12 GiB; compile 59s, TypeScript 104s. Three actual native headless API/UI runs each passed 8/8 on first attempt, with no skips or flakies; per-round raw results, SQL measurements and inspected readable/masked plus terminal revoked screenshots are durable in task Assets. Owning fixtures passed 8/8, followed by all 14 affected privacy cases on the same fresh owned database. Fixed shared authorization work stays constant: 8 versus 8 net SQL statements without a provider, 10 versus 10 for interactions with capped grants, and 10 versus 24 with eight governing RAF subjects (two required per-principal provider statements). Raw counts retain the two fixed encryption-policy reads separately.
 
 This records validation, not native approval. Two independent source reviews completed; the third stopped at an automated cybersecurity filter after reporting a subsequently fixed organization field-subject issue. No complete third verdict or source approval is claimed. The personal human security exception is still pending. Both keep the PR changes-requested. The shared inherited Sales registration test has a separate canonical owner; it is not waived or patched independently here. Publication and current-head CI tracking remain outstanding at this checkpoint.
+
+
+#### Bounded settlement and CI handoff — 2026-12-17
+
+The parent accepted and authorized only canonical test commit `c4973b612349df88d809dfadf1b1687a5289ee54`. It was cherry-picked with `-x` as `d4b21f7191`, preserving Piotr Karwatka's author/date. The existing Sales retirement command is present; the exact registration test reproduced the missing expected ID (9 pass/1 fail), then passed 10/10 under Node 24 and 1024 MiB after the one-line inventory addition. No Sales runtime, CSV branch, parser cache or harness change was ported.
+
+Relative to native runtime/test head `966324c33c`, only the execution-plan record and that non-native unit-test inventory changed. The three actual eight-case native runs are retained at their real source head and are not relabeled as runs at a later commit. Runtime code and the native test suite remain identical.
+
+The parent requested bounded partial settlement without an optional CI watch. The observer for run `50132172552` was stopped by its own PID; the GitHub workflow was not cancelled by that action. Current CI was pending with no failed job observed at the pre-port snapshot, and final-head CI readback belongs to the parent. There is no CI-green claim or waiver. The two completed source reviews, blocked third review, and pending personal human exception remain explicit; no source/native approval is granted.
+
+Owned app/workers/Postgres/Redis are stopped and generated email capture is restored. The final external steps are evidence publication, metadata/claim cleanup and expected-SHA release of this run's own lease only. Their observed results and final published SHA belong in `authorization-followup-final.md/json` in task/parent Assets; the third-review checklist remains incomplete.
