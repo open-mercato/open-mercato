@@ -74,7 +74,7 @@ Remediate all five follow-up security findings reported against PR #12644 (`BUG-
 
 ### Phase 3: Block formLogos reserved partition uploads via POST /api/attachments
 
-- [ ] 3.1 Reject all reserved system partitions including formLogos in POST /api/attachments
+- [x] 3.1 Reject all reserved system partitions including formLogos in POST /api/attachments — 15234cc29a
 
 ### Phase 4: Enforce project write access in staff.timesheets.tasks.status_change
 
