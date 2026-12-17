@@ -2517,7 +2517,9 @@ export async function seedTandemPrivacyFixtures(
           path: string,
           data: unknown,
         ) => {
-          const orgHeaders = { Cookie: `om_selected_org=${org.id}` }
+          const orgHeaders = {
+            Cookie: `om_selected_tenant=${encodeURIComponent(org.tenantId)}; om_selected_org=${encodeURIComponent(org.id)}`,
+          }
           const first = await apiRequest(request, method, path, { token: identity.staffToken, data, headers: orgHeaders })
           if (first.status() !== 403) return first
           const firstBody = await readJsonSafe<{ error?: string }>(first)
@@ -2581,10 +2583,8 @@ export async function seedTandemPrivacyFixtures(
           return 'sql_fallback'
         }
 
-        const [targetWritePath, controlWritePath] = await Promise.all([
-          enrollTotpForIdentity(target),
-          enrollTotpForIdentity(control),
-        ])
+        const targetWritePath = await enrollTotpForIdentity(target)
+        const controlWritePath = await enrollTotpForIdentity(control)
         ids.controlMfaEnrolled = true
 
         cleanup.unshift(() =>
