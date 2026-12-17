@@ -80,3 +80,13 @@ PR: #12983
 - [x] 5.1 Round 1 review (`om-auto-review-pr --autofix`) + headless QA (`om-auto-qa-pr`, port 3104) — decaffe626, f05b5dcf38
 - [x] 5.2 Round 2 (+ Round 3 if needed) re-review + re-QA until clean — APPROVE (0 Critical/High/Medium), QA PASS (11/11)
 - [x] 5.3 Promote PR to ready, release claim, and report completion
+
+
+### Phase 6: Explicit-null privacy compatibility continuation (deb8d120)
+
+- [ ] 6.1 Preserve authorized explicit `organizationId: null` (including `tenantScopeWide: false`), implicit All refusal, current access helpers, and the seven other bundled fixes; extend route/HTTP regression and compatibility specification.
+- [ ] 6.2 Record failing-before/passing-after route boundaries and three substantive source review passes on the resulting privacy source tree; no self-approval.
+- [ ] 6.3 Execute three actual managed native TC-PRIVACY-003 API/headless UI runs with owned disposable fixtures and screenshots on the resulting head.
+- [ ] 6.4 Publish narrow evidence, current CI findings and remaining independent review/human QA limits; stop owned resources and release only this run's claim last.
+
+This continuation starts at `7c3a9334f2e1945cf36d1c60db3d65c9ce02b112`. The earlier phases and author credits are preserved. Source-branch `2f13ae68cc` evidence is historical and does not qualify this successor or the full eight-feature bundle. Only the privacy route/tests/spec and this plan may change; `access.ts`, security privacy-013/017 fixtures, CSV and CRM are excluded. Existing human QA and independent native approval are unwaived. Full validation remains hosted; local fallback is narrow when new-head check data is unusable, and native QA uses the repository CLI with every build check enabled and the supported 12 GiB heap.
