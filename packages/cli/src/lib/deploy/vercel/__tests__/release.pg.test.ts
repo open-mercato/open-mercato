@@ -43,14 +43,18 @@ postgresTests('Vercel Preview release worker', () => {
 
   function runWorker(credentials = true, cacheEnv: NodeJS.ProcessEnv = {}) {
     const stages: string[] = []
+    const diagnostics: unknown[] = []
     const worker = fork(resolve(__dirname, '../release-worker.ts'), [], {
       cwd, execArgv: ['--import', require.resolve('tsx')], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: { DATABASE_URL: databaseUrl, ...cacheEnv, ...(credentials ? { OM_INIT_SUPERADMIN_EMAIL: 'owner@example.test', OM_INIT_SUPERADMIN_PASSWORD: 'fixture' } : {}) },
     })
-    worker.on('message', (message) => stages.push(String(message)))
-    return new Promise<{ code: number | null; stages: string[] }>((resolveWorker, reject) => {
+    worker.on('message', message => {
+      if (typeof message === 'string') stages.push(message)
+      else diagnostics.push(message)
+    })
+    return new Promise<{ code: number | null; stages: string[]; diagnostics?: unknown[] }>((resolveWorker, reject) => {
       worker.once('error', reject)
-      worker.once('exit', (code) => resolveWorker({ code, stages }))
+      worker.once('exit', (code) => resolveWorker({ code, stages, ...(diagnostics.length ? { diagnostics } : {}) }))
     })
   }
 
@@ -126,9 +130,14 @@ postgresTests('Vercel Preview release worker', () => {
       await client.connect()
       await client.query('create table users(id int); create table tenants(id int); create table organizations(id int); insert into users values (1)')
       await client.end()
+      console.log('🔍 Rebuilding query indexes...')
+      console.log('private fixture output')
       process.exit(23)
     `)
-    expect(await runWorker()).toMatchObject({ code: 23, stages: expect.arrayContaining(['init']) })
+    expect(await runWorker()).toMatchObject({
+      code: 23, stages: expect.arrayContaining(['init']),
+      diagnostics: [{ initPhase: 'query indexing' }, { initFailure: 'worker-exit' }],
+    })
     const pending = await database.query("select to_regnamespace('open_mercato_vercel_pending_init') is not null as pending")
     expect(pending.rows[0].pending).toBe(true)
     await writeFile(mockCli, 'process.exit(0)')
