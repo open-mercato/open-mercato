@@ -366,8 +366,14 @@ All list routes:
 #### Cycle count
 - `POST /api/wms/inventory/cycle-count`
 - Request: `{ "warehouseId": "uuid", "locationId": "uuid", "catalogVariantId": "uuid", "countedQuantity": "12", "reason": "cycle_count" }`
+- Optional `expectedOnHand` accepts a quantity as a number or numeric string. It must match the on-hand in the tenant's warehouse, location, variant, lot, and serial bucket. The warehouse and location must belong to the requested organization. Legacy balances stamped with another organization in the same tenant remain addressable through their warehouse. The command checks this inside the transaction after acquiring the balance lock or the bucket creation lock and before making any writes. A missing bucket has an on-hand of zero.
 - Response: `{ "ok": true, "adjustmentDelta": "1" }`
+<<<<<<< HEAD
 - Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked.
+=======
+- Errors: `409 stale_balance` when `expectedOnHand` differs from the locked on-hand. The response supplies the locked quantity in `currentOnHand` for the next review. The balance and movement ledger stay unchanged. A retry of an already posted adjustment returns its existing movement without changing the balance.
+- Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked by availability; on an inactive location they are refused with `422 inactive_location`, because they add stock there like a positive `adjust`.
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 
 ### Inventory Strategy Rules
 
@@ -482,12 +488,16 @@ UI patterns:
 - `CrudForm` for warehouse, zone, location, and inventory-profile maintenance
 - `DataTable` for balances, movements, and reservations
 - `StatusBadge` for lot, reservation, and availability states
+- The cycle count wizard holds the on-hand preview fixed during review and sends it as `expectedOnHand` when the operator commits. A stale refusal returns the operator to the counting step with the entered count intact. The operator must load and review the updated variance before committing again.
 - injected sales and catalog widgets must use existing extension points rather than fork host pages
 
 ## Migration & Compatibility
 
 - This phase adds new WMS tables and `/api/wms/**` routes only.
 - No existing `catalog` or `sales` route is removed or renamed.
+- Cycle-count callers that omit `expectedOnHand` continue to reconcile against the current on-hand. The optional precondition requires no data migration or client upgrade.
+- Existing warehouse-assignment URLs and requests without `organizationId` continue to use the request organization. Explicit organization requests use the order organization for data and permissions. A scoped GET can return the optional `canManageAssignment` capability. Creating an assignment requires a live order that the `wms_sales` lookup can verify.
+- Targeted reservations can replay matching legacy reservations. During rollout or rollback, route targeted reservation writes through a consistent application version until outstanding requests with targeted keys complete. Older instances cannot replay those keys.
 - All foreign-module enrichments remain additive under `_wms`.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
@@ -681,6 +691,42 @@ None.
 
 ## Changelog
 
+<<<<<<< HEAD
+=======
+### 2026-12-16
+- The cycle count wizard requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, explicit re-review, and idempotent retry.
+- Product-level inventory profiles require a non-deleted catalog product in the profile's tenant and organization when a reference is first assigned or restored. `TC-WMS-11605` covers creation and update under a selected organization other than the actor's home organization.
+- Consolidated WMS location and stock-protection integrity guards (#12703, #12509, #11631, #11624, #11617, #11681, #11811):
+  - `wms.locations.create` and `wms.locations.update` return a translated `422 location_parent_warehouse_mismatch` when `parentId` belongs to a different warehouse; `wms.locations.update` refuses self/descendant cycles with `422 location_parent_cycle` and undo re-roots instead of closing a loop.
+  - `wms.locations.delete` and `wms.locations.create.undo` refuse archiving stocked locations with `409 location_has_stock`; `wms.locations.update` and its undo refuse moving a location to another warehouse while it holds child locations (`409 location_has_children`) or stock (`409 location_has_stock`).
+  - `wms.inventory.receive`, `wms.inventory.move` (target), positive `wms.inventory.adjust`, and positive-variance `wms.inventory.cycleCount` refuse inactive locations with `422 inactive_location` after the idempotent-replay lookup; draining inactive locations remains allowed.
+  - Command interceptors on `catalog.variants.delete` and `catalog.products.delete` refuse deleting stocked/reserved variants or products with `409 variant_has_stock` / `409 product_has_stock`.
+  - Coverage: `configuration.locationParentWarehouse.test.ts`, `configuration.locationParentCycle.test.ts`, `configuration.locationDeleteStock.test.ts`, `configuration.locationMoveStock.test.ts`, `configuration.warehouseMove.test.ts`, `inventory-actions.inactive-location.test.ts`, `interceptors.catalogDeleteStock.test.ts`, `TC-WMS-LOCATION-PARENT-WAREHOUSE-001`, `TC-WMS-LOCATION-PARENT-001`, `TC-WMS-LOCATION-DELETE-001`, `TC-WMS-LOCATION-MOVE-001`, `TC-WMS-LOCATION-MOVE-002`, `TC-WMS-INACTIVE-LOC-001`, `TC-WMS-CATALOG-DELETE-001`.
+
+### 2026-12-13
+- Inventory CSV imports reject repeated row numbers before writing stock and accept semicolon-delimited files with quoted values. Partial retries retain their batch identity across revalidation. Replay compares the submitted row, including its reconcile target, even when a command interceptor rewrites the adjustment. Coverage includes legacy movements, concurrent applies, the English partial-retry flow, and the Polish import dialog.
+
+### 2026-12-12
+- Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):
+  - `wms.locations.create`, `wms.locations.update`, `wms.locations.delete`, and their undos now run inside transactions taking `PESSIMISTIC_WRITE` locks in deterministic warehouse-first (ascending warehouse ID) then location-row (ascending location ID) order, serializing with inventory writes (`requireWarehouse`) and returning `409 location_moved` on concurrent warehouse relocation.
+  - `wms.locations.delete` and `wms.locations.create.undo` refuse archiving with `409 location_has_children` while non-deleted child locations reference the location.
+  - Inventory CSV import validation flags rows that would add stock (`delta > 0`) to an inactive location with `inactive_location`, rendered with a translated message in `ImportInventoryDialog`; zero-delta and reconcile reductions into inactive locations remain allowed.
+  - Incoming destination location pickers (Receive, Move destination, putaway target, staging/dock) filter to active locations (`isActive=true`), while source/bidirectional pickers (Move source, Adjust, Cycle count) continue listing inactive locations marked with `(Inactive)` so stock can still be drained.
+  - Coverage: `configuration.locationIntegrity.test.ts`, `inventoryImportService.test.ts`, `ImportInventoryDialog.skipDuplicates.test.tsx`, `inventoryMutationLoaders.test.ts`, `ReceiveInventoryDialog.test.tsx`, `MoveInventoryDialog.test.tsx`, `TC-WMS-LOCATION-INTEGRITY-001`, `TC-WMS-INACTIVE-LOCATION-UI-001`.
+
+### 2026-11-28
+- Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
+
+### 2026-11-22
+- A lot update that sent only one or two dates compared them with each other but not with the lot's stored dates, so `PUT /api/wms/lots` with just `expiresAt` could save an expiry earlier than the stored manufactured or best-before date. `wms.lots.update` now checks the stored dates merged with the patched ones before writing and answers with the same 400 validation error as create. Updates that don't touch a date are not re-checked, and existing lots are not repaired. Coverage: `configuration.lotDateOrdering.test.ts`, `TC-WMS-036`.
+
+### 2026-11-21
+- `409 release_blocked_by_wave` is only for a reservation that has a non-cancelled pick task. Allocate then release with no pick task still decrements `quantity_allocated` and restores availability. `InventoryReservation.order_cancelled_at` is the phase 3 cancellation stamp. The order-cancel row above matches that rule.
+
+### 2026-11-19
+- `POST /api/wms/inventory/release` returns `409 release_blocked_by_wave` when the reservation has a non-cancelled pick task or an allocated bucket. Fully reserved reservations with no pick task still release. Order cancel of in-flight phase 3 work is specified in `2026-04-15-wms-phase-3-picking-packing.md`.
+
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 ### 2026-11-15
 - The CSV inventory import read a `quantity` that isn't a number (for example `1,000` with a comma thousands separator, a decimal comma like `1,5`, or other text) as 0, so the row was skipped in additive mode or set the bucket to 0 in reconcile mode. Validation now rejects it with the existing `quantity_invalid` row error, whose message now asks for a plain number with a dot for decimals. Coverage: `inventoryImportService.test.ts`, `TC-WMS-035`.
 

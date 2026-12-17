@@ -1176,6 +1176,15 @@ async function applyDocumentUpdate({
     typeof (entity as any).status === "string" ? (entity as any).status : null;
   const { translate } = await resolveTranslations();
 
+  const hasCustomerInput = input.customerEntityId !== undefined;
+  const previousCustomerId = entity.customerEntityId ?? null;
+  const nextCustomerEntityId = hasCustomerInput
+    ? (input.customerEntityId ?? null)
+    : previousCustomerId;
+  const customerChanged =
+    hasCustomerInput &&
+    (nextCustomerEntityId?.toLowerCase() ?? null) !==
+      (previousCustomerId?.toLowerCase() ?? null);
   const wantsCustomerChange =
     input.customerEntityId !== undefined ||
     input.customerContactId !== undefined ||
@@ -1185,7 +1194,25 @@ async function applyDocumentUpdate({
     input.shippingAddressId !== undefined ||
     input.billingAddressId !== undefined ||
     input.shippingAddressSnapshot !== undefined ||
+<<<<<<< HEAD
     input.billingAddressSnapshot !== undefined;
+=======
+    input.billingAddressSnapshot !== undefined ||
+    hasPrimaryAddressCustomEdit(input) ||
+    (customerChanged &&
+      (entity.billingAddressId != null ||
+        entity.shippingAddressId != null ||
+        entity.billingAddressSnapshot != null ||
+        entity.shippingAddressSnapshot != null ||
+        entity.addressCustomValues != null));
+  const previousAddresses = {
+    billingAddressId: entity.billingAddressId,
+    shippingAddressId: entity.shippingAddressId,
+    billingAddressSnapshot: entity.billingAddressSnapshot,
+    shippingAddressSnapshot: entity.shippingAddressSnapshot,
+    addressCustomValues: entity.addressCustomValues,
+  };
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 
   let settings: SalesSettings | null = null;
   if (kind === "order" && (wantsCustomerChange || wantsAddressChange)) {
@@ -1228,6 +1255,7 @@ async function applyDocumentUpdate({
     (entity as SalesQuote).quoteNumber = input.quoteNumber;
   }
 
+<<<<<<< HEAD
   if (input.customerEntityId !== undefined) {
     const nextCustomerEntityId = input.customerEntityId ?? null;
     const customerChanged =
@@ -1239,6 +1267,20 @@ async function applyDocumentUpdate({
         : customerChanged
           ? null
           : entity.customerContactId ?? null;
+=======
+  const hasContactInput = input.customerContactId !== undefined;
+  if (hasCustomerInput || hasContactInput) {
+    const previousContactId = entity.customerContactId ?? null;
+    const nextContactId = hasContactInput
+      ? (input.customerContactId ?? null)
+      : customerChanged
+        ? null
+        : previousContactId;
+    const contactChanged =
+      (nextContactId?.toLowerCase() ?? null) !==
+      (previousContactId?.toLowerCase() ?? null);
+
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
     if (customerChanged) {
       entity.customerEntityId = nextCustomerEntityId;
     }
@@ -4757,6 +4799,7 @@ function toComparableRecords(
   return records;
 }
 
+<<<<<<< HEAD
 function withoutAllocationIds(
   payments: ReadonlyArray<PaymentSnapshot> | null | undefined,
 ): Array<PaymentSnapshot> {
@@ -4764,6 +4807,55 @@ function withoutAllocationIds(
     ...payment,
     allocations: (payment.allocations ?? []).map((allocation) =>
       Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id")),
+=======
+/**
+ * Snapshots logged before shipment-item and allocation custom fields were tracked
+ * omit them, so a missing map compares as `null` instead of answering a false 409.
+ */
+function customFieldsByRecordInAnyOrder(customFieldsByRecord: unknown): unknown {
+  if (
+    !customFieldsByRecord ||
+    typeof customFieldsByRecord !== "object" ||
+    Array.isArray(customFieldsByRecord)
+  ) {
+    return customFieldsByRecord;
+  }
+  return Object.fromEntries(
+    Object.entries(customFieldsByRecord).map(([recordId, customFields]) => [
+      recordId,
+      customFieldsInAnyOrder(customFields),
+    ]),
+  );
+}
+
+function comparableShipment(shipment: ComparableRecord): ComparableRecord {
+  return {
+    ...shipment,
+    customFields: customFieldsInAnyOrder(shipment.customFields),
+    items: inAnyOrder(shipment.items),
+    itemsSnapshot: inAnyOrder(shipment.itemsSnapshot),
+    itemCustomFields: customFieldsByRecordInAnyOrder(shipment.itemCustomFields ?? null),
+  };
+}
+
+function comparablePayment(payment: ComparableRecord): ComparableRecord {
+  const allocations = Array.isArray(payment.allocations) ? payment.allocations : [];
+  const { createdAt: _createdAt, ...record } = payment;
+  return {
+    ...record,
+    customFields: customFieldsInAnyOrder(payment.customFields),
+    allocations: inAnyOrder(
+      allocations.map((allocation: unknown) =>
+        allocation && typeof allocation === "object"
+          ? {
+              ...Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id")),
+              customFields: customFieldsInAnyOrder(
+                (allocation as ComparableRecord).customFields ?? null,
+              ),
+            }
+          : allocation,
+      ),
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
     ),
   }));
 }

@@ -3564,8 +3564,15 @@ export default function SalesDocumentDetailPage({
           !!record.shippingAddressId ||
           !!record.billingAddressId ||
           !!record.shippingAddressSnapshot ||
-          !!record.billingAddressSnapshot
+          !!record.billingAddressSnapshot ||
+          !!record.shippingAddressCustomValues ||
+          !!record.billingAddressCustomValues
         if (hasAddresses) {
+          if (addressGuardMessage) {
+            setCustomerError(addressGuardMessage)
+            flash(addressGuardMessage, 'error')
+            throw new Error(addressGuardMessage)
+          }
           const confirmed = await confirm({
             title: t(
               'sales.documents.detail.customerChangeConfirm',
@@ -3630,7 +3637,7 @@ export default function SalesDocumentDetailPage({
         setCustomerSaving(false)
       }
     },
-    [customerOptions, record, t, updateDocument]
+    [addressGuardMessage, confirm, customerGuardMessage, customerOptions, record, t, updateDocument]
   )
 
   const handleUpdateCustomerSnapshot = React.useCallback(

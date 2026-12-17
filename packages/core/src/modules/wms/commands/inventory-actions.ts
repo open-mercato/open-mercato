@@ -30,6 +30,7 @@ import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { decimalToString } from '@open-mercato/shared/lib/decimal'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -367,7 +368,7 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, deletedAt: null },
+    { id: locationId, ...resolvedScope, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -814,17 +815,29 @@ function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): st
   ].join(':')
 }
 
+async function lockBalanceBucket(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucketInput,
+): Promise<InventoryBalance | null> {
+  const existing = await findExactBalanceForUpdate(em, scope, input)
+  if (existing) return existing
+  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
+  return findExactBalanceForUpdate(em, scope, input)
+}
+
 async function upsertBalanceBucket(
   em: EntityManager,
   scope: Scope,
   input: BalanceBucketInput,
   moveSource?: InventoryBalance,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
-  const existing = await findExactBalanceForUpdate(em, scope, input)
+  const existing = await lockBalanceBucket(em, scope, input)
   if (existing) return { balance: existing, created: false }
-  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
-  const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
-  if (createdConcurrently) return { balance: createdConcurrently, created: false }
+  return { balance: await createBalanceBucket(em, scope, input, moveSource), created: true }
+}
+
+async function createBalanceBucket(em: EntityManager, scope: Scope, input: BalanceBucketInput, moveSource?: InventoryBalance): Promise<InventoryBalance> {
   if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
     const { t } = await resolveTranslations()
     throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
@@ -862,7 +875,7 @@ async function upsertBalanceBucket(
   })
   em.persist(balance)
   await em.flush()
-  return { balance, created: true }
+  return balance
 }
 
 async function resolveReceivedAtForBalance(
@@ -2043,15 +2056,48 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (locationWarehouseId !== input.warehouseId) {
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
+<<<<<<< HEAD
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+=======
+      if (input.lotId) {
+        await requireLot(trx, ctx, input.lotId, scope)
+      }
+      const existingBalance = await lockBalanceBucket(trx, scope, input)
+      const currentOnHand = decimalToString(existingBalance?.quantityOnHand ?? '0')
+      const movementKey = (quantity: number) => buildMovementIdempotencyKey({
+        referenceType: 'manual',
+        referenceId: input.referenceId,
+        type: 'cycle_count',
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
         warehouseId: input.warehouseId,
-        locationId: input.locationId,
+        locationToId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId,
         serialNumber: input.serialNumber,
+        quantity,
       })
-      const currentOnHand = toNumber(balance.quantityOnHand)
-      const delta = input.countedQuantity - currentOnHand
+      const replay = (movement: InventoryMovement, quantity: number) => ({
+        adjustmentDelta: toNumericString(quantity),
+        movementId: movement.id,
+        warehouseId: input.warehouseId,
+        catalogVariantId: input.catalogVariantId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        movementEntity: movement,
+        balanceEntity: existingBalance,
+        balanceAction: 'updated' as const,
+        idempotentReplay: true as const,
+      })
+      if (input.expectedOnHand !== undefined && input.expectedOnHand !== currentOnHand) {
+        const reviewedDelta = input.countedQuantity - toNumber(input.expectedOnHand)
+        if (input.autoAdjust && reviewedDelta !== 0) {
+          const priorMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(reviewedDelta))
+          if (priorMovement) return replay(priorMovement, reviewedDelta)
+        }
+        throw new CrudHttpError(409, { error: 'stale_balance', currentOnHand })
+      }
+      const balance = existingBalance ?? await createBalanceBucket(trx, scope, input)
+      const delta = input.countedQuantity - toNumber(currentOnHand)
       if (delta === 0) {
         return {
           adjustmentDelta: '0',
@@ -2086,6 +2132,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         reason: input.reason,
         metadata: input.metadata ?? null,
       }
+<<<<<<< HEAD
       const idempotencyKey = buildMovementIdempotencyKey({
         referenceType: movementInput.referenceType,
         referenceId: movementInput.referenceId,
@@ -2113,6 +2160,11 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
           idempotentReplay: true,
         }
       }
+=======
+      const existingMovement = await findExistingMovementByIdempotencyKey(trx, scope, movementKey(delta))
+      if (existingMovement) return replay(existingMovement, delta)
+      if (delta > 0) assertLocationAcceptsStock(location)
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, {
           error: 'insufficient_stock',
@@ -2125,20 +2177,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       // Persist movement before setting on-hand so a unique-constraint replay cannot
       // skew the balance and still report idempotentReplay: false.
       const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
-      if (idempotentReplay) {
-        return {
-          adjustmentDelta: toNumericString(delta),
-          movementId: movement.id,
-          warehouseId: input.warehouseId,
-          catalogVariantId: input.catalogVariantId,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          movementEntity: movement,
-          balanceEntity: balance,
-          balanceAction: ('updated' as const),
-          idempotentReplay: true,
-        }
-      }
+      if (idempotentReplay) return replay(movement, delta)
       setNumeric(
         balance as unknown as Record<string, unknown>,
         'quantityOnHand',
@@ -2154,14 +2193,14 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         organizationId: scope.organizationId,
         movementEntity: movement as InventoryMovement | null,
         balanceEntity: balance,
-        balanceAction: balanceWasNew ? ('created' as const) : ('updated' as const),
+        balanceAction: existingBalance ? ('updated' as const) : ('created' as const),
         idempotentReplay: false,
       }
     })
     if (!result.idempotentReplay) {
       await emitInventorySideEffects(ctx, {
         movements: result.movementEntity ? [{ entity: result.movementEntity, action: 'created' }] : [],
-        balances: [{ entity: result.balanceEntity, action: result.balanceAction }],
+        balances: result.balanceEntity ? [{ entity: result.balanceEntity, action: result.balanceAction }] : [],
       })
       if (result.movementId) {
         void emitWmsEvent('wms.inventory.reconciled', {
@@ -2202,6 +2241,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     }),
 }
 
+<<<<<<< HEAD
 registerCommand(reserveInventoryCommand)
 registerCommand(releaseInventoryReservationCommand)
 registerCommand(allocateInventoryReservationCommand)
@@ -2209,3 +2249,16 @@ registerCommand(adjustInventoryCommand)
 registerCommand(receiveInventoryCommand)
 registerCommand(moveInventoryCommand)
 registerCommand(cycleCountInventoryCommand)
+=======
+registerCommand(withRequiredFeatures(reserveInventoryCommand, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(releaseInventoryReservationCommand, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(allocateInventoryReservationCommand, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(adjustInventoryCommand, [['wms.adjust_inventory'], ['wms.import']]))
+registerCommand(withRequiredFeatures(receiveInventoryCommand, [['wms.receive_inventory']]))
+registerCommand(withRequiredFeatures(moveInventoryCommand, [['wms.adjust_inventory']]))
+registerCommand(withRequiredFeatures(
+  cycleCountInventoryCommand,
+  [['wms.cycle_count']],
+  (input, ctx) => resolveScope(ctx, input),
+))
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))

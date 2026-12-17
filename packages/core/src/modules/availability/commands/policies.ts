@@ -349,7 +349,21 @@ const updatePolicyCommand: CommandHandler<AvailabilityPolicyUpdateInput, { polic
     const before = payload?.before ?? null
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD:packages/core/src/modules/availability/commands/policies.ts
     const record = await em.findOne(AvailabilityPolicy, { id: before.id })
+=======
+    const { record, stale } = await em.transactional(async (tx) => {
+      const locked = await lockUnchangedPolicy(tx, after)
+      if (!locked.record || locked.stale) return locked
+      if (before.productId !== after.productId || before.variantId !== after.variantId) {
+        await assertPolicyCatalogTarget(tx, ctx, before)
+      }
+      applyUndoSnapshot(locked.record, before)
+      await flushUndo(tx)
+      return locked
+    })
+    if (stale) await throwUndoConflict()
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772)):packages/availability/src/modules/availability/commands/policies.ts
     if (!record) return
     applyUndoSnapshot(record, before)
     await flushUndo(em)

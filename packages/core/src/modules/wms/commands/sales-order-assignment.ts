@@ -1,17 +1,34 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+<<<<<<< HEAD
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, conflict } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { assertCommandFeatures, withRequiredFeatures } from './featureGuard'
+import type { CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { SalesOrderWarehouseAssignment, Warehouse } from '../data/entities'
 import type { SalesOrderWarehouseAssignInput, SalesOrderWarehouseUnassignInput } from '../data/validators'
 import { z } from 'zod'
+<<<<<<< HEAD
 import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
+=======
+import {
+  WMS_SALES_ORDER_SCOPE_LOOKUP,
+  type WmsSalesOrderScopeLookup,
+} from '../lib/integrationLabels'
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
+
+const assignmentFeatures = [['wms.manage_reservations']] as const
 
 type AssignmentSnapshot = {
   id: string
@@ -58,6 +75,15 @@ function ensureAssignmentScope(ctx: CommandRuntimeContext, scope: ReturnType<typ
   if (scope.organizationId) ensureOrganizationScope(ctx, scope.organizationId)
 }
 
+export function resolveAssignmentFeatureScope(
+  input: { tenantId?: string | null; organizationId?: string | null },
+  ctx: CommandRuntimeContext,
+) {
+  const scope = resolveScope(ctx, input)
+  ensureAssignmentScope(ctx, scope)
+  return scope
+}
+
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
 }
@@ -98,11 +124,52 @@ function snapshotAssignment(
   }
 }
 
+<<<<<<< HEAD
+=======
+function isAssignmentSnapshot(value: unknown): value is AssignmentSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    record.id.length > 0 &&
+    typeof record.salesOrderId === 'string' &&
+    record.salesOrderId.length > 0 &&
+    typeof record.tenantId === 'string' &&
+    record.tenantId.length > 0 &&
+    typeof record.organizationId === 'string' &&
+    record.organizationId.length > 0
+  )
+}
+
+function unwrapAssignmentSnapshot(
+  value: unknown,
+  nestedKey: 'before' | 'after',
+): AssignmentSnapshot | null {
+  if (isAssignmentSnapshot(value)) return value
+  if (!value || typeof value !== 'object') return null
+  const nested = (value as Record<string, unknown>)[nestedKey]
+  return isAssignmentSnapshot(nested) ? nested : null
+}
+
+async function authorizeAssignmentReplay({
+  operation,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<SalesOrderWarehouseUnassignInput>): Promise<void> {
+  if (operation !== 'undo') return
+  const payload = extractUndoPayload<AssignWarehouseUndoPayload>(logEntry)
+  const snapshot = unwrapAssignmentSnapshot(payload?.after, 'after') ?? unwrapAssignmentSnapshot(payload?.before, 'before')
+  if (!snapshot) return
+  await assertCommandFeatures(ctx, assignmentFeatures, resolveAssignmentFeatureScope(snapshot, ctx))
+}
+
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 const assignWarehouseHandler: CommandHandler<
   SalesOrderWarehouseAssignInput,
   { assignmentId: string; warehouseId: string }
 > = {
   id: 'wms.sales-order.assign-warehouse',
+  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
@@ -116,6 +183,7 @@ const assignWarehouseHandler: CommandHandler<
     if (!scope.tenantId || !scope.organizationId) {
       throw new CrudHttpError(401, { error: 'Unauthorized' })
     }
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
 
     const warehouse = await findOneWithDecryption(
@@ -134,6 +202,27 @@ const assignWarehouseHandler: CommandHandler<
     ensureTenantScope(ctx, warehouse.tenantId)
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
+
+    const checkSalesOrderExists = tryResolve<WmsSalesOrderScopeLookup>(
+      ctx.container,
+      WMS_SALES_ORDER_SCOPE_LOOKUP,
+    )
+    if (!checkSalesOrderExists) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(503, {
+        error: translate('wms.errors.internalServerError', 'Internal server error'),
+        code: 'sales_order_scope_verification_unavailable',
+      })
+    }
+    const orderExists = await checkSalesOrderExists(
+      input.salesOrderId,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      ctx.container,
+    )
+    if (!orderExists) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('wms.errors.salesOrder.notFound', 'Sales order not found.'))
+    }
 
     const existing = await loadAssignment(em, input.salesOrderId, scope)
 
@@ -243,6 +332,7 @@ const unassignWarehouseHandler: CommandHandler<
   { ok: true }
 > = {
   id: 'wms.sales-order.unassign-warehouse',
+  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
@@ -336,8 +426,15 @@ const unassignWarehouseHandler: CommandHandler<
   },
 }
 
+<<<<<<< HEAD
 registerCommand(assignWarehouseHandler)
 registerCommand(unassignWarehouseHandler)
+=======
+export function registerSalesOrderWarehouseAssignmentCommands(): void {
+  registerCommand(withRequiredFeatures(assignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
+  registerCommand(withRequiredFeatures(unassignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
+}
+>>>>>>> 40ea67d936 (fix(commerce,wms): group 12 checkout, sales, catalog, availability, and WMS bug fixes (#12772))
 
 export const reRunReservationInputSchema = z.object({
   salesOrderId: z.string().uuid(),
