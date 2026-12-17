@@ -48,10 +48,9 @@ test.describe('TC-EXAMPLE-018: Visit availability API and direct write guard', (
       resourceId = (await resource.json() as { id?: string }).id ?? null
       expect(resourceId).toBeTruthy()
 
-      // The editor defaults a new event to the next full hour, so a booking that
-      // spans the next several hours overlaps it whenever the test runs.
       const bookingStart = new Date()
-      bookingStart.setMinutes(0, 0, 0)
+      bookingStart.setUTCHours(10, 0, 0, 0)
+      await page.clock.setFixedTime(bookingStart)
       // An existing booking is only reported for a subject its schedule makes
       // available, so the room is available around the clock from yesterday on.
       const scheduleStart = new Date(bookingStart.getTime() - 24 * 60 * 60_000)
@@ -78,6 +77,8 @@ test.describe('TC-EXAMPLE-018: Visit availability API and direct write guard', (
       await page.getByRole('button', { name: 'New event' }).click()
       const dialog = page.getByRole('dialog', { name: 'New event' })
       await dialog.getByRole('group', { name: 'Event type' }).getByRole('button', { name: 'Event', exact: true }).click()
+      await expect(dialog.getByRole('combobox', { name: 'Starts', exact: true })).toContainText('11:00')
+      await expect(dialog.getByRole('combobox', { name: 'Ends', exact: true })).toContainText('12:30')
       await expect(dialog.getByTestId('example-availability-panel')).toHaveCount(0)
 
       const resources = dialog.getByRole('combobox', { name: 'Resources', exact: true })

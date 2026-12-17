@@ -45,7 +45,7 @@ function fixture(existing = true) {
     create: jest.fn((_entity: unknown, values: Record<string, unknown>) => Object.assign(config, values)),
     persist: jest.fn(), flush: jest.fn().mockResolvedValue(undefined),
     count: jest.fn().mockResolvedValue(0),
-    getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
+    execute: jest.fn().mockResolvedValue([]),
     transactional: jest.fn(),
   }
   em.persist.mockReturnValue(em)
