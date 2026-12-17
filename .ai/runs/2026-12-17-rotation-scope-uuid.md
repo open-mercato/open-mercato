@@ -4,6 +4,8 @@ Fix #10838 by rejecting malformed tenant and organization UUIDs before creating 
 
 ## Progress
 
+PR: #13019
+
 ### Phase 1: Scope argument validation
 
-- [ ] 1.1 Normalize supported UUID spellings and verify scope validation through the CLI
+- [x] 1.1 Normalize supported UUID spellings and verify scope validation through the CLI — 7e5b408ff6
