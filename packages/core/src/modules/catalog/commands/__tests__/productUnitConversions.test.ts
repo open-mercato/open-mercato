@@ -67,6 +67,28 @@ const TENANT_ID = '33333333-3333-4333-8333-333333333333'
 const PRODUCT_ID = '11111111-1111-4111-8111-111111111111'
 const CONVERSION_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
+function buildDefaultSalesUnitConversion(state: { unitCode: string; isActive: boolean }) {
+  return {
+    id: CONVERSION_ID,
+    organizationId: ORG_ID,
+    tenantId: TENANT_ID,
+    product: {
+      id: PRODUCT_ID,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      defaultSalesUnit: 'kg',
+    },
+    unitCode: state.unitCode,
+    toBaseFactor: '1',
+    sortOrder: 0,
+    isActive: state.isActive,
+    metadata: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+  }
+}
+
 function createMockEm() {
   const em = {
     findOne: jest.fn().mockResolvedValue(null),
@@ -304,6 +326,68 @@ describe('catalog.product-unit-conversions', () => {
         status: 409,
         body: { error: 'uom.default_sales_unit_conversion_required' },
       })
+    })
+
+    it.each([
+      {
+        title: 'rejects moving a conversion onto the default sales unit while deactivating it',
+        existing: { unitCode: 'g', isActive: true },
+        input: { unitCode: 'kg', isActive: false },
+      },
+      {
+        title: 'rejects moving an inactive conversion onto the default sales unit',
+        existing: { unitCode: 'g', isActive: false },
+        input: { unitCode: 'kg' },
+      },
+      {
+        title: 'still rejects deactivating the default sales unit conversion while moving it off that unit',
+        existing: { unitCode: 'kg', isActive: true },
+        input: { unitCode: 'g', isActive: false },
+      },
+    ])('$title', async ({ existing, input }) => {
+      const { updateCmd } = loadCommands()
+      const em = createMockEm()
+      const existingRecord = buildDefaultSalesUnitConversion(existing)
+      em.findOne.mockResolvedValueOnce(existingRecord)
+
+      const execute = (updateCmd as Record<string, Function>).execute
+
+      await expect(
+        execute({ id: CONVERSION_ID, organizationId: ORG_ID, tenantId: TENANT_ID, ...input }, createMockCtx(em)),
+      ).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'uom.default_sales_unit_conversion_required' },
+      })
+      expect(existingRecord.unitCode).toBe(existing.unitCode)
+      expect(existingRecord.isActive).toBe(existing.isActive)
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      {
+        title: 'accepts re-sending the unit code of an inactive default sales unit conversion in another letter case',
+        existing: { unitCode: 'KG', isActive: false },
+      },
+      {
+        title: 'accepts moving an active conversion onto the default sales unit',
+        existing: { unitCode: 'g', isActive: true },
+      },
+    ])('$title', async ({ existing }) => {
+      const { updateCmd } = loadCommands()
+      const em = createMockEm()
+      const existingRecord = buildDefaultSalesUnitConversion(existing)
+      em.findOne.mockResolvedValueOnce(existingRecord)
+
+      const execute = (updateCmd as Record<string, Function>).execute
+
+      const result = await execute(
+        { id: CONVERSION_ID, organizationId: ORG_ID, tenantId: TENANT_ID, unitCode: 'kg', sortOrder: 3 },
+        createMockCtx(em),
+      )
+
+      expect(result).toEqual({ conversionId: CONVERSION_ID })
+      expect(existingRecord.unitCode).toBe('kg')
+      expect(existingRecord.sortOrder).toBe(3)
     })
   })
 
