@@ -2,8 +2,9 @@ name: Backport
 
 # Cherry-picks a merged PR onto another line (CONTRIBUTING.md § Releasing): label it
 # `backport release/vX.Y.x` (a fix on main → a release line) or `backport main` (a hotfix that
-# landed on a release line first), before or after the merge. Each label opens one ready-for-review
-# PR; a conflict is committed, the PR is labelled `needs-human-qa` and instructions go on the original PR.
+# landed on a release line first), before or after the merge. Each label opens one PR. A conflict
+# opens no PR: the original PR gets cherry-pick instructions and the `backport-conflict` label, and
+# the run fails so the missing backport is visible.
 #
 # `pull_request`, not `pull_request_target`: fork PRs get no secrets, so a merged fork
 # contribution is skipped here and ported by hand.
@@ -55,25 +56,24 @@ jobs:
           # their titles, so a backport keeps both. Priority, risk and QA labels carry over so
           # the backport PR enters the pipeline like the original did; `qa-approved` does not —
           # it vouched for the change in main's code, not the line's. `needs-human-qa` is not
-          # copied on purpose: backports are checked by release-line QA before each release; a
-          # conflicting backport gets it from the next step instead.
+          # copied on purpose: backports are checked by release-line QA before each release, and
+          # the reviewer adds `needs-human-qa` by hand when a cherry-pick conflict was hand-resolved.
           copy_labels_pattern: '^(bug|feature|security|refactor|dependencies|documentation|enterprise|skip-changelog|priority-(low|medium|high|extreme)|risk-(low|medium|high)|needs-qa|skip-qa)$'
           pull_title: '${pull_title}'
           add_labels: 'backport,review'
-          experimental: '{"conflict_resolution": "draft_commit_conflicts"}'
 
-      # draft_commit_conflicts opens a conflicting backport as a draft: mark it ready and flag it.
-      - name: Mark backport PRs ready for review
-        if: ${{ !cancelled() && steps.backport.outputs.created_pull_numbers != '' }}
+      # The action reports a conflict only through its outputs and a comment; flag the original PR
+      # and fail the run so a missing backport is never silent.
+      - name: Label the original PR on a failed backport
+        if: ${{ !cancelled() && steps.backport.outputs.was_successful == 'false' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          CREATED_PULL_NUMBERS: ${{ steps.backport.outputs.created_pull_numbers }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RESULTS: ${{ steps.backport.outputs.was_successful_by_target }}
         run: |
-          for number in $CREATED_PULL_NUMBERS; do
-            if [ "$(gh pr view "$number" --json isDraft --jq .isDraft)" != "true" ]; then
-              continue
-            fi
-            gh pr ready "$number"
-            gh pr edit "$number" --add-label needs-human-qa
-          done
+          gh label create backport-conflict --force --color d93f0b \
+            --description 'Backport failed (cherry-pick conflict); port it by hand'
+          gh pr edit "$PR_NUMBER" --add-label backport-conflict
+          echo "::error::Backport failed for: $(printf '%s\n' "$RESULTS" | grep '=false$' | sed 's/=false$//' | paste -sd ' ' -)"
+          exit 1
