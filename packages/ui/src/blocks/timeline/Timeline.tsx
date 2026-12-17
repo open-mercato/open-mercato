@@ -26,6 +26,8 @@ import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { ActivityFeedFileChip, ActivityFeedStatusChip } from '@open-mercato/ui/primitives/activity-feed'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import {
   Dropdown,
   DropdownContent,
@@ -58,12 +60,6 @@ function isSafeDownloadHref(href: string | undefined): href is string {
   } catch {
     return false
   }
-}
-
-function formatFullDateTime(value: string, locale: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
 function formatClockTime(value: string, locale: string): string | null {
@@ -294,7 +290,8 @@ type TimelineEntryProps = {
 }
 
 function TimelineEntry({ item, locale, timeFormat, renderItemBody, onItemAction, t }: TimelineEntryProps) {
-  const full = formatFullDateTime(item.occurredAt, locale)
+  const dateLocaleSettings = useDateLocaleSettings()
+  const full = formatDisplayDateTime(item.occurredAt, locale, dateLocaleSettings) ?? item.occurredAt
   const timeLabel =
     (timeFormat === 'clock' ? formatClockTime(item.occurredAt, locale) : formatRelativeTime(item.occurredAt, { locale })) ?? full
   const body = renderItemBody ? renderItemBody(item) : item.body
