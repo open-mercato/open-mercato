@@ -23,7 +23,7 @@ describe('communication_channels setup schedules', () => {
       organizationId: 'organization-2',
     } as never)
 
-    expect(register).toHaveBeenCalledTimes(3)
+    expect(register).toHaveBeenCalledTimes(hook === 'seedDefaults' ? 4 : 3)
     expect(register.mock.calls.map(([registration]) => registration)).toEqual(expect.arrayContaining([
       expect.objectContaining({ organizationId: 'organization-2', targetQueue: 'communication-channels-poll-tick' }),
       expect.objectContaining({ organizationId: 'organization-2', targetQueue: 'communication-channels-gmail-renew-watch' }),

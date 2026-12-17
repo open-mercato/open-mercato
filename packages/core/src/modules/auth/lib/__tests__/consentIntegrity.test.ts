@@ -270,4 +270,9 @@ it('seals marketing wording evidence and preserves verification of legacy events
   expect(verifyConsentEventIntegrityHash(event, seal)).toBe(false)
   expect(verifyConsentEventIntegrityHash({ ...labeled, labelKey: 'other' }, seal)).toBe(false)
   expect(verifyConsentEventIntegrityHash({ ...labeled, labelHash: 'b'.repeat(64) }, seal)).toBe(false)
+
+  // Multi-byte UTF-8 tampered hash with identical UTF-16 length must return false without throwing RangeError
+  const multiByteTampered = `${seal.slice(0, -1)}é`
+  expect(multiByteTampered.length).toBe(seal.length)
+  expect(verifyConsentEventIntegrityHash(labeled, multiByteTampered)).toBe(false)
 })

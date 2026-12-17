@@ -97,6 +97,7 @@ describe('customers data-exit GDPR return declaration', () => {
     expect(validated.denyFields).toEqual({
       'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash'],
       'customers:customer_company_profile': ['domain_hash'],
+      'customers:customer_company_identifier': ['value_hash'],
     })
   })
 

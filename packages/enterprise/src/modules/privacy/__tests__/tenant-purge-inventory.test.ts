@@ -445,6 +445,7 @@ describe('tenant purge inventory', () => {
             { tableName: 'rogue_unscoped_table', columnName: 'id' },
             { tableName: 'rogue_unscoped_table', columnName: 'payload' },
             { tableName: 'partitioned_tenant_rows', columnName: 'tenant_id', multiRelation: true },
+            { tableName: 'MixedCaseCustomTable', columnName: 'tenant_id' },
           ],
         }),
       }),
@@ -458,6 +459,7 @@ describe('tenant purge inventory', () => {
     expect(live.unmappedLiveTables).toEqual([
       expect.objectContaining({ table: 'rogue_unscoped_table' }),
       expect.objectContaining({ table: 'partitioned_tenant_rows', reason: expect.stringContaining('partitioned or inherited') }),
+      expect.objectContaining({ table: 'MixedCaseCustomTable', reason: expect.stringContaining('unsupported identifier format') }),
     ])
     expect(live.liveTableSet.has('partitioned_tenant_rows')).toBe(false)
   })

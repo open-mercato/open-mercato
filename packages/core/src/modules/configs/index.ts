@@ -14,6 +14,7 @@ export const metadata: ModuleInfo = {
     'payment_gateways',
     'phone_calls',
     'promotions',
+    'query_index',
   ],
   title: 'Configuration',
   version: '0.1.0',

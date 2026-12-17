@@ -77,8 +77,10 @@ function normalizeDateOrNull(date: Date | string | null | undefined): string | n
 }
 
 function safeCompare(expected: string, actual: string): boolean {
-  if (expected.length !== actual.length) return false
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(actual))
+  const expectedBuf = Buffer.from(expected, 'utf8')
+  const actualBuf = Buffer.from(actual, 'utf8')
+  if (expectedBuf.length !== actualBuf.length) return false
+  return timingSafeEqual(expectedBuf, actualBuf)
 }
 
 /**

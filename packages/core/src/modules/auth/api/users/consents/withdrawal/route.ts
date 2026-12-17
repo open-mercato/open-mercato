@@ -12,7 +12,10 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { User, UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 import { ConsentWithdrawalConflict, type ConsentLogService } from '@open-mercato/core/modules/auth/lib/consentLogService'
-import { assertActorCanAccessUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanAccessUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 export const metadata = {
@@ -40,15 +43,21 @@ async function consentWithdrawal(req: Request, auth: AuthContext, targetUserId?:
     return forbidden()
   }
 
-  const actorAcl = targetUserId ? await rbacService.loadAcl(auth.sub, scope) : null
+  const actorAcl = targetUserId || !tenantId ? await rbacService.loadAcl(auth.sub, scope) : null
   if (!tenantId && !actorAcl?.isSuperAdmin) return forbidden()
 
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId })
-  if (isExplicitlyEmptyOrganizationScope(organizationScope)) return forbidden()
+  const organizationScope = targetUserId
+    ? await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId })
+    : null
+  if (organizationScope && isExplicitlyEmptyOrganizationScope(organizationScope)) return forbidden()
 
   const userId = targetUserId ?? auth.sub
-  if (targetUserId) {
+  if (targetUserId && organizationScope) {
     try {
+      await assertActorCanModifySuperAdminUserTarget({
+        em, rbacService, actorUserId: auth.sub, tenantId, organizationId, targetUserId,
+        actorIsSuperAdmin: !!actorAcl?.isSuperAdmin,
+      })
       await assertActorCanAccessUserTarget({
         em, rbacService, actorUserId: auth.sub, tenantId, organizationId, targetUserId,
         actorIsSuperAdmin: !!actorAcl?.isSuperAdmin,
@@ -62,15 +71,15 @@ async function consentWithdrawal(req: Request, auth: AuthContext, targetUserId?:
 
   const target = await findOneWithDecryption(em, User, {
     id: userId,
-    ...(targetUserId && !tenantId && actorAcl?.isSuperAdmin ? {} : { tenantId }),
+    ...(!tenantId && actorAcl?.isSuperAdmin ? {} : { tenantId }),
   }, undefined, scope)
   if (!target) {
     return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
   }
 
   const targetScope = { tenantId: target.tenantId ?? null, organizationId: target.organizationId ?? null }
-  const filterIds = organizationScope.filterIds
-  if (Array.isArray(filterIds) && (!targetScope.organizationId || !filterIds.includes(targetScope.organizationId))) {
+  const filterIds = organizationScope?.filterIds
+  if (targetUserId && Array.isArray(filterIds) && (!targetScope.organizationId || !filterIds.includes(targetScope.organizationId))) {
     return forbidden()
   }
 
@@ -103,7 +112,7 @@ export function GET(req: Request, { auth }: { auth: AuthContext }) {
 }
 
 export async function POST(req: Request, { auth }: { auth: AuthContext }) {
-  const parsed = bodySchema.safeParse(await readJsonSafe(req))
+  const parsed = bodySchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) {
     const { translate } = await resolveTranslations()
     return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })

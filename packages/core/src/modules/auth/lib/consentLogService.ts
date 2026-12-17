@@ -176,12 +176,34 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       })
       const subjectRef = deriveConsentSubjectRef(subjectSalt, userId)
 
+      const decryptScope = { tenantId, organizationId }
       const existingEvent = await txEm.findOne(ConsentEvent, {
         subjectRef,
         tenantId,
         idempotencyKey,
       } as FilterQuery<ConsentEvent>)
       if (existingEvent) {
+        if (input.expectedGrantUpdatedAt) {
+          const currentProjection = await findOneWithDecryption(
+            txEm,
+            UserConsent,
+            {
+              userId,
+              tenantId,
+              consentType: input.consentType,
+            } as FilterQuery<UserConsent>,
+            undefined,
+            decryptScope,
+          )
+          if (
+            !currentProjection
+            || currentProjection.isGranted
+            || currentProjection.deletedAt
+            || (currentProjection.organizationId ?? null) !== organizationId
+          ) {
+            throw new ConsentWithdrawalConflict()
+          }
+        }
         return {
           eventId: existingEvent.id,
           subjectRef,
@@ -189,7 +211,6 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         }
       }
 
-      const decryptScope = { tenantId, organizationId }
       let projection = await findOneWithDecryption(
         txEm,
         UserConsent,

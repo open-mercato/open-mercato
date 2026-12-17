@@ -4,6 +4,7 @@ import * as React from 'react'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
@@ -72,6 +73,11 @@ export function MarketingConsentWithdrawal({ userId, onWithdrawn }: {
           <Switch checked={isGranted} disabled={busy || !isGranted} onCheckedChange={withdraw} />
           {t('auth.consents.types.marketing_email', 'Marketing email')}
         </label>
+      ) : !error ? (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <Spinner className="size-4" />
+          <span>{t('auth.profile.form.loading', 'Loading profile...')}</span>
+        </div>
       ) : null}
       {error && <p role="alert" className="text-sm text-status-error-text">{t('auth.consents.withdrawal.error', 'Could not load or update marketing email consent.')}</p>}
     </div>

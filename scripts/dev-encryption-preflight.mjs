@@ -40,7 +40,7 @@ async function importFrom(projectDir, name) {
   return import(pathToFileURL(requireFrom(projectDir).resolve(name)).href)
 }
 
-const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER']
+const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER', 'FORMS_ENCRYPTION_MASTER_KEY']
 
 function settingsFor(projectDir, envFiles, env) {
   const settings = {}

@@ -23,6 +23,8 @@ import {
   withConsentLogService,
 } from './helpers/consentFixtures'
 
+export const integrationMeta = { optionalModules: ['security'] }
+
 /**
  * TC-AUTH-046: GET /api/auth/users/consents (additive document fields + legacy v1 stability),
  * GET /api/auth/users/consents/events (pagination, cev1 verification, strict tenant/org scoping

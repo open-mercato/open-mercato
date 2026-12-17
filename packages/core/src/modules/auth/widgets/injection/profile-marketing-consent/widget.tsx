@@ -15,7 +15,6 @@ const widgetModule: InjectionWidgetModule = {
   metadata: {
     id: 'auth.injection.profile-marketing-consent',
     title: 'Marketing email consent',
-    features: ['security.profile.view'],
   },
   Widget: ProfileMarketingConsent,
 }

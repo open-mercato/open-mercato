@@ -4,6 +4,7 @@ export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
     'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash'],
     'customers:customer_company_profile': ['domain_hash'],
+    'customers:customer_company_identifier': ['value_hash'],
   },
   gdprReturn: {
     entities: {
@@ -65,6 +66,25 @@ export const dataExit: DataExitModuleDeclaration = {
           'is_primary',
           'employment_status',
           'employment_ended_on',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
+      'customers:customer_company_identifier': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'company_entity_id',
+          'category',
+          'type',
+          'country',
+          'value',
+          'raw_value',
+          'normalization_version',
+          'is_primary',
+          'verified_at',
+          'verification_source',
           'created_at',
           'updated_at',
           'deleted_at',

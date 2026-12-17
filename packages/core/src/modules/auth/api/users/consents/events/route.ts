@@ -16,7 +16,10 @@ import {
 } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
 import type { ConsentLogService } from '@open-mercato/core/modules/auth/lib/consentLogService'
 import type { ConsentEventItem } from '@open-mercato/core/modules/auth/lib/consentTypes'
-import { assertActorCanAccessUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanAccessUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 export const metadata = {
@@ -85,6 +88,15 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
 
   if (auth.sub) {
     try {
+      await assertActorCanModifySuperAdminUserTarget({
+        em,
+        rbacService,
+        actorUserId: auth.sub,
+        tenantId,
+        organizationId,
+        targetUserId: parsed.data.userId,
+        actorIsSuperAdmin,
+      })
       await assertActorCanAccessUserTarget({
         em,
         rbacService,

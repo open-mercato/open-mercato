@@ -588,7 +588,7 @@ export function buildTenantPurgeStaticInventory(options: {
     if (parents.has(parent)) continue
     if (reachesRule(parent, child)) {
       const rule = rules.get(child)!
-      rule.cycleBreakNullColumns = [...new Set([...(rule.cycleBreakNullColumns ?? []), column])].sort()
+      rule.cycleBreakNullColumns = [...new Set([...(rule.cycleBreakNullColumns ?? []), column])].sort((a, b) => a.localeCompare(b, 'en'))
     } else {
       parents.add(parent)
     }
@@ -690,6 +690,7 @@ export async function inspectLiveDatabaseInventory(
     )) as Array<{ tableName: string; columnName: string; typeOid: string; collationOid: string; multiRelation: boolean }>
 
   const multiRelationTables = new Set<string>()
+  const unsupportedIdentifierTables = new Set<string>()
   const columnComparisons = new Map<string, { typeOid: string; collationOid: string }>()
   const liveTableSet = new Set<string>()
   const liveTableColumns = new Map<string, Set<string>>()
@@ -697,7 +698,11 @@ export async function inspectLiveDatabaseInventory(
   for (const row of rows) {
     const tableName = typeof row.tableName === 'string' ? row.tableName : ''
     const columnName = typeof row.columnName === 'string' ? row.columnName : ''
-    if (!tableName || !SQL_IDENT_RE.test(tableName)) continue
+    if (!tableName) continue
+    if (!SQL_IDENT_RE.test(tableName)) {
+      unsupportedIdentifierTables.add(tableName)
+      continue
+    }
     liveTableSet.add(tableName)
     if (row.multiRelation) multiRelationTables.add(tableName)
     let cols = liveTableColumns.get(tableName)
@@ -717,6 +722,9 @@ export async function inspectLiveDatabaseInventory(
   const invalidRules = new Map<string, string>()
   for (const table of multiRelationTables) {
     invalidRules.set(table, 'Tenant purge does not support partitioned or inherited relations.')
+  }
+  for (const table of Array.from(unsupportedIdentifierTables).sort((a, b) => a.localeCompare(b, 'en'))) {
+    invalidRules.set(table, 'Live database table uses an unsupported identifier format for tenant purge.')
   }
 
   for (const tableName of Array.from(liveTableSet).sort((a, b) => a.localeCompare(b, 'en'))) {

@@ -29,6 +29,9 @@
   "cache-provider-sqlite": {
     "reason": "Local SQLite file cache strategy using better-sqlite3 and local disk only."
   },
+  "calendar-sync": {
+    "reason": "Calendar synchronization hub backed by local PostgreSQL/MikroORM; delegates all provider API calls to installed calendar channel provider packages."
+  },
   "cart": {
     "reason": "Shopping cart module backed by local PostgreSQL/MikroORM; delegates any downstream payment or fulfillment calls to other modules."
   },

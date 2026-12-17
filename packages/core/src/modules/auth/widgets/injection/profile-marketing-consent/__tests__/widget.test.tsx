@@ -27,7 +27,7 @@ test('registers one self-service consent control in the security profile section
 
   const loaded = await loadInjectionWidgetsForSpot('security.profile.sections')
   expect(loaded).toHaveLength(1)
-  expect(loaded[0].metadata.features).toEqual(['security.profile.view'])
+  expect(loaded[0].metadata.features).toBeUndefined()
 
   const Widget = loaded[0].Widget
   render(<Widget context={{ section: 'profile-sections' }} />)

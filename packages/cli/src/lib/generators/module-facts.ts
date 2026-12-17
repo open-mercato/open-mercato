@@ -3452,7 +3452,7 @@ export function toModuleFactsJsonEntry(facts: ModuleFacts): ModuleFactsJsonEntry
       ? { ownedContracts: facts.ownedContracts }
       : {}),
     ...(facts.privacy ? { privacy: facts.privacy } : {}),
-    ...(facts.dataExit ? { dataExit: facts.dataExit } : {}),
+    ...(facts.dataExit?.declared ? { dataExit: facts.dataExit } : {}),
     ...(facts.factDiagnostics && facts.factDiagnostics.length > 0
       ? { factDiagnostics: facts.factDiagnostics }
       : {}),

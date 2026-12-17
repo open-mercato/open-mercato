@@ -409,4 +409,57 @@ describe('ConsentLogService', () => {
     expect(store.events[0].ipAddress).toBeNull()
     expect(store.events[0].anonymizedAt).toBeInstanceOf(Date)
   })
+
+  it('rejects a stale withdrawal idempotencyKey when the subject has re-granted consent', async () => {
+    const store = createInMemoryEm()
+    const service = createConsentLogService(store.em)
+    const { ConsentWithdrawalConflict } = require('../consentLogService')
+
+    await service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'granted',
+      source: 'onboarding',
+      idempotencyKey: 'grant-1',
+    })
+    const grant1UpdatedAt = store.projections[0].updatedAt ?? store.projections[0].createdAt
+    const withdrawalKey = `withdrawal:${store.projections[0].id}:${grant1UpdatedAt.toISOString()}`
+
+    await service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'withdrawn',
+      source: 'profile',
+      idempotencyKey: withdrawalKey,
+      expectedGrantUpdatedAt: grant1UpdatedAt,
+    })
+
+    // Subject re-grants marketing consent
+    await service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'granted',
+      source: 'profile',
+      idempotencyKey: 'grant-2',
+    })
+    expect(store.projections[0].isGranted).toBe(true)
+
+    // Replayed stale withdrawal with old idempotencyKey must throw ConsentWithdrawalConflict instead of returning deduplicated success
+    await expect(service.record({
+      userId,
+      tenantId,
+      organizationId: orgId,
+      consentType: 'marketing_email',
+      action: 'withdrawn',
+      source: 'profile',
+      idempotencyKey: withdrawalKey,
+      expectedGrantUpdatedAt: grant1UpdatedAt,
+    })).rejects.toBeInstanceOf(ConsentWithdrawalConflict)
+  })
 })
