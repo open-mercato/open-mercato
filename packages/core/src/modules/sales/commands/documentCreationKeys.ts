@@ -3,6 +3,7 @@ import { LockMode } from '@mikro-orm/core'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { SalesDocumentCreationKey } from '../data/entities'
+import { ensureOrganizationScope, ensureTenantScope } from './shared'
 import {
   documentCreationKeyRetireSchema,
   type DocumentCreationKeyRetireInput,
@@ -29,6 +30,8 @@ const retireDocumentCreationKeyCommand: CommandHandler<DocumentCreationKeyRetire
     }
     const input = parsed.data
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    ensureTenantScope(ctx, scope.tenantId)
+    ensureOrganizationScope(ctx, scope.organizationId)
     const root = ctx.container.resolve('em') as EntityManager
     try {
       await root.fork().transactional(async (tx) => {

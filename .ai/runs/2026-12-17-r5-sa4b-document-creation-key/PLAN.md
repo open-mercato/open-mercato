@@ -22,6 +22,7 @@
 | 2 | 2.2 | Real-Postgres proofs: races, undo/redo/delete, convert, erase, scope, migration, lookup | inline | done | c77e3e1463 |
 | 2 | 2.3 | Playwright API spec TC-SALES-R5-SA4b | inline | done | 01a7723930 |
 | 2 | 2.4 | Upgrade note fragment and spec changelog entry | inline | done | b100fabbcb |
+| 2 | 2.4-review-fix | Review fix: tenant and organization scope checks in the retire command | inline | done | this commit |
 
 ## Goal
 

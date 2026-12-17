@@ -142,6 +142,19 @@ describe('sales.documents.retire_creation_key', () => {
     expect(harness.transactions).toHaveLength(1)
   })
 
+  it('refuses a scope outside the caller tenant or organization before any write', async () => {
+    const harness = buildHarness(null)
+    const scoped = {
+      ...harness.ctx,
+      auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
+    } as unknown as CommandRuntimeContext
+    await expect(handler.execute({ ...input, tenantId: 'cccccccc-cccc-4ccc-8ccc-000000000000' }, scoped))
+      .rejects.toMatchObject({ status: 403 })
+    await expect(handler.execute({ ...input, organizationId: 'cccccccc-cccc-4ccc-8ccc-000000000001' }, scoped))
+      .rejects.toMatchObject({ status: 403 })
+    expect(harness.em.fork).not.toHaveBeenCalled()
+  })
+
   it('fails with an internal error when the scope or the kind is missing', async () => {
     const harness = buildHarness(null)
     await expect(handler.execute({ ...input, organizationId: '' }, harness.ctx)).rejects.toThrow('[internal]')

@@ -297,7 +297,7 @@ function readDocumentCreateReplay(ctx: CommandRuntimeContext, scope: { tenantId:
 
 type DocumentCreationKeyLookup = { tenantId: string; organizationId: string; creationKey: string };
 
-// The ledger read is a shortcut only: the ledger insert in the document's transaction is the guard.
+/** A shortcut only: the ledger insert in the document's own transaction is the guard. */
 async function findRecordedDocumentCreation(
   ctx: CommandRuntimeContext,
   lookup: DocumentCreationKeyLookup,
@@ -323,8 +323,10 @@ async function writeDocumentCreationKey(
   await recordDocumentCreationKey(em, { ...lookup, documentKind: document.kind, documentId: document.id });
 }
 
-// A create that lost the ledger insert to a concurrent create with the same key has
-// rolled back in full; it answers from the ledger row the winner committed.
+/**
+ * A create that lost the ledger insert to a concurrent create with the same key has
+ * rolled back in full; it answers from the ledger row the winner committed.
+ */
 async function runKeyedDocumentCreate(
   ctx: CommandRuntimeContext,
   creationKey: DocumentCreationKeyLookup | null,
