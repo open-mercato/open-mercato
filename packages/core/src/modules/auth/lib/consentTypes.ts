@@ -51,6 +51,8 @@ export type ConsentItem = {
 }
 
 export type ConsentEventItem = {
+  labelKey?: string | null
+  labelHash?: string | null
   id: string
   consentType: string
   action: ConsentAction

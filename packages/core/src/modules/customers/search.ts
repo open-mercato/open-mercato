@@ -1269,6 +1269,15 @@ export const searchConfig: SearchModuleConfig = {
     // Policy-Only Entities (excluded from global Cmd+K / fulltext / vector)
     // =========================================================================
     {
+      entityId: 'customers:customer_company_identifier',
+      enabled: false,
+      shouldIndex: () => false,
+      fieldPolicy: {
+        excluded: ['value', 'raw_value', 'rawValue', 'value_hash', 'valueHash'],
+      },
+      aclFeatures: ['customers.companies.view'],
+    },
+    {
       entityId: 'customers:customer_entity',
       enabled: false,
       fieldPolicy: {

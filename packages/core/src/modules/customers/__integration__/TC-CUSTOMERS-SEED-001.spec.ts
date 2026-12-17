@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { config as loadEnv } from 'dotenv';
 import { fileURLToPath } from 'node:url';
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures';
@@ -8,6 +10,7 @@ import {
   createOrganizationFixture,
   deleteOrganizationIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures';
+import { inspectTenantEncryptionSecret } from '@open-mercato/shared/lib/encryption/keyPolicy';
 
 /**
  * TC-CUSTOMERS-SEED-001: `mercato customers seed-examples` stays idempotent when tenant
@@ -42,7 +45,8 @@ import {
  *    no such row, so `mercato entities seed-encryption` must run first — an earlier draft of this
  *    test omitted it and passed even against the unfixed guard, proving nothing.
  *
- * Both runs share one environment, keeping the test independent of the surrounding harness config.
+ * The seed commands share the runner’s encryption key so the app can decrypt rows
+ * retained after the fixture organization is soft-deleted.
  */
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -52,17 +56,27 @@ const appDir = path.join(repoRoot, 'apps', 'mercato');
 
 const ENCRYPTION_ENV = {
   TENANT_DATA_ENCRYPTION: 'yes',
-  // Selects the derived-key KMS instead of the noop provider, so mapped columns are really
-  // encrypted. Test-only value; it never leaves this process.
-  TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'tc-customers-seed-001-derived-key',
   ALLOW_DERIVED_KMS_FALLBACK: 'true',
 };
+
+const cliEnv: NodeJS.ProcessEnv = {
+  ...process.env,
+  ...ENCRYPTION_ENV,
+  FORCE_COLOR: '0',
+  NODE_NO_WARNINGS: '1',
+};
+const effectiveCliEnv = { ...cliEnv };
+loadEnv({ path: path.join(appDir, '.env'), processEnv: effectiveCliEnv, quiet: true });
+if (inspectTenantEncryptionSecret(effectiveCliEnv) !== 'ok') {
+  cliEnv.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = randomBytes(32).toString('hex');
+}
 
 function runMercato(args: string[]): string {
   return execFileSync(process.execPath, [cliBin, ...args], {
     cwd: appDir,
     encoding: 'utf8',
-    env: { ...process.env, ...ENCRYPTION_ENV, FORCE_COLOR: '0', NODE_NO_WARNINGS: '1' },
+    timeout: 60_000,
+    env: cliEnv,
   });
 }
 
