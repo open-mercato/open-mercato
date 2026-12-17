@@ -18,12 +18,22 @@ function createScopeCheck(version: number) {
   const initial = getCurrentOrganizationScope()
   let expected = readRequestOrganizationScope()
   if (expected && (initial.organizationId || initial.tenantId)) expected = initial
+  let acceptedVersion = version
   return () => {
-    if (version !== getCurrentOrganizationScopeVersion()) return false
+    const currentVersion = getCurrentOrganizationScopeVersion()
     const current = readRequestOrganizationScope()
+    const selected = getCurrentOrganizationScope()
+    if (acceptedVersion !== currentVersion) {
+      const firstTenantResolution = acceptedVersion === 0 && currentVersion === 1
+        && !initial.organizationId && !initial.tenantId
+        && expected?.organizationId && !expected.tenantId
+        && current?.organizationId === expected.organizationId && current.tenantId && sameScope(selected, current)
+      if (!firstTenantResolution) return false
+      expected = current
+      acceptedVersion = currentVersion
+    }
     if (!current) return expected === null
     if (expected && !sameScope(expected, current)) return false
-    const selected = getCurrentOrganizationScope()
     if ((!expected || selected.organizationId || selected.tenantId) && !sameScope(selected, current)) return false
     expected ??= current
     return true

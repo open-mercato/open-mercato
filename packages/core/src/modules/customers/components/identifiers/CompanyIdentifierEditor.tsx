@@ -29,6 +29,7 @@ type Props = IdentifierEditOptions & {
   showErrors?: boolean
   fieldError?: string
   autoFocus?: boolean
+  focusFrom?: React.RefObject<HTMLButtonElement | null>
 }
 
 const CUSTOM_TYPE = '__other'
@@ -79,9 +80,13 @@ function IdentifierCountry({ country, allowed, optional, disabled, error, onChan
 }
 
 export function CompanyIdentifierEditor({
-  companyEntityId, previews, draft, onChange, disabled, showErrors, fieldError, legacy, isPrimary, autoFocus,
+  companyEntityId, previews, draft, onChange, disabled, showErrors, fieldError, legacy, isPrimary, autoFocus, focusFrom,
 }: Props) {
   const t = useT()
+  const categoryTrigger = React.useRef<HTMLButtonElement>(null)
+  React.useLayoutEffect(() => {
+    if (focusFrom?.current && document.activeElement === focusFrom.current) categoryTrigger.current?.focus()
+  }, [focusFrom])
   const descriptors = listCompanyIdentifierTypes()
   const descriptor = descriptors.find(({ type }) => type === draft.type)
   const generic = draft.type === 'generic_tax' && draft.category === 'tax'
@@ -112,7 +117,7 @@ export function CompanyIdentifierEditor({
       <div className="grid gap-x-gutter gap-y-field-stack @2xl:grid-cols-3">
         <Select value={draft.category} onValueChange={changeCategory} disabled={disabled}>
           <FormField label={t('customers.identifiers.editor.category')} required error={error('category')}>
-            <SelectTrigger autoFocus={autoFocus} data-crud-focus-target=""><SelectValue /></SelectTrigger>
+            <SelectTrigger ref={categoryTrigger} autoFocus={autoFocus} data-crud-focus-target=""><SelectValue /></SelectTrigger>
           </FormField>
           <SelectContent>
             <SelectItem value="tax">{t('customers.identifiers.editor.tax')}</SelectItem>

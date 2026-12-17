@@ -114,37 +114,44 @@ async function rowAction(page: Page, value: string, action: 'Edit' | 'Delete') {
   await page.getByRole('menuitem', { name: `${action} identifier`, exact: true }).click()
 }
 
-test('TC-CRM-IDENTIFIERS-UI saves a company without identifiers after the switcher restores a missing tenant', async ({ page, admin, track, rows }) => {
-  const { organizationId, tenantId } = getTokenContext(admin)
-  await setAuthSessionCookies(page, admin)
-  await page.context().clearCookies({ name: 'om_selected_tenant' })
-  const scopeCookie = async (name: string) => (await page.context().cookies()).find((cookie) => cookie.name === name)?.value
-  const release = Promise.withResolvers<void>()
-  await page.route('**/api/directory/organization-switcher*', async (route) => {
-    await release.promise
-    await route.continue()
+for (const timing of ['before', 'after']) {
+  test(`TC-CRM-IDENTIFIERS-UI saves a company without identifiers when typing ${timing} tenant restoration`, async ({ page, admin, track, rows }) => {
+    const { organizationId, tenantId } = getTokenContext(admin)
+    await setAuthSessionCookies(page, admin)
+    await page.context().clearCookies({ name: 'om_selected_tenant' })
+    const scopeCookie = async (name: string) => (await page.context().cookies()).find((cookie) => cookie.name === name)?.value
+    const release = Promise.withResolvers<void>()
+    await page.route('**/api/directory/organization-switcher*', async (route) => {
+      await release.promise
+      await route.continue()
+    })
+    const name = page.getByRole('textbox', { name: /^Display name/i })
+    const displayName = `Hillcrest Works ${unique()}`
+    try {
+      await page.goto('/backend/customers/companies/create', { waitUntil: 'domcontentloaded' })
+      await expect(name).toBeEnabled()
+      expect(await scopeCookie('om_selected_org')).toBe(organizationId)
+      expect(await scopeCookie('om_selected_tenant')).toBeUndefined()
+      if (timing === 'before') {
+        await name.fill(displayName)
+        await expect(name).toHaveValue(displayName)
+      }
+    } finally {
+      release.resolve()
+    }
+    await expect.poll(() => scopeCookie('om_selected_tenant')).toBe(tenantId)
+    if (timing === 'after') await name.fill(displayName)
+    await expect(name).toHaveValue(displayName)
+    const response = await mutate(page, companies, 'POST', () =>
+      page.getByRole('button', { name: 'Create Company', exact: true }).first().click())
+    expect(response.status()).toBe(201)
+    const id = expectId((await response.json()).id, 'Company without identifiers')
+    track(id)
+    await expect(page).toHaveURL(new RegExp(`${detail(id)}$`))
+    await expect(page.getByRole('heading', { name: displayName, exact: true, level: 1 })).toBeVisible()
+    expect(await rows(id)).toEqual([])
   })
-  const name = page.getByRole('textbox', { name: /^Display name/i })
-  try {
-    await page.goto('/backend/customers/companies/create', { waitUntil: 'domcontentloaded' })
-    await expect(name).toBeEnabled()
-    expect(await scopeCookie('om_selected_org')).toBe(organizationId)
-    expect(await scopeCookie('om_selected_tenant')).toBeUndefined()
-  } finally {
-    release.resolve()
-  }
-  await expect.poll(() => scopeCookie('om_selected_tenant')).toBe(tenantId)
-  const displayName = `Hillcrest Works ${unique()}`
-  await name.fill(displayName)
-  await expect(name).toHaveValue(displayName)
-  const response = await mutate(page, companies, 'POST', () =>
-    page.getByRole('button', { name: 'Create Company', exact: true }).first().click())
-  expect(response.status()).toBe(201)
-  const id = expectId((await response.json()).id, 'Company without identifiers')
-  track(id)
-  await expect(page).toHaveURL(new RegExp(`${detail(id)}$`))
-  expect(await rows(id)).toEqual([])
-})
+}
 
 for (const viewport of [{ width: 1440, height: 980 }, { width: 640, height: 900 }, { width: 390, height: 844 }]) {
   test(`TC-CRM-IDENTIFIERS-UI creates, warns, edits and deletes at ${viewport.width}px`, async ({ page, company, track, rows }, testInfo) => {

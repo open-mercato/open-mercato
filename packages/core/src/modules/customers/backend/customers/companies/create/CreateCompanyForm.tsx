@@ -2,6 +2,7 @@ import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { PageBody } from '@open-mercato/ui/backend/Page'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { CrudForm, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -39,6 +40,8 @@ export default function CreateCompanyForm() {
   const scope = useOrganizationScopeDetail()
   const { features } = useBackendChromePolicy()
   const [creating, setCreating] = React.useState(false)
+  const [mounted, setMounted] = React.useState(false)
+  React.useEffect(() => { setMounted(true) }, [])
   const { previews, assertCurrent } = useIdentifierPreviews(hasAllFeatures(features, ['customers.companies.view', 'customers.companies.manage']))
   const customFields = useCustomerAddressCustomFields(t)
   const { addressDrafts, recovery, confirmAddressOutcome, submit } = useCustomerAddressDraftSubmission(t, customFields, scope)
@@ -61,6 +64,8 @@ export default function CreateCompanyForm() {
   const requestedReturnTo = searchParams.get('returnTo')
   const returnTo = requestedReturnTo === null ? null : resolveReturnTo(requestedReturnTo) ?? LIST_HREF
   const initialValues = React.useMemo<Partial<CompanyFormValues>>(() => ({ addresses: [], identifiers: [] }), [])
+
+  if (!mounted) return <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />
 
   return (
     <PageBody onInputCapture={previews.onInputCapture} onSubmitCapture={previews.onSubmitCapture}>

@@ -47,6 +47,7 @@ function CompanyIdentifierDrafts({ value, values, setValue: commitDrafts, disabl
   const t = useT()
   const id = React.useId()
   const sequence = React.useRef(0)
+  const addButton = React.useRef<HTMLButtonElement>(null)
   const drafts = draftsSchema.safeParse(value).data ?? []
   React.useLayoutEffect(() => { previews.cancelSubmission() }, [previews, values])
 
@@ -77,12 +78,12 @@ function CompanyIdentifierDrafts({ value, values, setValue: commitDrafts, disabl
             </span>
           </legend>
           <CompanyIdentifierEditor
-            draft={draft} previews={previews} disabled={disabled} showErrors={Boolean(error)} autoFocus={Boolean(draftId)}
+            draft={draft} previews={previews} disabled={disabled} showErrors={Boolean(error)} focusFrom={draftId ? addButton : undefined}
             onChange={(next) => setValue(drafts.map((existing, position) => position === index ? { ...next, draftId } : existing))}
           />
         </fieldset>
       ))}
-      <Button type="button" variant="outline" disabled={disabled || drafts.length >= MAX_DRAFTS} onClick={addDraft}>
+      <Button ref={addButton} type="button" variant="outline" disabled={disabled || drafts.length >= MAX_DRAFTS} onClick={addDraft}>
         <Plus className="size-4" aria-hidden />{t('customers.identifiers.drafts.add')}
       </Button>
     </div>

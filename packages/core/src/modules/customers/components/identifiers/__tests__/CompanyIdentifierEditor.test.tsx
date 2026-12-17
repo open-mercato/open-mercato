@@ -138,6 +138,22 @@ describe('Company identifier fields', () => {
     }
   })
 
+  it('focuses an added identifier only while the user is still on the add button', async () => {
+    renderWithProviders(<><input aria-label="Company name" /><Drafts /></>, { dict: en })
+    const add = screen.getByRole('button', { name: 'Add identifier' })
+    const name = screen.getByRole('textbox', { name: 'Company name' })
+    act(() => {
+      add.focus()
+      fireEvent.click(add)
+      name.focus()
+    })
+    expect(await screen.findByRole('combobox', { name: 'Category' })).toBeVisible()
+    expect(name).toHaveFocus()
+    add.focus()
+    fireEvent.click(add)
+    expect(screen.getAllByRole('combobox', { name: 'Category' })[1]).toHaveFocus()
+  })
+
   it('lets users select a localized descriptor, add another row and remove it without losing the first value', async () => {
     renderWithProviders(<Drafts />, { dict: en })
     const add = screen.getByRole('button', { name: 'Add identifier' })
