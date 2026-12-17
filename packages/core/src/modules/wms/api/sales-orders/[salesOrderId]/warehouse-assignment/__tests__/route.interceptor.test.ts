@@ -37,6 +37,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
     tenantId,
     selectedId: organizationId,
     filterIds: [organizationId],
+    allowedIds: [organizationId],
   })),
 }))
 
