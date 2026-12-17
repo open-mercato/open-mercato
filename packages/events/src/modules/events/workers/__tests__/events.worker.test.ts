@@ -1,8 +1,15 @@
-import type { QueuedJob, JobContext } from '@open-mercato/queue'
+import type { JobContext } from '@open-mercato/queue'
+import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createEventBus } from '../../../../bus'
-import type { EmitOptions, EventBus, SubscriberDescriptor } from '../../../../types'
+import type { EventBus, SubscriberDescriptor } from '../../../../types'
 import handle, { metadata, EVENTS_QUEUE_NAME } from '../events.worker'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
+}))
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -20,21 +27,16 @@ const workerLoggerError = createLogger('events').error as jest.Mock
 const workerLoggerWarn = createLogger('events').warn as jest.Mock
 const workerLoggerDebug = createLogger('events').debug as jest.Mock
 
-type WorkerJobPayload = {
-  event: string
-  payload: unknown
-  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'allowAllTenants'>
-  persistentDeliveredInline?: boolean
-}
+type WorkerJob = Parameters<typeof handle>[0]
 
 type WorkerContext = JobContext & { resolve: <T = unknown>(name: string) => T }
 
 const createMockJob = (
   event: string,
   payload: unknown,
-  options?: WorkerJobPayload['options'],
-  extra?: { persistentDeliveredInline?: boolean },
-): QueuedJob<WorkerJobPayload> => ({
+  options?: WorkerJob['payload']['options'],
+  extra?: Pick<WorkerJob['payload'], 'persistentDeliveredInline' | 'scopeProvenance' | 'targetSubscriberIds'>,
+): WorkerJob => ({
   id: 'test-job-id',
   payload: { event, payload, options, ...extra },
   createdAt: new Date().toISOString(),
@@ -72,6 +74,7 @@ describe('Events Worker', () => {
   const ORIG_SINGLE_DELIVERY = process.env.OM_EVENTS_SINGLE_DELIVERY
 
   beforeEach(() => {
+    jest.mocked(reportTelemetryError).mockClear()
     workerLoggerError.mockClear()
     workerLoggerWarn.mockClear()
     workerLoggerDebug.mockClear()
@@ -135,6 +138,52 @@ describe('Events Worker', () => {
       await handle(createMockJob('user.created', {}), { ...baseContext, container: jobContainer })
 
       expect(seen).toEqual([jobContainer])
+    })
+
+    it.each([undefined, eventScopeProvenanceVersion])('preserves an existing inferred tenant marker (version %s)', async (scopeProvenance) => {
+      const subscriber = jest.fn()
+      const bus = createBusWith([{ id: 'probe', event: 'test.event', persistent: true, handler: subscriber }])
+      const options = { tenantId: 'tenant-1', databaseTenantInferred: true }
+      await handle(createMockJob('test.event', {}, options, { scopeProvenance }), createMockContext(bus))
+      expect(subscriber).toHaveBeenCalledWith({}, expect.objectContaining(options))
+      expect(workerLoggerWarn).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['legacy tenant-only job', undefined, undefined],
+      ['legacy job with a blank organization', undefined, ' '],
+      ['job with an unknown scope version', 2, null],
+    ] as const)('marks the tenant and logs the event and job IDs for a %s', async (_name, scopeProvenance, organizationId) => {
+      const subscriber = jest.fn()
+      const bus = createBusWith([{ id: 'probe', event: 'test.event', persistent: true, handler: subscriber }])
+      const options = { tenantId: 'tenant-1', organizationId }
+      const job = createMockJob('test.event', {}, options, { scopeProvenance })
+
+      await handle(job, createMockContext(bus))
+
+      expect(subscriber).toHaveBeenCalledWith({}, expect.objectContaining({
+        tenantId: options.tenantId, organizationId: organizationId ?? null, databaseTenantInferred: true,
+      }))
+      expect(workerLoggerWarn).toHaveBeenCalledWith(
+        'Outbound webhook dispatch withheld for legacy queued event without producer scope provenance',
+        { event: 'test.event', jobId: job.id },
+      )
+    })
+
+    it.each([
+      ['legacy organization-scoped job', undefined, 'tenant-1', 'org-1'],
+      ['legacy job without a tenant', undefined, null, null],
+      ['stamped tenant-wide job', eventScopeProvenanceVersion, 'tenant-1', null],
+    ] as const)('preserves the scope of a %s', async (_name, scopeProvenance, tenantId, organizationId) => {
+      const subscriber = jest.fn()
+      const bus = createBusWith([{ id: 'probe', event: 'test.event', persistent: true, handler: subscriber }])
+      const options = { tenantId, organizationId }
+
+      await handle(createMockJob('test.event', {}, options, { scopeProvenance }), createMockContext(bus))
+
+      expect(subscriber).toHaveBeenCalledWith({}, expect.objectContaining(options))
+      expect(subscriber.mock.calls[0][1]).not.toHaveProperty('databaseTenantInferred')
+      expect(workerLoggerWarn).not.toHaveBeenCalled()
     })
 
     it('throws an actionable error when the job container has no event bus', async () => {
@@ -380,7 +429,7 @@ describe('Events Worker', () => {
       expect(called).toBe(true)
     })
 
-    it('should run all subscribers even when one fails, then throw to trigger retry', async () => {
+    it('isolates partial fan-out failures by enqueuing targeted retries only for failed subscribers', async () => {
       const subscriber1Calls: unknown[] = []
       const subscriber2Calls: unknown[] = []
       const bus = createBusWith([
@@ -400,19 +449,72 @@ describe('Events Worker', () => {
           handler: async (payload) => { subscriber2Calls.push(payload) },
         },
       ])
+      const enqueueQueuedRetry = jest.fn(async () => undefined)
+      const busWithRetrySpy: EventBus = { ...bus, enqueueQueuedRetry }
 
-      await expect(handle(createMockJob('test.event', { data: 'test' }), createMockContext(bus))).rejects.toThrow(
-        '[internal] 1/2 subscriber(s) failed for event "test.event": a:failing-subscriber'
-      )
+      await expect(
+        handle(createMockJob('test.event', { data: 'test' }, { tenantId: 't1', organizationId: 'o1' }), createMockContext(busWithRetrySpy)),
+      ).resolves.toBeUndefined()
 
       expect(subscriber1Calls.length).toBe(1)
       expect(subscriber2Calls).toEqual([{ data: 'test' }])
-
+      expect(enqueueQueuedRetry).toHaveBeenCalledTimes(1)
+      expect(enqueueQueuedRetry).toHaveBeenCalledWith(
+        'test.event',
+        { data: 'test' },
+        { tenantId: 't1', organizationId: 'o1', allowAllTenants: undefined },
+        ['a:failing-subscriber'],
+      )
       expect(workerLoggerError).toHaveBeenCalledTimes(1)
       expect(workerLoggerError).toHaveBeenCalledWith('Subscriber failed for event', {
         event: 'test.event',
         subscriberId: 'a:failing-subscriber',
         err: expect.any(Error),
+      })
+
+      // Replaying the targeted retry job invokes ONLY the failed subscriber, never the succeeded sibling.
+      await expect(
+        handle(
+          createMockJob('test.event', { data: 'test' }, { tenantId: 't1', organizationId: 'o1' }, { targetSubscriberIds: ['a:failing-subscriber'] }),
+          createMockContext(busWithRetrySpy),
+        ),
+      ).rejects.toThrow('[internal] 1/1 subscriber(s) failed for event "test.event": a:failing-subscriber')
+      expect(subscriber1Calls.length).toBe(2)
+      expect(subscriber2Calls).toEqual([{ data: 'test' }])
+    })
+
+    it('falls back to throwing when isolated retry enqueue fails', async () => {
+      const bus = createBusWith([
+        {
+          id: 'a:failing-subscriber',
+          event: 'test.event',
+          persistent: true,
+          handler: async () => { throw new Error('Subscriber A failed') },
+        },
+        {
+          id: 'b:working-subscriber',
+          event: 'test.event',
+          persistent: true,
+          handler: async () => undefined,
+        },
+      ])
+      const busWithFailingEnqueue: EventBus = {
+        ...bus,
+        enqueueQueuedRetry: jest.fn(async () => { throw new Error('queue down with private connection details') }),
+      }
+
+      await expect(
+        handle(createMockJob('test.event', { data: 'test' }), createMockContext(busWithFailingEnqueue)),
+      ).rejects.toThrow('[internal] 1/2 subscriber(s) failed for event "test.event": a:failing-subscriber')
+      const retryError = expect.objectContaining({ message: '[internal] Failed to enqueue isolated event retry' })
+      expect(reportTelemetryError).toHaveBeenCalledWith(retryError, {
+        module: 'events',
+        code: 'events.retry_enqueue_failed',
+      })
+      expect(workerLoggerError).toHaveBeenCalledWith('Failed to enqueue isolated retry for subscriber', {
+        event: 'test.event',
+        subscriberId: 'a:failing-subscriber',
+        err: retryError,
       })
     })
 

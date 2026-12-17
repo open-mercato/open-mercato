@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 208 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 211 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -251,6 +251,8 @@ This catalog indexes 208 focused lessons. Route the task first, then read only r
 - [Integration routing tests must establish the route they claim to cover](lessons/integration-routing-tests-must-establish-the-route-they-claim-to-cover.md) — area:testing,integration,debugging; module:search,query_index; topic:async-indexing,polling,query-index,route-coverage,embedding-privacy
 - [Permission-sensitive exports need live API coverage](lessons/permission-sensitive-exports-need-live-api-coverage.md) — area:testing,integration; module:staff,auth; topic:access-control,testing,route-coverage
 - [Keep executable integration tests module-local](lessons/keep-executable-integration-tests-module-local.md) — area:testing,module-data; module:platform; topic:module-boundaries,package-runtime,testing
+- [Load locale JSON compatibly with native ESM integration tests](lessons/load-locale-json-in-native-esm-integration-tests.md) — area:testing,integration; module:webhooks; topic:i18n,node-runtime,testing
+- [Assert pending submit controls before duplicate submission](lessons/assert-pending-submit-controls-before-duplicate-submission.md) — area:testing,integration; module:webhooks,ui; topic:testing,accessibility,concurrency,stateful-locators
 - [Meilisearch container healthchecks must probe IPv4 explicitly](lessons/meilisearch-container-healthchecks-must-probe-ipv4.md) — area:testing,architecture; module:search,create_app; topic:network-security,package-runtime,runtime-startup
 - [Restart stale UI previews after package edits](lessons/restart-stale-ui-previews-after-package-edits.md) — area:testing,debugging; module:create_app,ui; topic:package-runtime,testing
 - [Root-level tsx workflow entrypoints must avoid top-level await](lessons/root-level-tsx-workflow-entrypoints-must-avoid-top-level-await.md) — area:testing; module:create_app; topic:package-runtime,testing
@@ -270,6 +272,8 @@ This catalog indexes 208 focused lessons. Route the task first, then read only r
 - [Standalone source-mirror discovery must remap source extensions to runtime files](lessons/standalone-source-mirror-discovery-must-remap-source.md) — area:framework-context,architecture,umes; module:create_app,cli; topic:access-control,build-output,generated-files
 
 ### spec-pr
+
+- [Keep private project provenance out of public specifications](lessons/keep-private-project-provenance-out-of-public-specs.md) — area:spec-pr,ai-workflow; module:platform; topic:specifications,privacy,public-documentation
 
 - [Credit the author, not the merger, when generating a changelog](lessons/credit-the-author-not-the-merger-in-a-changelog.md) — area:spec-pr,ai-workflow; module:platform; topic:data-integrity,generated-files
 - [Write Open Mercato specifications in English](lessons/write-open-mercato-specifications-in-english.md) — area:spec-pr,ai-workflow; module:platform; topic:specifications,documentation-language

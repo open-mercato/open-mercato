@@ -9,6 +9,7 @@ export const signInEventSchema = z.object({
   email: z.string().min(1).max(320),
   ip: z.string().nullish(),
   userAgent: z.string().max(512).nullish(),
+  deviceId: z.string().regex(/^[a-f0-9]{32}$/).nullish(),
   occurredAt: z.string().datetime().nullish(),
   reason: z.enum([
     'invalid_password', 'invalid_credentials', 'account_deactivated',

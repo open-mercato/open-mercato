@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { cookies, headers } from 'next/headers'
 import LoginPage from '@open-mercato/core/modules/auth/frontend/login'
+import { isDemoInstance } from '@open-mercato/core/modules/auth/lib/demoAccounts'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { resolveTenantBranding, type TenantBranding } from '@open-mercato/shared/lib/branding/tenantBranding'
@@ -59,11 +60,13 @@ export default async function LoginRoutePage({ searchParams }: LoginRoutePagePro
     }
   }
 
+  const demoMode = isDemoInstance()
+
   return (
     <>
       <TenantBrandStyle branding={branding} nonce={nonce} />
       <Suspense fallback={null}>
-        <LoginPage branding={branding} />
+        <LoginPage branding={branding} demoMode={demoMode} />
       </Suspense>
     </>
   )

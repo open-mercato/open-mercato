@@ -20,6 +20,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { CaseCostValueCard } from '../../../components/processKpis/CaseCostValueCard'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { confidenceFace, confidencePctOf } from '../../../components/cockpitStatus'
 import { shortCaseId } from '../../../components/subjectRef'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
@@ -253,13 +254,14 @@ function buildSteps(
         time: formatTimeShort(proposal.updatedAt ?? proposal.createdAt) ?? '',
         day: dayKeyOf(proposal.updatedAt ?? proposal.createdAt),
         detail: {
-          confidence: proposal.dispositionBy?.startsWith('rule:') ? 'auto' : null,
+          confidence: proposal.dispositionRule ? 'auto' : null,
           latency: null,
           cost: null,
           sections: [],
           payload: {
             disposition: proposal.disposition,
-            dispositionBy: proposal.dispositionBy,
+            dispositionByUserId: proposal.dispositionByUserId,
+            dispositionRule: proposal.dispositionRule,
             dispositionReason: proposal.dispositionReason,
           },
         },
@@ -448,6 +450,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const workflowInstanceId = params?.id ?? ''
 
   const [projection, setProjection] = React.useState<ProcessProjection | null>(null)
@@ -464,6 +467,12 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
     async function load() {
       setIsLoading(true)
       setError(null)
+      setProjection(null)
+      setMilestoneStages([])
+      setOutcome(null)
+      setDegraded(false)
+      setProposals([])
+      setRunsById(new Map())
       // ONE read for the whole business view. The execution endpoint already
       // composes the projection, the milestones it reached against the declared
       // vocabulary, and the outcome with its resolved href — three round trips
@@ -529,8 +538,6 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
         currency: null,
         runCount: new Set([...instanceRuns.map((r) => r.id), ...proposalRows.map((p) => p.runId)]).size,
         pendingProposalCount: proposalRows.filter((p) => p.disposition === 'pending').length,
-        assigneeUserId: null,
-        teamId: null,
         waitingSince: null,
         openedAt: instanceRuns[0]?.createdAt ?? proposalRows[0]?.createdAt ?? null,
         lastActivityAt: proposalRows[proposalRows.length - 1]?.updatedAt ?? null,
@@ -576,7 +583,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
     return () => {
       cancelled = true
     }
-  }, [workflowInstanceId, t])
+  }, [workflowInstanceId, t, scopeVersion])
 
   const steps = React.useMemo(
     () => buildSteps(proposals, runsById, t),

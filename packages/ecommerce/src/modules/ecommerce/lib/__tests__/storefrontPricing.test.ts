@@ -1,3 +1,4 @@
+import { asFunction, asValue, createContainer } from 'awilix'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
@@ -218,10 +219,10 @@ function makeContext(
 
 type OmnibusFake = { resolveOmnibusBlocks: jest.Mock }
 
-function makeContainer(options: { pricing?: unknown; omnibus?: OmnibusFake | null; withoutPricing?: boolean } = {}) {
+function makeContainer(options: { omnibus?: OmnibusFake | null } = {}) {
   const services: Record<string, unknown> = {
     em: {},
-    catalogPricingService: options.withoutPricing ? undefined : options.pricing ?? new DefaultCatalogPricingService(null),
+    catalogPricingService: new DefaultCatalogPricingService(null),
     catalogOmnibusService: options.omnibus === null ? undefined : options.omnibus,
   }
   return {
@@ -373,7 +374,7 @@ describe('resolveStorefrontPrices — batched narrowed fetch', () => {
     expect(unnarrowed?.id).toBe('p1-own')
   })
 
-  it('applies registered resolvers through catalogPricingService and falls back to selectBestPrice when absent', async () => {
+  it('applies registered resolvers through catalogPricingService', async () => {
     const rows = [
       priceRow({ id: 'p1-list', productId: 'p1', gross: '100.00', net: '81.30' }),
       priceRow({ id: 'p1-alt', productId: 'p1', gross: '60.00', net: '48.78' }),
@@ -382,22 +383,42 @@ describe('resolveStorefrontPrices — batched narrowed fetch', () => {
     const resolvePriceMany = jest.fn(async (entries: Array<{ rows: PriceRow[] }>) =>
       entries.map((entry) => entry.rows.find((row) => row.id === 'p1-alt') ?? null),
     )
+    const container = createContainer().register({
+      em: asValue({}),
+      catalogPricingService: asValue({ resolvePriceMany }),
+    })
     const viaService = await resolveStorefrontPrices(
-      makeContainer({ pricing: { resolvePriceMany, resolvePrice: jest.fn() }, omnibus: null }),
+      container,
       makeContext(),
       [{ productId: 'p1', variantIds: [] }],
       { date: NOW },
     )
     expect(resolvePriceMany).toHaveBeenCalled()
     expect(viaService.get('p1')?.price?.amount).toBe(60)
+  })
 
-    const fallback = await resolveStorefrontPrices(
-      makeContainer({ withoutPricing: true, omnibus: null }),
-      makeContext(),
-      [{ productId: 'p1', variantIds: [] }],
-      { date: NOW },
-    )
-    expect(fallback.get('p1')?.price).not.toBeNull()
+  it('requires the pricing service for populated storefront results', async () => {
+    installFixture({ rows: [priceRow({ id: 'p1-list', productId: 'p1', gross: '100.00' })] })
+    const container = createContainer().register('em', asValue({}))
+
+    await expect(
+      resolveStorefrontPrices(container, makeContext(), [{ productId: 'p1', variantIds: [] }], { date: NOW }),
+    ).rejects.toThrow('catalogPricingService')
+    expect(mockedFind).not.toHaveBeenCalled()
+  })
+
+  it('propagates a registered pricing service factory failure instead of returning a default price', async () => {
+    installFixture({ rows: [priceRow({ id: 'p1-list', productId: 'p1', gross: '100.00' })] })
+    const failure = new Error('[internal] pricing provider initialization failed')
+    const container = createContainer().register({
+      em: asValue({}),
+      catalogPricingService: asFunction(() => { throw failure }),
+    })
+
+    await expect(
+      resolveStorefrontPrices(container, makeContext(), [{ productId: 'p1', variantIds: [] }], { date: NOW }),
+    ).rejects.toBe(failure)
+    expect(mockedFind).not.toHaveBeenCalled()
   })
 
   it('returns an empty map without querying when the page has no items', async () => {

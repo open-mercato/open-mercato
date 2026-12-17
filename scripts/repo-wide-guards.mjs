@@ -49,6 +49,14 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
+        path: 'src/__tests__/api-server-error-responses.test.ts',
+        scans: 'every apps/* and packages/* api/ route — catch blocks returning 5xx responses built from raw exception messages (#11206)',
+      },
+      {
+        path: 'src/modules/catalog/__tests__/crud-review-fixes.test.ts',
+        scans: 'all package routes and commands for missing entity change marks on indexed CRUD mutations (#12554)',
+      },
+      {
         path: 'src/__tests__/legacy-mutation-guard-imports.test.ts',
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
@@ -267,6 +275,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages/ and apps/ — unescaped LIKE patterns in query builders',
       },
       {
+        path: 'src/lib/db/__tests__/pg-session-coverage.test.ts',
+        scans: 'every packages/*/src runtime tree — raw pg Pool/Client connections that skip getPgSessionConfig() and so keep the server default TimeZone instead of OM_DB_DEFAULT_TIMEZONE. The connections it guards live in cli, events, search and other packages rather than in shared, so the turbo filter never selects this workspace for the PRs that add them.',
+      },
+      {
         path: 'src/modules/__tests__/cli-registry-boundary.test.ts',
         scans: 'packages/ and apps/ — runtime files reading the CLI-only module registry',
       },
@@ -306,6 +318,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/search/__tests__/global-search-acl.test.ts',
         scans: 'every packages/core and packages/checkout module search.ts — searchable entities declare the view feature the global-search route filters on (#5163)',
+      },
+      {
+        path: 'src/vector/provider/__tests__/standalone-and-bundle-boundary.test.ts',
+        scans: 'the root Dockerfile — builder and dev-build stages copy both vector-store provider package manifests before `yarn install --immutable`',
       },
     ],
   },

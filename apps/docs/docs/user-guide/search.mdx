@@ -23,7 +23,7 @@ Open Mercato supports three complementary search strategies:
 
 | Strategy | Label | Description | Best For |
 |----------|-------|-------------|----------|
-| **Meilisearch** | Fuzzy | Fast full-text search with typo tolerance | Quick keyword lookups, partial matches |
+| **Full-text** | Fuzzy | Fast full-text search with typo tolerance (stock: Meilisearch via `@open-mercato/fulltext-meilisearch`; pluggable via `src/providers/fulltext.ts`) | Quick keyword lookups, partial matches |
 | **Vector** | Semantic | AI-powered search using embeddings | Conceptual queries, natural language |
 | **Tokens** | Exact | Hash-based search in PostgreSQL | Always available, encrypted data |
 
@@ -31,15 +31,18 @@ When multiple strategies are configured, results are merged using RRF to surface
 
 ## Prerequisites
 
-### Meilisearch (Recommended)
+### Full-Text Search Provider (Default: Meilisearch)
 
-Meilisearch provides the fastest search experience with typo tolerance and instant results.
+The default full-text provider is `@open-mercato/fulltext-meilisearch`, registered in `src/providers/fulltext.ts`. Meilisearch provides fast search with typo tolerance and instant results.
 
 ```bash
 # Add to your .env
+# FULLTEXT_DRIVER=open-mercato/meilisearch   # optional when MEILISEARCH_HOST is set
 MEILISEARCH_HOST=http://localhost:7700
 MEILISEARCH_API_KEY=your_master_key_here
 ```
+
+To use another registered full-text provider (custom OSS package or an Enterprise cloud adapter such as Algolia, Amazon OpenSearch, Azure AI Search, or Vertex AI Search), register its npm package in `src/providers/fulltext.ts`, run `yarn generate`, and set `FULLTEXT_DRIVER` to its canonical `scope/name` ID. See [Infrastructure providers — Full-text search providers](../architecture/infrastructure-providers#full-text-search-providers).
 
 Run Meilisearch locally with Docker:
 
@@ -85,8 +88,10 @@ Navigate to **Settings > Module Configuration > Search Settings** to manage:
 
 | Variable | Effect |
 |----------|--------|
-| `MEILISEARCH_HOST` | Enables Meilisearch (Fuzzy) strategy |
+| `FULLTEXT_DRIVER` | Explicitly selects a full-text provider registered in `src/providers/fulltext.ts` (e.g., `open-mercato/meilisearch`) |
+| `MEILISEARCH_HOST` | Enables stock Meilisearch (`open-mercato/meilisearch`) when `FULLTEXT_DRIVER` is unset |
 | `MEILISEARCH_API_KEY` | Authentication key for Meilisearch |
+| `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS` | Required alongside `OM_ENABLE_ENTERPRISE_MODULES=true` to activate commercial Enterprise full-text search adapters |
 | `OPENAI_API_KEY` (or other provider key) | Configures a vector embedding provider |
 | `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true` | Keeps automatic vector indexing disabled (default in shipped example envs) |
 | `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=false` | Enables automatic vector indexing |
@@ -132,8 +137,8 @@ POST /api/search/embeddings/reindex
 
 ### From Settings UI
 
-Use the reindex buttons in **Settings > Module Configuration > Search Settings** for:
-- **Meilisearch**: Clear, recreate, or full reindex options
+Use the **Configuration** tab in **Settings > Module Configuration > Search Settings** to inspect the active full-text provider, readiness status, and allowlisted setting presence flags, and use **Index Management** for:
+- **Full-text**: Clear, recreate, or full reindex options (each control is enabled according to the active provider's declared capabilities and reachability)
 - **Vector**: Rebuild all embeddings with current provider
 
 ![Search reindex options](/screenshots/open-mercato-search-reindex.png)
@@ -152,7 +157,7 @@ PostgreSQL token indexing has a separate policy. Use the [token index blocklist]
 
 All search strategies enforce tenant isolation:
 
-- **Meilisearch**: Separate indexes per tenant (prefixed with tenant ID)
+- **Full-text**: Per-tenant indexes (Meilisearch, Algolia, Amazon OpenSearch) or mandatory tenant filtering and composite document keys on shared indexes/data stores (Azure AI Search, Vertex AI Search)
 - **Vector**: Filtered by tenant_id in queries
 - **Tokens**: Scoped by tenant_id in the tokens table
 
