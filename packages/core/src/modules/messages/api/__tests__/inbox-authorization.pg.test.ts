@@ -8,7 +8,7 @@ import { buildChannelInboxPredicate } from '../../../communication_channels/lib/
 import { enrichers } from '../../../communication_channels/data/enrichers'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { Message, MessageChannelInboxState, MessageObject, MessageRecipient } from '../../data/entities'
+import messageEntities, { Message } from '../../data/entities'
 import { GET as openMessage, DELETE as deleteMessage } from '../[id]/route'
 import { PUT as markRead, DELETE as markUnread } from '../[id]/read/route'
 import { PUT as archive, DELETE as unarchive } from '../[id]/archive/route'
@@ -109,7 +109,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     await client.query(`set search_path to "${schema}"`)
     orm = await MikroORM.init({
       driver: PostgreSqlDriver, clientUrl: connectionString, schema,
-      entities: [Message, MessageChannelInboxState, MessageObject, MessageRecipient],
+      entities: messageEntities,
       driverOptions: { options: `-c search_path=${schema}` },
     })
     await orm.schema.create()
@@ -208,7 +208,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
         return { result, logEntry: null }
       },
     }
-    const useOperator = (actor: string, canAccess = true) => {
+    const setOperatorContext = (actor: string, canAccess = true) => {
       const session = orm.em.fork()
       const scoped = { resolve(name: string) {
         if (name === 'em') return session
@@ -225,7 +225,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     const call = (handler: typeof openMessage, method: string) =>
       handler(new Request(`http://localhost/api/messages/${widenedId}`, { method }), { params })
 
-    useOperator(second)
+    setOperatorContext(second)
     expect((await call(archive, 'PUT')).status).toBe(200)
     expect(await saved()).toBe('archived')
     await undoLast()
@@ -233,14 +233,14 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     expect((await call(archive, 'PUT')).status).toBe(200)
 
     for (const [action, method, status] of actions) {
-      useOperator(userId)
+      setOperatorContext(userId)
       expect((await call(action, method)).status).toBe(200)
       expect((await client.query('select * from message_recipients where message_id=$1', [widenedId])).rowCount).toBe(0)
       for (const revoke of ['assignment', 'mailbox', 'feature']) {
         if (revoke === 'assignment') await client.query('update channel_thread_mappings set assigned_user_id=$1', [second])
         if (revoke === 'mailbox') await client.query('update communication_channels set user_id=$1', [second])
         if (revoke === 'feature') featuresGranted = false
-        useOperator(userId, false)
+        setOperatorContext(userId, false)
         for (const folder of ['all', 'inbox', 'archived']) {
           expect((await items(folder)).map(item => item.id)).toEqual(folder === 'archived' ? [] : [recipientId])
         }
@@ -248,7 +248,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
         for (const [denied, verb] of actions) expect((await call(denied, verb)).status).toBe(403)
         expect((await openMessage(request('inbox&skipMarkRead=1'), { params: { id: recipientId } })).status).toBe(200)
         if (revoke === 'assignment') {
-          useOperator(userId)
+          setOperatorContext(userId)
           const direct = await call(openMessage, 'GET')
           expect(direct.status).toBe(200)
           expect(await direct.json()).toMatchObject({ canArchive: false, isArchived: false, recipients: [] })
@@ -256,9 +256,9 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
         await expect(undoLast()).rejects.toThrow('Channel state unavailable')
         featuresGranted = true
         await client.query('update channel_thread_mappings set assigned_user_id=null; update communication_channels set user_id=null')
-        useOperator(second)
+        setOperatorContext(second)
         expect(await saved()).toBe('archived')
-        useOperator(userId)
+        setOperatorContext(userId)
         expect(await saved()).toBe(status === 'deleted' ? undefined : status)
         expect((await items('archived')).map(item => item.id)).toEqual(status === 'archived' ? [widenedId] : [])
         await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: status === 'unread' ? 2 : 1 })
@@ -267,7 +267,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     }
     await undoLast()
     expect(await saved()).toBe('read')
-    useOperator(second)
+    setOperatorContext(second)
     expect(await saved()).toBe('archived')
   })
 

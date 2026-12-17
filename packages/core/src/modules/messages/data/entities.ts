@@ -393,8 +393,9 @@ export class MessageConfirmation {
   updatedAt: Date = new Date()
 }
 
-export default [
+const messageEntities = [
   Message,
+  MessageChannelInboxState,
   MessageRecipient,
   MessageObject,
   MessageAccessToken,
@@ -402,3 +403,5 @@ export default [
   MessageExternalRecipientDay,
   MessageExternalEmailWindow,
 ]
+
+export default messageEntities
