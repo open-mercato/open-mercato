@@ -21,6 +21,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { commandRegistry } from '@open-mercato/shared/lib/commands'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
+import type { MailboxComposeTransaction } from '@open-mercato/shared/modules/messages/compose-payload'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -41,7 +42,7 @@ import '@open-mercato/core/modules/messages/commands/messages'
 import handler from '../ai-auto-reply'
 import { CHANNEL_DISCORD_AUTO_REPLY_AGENT_ID } from '../../ai-agents'
 import { CHANNEL_DISCORD_AI_PROPOSAL_SOURCE_ENTITY_TYPE } from '../../lib/ai-proposal-contract'
-import { createDiscordProposalOriginKey } from '../../lib/ai-proposal-origin'
+import { createDiscordProposalOriginKey, hasDiscordProposalOrigin } from '../../lib/ai-proposal-origin'
 import { CHANNEL_DISCORD_AI_PROPOSAL_MESSAGE_TYPE } from '../../message-types'
 
 jest.mock('@open-mercato/ai-assistant', () => ({ runAiAgentObject: jest.fn() }), { virtual: true })
@@ -89,11 +90,11 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
     },
   }
 
-  function subscriberCtx() {
+  function subscriberCtx(bus = commandBus) {
     return {
       resolve: (name: string) => {
         if (name === 'em') return orm.em
-        if (name === 'commandBus') return commandBus
+        if (name === 'commandBus') return bus
         if (name === 'mcpToolRegistry') return {}
         throw new Error(`[internal] ${name} is not registered`)
       },
@@ -252,6 +253,73 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
     expect(proposals).toHaveLength(1)
     expect(proposals[0].visibility).toBe('internal')
     expect(await repliesTo(scope, inboundId)).toHaveLength(0)
+  })
+
+  it.each([
+    { description: 'two proposals', firstRequiresHuman: true, secondRequiresHuman: true },
+    { description: 'a proposal and a public reply', firstRequiresHuman: true, secondRequiresHuman: false },
+    { description: 'two public replies', firstRequiresHuman: false, secondRequiresHuman: false },
+  ])('commits one outcome when overlapping deliveries draft $description', async ({
+    firstRequiresHuman, secondRequiresHuman,
+  }) => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const { payload, inboundId } = await seedInbound(scope, EASY_BODY)
+    const bothDrafting = Promise.withResolvers<void>()
+    aiMod.runAiAgentObject
+      .mockImplementationOnce(async () => {
+        await bothDrafting.promise
+        return modelAnswer({ requiresHuman: firstRequiresHuman })
+      })
+      .mockImplementationOnce(() => {
+        bothDrafting.resolve()
+        return modelAnswer({ requiresHuman: secondRequiresHuman })
+      })
+
+    await Promise.all([handler(payload, subscriberCtx()), handler(payload, subscriberCtx())])
+    await handler(payload, subscriberCtx())
+
+    expect(aiMod.runAiAgentObject).toHaveBeenCalledTimes(2)
+    const replies = await repliesTo(scope, inboundId)
+    const proposals = await proposalsFor(scope, inboundId)
+    const outcomes = [...replies, ...proposals]
+    expect(outcomes).toHaveLength(1)
+    expect(emitted.filter(({ id }) => id === 'messages.message.sent')).toHaveLength(1)
+    expect(sentEventsFor(outcomes.map((outcome) => outcome.id))).toHaveLength(1)
+    expect(proposals.every(hasDiscordProposalOrigin)).toBe(true)
+    const channel = await orm.em.fork().findOneOrFail(CommunicationChannel, { id: payload.channelId, ...scope })
+    expect(channel.channelState).not.toHaveProperty('aiAutoReplyLastError')
+  })
+
+  it('lets a later delivery persist an outcome when compose rolls back', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const { payload, inboundId } = await seedInbound(scope, EASY_BODY)
+    aiMod.runAiAgentObject.mockResolvedValue(modelAnswer())
+    const failingBus: typeof commandBus = {
+      execute: (id, args) => {
+        const ctx = args.ctx as MailboxComposeTransaction
+        const failingCtx: MailboxComposeTransaction = {
+          ...ctx,
+          persistMailboxDelivery: async (...params) => {
+            await ctx.persistMailboxDelivery?.(...params)
+            throw new Error('[internal] Test compose rollback')
+          },
+        }
+        return commandBus.execute(id, { ...args, ctx: failingCtx })
+      },
+    }
+
+    await handler(payload, subscriberCtx(failingBus))
+    expect(await repliesTo(scope, inboundId)).toHaveLength(0)
+    expect(emitted).not.toContainEqual(expect.objectContaining({ id: 'messages.message.sent' }))
+    const channelAfterFailure = await orm.em.fork().findOneOrFail(CommunicationChannel, { id: payload.channelId, ...scope })
+    expect(channelAfterFailure.channelState).toHaveProperty('aiAutoReplyLastError')
+
+    await handler(payload, subscriberCtx())
+    const replies = await repliesTo(scope, inboundId)
+    expect(replies).toHaveLength(1)
+    expect(sentEventsFor(replies.map((reply) => reply.id))).toHaveLength(1)
+    const channel = await orm.em.fork().findOneOrFail(CommunicationChannel, { id: payload.channelId, ...scope })
+    expect(channel.channelState).not.toHaveProperty('aiAutoReplyLastError')
   })
 
   it('files one proposal when the bot-user lookup works first and fails on the retry', async () => {

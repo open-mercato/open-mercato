@@ -25,6 +25,8 @@ import {
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
 import { buildQueryParams, readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
+import { deserializeAdvancedFilter, deserializeTree, flatToTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { compileTreeToWhere } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildDealTimingSql } from '../../../lib/stuckDeals'
@@ -209,6 +211,16 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
+function hasEffectiveAdvancedFilter(treeParams: Array<[string, unknown]>): boolean {
+  if (treeParams.length === 0) return false
+  const filterQuery = Object.fromEntries(treeParams)
+  const tree = deserializeTree(filterQuery)
+  if (tree) return compileTreeToWhere(tree) !== null
+  const flat = deserializeAdvancedFilter(filterQuery)
+  if (!flat) return false
+  return compileTreeToWhere(flatToTree(flat)) !== null
+}
+
 function restrictToIds(where: string[], values: Array<string | number | boolean | null>, ids: string[]) {
   if (ids.length === 0) {
     where.push('customer_deals.id = ?')
@@ -281,7 +293,7 @@ export async function GET(req: Request) {
   }
   const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
   const treeParams = Object.entries(buildQueryParams(params)).filter(([key]) => key.startsWith('filter['))
-  const useListFilters = treeParams.length > 0 || parsed.data.needsAttention === true
+  const useListFilters = hasEffectiveAdvancedFilter(treeParams) || parsed.data.needsAttention === true
   const aggregateCache = accessPredicate === null && !useListFilters && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)
     : null

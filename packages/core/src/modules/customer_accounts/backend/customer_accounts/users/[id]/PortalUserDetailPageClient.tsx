@@ -16,7 +16,8 @@ import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@ope
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
@@ -47,11 +48,8 @@ type UserDetail = {
   }>
 }
 
-function formatDate(value: string | null | undefined, fallback: string): string {
-  if (!value) return fallback
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return fallback
-  return date.toLocaleString()
+function formatDate(value: string | null | undefined, fallback: string, locale: string): string {
+  return formatDisplayDateTime(value, locale) ?? fallback
 }
 
 function ResetPasswordDialog({
@@ -59,15 +57,25 @@ function ResetPasswordDialog({
   onOpenChange,
   userId,
   onRunMutation,
+  triggerRef,
 }: {
   open: boolean
   onOpenChange: (next: boolean) => void
   userId: string
   onRunMutation: <T>(operation: () => Promise<T>) => Promise<T>
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const t = useT()
   const [newPassword, setNewPassword] = React.useState('')
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
 
   const handleSubmit = React.useCallback(async (event: React.FormEvent) => {
     event.preventDefault()
@@ -112,7 +120,15 @@ function ResetPasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) setNewPassword(''); onOpenChange(next) }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('customer_accounts.admin.detail.resetPassword.title', 'Reset Password')}</DialogTitle>
         </DialogHeader>
@@ -147,6 +163,187 @@ function ResetPasswordDialog({
   )
 }
 
+function ChangeEmailDialog({
+  open,
+  onOpenChange,
+  userId,
+  currentEmail,
+  updatedAt,
+  onRunMutation,
+  onSuccess,
+  triggerRef,
+}: {
+  open: boolean
+  onOpenChange: (next: boolean) => void
+  userId: string
+  currentEmail: string
+  updatedAt: string | null
+  onRunMutation: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
+  onSuccess: (next: { email: string; updatedAt: string | null }) => void
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
+}) {
+  const t = useT()
+  const [newEmail, setNewEmail] = React.useState('')
+  const [formError, setFormError] = React.useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
+
+  const handleClose = React.useCallback((next: boolean) => {
+    if (!next) {
+      setNewEmail('')
+      setFormError(null)
+    }
+    onOpenChange(next)
+  }, [onOpenChange])
+
+  const handleSubmit = React.useCallback(async (event: React.FormEvent) => {
+    event.preventDefault()
+    const trimmed = newEmail.trim()
+    if (!trimmed) {
+      const msg = t('customer_accounts.admin.detail.changeEmail.error.required', 'New email address is required')
+      setFormError(msg)
+      flash(msg, 'error')
+      return
+    }
+    if (trimmed.toLowerCase() === currentEmail.toLowerCase().trim()) {
+      const msg = t('customer_accounts.admin.detail.changeEmail.error.unchanged', 'New email address must be different from the current email address')
+      setFormError(msg)
+      flash(msg, 'error')
+      return
+    }
+    setFormError(null)
+    setIsSubmitting(true)
+    try {
+      await onRunMutation(async () => {
+        const call = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(updatedAt),
+          () => apiCall<{ ok: boolean; email?: string; updatedAt?: string | null; code?: string; error?: string }>(
+            `/api/customer_accounts/admin/users/${encodeURIComponent(userId)}/change-email`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ email: trimmed }),
+            },
+          ),
+        )
+        if (!call.ok) {
+          const code = call.result?.code
+          if (code !== 'customer_accounts.email_taken' && code !== 'customer_accounts.user_anonymized') {
+            if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) {
+              handleClose(false)
+              return
+            }
+          }
+          const message = call.result?.error || t('customer_accounts.admin.detail.changeEmail.error.save', 'Failed to change sign-in email')
+          setFormError(message)
+          flash(message, 'error')
+          return
+        }
+        flash(
+          t(
+            'customer_accounts.admin.detail.changeEmail.flash.success',
+            'Sign-in email updated. Verification link sent to the new address.',
+          ),
+          'success',
+        )
+        onSuccess({
+          email: call.result?.email ?? trimmed.toLowerCase(),
+          updatedAt: call.result?.updatedAt ?? updatedAt,
+        })
+        handleClose(false)
+      }, { id: userId })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('customer_accounts.admin.detail.changeEmail.error.save', 'Failed to change sign-in email')
+      setFormError(message)
+      flash(message, 'error')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }, [currentEmail, handleClose, newEmail, onRunMutation, onSuccess, t, updatedAt, userId])
+
+  const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault()
+      const form = (event.target as HTMLElement).closest('form')
+      if (form) form.requestSubmit()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      handleClose(false)
+    }
+  }, [handleClose])
+
+  return (
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{t('customer_accounts.admin.detail.changeEmail.title', 'Change sign-in email')}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={(event) => { void handleSubmit(event) }} onKeyDown={handleKeyDown} className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {t(
+              'customer_accounts.admin.detail.changeEmail.description',
+              'All active sessions will be signed out and the user must verify the new email address before signing in again. A notice will also be sent to the current address.',
+            )}
+          </p>
+          <div className="space-y-1 text-sm">
+            <span className="text-muted-foreground">
+              {t('customer_accounts.admin.detail.changeEmail.fields.currentEmail', 'Current email')}:{' '}
+            </span>
+            <span className="font-medium">{currentEmail}</span>
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="change-email-input">
+              {t('customer_accounts.admin.detail.changeEmail.fields.newEmail', 'New email address')}
+            </label>
+            <Input
+              id="change-email-input"
+              type="email"
+              required
+              value={newEmail}
+              onChange={(event) => {
+                setNewEmail(event.target.value)
+                if (formError) setFormError(null)
+              }}
+              placeholder={t('customer_accounts.admin.detail.changeEmail.fields.placeholder', 'new.address@example.com')}
+              autoComplete="email"
+            />
+          </div>
+          {formError && (
+            <p className="text-sm text-destructive" role="alert">
+              {formError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => handleClose(false)}>
+              {t('customer_accounts.admin.detail.changeEmail.actions.cancel', 'Cancel')}
+            </Button>
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting
+                ? t('customer_accounts.admin.detail.changeEmail.actions.submitting', 'Updating...')
+                : t('customer_accounts.admin.detail.changeEmail.actions.submit', 'Change sign-in email')}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export type PortalUserDetailPageClientProps = {
   params?: { id?: string }
   portalOrigin: string
@@ -156,6 +353,7 @@ export type PortalUserDetailPageClientProps = {
 export function PortalUserDetailPageClient({ params, portalOrigin, canManage: serverCanManage }: PortalUserDetailPageClientProps) {
   const id = params?.id
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const chromeHasGrants = backendChromeReady && Array.isArray(backendChromePayload?.grantedFeatures)
@@ -174,6 +372,9 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   const [availableRoles, setAvailableRoles] = React.useState<Array<{ id: string; name: string }>>([])
   const [selectedRoleIds, setSelectedRoleIds] = React.useState<string[]>([])
   const [resetPasswordOpen, setResetPasswordOpen] = React.useState(false)
+  const [changeEmailOpen, setChangeEmailOpen] = React.useState(false)
+  const changeEmailTriggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const resetPasswordTriggerRef = React.useRef<HTMLButtonElement | null>(null)
   const [isVerifying, setIsVerifying] = React.useState(false)
   const [editPersonEntityId, setEditPersonEntityId] = React.useState<string | null>(null)
   const [editCustomerEntityId, setEditCustomerEntityId] = React.useState<string | null>(null)
@@ -588,11 +789,11 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
             </div>
             <div className="flex justify-between">
               <dt className="text-muted-foreground">{t('customer_accounts.admin.detail.fields.lastLogin', 'Last Login')}</dt>
-              <dd>{formatDate(data.lastLoginAt, '-')}</dd>
+              <dd>{formatDate(data.lastLoginAt, '-', locale)}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-muted-foreground">{t('customer_accounts.admin.detail.fields.createdAt', 'Created')}</dt>
-              <dd>{formatDate(data.createdAt, '-')}</dd>
+              <dd>{formatDate(data.createdAt, '-', locale)}</dd>
             </div>
           </dl>
         </div>
@@ -777,7 +978,10 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
             <h2 className="text-sm font-semibold">{t('customer_accounts.admin.detail.sections.security', 'Security')}</h2>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => setResetPasswordOpen(true)}>
+            <Button ref={changeEmailTriggerRef} type="button" variant="outline" onClick={() => setChangeEmailOpen(true)}>
+              {t('customer_accounts.admin.detail.changeEmail.actions.open', 'Change sign-in email')}
+            </Button>
+            <Button ref={resetPasswordTriggerRef} type="button" variant="outline" onClick={() => setResetPasswordOpen(true)}>
               {t('customer_accounts.admin.detail.resetPassword.actions.open', 'Reset Password')}
             </Button>
             <Button
@@ -843,7 +1047,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
                     {session.userAgent || t('customer_accounts.admin.detail.unknownDevice', 'Unknown device')}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {t('customer_accounts.admin.detail.fields.lastUsed', 'Last used')}: {formatDate(session.lastUsedAt, '-')}
+                    {t('customer_accounts.admin.detail.fields.lastUsed', 'Last used')}: {formatDate(session.lastUsedAt, '-', locale)}
                   </p>
                 </div>
                 {canManage && (
@@ -863,12 +1067,33 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
       </div>
 
       {canManage && (
-        <ResetPasswordDialog
-          open={resetPasswordOpen}
-          onOpenChange={setResetPasswordOpen}
-          userId={id!}
-          onRunMutation={runMutationWithContext}
-        />
+        <>
+          <ResetPasswordDialog
+            open={resetPasswordOpen}
+            onOpenChange={setResetPasswordOpen}
+            userId={id!}
+            onRunMutation={runMutationWithContext}
+            triggerRef={resetPasswordTriggerRef}
+          />
+          <ChangeEmailDialog
+            open={changeEmailOpen}
+            onOpenChange={setChangeEmailOpen}
+            userId={id!}
+            currentEmail={data.email}
+            updatedAt={data.updatedAt}
+            onRunMutation={runMutationWithContext}
+            triggerRef={changeEmailTriggerRef}
+            onSuccess={({ email, updatedAt }) => {
+              setData((prev) => prev ? {
+                ...prev,
+                email,
+                emailVerifiedAt: null,
+                sessions: [],
+                updatedAt,
+              } : prev)
+            }}
+          />
+        </>
       )}
       <InjectionSpot
         spotId="customer_accounts.portal-user.detail:sections"

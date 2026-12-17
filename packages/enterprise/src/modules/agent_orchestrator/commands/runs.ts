@@ -1,6 +1,7 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -210,18 +211,26 @@ export const createAgentRunCommand: CommandHandler<CreateAgentRunInput, { runId:
       agentId: run.agentId,
       tenantId: run.tenantId,
       organizationId: run.organizationId,
-    }, { persistent: true })
+    }, { persistent: true, ...organizationEventScope(run) })
 
     return { runId: run.id }
   },
+}
+
+function requireRunScope(ctx: CommandRuntimeContext, action: string): { tenantId: string; organizationId: string } {
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = ctx.selectedOrganizationId
+  if (!tenantId || !organizationId) throw new Error(`[internal] agent run ${action} requires tenant and organization`)
+  return { tenantId, organizationId }
 }
 
 export const completeAgentRunCommand: CommandHandler<CompleteAgentRunInput, { runId: string }> = {
   id: 'agent_orchestrator.runs.complete',
   async execute(rawInput, ctx) {
     const input = completeAgentRunSchema.parse(rawInput)
+    const scope = requireRunScope(ctx, 'completion')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const run = await em.findOne(AgentRun, { id: input.runId })
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     run.status = input.status
     run.output = input.output ?? null
@@ -257,8 +266,9 @@ export const failAgentRunCommand: CommandHandler<FailAgentRunInput, { runId: str
   id: 'agent_orchestrator.runs.fail',
   async execute(rawInput, ctx) {
     const input = failAgentRunSchema.parse(rawInput)
+    const scope = requireRunScope(ctx, 'failure')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const run = await em.findOne(AgentRun, { id: input.runId })
+    const run = await findOneWithDecryption(em, AgentRun, { id: input.runId, ...scope }, undefined, scope)
     if (!run) throw new Error(`[internal] agent run not found: ${input.runId}`)
     run.status = 'error'
     run.errorMessage = input.errorMessage

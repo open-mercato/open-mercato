@@ -168,12 +168,23 @@ function createHarness(options: {
   const storageReferenceIds = options.storageReferenceIds
     ?? (selectedAttachment ? [selectedAttachment.id] : [])
   const lockedStorageReferences = jest.fn(async () => storageReferenceIds.map((id) => ({ id })))
+  let whereFilters: Record<string, unknown> = {}
   const query: Record<string, unknown> = {
-    where: () => query,
+    where: (col: unknown, _op?: unknown, val?: unknown) => {
+      if (typeof col === 'string') whereFilters[col] = val
+      return query
+    },
     orderBy: () => query,
     forUpdate: jest.fn(() => query),
-    executeTakeFirst: async () => ({ total_size: options.usage ?? 0 }),
-    execute: lockedStorageReferences,
+    executeTakeFirst: async () => {
+      whereFilters = {}
+      return { total_size: options.usage ?? 0 }
+    },
+    execute: (...args: unknown[]) => {
+      const filters = whereFilters
+      whereFilters = {}
+      return (lockedStorageReferences as (...fnArgs: unknown[]) => unknown)(filters, ...args)
+    },
   }
   const db = {
     selectFrom: jest.fn(() => ({ select: () => query })),
@@ -1813,7 +1824,250 @@ describe('DefaultAttachmentService privacy deletion retries', () => {
         propagateSearchDeleteFailure: true,
         coverageBaseDelta: 0,
       },
-      { rethrowHandlerErrors: true },
+      {
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+        rethrowHandlerErrors: true,
+      },
     )
+  })
+
+  it('enforces primary owner membership and organization match in deleteByIds when requirePrimaryOwnerInTouchedRefs is true', async () => {
+    const ownedRow = attachment({
+      id: 'att-owned',
+      entityId: 'custom:member_pref',
+      recordId: 'pref-1',
+      organizationId: 'org-1',
+      storagePath: 'owned.pdf',
+      storageMetadata: { assignments: [{ type: 'custom:member_pref', id: 'pref-1' }] },
+    })
+    const foreignRow = attachment({
+      id: 'att-foreign',
+      entityId: 'customers:customer_entity',
+      recordId: 'victim-person',
+      organizationId: 'org-1',
+      storagePath: 'foreign.pdf',
+      storageMetadata: { assignments: [{ type: 'customers:customer_entity', id: 'victim-person' }] },
+    })
+    const crossOrgRow = attachment({
+      id: 'att-cross-org',
+      entityId: 'custom:member_pref',
+      recordId: 'pref-1',
+      organizationId: 'org-2',
+      storagePath: 'cross-org.pdf',
+      storageMetadata: { assignments: [{ type: 'custom:member_pref', id: 'pref-1' }] },
+    })
+    const sharedRow = attachment({
+      id: 'att-shared',
+      entityId: 'custom:member_pref',
+      recordId: 'pref-1',
+      organizationId: 'org-1',
+      storagePath: 'shared.pdf',
+      storageMetadata: {
+        assignments: [
+          { type: 'custom:member_pref', id: 'pref-1' },
+          { type: 'sales:sales_order', id: 'order-99' },
+        ],
+      },
+    })
+    const rows = [ownedRow, foreignRow, crossOrgRow, sharedRow]
+    const { service, em, driver, lockedStorageReferences } = createHarness({ attachments: rows })
+    const pending = new Map<string, AttachmentPrivacyCleanup>()
+    lockedStorageReferences.mockImplementation(async (filters?: { partition_code?: string; storage_path?: string }) =>
+      rows
+        .filter((entry) =>
+          (!filters?.partition_code || entry.partitionCode === filters.partition_code)
+          && (!filters?.storage_path || entry.storagePath === filters.storage_path),
+        )
+        .map((entry) => ({ id: entry.id })),
+    )
+    em.find.mockImplementation(async (entity: unknown, where: { id?: { $in?: string[] } }) => {
+      if (entity === Attachment && where.id?.$in) {
+        return rows.filter((entry) => where.id!.$in!.includes(entry.id))
+      }
+      return []
+    })
+    em.findOne.mockImplementation(async (entity: unknown, where: { id?: string }) => {
+      if (entity === AttachmentPrivacyCleanup) return pending.get(where.id ?? '') ?? null
+      if (entity === Attachment) return rows.find((entry) => entry.id === where.id) ?? null
+      return null
+    })
+    em.fork = jest.fn(() => em)
+    em.persist.mockImplementation((receipt: AttachmentPrivacyCleanup) => pending.set(receipt.id, receipt))
+    em.remove.mockImplementation((entry: Attachment | AttachmentPrivacyCleanup) => {
+      const idx = rows.indexOf(entry as Attachment)
+      if (idx >= 0) rows.splice(idx, 1)
+      else pending.delete(entry.id)
+    })
+    jest.mocked(purgeDocumentStructure).mockResolvedValueOnce({
+      extractionCount: 0,
+      sectionCount: 0,
+      indexedSectionIds: [],
+    })
+
+    const touchedRefs = [{ entityType: 'custom:member_pref', recordId: 'pref-1', organizationId: 'org-1' }]
+    const allIds = [ownedRow.id, foreignRow.id, crossOrgRow.id, sharedRow.id]
+
+    // Empty touchedRefs with requirePrimaryOwnerInTouchedRefs skips all rows
+    await expect(
+      service.deleteByIds({ tenantId: 'tenant-1' }, allIds, {
+        dryRun: true,
+        touchedRefs: [],
+        requirePrimaryOwnerInTouchedRefs: true,
+      }),
+    ).resolves.toEqual({
+      deleted: 0,
+      skippedShared: allIds,
+      failedIds: [],
+    })
+
+    // Dry run must only plan deleting ownedRow; foreign, cross-org, and shared rows must be skipped
+    await expect(
+      service.deleteByIds({ tenantId: 'tenant-1' }, allIds, {
+        dryRun: true,
+        touchedRefs,
+        requirePrimaryOwnerInTouchedRefs: true,
+      }),
+    ).resolves.toEqual({
+      deleted: 1,
+      skippedShared: [foreignRow.id, crossOrgRow.id, sharedRow.id],
+      failedIds: [],
+    })
+
+    // Non-dry run deletes ONLY ownedRow and preserves foreign, cross-org, and shared rows + blobs
+    await expect(
+      service.deleteByIds({ tenantId: 'tenant-1' }, allIds, {
+        dryRun: false,
+        touchedRefs,
+        requirePrimaryOwnerInTouchedRefs: true,
+      }),
+    ).resolves.toEqual({
+      deleted: 1,
+      skippedShared: [foreignRow.id, crossOrgRow.id, sharedRow.id],
+      failedIds: [],
+    })
+    expect(rows.map((r) => r.id)).toEqual([foreignRow.id, crossOrgRow.id, sharedRow.id])
+    expect(driver.delete).toHaveBeenCalledTimes(1)
+    expect(driver.delete).toHaveBeenCalledWith(ownedRow.partitionCode, ownedRow.storagePath)
+  })
+
+  it('preserves default postErase deletion for trusted module-owned FK/draft attachments and empty touchedRefs retries while still skipping shared assignments', async () => {
+    const aiDraftRow = attachment({
+      id: 'att-ai-draft',
+      entityId: 'ai-chat-draft',
+      recordId: 'batch-uuid-1',
+      organizationId: 'org-1',
+      storagePath: 'ai-draft.png',
+      storageMetadata: { assignments: [{ type: 'ai-chat-draft', id: 'batch-uuid-1' }] },
+    })
+    const aiDraftSharedRow = attachment({
+      id: 'att-ai-draft-shared',
+      entityId: 'ai-chat-draft',
+      recordId: 'batch-uuid-2',
+      organizationId: 'org-1',
+      storagePath: 'ai-draft-shared.png',
+      storageMetadata: {
+        assignments: [
+          { type: 'ai-chat-draft', id: 'batch-uuid-2' },
+          { type: 'sales:sales_order', id: 'order-untouched' },
+        ],
+      },
+    })
+    const dealCrossOrgRow = attachment({
+      id: 'att-deal-org-b',
+      entityId: 'customers:customer_deal',
+      recordId: 'deal-1',
+      organizationId: 'org-2',
+      storagePath: 'deal-org-b.pdf',
+      storageMetadata: { assignments: [{ type: 'customers:customer_deal', id: 'deal-1' }] },
+    })
+    const retryRow = attachment({
+      id: 'att-retry',
+      entityId: 'forms:form_attachment',
+      recordId: 'form-att-1',
+      organizationId: 'org-1',
+      storagePath: 'retry.pdf',
+      storageMetadata: { assignments: [{ type: 'forms:form_attachment', id: 'form-att-1' }] },
+    })
+
+    const rows = [aiDraftRow, aiDraftSharedRow, dealCrossOrgRow, retryRow]
+    const { service, em, driver, lockedStorageReferences } = createHarness({ attachments: rows })
+    const pending = new Map<string, AttachmentPrivacyCleanup>()
+    lockedStorageReferences.mockImplementation(async (filters?: { partition_code?: string; storage_path?: string }) =>
+      rows
+        .filter((entry) =>
+          (!filters?.partition_code || entry.partitionCode === filters.partition_code)
+          && (!filters?.storage_path || entry.storagePath === filters.storage_path),
+        )
+        .map((entry) => ({ id: entry.id })),
+    )
+    em.find.mockImplementation(async (entity: unknown, where: { id?: { $in?: string[] } }) => {
+      if (entity === Attachment && where.id?.$in) {
+        return rows.filter((entry) => where.id!.$in!.includes(entry.id))
+      }
+      return []
+    })
+    em.findOne.mockImplementation(async (entity: unknown, where: { id?: string }) => {
+      if (entity === AttachmentPrivacyCleanup) return pending.get(where.id ?? '') ?? null
+      if (entity === Attachment) return rows.find((entry) => entry.id === where.id) ?? null
+      return null
+    })
+    em.fork = jest.fn(() => em)
+    em.persist.mockImplementation((receipt: AttachmentPrivacyCleanup) => pending.set(receipt.id, receipt))
+    em.remove.mockImplementation((entry: Attachment | AttachmentPrivacyCleanup) => {
+      const idx = rows.indexOf(entry as Attachment)
+      if (idx >= 0) rows.splice(idx, 1)
+      else pending.delete(entry.id)
+    })
+    jest.mocked(purgeDocumentStructure).mockResolvedValue({
+      extractionCount: 0,
+      sectionCount: 0,
+      indexedSectionIds: [],
+    })
+
+    const touchedRefs = [
+      { entityType: 'ai_assistant:ai_chat_message', recordId: 'msg-1', organizationId: 'org-1' },
+      { entityType: 'customers:customer_deal', recordId: 'deal-1', organizationId: null },
+    ]
+
+    await expect(
+      service.deleteByIds({ tenantId: 'tenant-1' }, [aiDraftRow.id, aiDraftSharedRow.id, dealCrossOrgRow.id], {
+        dryRun: true,
+        touchedRefs,
+      }),
+    ).resolves.toEqual({
+      deleted: 2,
+      skippedShared: [aiDraftSharedRow.id],
+      failedIds: [],
+    })
+
+    await expect(
+      service.deleteByIds({ tenantId: 'tenant-1' }, [aiDraftRow.id, aiDraftSharedRow.id, dealCrossOrgRow.id], {
+        dryRun: false,
+        touchedRefs,
+      }),
+    ).resolves.toEqual({
+      deleted: 2,
+      skippedShared: [aiDraftSharedRow.id],
+      failedIds: [],
+    })
+    expect(rows.map((r) => r.id)).toEqual([aiDraftSharedRow.id, retryRow.id])
+
+    // Retrying pending fileIds with touchedRefs: [] still deletes the queued attachment
+    await expect(
+      service.deleteByIds({ tenantId: 'tenant-1' }, [retryRow.id], {
+        dryRun: false,
+        touchedRefs: [],
+      }),
+    ).resolves.toEqual({
+      deleted: 1,
+      skippedShared: [],
+      failedIds: [],
+    })
+    expect(rows.map((r) => r.id)).toEqual([aiDraftSharedRow.id])
+    expect(driver.delete).toHaveBeenCalledTimes(3)
+    expect(driver.delete).toHaveBeenCalledWith(aiDraftRow.partitionCode, aiDraftRow.storagePath)
+    expect(driver.delete).toHaveBeenCalledWith(dealCrossOrgRow.partitionCode, dealCrossOrgRow.storagePath)
+    expect(driver.delete).toHaveBeenCalledWith(retryRow.partitionCode, retryRow.storagePath)
   })
 })

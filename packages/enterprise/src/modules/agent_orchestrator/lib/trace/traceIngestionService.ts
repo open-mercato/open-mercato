@@ -263,7 +263,12 @@ export async function ingestTrace(
   if (run.costMinor == null && run.cost == null && run.model && (run.inputTokens != null || run.outputTokens != null)) {
     const usage = normalizeTotalsUsage(run.inputTokens, run.outputTokens)
     const cost = usage
-      ? await computeRunCost(em, { model: run.model, tenantId: run.tenantId, requests: [usage] })
+      ? await computeRunCost(em, {
+          model: run.model,
+          tenantId: run.tenantId,
+          organizationId: run.organizationId ?? organizationId ?? null,
+          requests: [usage],
+        })
       : null
     if (cost && cost.costMicros != null) {
       run.costMinor = cost.costMinor
@@ -418,7 +423,6 @@ function applyRunFields(run: AgentRun, payload: TraceIngest): void {
   if (payload.costMinor !== undefined) run.costMinor = payload.costMinor
   if (payload.currency !== undefined) run.currency = payload.currency
   if (payload.latencyMs !== undefined) run.latencyMs = payload.latencyMs
-  if (payload.contextRouting !== undefined) run.contextRouting = capSummary(payload.contextRouting)
   // `output` is handled asynchronously in `ingestTrace` (offload path); see below.
   run.updatedAt = new Date()
 }

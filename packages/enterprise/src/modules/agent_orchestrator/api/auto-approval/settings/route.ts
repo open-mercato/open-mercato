@@ -25,9 +25,11 @@ import { agentOrchestratorTag } from '../../openapi'
  * Read/write the tenant's standing decision about unattended action.
  *
  * Reading uses the module's view gate so the page is reachable wherever the
- * other agent pages are. Writing stays on `agents.manage`: it decides what may
- * happen to this tenant's data without a person in the loop. The handler
- * re-checks it so the rule holds even if the metadata guard is relaxed. The
+ * other agent pages are; `canWrite` tells the page whether to offer the form.
+ * Writing needs `agents.manage` in every organization of the tenant: it decides
+ * what may happen to the whole tenant's data without a person in the loop, so
+ * an admin limited to some organizations gets 403. The handler and the command
+ * both re-check it so the rule holds even if the metadata guard is relaxed. The
  * write goes through the undoable `agent_orchestrator.autoApprovalPolicy.update`
  * command, and `updatedAt` is the optimistic-lock version of the tenant's
  * config row.
@@ -44,7 +46,8 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const { policy, source, updatedAt } = await readTenantAutoApprovalPolicy(container, auth.tenantId ?? null)
-  return NextResponse.json({ policy, source, riskTiers: ACTION_RISK_TIERS, updatedAt })
+  const canWrite = await hasAutoApprovalWriteAccess(container, auth, auth.tenantId ?? null)
+  return NextResponse.json({ policy, source, riskTiers: ACTION_RISK_TIERS, updatedAt, canWrite })
 }
 
 export async function PUT(req: Request) {
@@ -59,7 +62,7 @@ export async function PUT(req: Request) {
 
   const container = await createRequestContainer()
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
-  const allowed = await hasAutoApprovalWriteAccess(container, auth, { tenantId: auth.tenantId, organizationId })
+  const allowed = await hasAutoApprovalWriteAccess(container, auth, auth.tenantId)
   if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   let body: unknown
@@ -118,6 +121,7 @@ const policyResponseSchema = z.object({
   source: z.enum(['tenant', 'default']),
   riskTiers: z.array(z.enum(ACTION_RISK_TIERS)),
   updatedAt: z.string().nullable(),
+  canWrite: z.boolean().optional(),
 })
 
 const conflictSchema = z.object({
@@ -134,7 +138,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Read the tenant auto-approval policy',
       description:
-        'Returns the policy the disposition service applies, whether it is the tenant’s own row or the inherited conservative default, and updatedAt — the optimistic-lock version to send back on save (null while the tenant has no row). Gated by agent_orchestrator.agents.view.',
+        'Returns the policy the disposition service applies, whether it is the tenant’s own row or the inherited conservative default, and updatedAt — the optimistic-lock version to send back on save (null while the tenant has no row), and canWrite — whether the caller holds agent_orchestrator.agents.manage in every organization of the tenant. Gated by agent_orchestrator.agents.view.',
       responses: [{ status: 200, description: 'Resolved policy', schema: policyResponseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
@@ -148,7 +152,7 @@ export const openApi: OpenApiRouteDoc = {
     PUT: {
       summary: 'Save the tenant auto-approval policy',
       description:
-        'Writes the tenant-scoped policy row (the master switch and the highest action risk that may run unattended) through the undoable agent_orchestrator.autoApprovalPolicy.update command. The complete object is required. Send the x-om-ext-optimistic-lock-expected-updated-at header with the updatedAt from GET to reject a stale save with 409. Requires agent_orchestrator.agents.manage.',
+        'Writes the tenant-scoped policy row (the master switch and the highest action risk that may run unattended) through the undoable agent_orchestrator.autoApprovalPolicy.update command. The complete object is required. Send the x-om-ext-optimistic-lock-expected-updated-at header with the updatedAt from GET to reject a stale save with 409. Requires agent_orchestrator.agents.manage in every organization of the tenant (or super admin).',
       responses: [{ status: 200, description: 'Saved policy', schema: policyResponseSchema }],
       errors: [
         {
@@ -159,7 +163,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         {
           status: 403,
-          description: 'Missing agent_orchestrator.agents.manage',
+          description: 'Missing agent_orchestrator.agents.manage in some organization of the tenant',
           schema: z.object({ error: z.string() }),
         },
         { status: 409, description: 'The policy changed since it was read', schema: conflictSchema },

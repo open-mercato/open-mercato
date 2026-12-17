@@ -213,9 +213,10 @@ export function normalizeAgentPrincipalDeclaration(
 
 /**
  * Trace-list filter facets (trace-eval overlay). `needs-review` is the union
- * facet the traces list tabs use: failed eval OR low confidence.
+ * facet the traces list tabs use: failed eval OR low confidence OR an integrity
+ * rule that asked for a human.
  */
-export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
+export const runFilterFacet = z.enum(['low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
 export type RunFilterFacet = z.infer<typeof runFilterFacet>
 
 /** Relative time windows for trace/metrics queries. */
@@ -268,6 +269,60 @@ export type RunSource = z.infer<typeof runSourceSchema>
 /** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
 export const runIntegrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])
 
+export const RUN_REVIEW_NOTE_MAX_LENGTH = 500
+export const LOW_CONFIDENCE_REVIEW_THRESHOLD = 0.5
+export const runReviewDispositionSchema = z.enum(['acknowledged', 'escalated', 'false_positive'])
+export type RunReviewDisposition = z.infer<typeof runReviewDispositionSchema>
+
+/**
+ * Whether a trace run belongs to the `needs-review` or `not-applicable` review
+ * queues and is eligible for human review acknowledgement. Running traces stay
+ * ineligible until they reach a terminal state.
+ */
+export function isRunReviewEligible(input: {
+  status?: string | null
+  evalPassed?: boolean | null
+  confidence?: number | null
+  integrityOutcome?: string | null
+}): boolean {
+  if (input.status === 'running') return false
+  if (input.integrityOutcome === 'needs_review' || input.integrityOutcome === 'not_applicable') return true
+  if (input.evalPassed === false) return true
+  if (
+    typeof input.confidence === 'number' &&
+    Number.isFinite(input.confidence) &&
+    input.confidence < LOW_CONFIDENCE_REVIEW_THRESHOLD
+  ) {
+    return true
+  }
+  return false
+}
+
+/** Body schema for POST /runs/:id/review — human review acknowledgement for Traces queues. */
+export const acknowledgeRunReviewSchema = z.object({
+  disposition: runReviewDispositionSchema.default('acknowledged'),
+  note: z
+    .string()
+    .trim()
+    .max(RUN_REVIEW_NOTE_MAX_LENGTH)
+    .nullable()
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : null)),
+})
+export type AcknowledgeRunReviewInput = z.infer<typeof acknowledgeRunReviewSchema>
+
+const optionalBooleanQueryParam = z.preprocess(
+  (value) => {
+    if (typeof value === 'boolean') return value
+    if (typeof value === 'string') {
+      const parsed = parseBooleanToken(value)
+      return parsed === null ? value : parsed
+    }
+    return value
+  },
+  z.boolean().optional(),
+)
+
 /** Query schema for GET /runs (list + ?id= detail). */
 export const runListQuerySchema = z
   .object({
@@ -285,6 +340,8 @@ export const runListQuerySchema = z
     agentType: agentTypeSchema.optional(),
     /** Only runs carrying the operator triage flag (`flagged_at` set). */
     flagged: z.coerce.boolean().optional(),
+    /** Include already-reviewed runs in the `needs-review` and `not-applicable` facets (default false). */
+    includeReviewed: optionalBooleanQueryParam,
     /** Only runs created strictly before this instant (ISO 8601) — the "previous run" lookup. */
     createdBefore: z.string().datetime({ offset: true }).optional(),
     /** Only runs that belong to this workflow / process instance. */
@@ -601,10 +658,10 @@ export type TraceManifestIngest = z.infer<typeof traceManifestIngestSchema>
 
 /** One execution-trace span. `externalSpanId` links children regardless of arrival order. */
 export const traceSpanIngestSchema = z.object({
-  externalSpanId: z.string().min(1),
+  externalSpanId: z.string().min(1).max(200),
   parentExternalSpanId: z.string().nullable().optional(),
   sequence: z.number().int().nonnegative(),
-  name: z.string().min(1),
+  name: z.string().min(1).max(200),
   kind: z.enum(['llm', 'tool', 'system']),
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().nullable().optional(),
@@ -644,7 +701,6 @@ export const traceIngestSchema = z.object({
   input: z.unknown().optional(),
   output: z.unknown().optional(),
   outputSummary: z.unknown().optional(),
-  contextRouting: z.unknown().optional(),
   spans: z.array(traceSpanIngestSchema).optional(),
   manifest: traceManifestIngestSchema.optional(),
 }).superRefine((value, ctx) => {
@@ -786,7 +842,7 @@ export const EVAL_CASE_EXPORT_VERSION = 1 as const
 
 export type EvalCaseExportItem = {
   id: string
-  sourceType: 'correction' | 'golden_run' | 'file'
+  sourceType: 'correction' | 'golden_run' | 'file' | 'manual'
   agentDefinitionId: string
   processType: string | null
   input: unknown
@@ -812,7 +868,7 @@ export const evalCaseExportQuerySchema = z
 export type EvalCaseExportQuery = z.infer<typeof evalCaseExportQuerySchema>
 
 export const evalCaseStatusSchema = z.enum(['draft', 'approved', 'archived'])
-export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file'])
+export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file', 'manual'])
 
 /**
  * Query schema for the read-only GET /eval-cases list. The route projects
@@ -2171,8 +2227,6 @@ const processDefinitionShape = {
   inputDefaults: z.record(z.string(), z.unknown()).nullable().optional(),
   /** JSON-Schema restricted to the OUTCOME-compatible subset; compiled lazily at start time. */
   inputSchema: z.record(z.string(), z.unknown()).nullable().optional(),
-  /** JSON-Schema describing the business outcome a completed execution produces. */
-  outcomeSchema: z.record(z.string(), z.unknown()).nullable().optional(),
   /**
    * The least-privilege features the bound workflow executes with. Writable ONLY
    * for a workflow this definition generated — a hand-authored workflow owns its
@@ -2184,7 +2238,6 @@ const processDefinitionShape = {
   goal: z.string().trim().max(2000).nullable().optional(),
   kpis: processKpisSchema.optional(),
   valueModel: processValueModelSchema.nullable().optional(),
-  uiMetadata: z.record(z.string(), z.unknown()).nullable().optional(),
   enabled: z.boolean().optional(),
 }
 
@@ -2256,6 +2309,10 @@ export const processSubjectSchema = z
     valueMinor: z.coerce.number().int().nullable().optional(),
     currency: z.string().length(3).nullable().optional(),
     fraud: z.coerce.boolean().nullable().optional(),
+    /** The execution waits on documents from the subject's party (`docs_requested` status). */
+    docsRequested: z.boolean().nullable().optional(),
+    /** The execution waits on an answer to an open question (`question_open` status). */
+    questionOpen: z.boolean().nullable().optional(),
     /** Non-filterable display extras (e.g. subjectParty, ownerLabel). */
     facets: z.record(z.string(), z.unknown()).nullable().optional(),
   })

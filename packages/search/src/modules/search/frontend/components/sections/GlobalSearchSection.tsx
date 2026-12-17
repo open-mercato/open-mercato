@@ -9,6 +9,7 @@ export type GlobalSearchSectionProps = {
   saving: boolean
   strategies: Set<string>
   fulltextConfigured: boolean
+  fulltextAvailable?: boolean
   vectorConfigured: boolean
   vectorAvailable?: boolean
   onToggleStrategy: (strategyId: string) => void
@@ -19,6 +20,7 @@ export function GlobalSearchSection({
   saving,
   strategies,
   fulltextConfigured,
+  fulltextAvailable,
   vectorConfigured,
   vectorAvailable,
   onToggleStrategy,
@@ -57,11 +59,15 @@ export function GlobalSearchSection({
                 <span className="font-medium">
                   {t('search.settings.globalSearch.fulltext', 'Full-Text Search')}
                 </span>
-                {!fulltextConfigured && (
-                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                {!fulltextConfigured ? (
+                  <span className="text-xs text-status-warning-text">
                     {t('search.settings.globalSearch.notConfigured', '(Not configured)')}
                   </span>
-                )}
+                ) : fulltextAvailable === false ? (
+                  <span className="text-xs text-status-warning-text">
+                    {t('search.settings.fulltext.providerUnavailable', 'Provider unavailable')}
+                  </span>
+                ) : null}
               </div>
               <p className="text-sm text-muted-foreground">
                 {t('search.settings.globalSearch.fulltextDescription', 'Fast, typo-tolerant search across all text fields.')}

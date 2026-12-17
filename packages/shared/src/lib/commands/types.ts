@@ -127,6 +127,12 @@ export type CommandRuntimeContext = {
    * already present in the logged context win, and non-string values are dropped.
    */
   auditCorrelation?: Record<string, string>
+  /**
+   * Optional idempotent operation identity for a write. When supplied, the
+   * command bus stamps it onto the audit entry context and uses it to establish
+   * one recoverable outcome across retries and interruptions.
+   */
+  operationId?: string
 }
 
 export type CommandRunAsContext = {
@@ -194,6 +200,10 @@ export function isAmbientCommandExecution<TResult>(
 export type CommandExecuteResult<TResult> = {
   result: TResult
   logEntry: any | null
+  /** Unique operation identity assigned to this write execution. */
+  operationId?: string
+  /** True when the execution reconciled an already-committed operation by `operationId`. */
+  reconciled?: boolean
   ambient?: AmbientCommandExecution<TResult>
   /**
    * True when an atomic redo finalized its source action log in the same
@@ -273,6 +283,13 @@ export interface CommandHandler<TInput = unknown, TResult = unknown> {
    */
   readonly atomicReplay?: boolean
   /**
+   * Opts normal execution into a single managed transaction spanning `prepare`,
+   * `execute`, `captureAfter`, `buildLog`, and `persistLog`. Handlers enabling
+   * this MUST reuse `ctx.transactionalEm` for all database reads and writes so
+   * capture or history failures roll back domain changes cleanly.
+   */
+  readonly atomicWrite?: boolean
+  /**
    * Acquires every authorization-state lock needed by an atomic replay before
    * request-level replay authorization and feature-gated interceptors run.
    * Implementations MUST discover their complete actor/target/destination set
@@ -336,6 +353,11 @@ export type CommandExecutionOptions<TInput> = {
    * resourceId. Ignored when the handler has no `redo` method (legacy replay path).
    */
   redoLogEntry?: CommandUndoLogEntry | null
+  /**
+   * Optional stable operation identity for idempotent write recovery and lookup.
+   * When omitted, the command bus generates a fresh UUID per execution.
+   */
+  operationId?: string
 }
 
 export function defaultUndoToken(): string {

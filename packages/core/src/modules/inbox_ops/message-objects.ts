@@ -1,5 +1,4 @@
 import type { MessageObjectTypeDefinition } from '@open-mercato/shared/modules/messages/types'
-import { InboxEmailPreview } from './components/messages/InboxEmailPreview'
 
 export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
@@ -9,7 +8,6 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
     messageTypes: ['inbox_ops.email', 'inbox_ops.reply'],
     labelKey: 'inbox_ops.title',
     icon: 'mail-open',
-    PreviewComponent: InboxEmailPreview,
     actions: [
       {
         id: 'view',

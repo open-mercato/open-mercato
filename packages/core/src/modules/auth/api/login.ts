@@ -22,6 +22,11 @@ import {
   AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
   createAuthRateLimitClientToken,
 } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AUTH_DEVICE_COOKIE,
+  buildAuthDeviceCookieOptions,
+  resolveOrCreateLoginDevice,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -222,7 +227,7 @@ async function handleLoginRequest(req: Request) {
   }
   async function emitLoginEvent(
     event: 'auth.login.success' | 'auth.login.failed',
-    payload: { email: string; id?: string; userId?: string | null; reason?: string },
+    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null },
     attemptId: string,
   ): Promise<void> {
     try {
@@ -313,12 +318,16 @@ async function handleLoginRequest(req: Request) {
     await revokeProvisionalSession(auth, String(loginSession.id))
     throw error
   }
+  const loginScope = {
+    tenantId: resolvedTenantId,
+    organizationId: user.organizationId ? String(user.organizationId) : null,
+  }
   const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
-    orgId: user.organizationId ? String(user.organizationId) : null,
+    orgId: loginScope.organizationId,
     email: sessionEmail,
     roles: userRoleNames
   })
@@ -370,13 +379,16 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode, headers: interceptedResponse.headers },
     )
   }
+  const loginDevice = resolveOrCreateLoginDevice(req)
   const successPayload = { id: String(user.id), email: sessionEmail }
   if (signInEventsEnabled) {
-    void emitLoginEvent('auth.login.success', successPayload, String(loginSession.id))
+    void emitLoginEvent(
+      'auth.login.success',
+      { ...successPayload, ...(loginDevice ? { deviceId: loginDevice.deviceId } : {}) },
+      String(loginSession.id),
+    )
   } else {
-    void emitAuthEvent('auth.login.success', {
-      ...successPayload, tenantId: resolvedTenantId, organizationId: loginEventScope.organizationId,
-    }).catch(() => undefined)
+    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
   }
 
   const interceptedBody = interceptedResponse.body
@@ -404,6 +416,9 @@ async function handleLoginRequest(req: Request) {
       secure: process.env.NODE_ENV === 'production',
       maxAge: AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
     })
+  }
+  if (loginDevice) {
+    res.cookies.set(AUTH_DEVICE_COOKIE, loginDevice.cookieValue, buildAuthDeviceCookieOptions())
   }
   // A successful login changes the browser's identity. The scope-selection cookies
   // (`om_selected_org`, `om_selected_tenant`) outlive sessions by design (30-day

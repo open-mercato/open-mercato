@@ -23,7 +23,10 @@ export type ConsentDocumentSnapshot = {
   contentHash?: string | null
 }
 
+export class ConsentWithdrawalConflict extends Error {}
+
 export type RecordConsentInput = {
+  expectedGrantUpdatedAt?: Date
   userId: string
   tenantId?: string | null
   organizationId?: string | null
@@ -33,6 +36,7 @@ export type RecordConsentInput = {
   source?: string | null
   ipAddress?: string | null
   document?: ConsentDocumentSnapshot | null
+  label?: { key: string; hash: string } | null
   idempotencyKey: string
 }
 
@@ -45,6 +49,7 @@ export type RecordConsentResult = {
 export type EraseConsentSubjectInput = {
   userId: string
   tenantId: string | null
+  tx?: EntityManager
 }
 
 export type EraseConsentSubjectResult = {
@@ -171,17 +176,60 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       })
       const subjectRef = deriveConsentSubjectRef(subjectSalt, userId)
 
+      const decryptScope = { tenantId, organizationId }
       const existingEvent = await txEm.findOne(ConsentEvent, {
         subjectRef,
         tenantId,
         idempotencyKey,
       } as FilterQuery<ConsentEvent>)
       if (existingEvent) {
+        if (input.expectedGrantUpdatedAt) {
+          const currentProjection = await findOneWithDecryption(
+            txEm,
+            UserConsent,
+            {
+              userId,
+              tenantId,
+              consentType: input.consentType,
+            } as FilterQuery<UserConsent>,
+            undefined,
+            decryptScope,
+          )
+          if (
+            !currentProjection
+            || currentProjection.isGranted
+            || currentProjection.deletedAt
+            || (currentProjection.organizationId ?? null) !== organizationId
+          ) {
+            throw new ConsentWithdrawalConflict()
+          }
+        }
         return {
           eventId: existingEvent.id,
           subjectRef,
           deduplicated: true,
         }
+      }
+
+      let projection = await findOneWithDecryption(
+        txEm,
+        UserConsent,
+        {
+          userId,
+          tenantId,
+          consentType: input.consentType,
+        } as FilterQuery<UserConsent>,
+        undefined,
+        decryptScope,
+      )
+
+      if (input.expectedGrantUpdatedAt && (
+        !projection?.isGranted
+        || (projection.organizationId ?? null) !== organizationId
+        || (projection.updatedAt ?? projection.createdAt).getTime() !== input.expectedGrantUpdatedAt.getTime()
+        || projection.deletedAt
+      )) {
+        throw new ConsentWithdrawalConflict()
       }
 
       const eventIntegrityHash = computeConsentEventIntegrityHash({
@@ -195,6 +243,8 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         documentKind: docKind,
         documentVersion: docVersion,
         documentContentHash: docHash,
+        labelKey: input.label?.key,
+        labelHash: input.label?.hash,
       })
 
       let insertedEventId: string
@@ -213,6 +263,8 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
             documentKind: docKind,
             documentVersion: docVersion,
             documentContentHash: docHash,
+            labelKey: input.label?.key ?? null,
+            labelHash: input.label?.hash ?? null,
             idempotencyKey,
             integrityHash: eventIntegrityHash,
             anonymizedAt: null,
@@ -236,19 +288,6 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
           deduplicated: true,
         }
       }
-
-      const decryptScope = { tenantId, organizationId }
-      let projection = await findOneWithDecryption(
-        txEm,
-        UserConsent,
-        {
-          userId,
-          tenantId,
-          consentType: input.consentType,
-        } as FilterQuery<UserConsent>,
-        undefined,
-        decryptScope,
-      )
 
       const isGranted = input.action === 'granted'
       const grantedAt = isGranted ? occurredAt : (projection?.grantedAt ?? null)
@@ -356,17 +395,14 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
     return deriveConsentSubjectRef(subject.subjectSalt, userId)
   }
 
-  const eraseConsentSubject: ConsentLogService['eraseConsentSubject'] = async ({ userId, tenantId }) => {
-    const workEm = typeof (em as { fork?: unknown }).fork === 'function'
-      ? (em.fork({ useContext: false }) as EntityManager)
-      : em
-
-    return runNestedOrDirect(workEm, async (txEm) => {
-      await lockConsentSubject(txEm, userId, tenantId)
+  const eraseConsentSubject: ConsentLogService['eraseConsentSubject'] = async ({ userId, tenantId, tx }) => {
+    const normalizedUserId = userId.toLowerCase()
+    const executeErase = async (txEm: EntityManager): Promise<EraseConsentSubjectResult> => {
+      await lockConsentSubject(txEm, normalizedUserId, tenantId)
       const subject = await findOneWithDecryption(
         txEm,
         ConsentSubject,
-        { userId, tenantId } as FilterQuery<ConsentSubject>,
+        { userId: normalizedUserId, tenantId } as FilterQuery<ConsentSubject>,
         undefined,
         { tenantId, organizationId: null },
       )
@@ -379,7 +415,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         }
       }
 
-      const subjectRef = deriveConsentSubjectRef(subject.subjectSalt, userId)
+      const subjectRef = deriveConsentSubjectRef(subject.subjectSalt, normalizedUserId)
       const now = new Date()
 
       // Clear ONLY unsealed columns on retained ledger rows; NEVER modify sealed columns or integrity_hash.
@@ -391,7 +427,7 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
       // Hard-delete projection rows carrying the raw user_id.
       const projectionsDeleted = await txEm.nativeDelete(
         UserConsent,
-        { userId, tenantId } as FilterQuery<UserConsent>,
+        { userId: normalizedUserId, tenantId } as FilterQuery<UserConsent>,
       )
       // Hard-delete the salt row so subject_ref becomes permanently unlinkable from user_id.
       const deletedSubjects = await txEm.nativeDelete(
@@ -405,7 +441,17 @@ export function createConsentLogService(em: EntityManager): ConsentLogService {
         projectionsDeleted,
         subjectDeleted: deletedSubjects > 0,
       }
-    })
+    }
+
+    if (tx) {
+      return executeErase(tx)
+    }
+
+    const workEm = typeof (em as { fork?: unknown }).fork === 'function'
+      ? (em.fork({ useContext: false }) as EntityManager)
+      : em
+
+    return runNestedOrDirect(workEm, executeErase)
   }
 
   return {

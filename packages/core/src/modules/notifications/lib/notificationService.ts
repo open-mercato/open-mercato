@@ -1,7 +1,11 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
+import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { Notification, type NotificationStatus } from '../data/entities'
 import type { CreateNotificationInput, CreateBatchNotificationInput, CreateRoleNotificationInput, CreateFeatureNotificationInput, ExecuteActionInput } from '../data/validators'
@@ -19,7 +23,6 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import {
   buildNotificationEntity,
   emitNotificationCreated,
-  emitNotificationCreatedBatch,
   type NotificationContentInput,
   type NotificationTenantContext,
 } from './notificationFactory'
@@ -55,6 +58,11 @@ function getDb(em: EntityManager): Kysely<any> {
 
 const UNIQUE_NOTIFICATION_ACTIVE_STATUSES: NotificationStatus[] = ['unread', 'read', 'actioned']
 const NOTIFICATION_RESOURCE_KIND = 'notifications.notification'
+const builtInCommandGuardKinds = new Map([
+  ['staff.leave-requests.accept', 'staff.leave_request'],
+  ['staff.leave-requests.reject', 'staff.leave_request'],
+  ['workflows.tasks.complete', 'workflows.user_task'],
+])
 
 function normalizeOrgScope(organizationId: string | null | undefined): string | null {
   return organizationId ?? null
@@ -194,8 +202,14 @@ async function findScopedNotificationOrThrow(
   return notification
 }
 
+// Recipient-targeted browser events without an organization use the SSE bridge's legacy
+// audience (tenant plus recipients). Their wildcard subscribers still receive no routing scope.
+function notificationSseScope(source: NotificationTenantContext) {
+  return source.organizationId == null ? undefined : organizationEventScope(source)
+}
+
 async function emitNotificationSseEvents(
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> },
+  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> },
   notifications: Notification[],
   ctx: NotificationServiceContext,
 ): Promise<void> {
@@ -210,7 +224,7 @@ async function emitNotificationSseEvents(
     organizationId: normalizeOrgScope(ctx.organizationId),
     recipientUserIds: visibleRecipientUserIds,
     count: visible.length,
-  })
+  }, notificationSseScope(ctx))
 
   for (const notification of visible) {
     await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
@@ -218,8 +232,13 @@ async function emitNotificationSseEvents(
       organizationId: notification.organizationId ?? null,
       recipientUserId: notification.recipientUserId,
       notification: toNotificationDto(notification),
-    })
+    }, notificationSseScope(notification))
   }
+}
+
+type NotificationWrite = {
+  notification: Notification
+  refreshed: boolean
 }
 
 async function createOrRefreshNotification(
@@ -228,7 +247,7 @@ async function createOrRefreshNotification(
   recipientUserId: string,
   ctx: NotificationTenantContext,
   channels: string[] | null,
-): Promise<Notification> {
+): Promise<NotificationWrite> {
   if (input.groupKey && input.groupKey.trim().length > 0) {
     const orgScope = normalizeOrgScope(ctx.organizationId) ?? 'global'
     const lockKey = `notifications:${ctx.tenantId}:${orgScope}:${recipientUserId}:${input.type}:${input.groupKey}`
@@ -252,11 +271,11 @@ async function createOrRefreshNotification(
 
     if (existing) {
       applyNotificationContent(existing, input, recipientUserId, ctx, channels)
-      return existing
+      return { notification: existing, refreshed: true }
     }
   }
 
-  return buildNotificationEntity(em, input, recipientUserId, ctx, channels)
+  return { notification: buildNotificationEntity(em, input, recipientUserId, ctx, channels), refreshed: false }
 }
 
 export interface NotificationServiceContext {
@@ -264,6 +283,8 @@ export interface NotificationServiceContext {
   organizationId?: string | null
   organizationIds?: string[] | null
   userId?: string | null
+  request?: Request
+  actorRoles?: string[]
 }
 
 export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInput & {
@@ -306,11 +327,16 @@ export interface NotificationService {
     sourceEntityId: string,
     ctx: NotificationServiceContext
   ): Promise<number>
+  deleteByGroupKey?(
+    type: string,
+    groupKey: string,
+    ctx: NotificationServiceContext
+  ): Promise<number>
 }
 
 export interface NotificationServiceDeps {
   em: EntityManager
-  eventBus: { emit: (event: string, payload: unknown) => Promise<void> }
+  eventBus: { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
   commandBus?: {
     execute: (
       commandId: string,
@@ -420,29 +446,37 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     return resolved
   }
 
+  const publishBatch = async (writes: NotificationWrite[], ctx: NotificationServiceContext): Promise<Notification[]> => {
+    const notifications = writes.map(({ notification }) => notification)
+    await invalidateNotificationCache(container, ctx, 'created')
+    for (const { notification, refreshed } of writes) {
+      await emitNotificationCreated(eventBus, notification, ctx, refreshed)
+    }
+    await emitNotificationSseEvents(eventBus, notifications, ctx)
+    return notifications
+  }
+
   return {
     async create(input, ctx) {
       const { recipientUserId, ...content } = input
       const channels = await resolveChannelsFor(content, recipientUserId, ctx)
       const writeEm = rootEm.fork()
-      const notification = await writeEm.transactional(async (tx) => {
+      const { notification, refreshed } = await writeEm.transactional(async (tx) => {
         await assertNotificationRecipientsInScope(tx, [recipientUserId], ctx)
-        const entity = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
+        const write = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
         await tx.flush()
-        return entity
+        return write
       })
 
       await invalidateNotificationCache(container, ctx, 'created')
-      // Always emit the domain event (drives the deliver subscriber → push/email/…). Only bump the
-      // live in-app bell when this notification is actually visible in-app.
-      await emitNotificationCreated(eventBus, notification, ctx)
+      await emitNotificationCreated(eventBus, notification, ctx, refreshed)
       if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
           organizationId: notification.organizationId ?? null,
           recipientUserId: notification.recipientUserId,
           notification: toNotificationDto(notification),
-        })
+        }, notificationSseScope(notification))
       }
 
       return notification
@@ -455,7 +489,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const recipientUserIds = Array.from(new Set(input.recipientUserIds))
       if (options?.skipExistingGroup) recipientUserIds.sort((left, right) => left.localeCompare(right))
       const { recipientUserIds: _recipientUserIds, ...content } = input
-      const notifications: Notification[] = []
+      const writes: NotificationWrite[] = []
       const resolved = await resolveChannelsForRecipients(content, recipientUserIds, ctx)
       const writeEm = rootEm.fork()
 
@@ -475,18 +509,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
             })
             if (existing) continue
           }
-          const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
-          notifications.push(notification)
+          writes.push(await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels))
         }
         await tx.flush()
       })
 
-      if (options?.skipExistingGroup && notifications.length === 0) return []
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreatedBatch(eventBus, notifications, ctx)
-      await emitNotificationSseEvents(eventBus, notifications, ctx)
-
-      return notifications
+      if (options?.skipExistingGroup && writes.length === 0) return []
+      return publishBatch(writes, ctx)
     },
 
     async createForRole(input, ctx) {
@@ -512,24 +541,19 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       const { roleId: _roleId, ...content } = input
-      const notifications: Notification[] = []
+      const writes: NotificationWrite[] = []
       const uniqueRecipientUserIds = Array.from(new Set(recipientUserIds))
       const resolved = await resolveChannelsForRecipients(content, uniqueRecipientUserIds, ctx)
       const writeEm = rootEm.fork()
 
       await writeEm.transactional(async (tx) => {
         for (const { recipientUserId, channels } of resolved) {
-          const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
-          notifications.push(notification)
+          writes.push(await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels))
         }
         await tx.flush()
       })
 
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreatedBatch(eventBus, notifications, ctx)
-      await emitNotificationSseEvents(eventBus, notifications, ctx)
-
-      return notifications
+      return publishBatch(writes, ctx)
     },
 
     async createForFeature(input, ctx) {
@@ -610,24 +634,19 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         additionalRequiredFeatures: _additionalRequiredFeatures,
         ...content
       } = input
-      const notifications: Notification[] = []
+      const writes: NotificationWrite[] = []
       const uniqueRecipientUserIds = Array.from(new Set(authorizedRecipientUserIds))
       const resolved = await resolveChannelsForRecipients(content, uniqueRecipientUserIds, ctx)
       const writeEm = rootEm.fork()
 
       await writeEm.transactional(async (tx) => {
         for (const { recipientUserId, channels } of resolved) {
-          const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
-          notifications.push(notification)
+          writes.push(await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels))
         }
         await tx.flush()
       })
 
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreatedBatch(eventBus, notifications, ctx)
-      await emitNotificationSseEvents(eventBus, notifications, ctx)
-
-      return notifications
+      return publishBatch(writes, ctx)
     },
 
     async markAsRead(notificationId, ctx) {
@@ -644,7 +663,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           notificationId: notification.id,
           userId: ctx.userId,
           tenantId: ctx.tenantId,
-        })
+        }, organizationEventScope(notification))
       }
 
       return notification
@@ -687,14 +706,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           notificationId: notification.id,
           userId: ctx.userId,
           tenantId: ctx.tenantId,
-        })
+        }, organizationEventScope(notification))
 
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
           organizationId: notification.organizationId ?? null,
           recipientUserId: notification.recipientUserId,
           notification: toNotificationDto(notification),
-        })
+        }, notificationSseScope(notification))
       }
 
       return updatedRows.length
@@ -713,7 +732,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         notificationId: notification.id,
         userId: ctx.userId,
         tenantId: ctx.tenantId,
-      })
+      }, organizationEventScope(notification))
 
       return notification
     },
@@ -746,7 +765,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         userId: ctx.userId,
         tenantId: ctx.tenantId,
         status: targetStatus,
-      })
+      }, organizationEventScope(notification))
 
       return notification
     },
@@ -769,11 +788,48 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         throw actionAlreadyExecuted()
       }
 
+      let target: {
+        userId: string
+        resourceKind: string
+        resourceId: string
+        operation: 'create' | 'update' | 'delete'
+        authorize: NonNullable<NotificationTypeAction['mutationGuard']>['authorize']
+      } | undefined
+      const targetOrganizationId = notification.organizationId ?? null
+      const targetOrganizationIds = targetOrganizationId ? [targetOrganizationId] : []
+      const targetOrganizationScope = {
+        tenantId: ctx.tenantId,
+        selectedId: targetOrganizationId,
+        filterIds: targetOrganizationIds,
+        allowedIds: targetOrganizationIds,
+      }
+      const commandInput: Record<string, unknown> = {
+        ...input.payload,
+        id: notification.sourceEntityId,
+      }
+
       if (action.commandId) {
         const declared = findDeclaredCommandAction(notification.type, action)
-        if (!declared || !(await userHoldsActionFeatures(declared.requiredFeatures, ctx))) {
+        const allowedOrganizationIds = ctx.organizationIds === undefined
+          ? (ctx.organizationId ? [ctx.organizationId] : [])
+          : ctx.organizationIds
+        if (!declared || !ctx.userId || !ctx.tenantId || !container || !commandBus
+          || targetOrganizationId !== (ctx.organizationId ?? null)
+          || !isOrganizationAccessAllowed({ isSuperAdmin: false, allowedOrganizationIds, targetOrganizationId })
+          || !(await userHoldsActionFeatures(declared.requiredFeatures, { ...ctx, organizationId: targetOrganizationId }))) {
           throw await actionForbidden()
         }
+        const sourceKind = notification.sourceEntityType?.replace(/:/g, '.').trim()
+        const builtInKind = builtInCommandGuardKinds.get(action.commandId)
+        const resourceKind = (declared.mutationGuard?.resourceKind ?? builtInKind)?.trim()
+        const resourceId = notification.sourceEntityId
+        const operation = declared.mutationGuard?.operation ?? 'update'
+        if (!resourceKind || !resourceId) throw await actionForbidden()
+        if (builtInKind && (sourceKind !== builtInKind || resourceKind !== builtInKind || operation !== 'update')) {
+          throw await actionForbidden()
+        }
+
+        target = { userId: ctx.userId, resourceKind, resourceId, operation, authorize: declared.mutationGuard?.authorize }
       }
 
       const actionedAt = new Date()
@@ -784,7 +840,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       // Atomically claim the notification so only one concurrent request can run
       // the side-effecting command. The conditional UPDATE matches only while the
       // notification has not been actioned yet; a losing request updates 0 rows.
-      const claimResult = (await getDb(em)
+      const claim = getDb(em)
         .updateTable('notifications' as any)
         .set({
           status: 'actioned',
@@ -797,7 +853,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
         .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
-        .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
+      const scopedClaim = target
+        ? claim
+          .where('type', '=', notification.type)
+          .where('organization_id', 'is not distinct from', targetOrganizationId)
+          .where('source_entity_type', 'is not distinct from', notification.sourceEntityType ?? null)
+          .where('source_entity_id', 'is not distinct from', notification.sourceEntityId ?? null)
+        : claim
+      const claimResult = (await scopedClaim.executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
         throw actionAlreadyExecuted()
@@ -828,33 +891,58 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
       let result: unknown = null
 
-      if (action.commandId && commandBus && container) {
-        const commandInput = {
-          ...input.payload,
-          id: notification.sourceEntityId,
-        }
-
-        // Build a CommandRuntimeContext from the notification service context
-        const commandCtx = {
-          container,
+      if (target && action.commandId && commandBus && container) {
+        const commandCtx: CommandRuntimeContext = {
+          container: container as CommandRuntimeContext['container'],
           auth: {
-            sub: ctx.userId,
+            sub: target.userId,
             tenantId: ctx.tenantId,
-            orgId: ctx.organizationId,
+            orgId: targetOrganizationId,
+            ...(ctx.actorRoles ? { roles: ctx.actorRoles } : {}),
           },
-          organizationScope: null,
-          selectedOrganizationId: ctx.organizationId ?? null,
-          organizationIds: ctx.organizationId ? [ctx.organizationId] : null,
+          organizationScope: targetOrganizationScope,
+          selectedOrganizationId: targetOrganizationId,
+          organizationIds: targetOrganizationIds,
+          request: ctx.request,
         }
 
         let commandResult: { result: unknown }
+        let targetGuard: Awaited<ReturnType<typeof runRouteMutationGuards>>
         try {
+          if (target.authorize) {
+            const authorized = await target.authorize(target.resourceId, commandCtx).catch((error: unknown) => {
+              getTelemetryRuntime()?.reportError(error, {
+                module: 'notifications',
+                code: 'notifications.action_target_authorization_failed',
+              })
+              return false
+            })
+            if (!authorized) throw await actionForbidden()
+          }
+          targetGuard = await runRouteMutationGuards({
+            container: commandCtx.container,
+            req: ctx.request ?? { method: 'POST', headers: new Headers() },
+            legacyOperation: target.operation,
+            auth: {
+              userId: target.userId,
+              tenantId: ctx.tenantId,
+              organizationId: targetOrganizationId,
+              organizationScope: targetOrganizationScope,
+            },
+            input: {
+              resourceKind: target.resourceKind,
+              resourceId: target.resourceId,
+              operation: target.operation,
+              mutationPayload: commandInput,
+            },
+          })
+          if (!targetGuard.ok) throw new CrudHttpError(targetGuard.errorStatus, targetGuard.errorBody)
           commandResult = await commandBus.execute(action.commandId, {
-            input: commandInput,
+            input: { ...commandInput, ...targetGuard.modifiedPayload, id: target.resourceId },
             ctx: commandCtx,
             metadata: {
               tenantId: ctx.tenantId,
-              organizationId: ctx.organizationId,
+              organizationId: targetOrganizationId,
               resourceKind: 'notifications',
             },
           })
@@ -870,6 +958,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         }
 
         result = commandResult.result
+        await targetGuard.runAfterSuccess()
       }
 
       notification.status = 'actioned'
@@ -889,7 +978,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         actionId: input.actionId,
         userId: ctx.userId,
         tenantId: ctx.tenantId,
-      })
+      }, organizationEventScope(notification))
 
       return { notification, result }
     },
@@ -1013,6 +1102,40 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
       return deletedCount
     },
+
+    async deleteByGroupKey(type, groupKey, ctx) {
+      if (!type.trim() || !groupKey.trim()) return 0
+      // Fork isolates the bulk delete from any caller-scoped identity map.
+      const em = rootEm.fork()
+      type NotificationGroupDeleteDb = {
+        notifications: {
+          type: string
+          group_key: string | null
+          tenant_id: string
+          organization_id: string | null
+        }
+      }
+      const db = em.getKysely<NotificationGroupDeleteDb>()
+      const orgScope = normalizeOrgScope(ctx.organizationId)
+
+      let query = db
+        .deleteFrom('notifications')
+        .where('type', '=', type)
+        .where('group_key', '=', groupKey)
+        .where('tenant_id', '=', ctx.tenantId)
+
+      query = orgScope
+        ? query.where('organization_id', '=', orgScope)
+        : query.where('organization_id', 'is', null)
+
+      const deleteResult = await query.executeTakeFirst()
+      const deletedCount = Number(deleteResult?.numDeletedRows ?? 0)
+      if (deletedCount > 0) {
+        await invalidateNotificationCache(container, ctx, 'deleted')
+      }
+
+      return deletedCount
+    },
   }
 }
 
@@ -1024,7 +1147,7 @@ export function resolveNotificationService(container: {
   resolve: (name: string) => unknown
 }): NotificationService {
   const em = container.resolve('em') as EntityManager
-  const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown) => Promise<void> }
+  const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
 
   // commandBus may not be registered in all contexts, so resolve it safely
   let commandBus: NotificationServiceDeps['commandBus']

@@ -64,6 +64,7 @@ function createEm(variantRows: Array<{ product_id: string | null }>) {
     flush: jest.fn(async () => undefined),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     getConnection: jest.fn(() => ({ execute })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -185,6 +186,8 @@ describe('wms inventory low stock event profile resolution', () => {
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining('select product_id from catalog_product_variants'),
       [VARIANT_ID, ORG, TENANT],
+      'all',
+      undefined,
     )
     expect(lowStockEmissions()).toEqual([
       [
@@ -196,6 +199,7 @@ describe('wms inventory low stock event profile resolution', () => {
           tenantId: TENANT,
           organizationId: ORG,
         }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })
@@ -289,6 +293,7 @@ describe('wms inventory low stock event profile resolution', () => {
           availableQuantity: '2',
           state: 'below_safety_stock',
         }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })
@@ -334,6 +339,7 @@ describe('wms inventory low stock event profile resolution', () => {
       [
         'wms.inventory.low_stock',
         expect.objectContaining({ catalogVariantId: VARIANT_ID, availableQuantity: '2', organizationId: ORG }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })

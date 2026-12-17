@@ -50,6 +50,7 @@ import {
   type RunIntegrityStamp,
 } from './persistence'
 import { deriveRunConfidence } from './runConfidence'
+import { resolveOpenCodeRunTimeoutMs } from './runTimeouts'
 import type { AgentRunSessionStore } from './agentRunSessionStore'
 import type { AgentWorkspaceLease, AgentWorkspaceManager } from './agentWorkspaceManager'
 import { collectArtifacts } from './artifactCollector'
@@ -152,24 +153,6 @@ const SESSION_TTL_MINUTES = 120
 const IDLE_GRACE_MS = 500
 /** How often to poll the shared store for the captured outcome (cross-process). */
 const OUTCOME_POLL_MS = 750
-
-/**
- * Wall-clock backstop for a single OpenCode run. Completion is normally signalled
- * by the captured outcome or an SSE busy→idle transition, but a wedged container
- * or a silently-dropped stream can leave both pending forever — which would pin
- * the run and defer the per-run session token's revocation to its 120m TTL. This
- * deadline guarantees the run always terminates and reaches the `finally` cleanup.
- * Override with `OM_OPENCODE_RUN_TIMEOUT_MS` (ms); defaults to 5 minutes. A caller
- * may also pass a per-run override (`ctx.runTimeoutMs`) which wins when valid —
- * delegated sub-agent runs use this to bound a hung sub-agent well below the
- * top-level budget.
- */
-const DEFAULT_RUN_TIMEOUT_MS = 5 * 60_000
-function resolveRunTimeoutMs(overrideMs?: number): number {
-  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs > 0) return overrideMs
-  const raw = Number.parseInt(process.env.OM_OPENCODE_RUN_TIMEOUT_MS ?? '', 10)
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RUN_TIMEOUT_MS
-}
 
 /**
  * Runs a file-defined (OpenCode) agent end-to-end and returns the SAME typed
@@ -290,6 +273,7 @@ export class OpenCodeAgentRunner {
       runId,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
+      ttlMs: SESSION_TTL_MINUTES * 60_000,
     })
 
     // Tool/skill calls observed on the SSE stream during this run. Collected here
@@ -408,7 +392,7 @@ export class OpenCodeAgentRunner {
         toolCallSink: capturedToolCalls,
         onProgress: emitProgress,
         messageSink: messageCollector,
-        runTimeoutMs: resolveRunTimeoutMs(ctx.runTimeoutMs),
+        runTimeoutMs: resolveOpenCodeRunTimeoutMs(ctx.runTimeoutMs),
       })
 
       if (capturedOutcome === NO_OUTCOME) {

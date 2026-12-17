@@ -22,6 +22,10 @@ import {
   buildEphemeralInitializationEnvironment,
   resolveEphemeralSecretValue,
   resolveEphemeralSuperadminPassword,
+  generateEphemeralEncryptionKeys,
+  resolveEphemeralEncryptionKeys,
+  applyEphemeralEncryptionKeysToEnvironment,
+  runIntegrationTestsInEphemeralEnvironment,
   ephemeralPostgresInitSql,
   shouldReuseBuildArtifacts,
   acquireEphemeralRuntimeLock,
@@ -35,7 +39,12 @@ import {
   createOnceAsync,
   withoutCoverageEnvironment,
   buildCoverageReportEnvironment,
+  buildEphemeralAppBuildEnvironment,
 } from '../integration'
+import {
+  inspectTenantEncryptionSecret,
+  isPublishedFormsMasterKey,
+} from '@open-mercato/shared/lib/encryption/keyPolicy'
 import type { CapturedOutputProcess, ShutdownProcessRef } from '../integration'
 import { resolveSpawnCommand } from '../../spawn'
 import { resolveInitSuperadminCredentials } from '../../init-secrets'
@@ -1714,6 +1723,41 @@ describeOnPosix('terminateProcessTree against a real detached process tree', () 
 })
 
 describe('isolated initialization password policy', () => {
+  it.each([undefined, '', '   '])('keeps ephemeral login fixtures available with an unset email (%p)', (email) => {
+    const runtime = {
+      NODE_ENV: 'production',
+      OM_INIT_FLOW: 'true',
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      DEMO_MODE: 'false',
+      OM_INIT_SUPERADMIN_EMAIL: email,
+      OM_INIT_SUPERADMIN_PASSWORD: 'Isolated-Fixture-Password-42!',
+    }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.DEMO_MODE).toBe('true')
+    expect(initialization.OM_INIT_SUPERADMIN_EMAIL).toBe('superadmin@acme.com')
+    expect(initialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('false')
+    expect(runtime.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+    expect(initialization.OM_INIT_SUPERADMIN_PASSWORD).toBe(runtime.OM_INIT_SUPERADMIN_PASSWORD)
+    expect(runtime.DEMO_MODE).toBe('false')
+    expect(runtime.OM_INIT_SUPERADMIN_EMAIL).toBe(email)
+  })
+
+  it('preserves the configured fixture identity and production credential validation', () => {
+    const runtime = {
+      NODE_ENV: 'production',
+      DEMO_MODE: 'false',
+      OM_INIT_SUPERADMIN_EMAIL: 'isolated-admin@example.test',
+    }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.OM_INIT_SUPERADMIN_EMAIL).toBe(runtime.OM_INIT_SUPERADMIN_EMAIL)
+    expect(() => resolveInitSuperadminCredentials([], initialization)).toThrow()
+    expect(() => resolveInitSuperadminCredentials([], {
+      ...initialization,
+      OM_INIT_SUPERADMIN_PASSWORD: 'secret',
+    })).toThrow()
+    expect(runtime.DEMO_MODE).toBe('false')
+  })
+
   it('validates historical fixtures against an explicit initialization-only policy', async () => {
     const { buildPasswordSchema, getPasswordPolicy } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
     const runtime = {
@@ -1749,6 +1793,17 @@ describe('isolated initialization password policy', () => {
     const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
     expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
   })
+
+  it('disables self-service onboarding only during non-preview ephemeral initialization so seeded test fixtures remain active', () => {
+    const runtime = { SELF_SERVICE_ONBOARDING_ENABLED: 'true', DEMO_MODE: 'false' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('false')
+    expect(runtime.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+
+    const previewRuntime = { OM_PREVIEW_DEPLOYMENT: 'true', SELF_SERVICE_ONBOARDING_ENABLED: 'true' }
+    const previewInitialization = buildEphemeralInitializationEnvironment(previewRuntime)
+    expect(previewInitialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+  })
 })
 
 describe('buildCoverageReportEnvironment', () => {
@@ -1766,5 +1821,322 @@ describe('buildCoverageReportEnvironment', () => {
       '--enable-source-maps --max-old-space-size=4096 --max-old-space-size=8192',
     )
     expect(environment.NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=4096')
+  })
+})
+
+describe('buildEphemeralAppBuildEnvironment', () => {
+  it('leaves OM_BUILD_NODE_OPTIONS untouched when optional heavy modules are disabled', () => {
+    const environment = { NODE_ENV: 'production', OM_ENABLE_ENTERPRISE_MODULES: 'true' }
+    expect(buildEphemeralAppBuildEnvironment(environment)).toBe(environment)
+  })
+
+  it.each([
+    { OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true' },
+    { OM_ENABLE_MARKETING_AUTOMATION: 'true' },
+    {
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true',
+      OM_ENABLE_MARKETING_AUTOMATION: 'true',
+    },
+  ])('raises OM_BUILD_NODE_OPTIONS to 12 GB when opt-in heavy modules are enabled (%j)', (flags) => {
+    const result = buildEphemeralAppBuildEnvironment({ NODE_ENV: 'production', ...flags })
+    expect(result.OM_BUILD_NODE_OPTIONS).toBe('--max-old-space-size=12288')
+  })
+
+  it('preserves an explicit caller OM_BUILD_NODE_OPTIONS override', () => {
+    const environment = {
+      NODE_ENV: 'production',
+      OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true',
+      OM_ENABLE_MARKETING_AUTOMATION: 'true',
+      OM_BUILD_NODE_OPTIONS: '--max-old-space-size=6144',
+    }
+    expect(buildEphemeralAppBuildEnvironment(environment)).toBe(environment)
+  })
+})
+
+describe('ephemeral encryption keys (create, reuse, attach, stale state)', () => {
+  const ephemeralEnvFilePath = path.join(projectRootDirectory, '.ai', 'qa', 'ephemeral-env.json')
+  const integrationSourcePath = path.resolve(__dirname, '../integration.ts')
+  const PUBLISHED_INTEGRATION_TENANT_PROBE = 'om-ephemeral-integration-fallback-key'
+  const PUBLISHED_INTEGRATION_FORMS_HEX_PROBE =
+    '6f6d2d657068656d6572616c2d696e746567726174696f6e2d666f726d732d31'
+
+  let originalEphemeralEnvState: string | null = null
+  const originalTenantFallbackKey = process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+  const originalTenantLegacyKey = process.env.TENANT_DATA_ENCRYPTION_KEY
+  const originalFormsMasterKey = process.env.FORMS_ENCRYPTION_MASTER_KEY
+
+  beforeEach(async () => {
+    originalEphemeralEnvState = await readFile(ephemeralEnvFilePath, 'utf8').catch(() => null)
+    await clearEphemeralEnvironmentState()
+  })
+
+  afterEach(async () => {
+    if (originalTenantFallbackKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    else process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = originalTenantFallbackKey
+    if (originalTenantLegacyKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_KEY
+    else process.env.TENANT_DATA_ENCRYPTION_KEY = originalTenantLegacyKey
+    if (originalFormsMasterKey === undefined) delete process.env.FORMS_ENCRYPTION_MASTER_KEY
+    else process.env.FORMS_ENCRYPTION_MASTER_KEY = originalFormsMasterKey
+
+    await clearEphemeralEnvironmentState()
+    if (originalEphemeralEnvState !== null) {
+      await writeFile(ephemeralEnvFilePath, originalEphemeralEnvState, 'utf8')
+    }
+  })
+
+  it('removes published integration encryption key defaults from integration.ts source', async () => {
+    const source = await readFile(integrationSourcePath, 'utf8')
+    expect(source).not.toContain(PUBLISHED_INTEGRATION_TENANT_PROBE)
+    expect(source.toLowerCase()).not.toContain(PUBLISHED_INTEGRATION_FORMS_HEX_PROBE)
+  })
+
+  it('creates unique policy-compliant fixture keys per environment and never imports host credentials in disposable mode', () => {
+    const hostTenantKey = 'host-non-ephemeral-tenant-key-0123456789abcdef'
+    const hostLegacyKey = 'host-legacy-tenant-key-0123456789abcdef012345'
+    const hostFormsKey = '0123456789abcdef1032547698badcfe21436587a9cbed0f32547698badcfe10'
+
+    const first = resolveEphemeralEncryptionKeys({
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: hostTenantKey,
+      TENANT_DATA_ENCRYPTION_KEY: hostLegacyKey,
+      FORMS_ENCRYPTION_MASTER_KEY: hostFormsKey,
+    })
+    const second = resolveEphemeralEncryptionKeys({
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: PUBLISHED_INTEGRATION_TENANT_PROBE,
+      FORMS_ENCRYPTION_MASTER_KEY: PUBLISHED_INTEGRATION_FORMS_HEX_PROBE,
+    })
+
+    for (const keys of [first, second]) {
+      expect(keys.tenantEncryptionKey).toMatch(/^[0-9a-f]{64}$/)
+      expect(keys.formsEncryptionMasterKey).toMatch(/^[0-9a-f]{64}$/)
+      expect(keys.tenantEncryptionKey).not.toBe(hostTenantKey)
+      expect(keys.tenantEncryptionKey).not.toBe(PUBLISHED_INTEGRATION_TENANT_PROBE)
+      expect(keys.formsEncryptionMasterKey).not.toBe(hostFormsKey)
+      expect(keys.formsEncryptionMasterKey).not.toBe(PUBLISHED_INTEGRATION_FORMS_HEX_PROBE)
+      expect(
+        inspectTenantEncryptionSecret({ TENANT_DATA_ENCRYPTION_FALLBACK_KEY: keys.tenantEncryptionKey }),
+      ).toBe('ok')
+      expect(isPublishedFormsMasterKey(keys.formsEncryptionMasterKey)).toBe(false)
+    }
+    expect(first.tenantEncryptionKey).not.toBe(second.tenantEncryptionKey)
+    expect(first.formsEncryptionMasterKey).not.toBe(second.formsEncryptionMasterKey)
+
+    const applied = applyEphemeralEncryptionKeysToEnvironment(
+      {
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: hostTenantKey,
+        TENANT_DATA_ENCRYPTION_KEY: hostLegacyKey,
+        FORMS_ENCRYPTION_MASTER_KEY: hostFormsKey,
+      },
+      first,
+    )
+    expect(applied.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(first.tenantEncryptionKey)
+    expect(applied.FORMS_ENCRYPTION_MASTER_KEY).toBe(first.formsEncryptionMasterKey)
+    expect(applied.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
+  })
+
+  it('enforces non-published high-entropy encryption keys in preview deployment mode', () => {
+    const previewEnv = { OM_PREVIEW_DEPLOYMENT: 'true' }
+    const strongTenant = 'preview-unique-tenant-secret-0123456789abcdef'
+    const strongForms = 'fedcba9876543210fedcba98765432100123456789abcdef0123456789abcdef'
+
+    expect(() =>
+      resolveEphemeralEncryptionKeys({
+        ...previewEnv,
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: PUBLISHED_INTEGRATION_TENANT_PROBE,
+        FORMS_ENCRYPTION_MASTER_KEY: strongForms,
+      }),
+    ).toThrow(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY/)
+
+    expect(() =>
+      resolveEphemeralEncryptionKeys({
+        ...previewEnv,
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'too-short',
+        FORMS_ENCRYPTION_MASTER_KEY: strongForms,
+      }),
+    ).toThrow(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY/)
+
+    expect(() =>
+      resolveEphemeralEncryptionKeys({
+        ...previewEnv,
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: strongTenant,
+        FORMS_ENCRYPTION_MASTER_KEY: PUBLISHED_INTEGRATION_FORMS_HEX_PROBE,
+      }),
+    ).toThrow(/FORMS_ENCRYPTION_MASTER_KEY/)
+
+    expect(() =>
+      resolveEphemeralEncryptionKeys({
+        ...previewEnv,
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: strongTenant,
+        FORMS_ENCRYPTION_MASTER_KEY: 'deadbeef',
+      }),
+    ).toThrow(/FORMS_ENCRYPTION_MASTER_KEY/)
+
+    expect(
+      resolveEphemeralEncryptionKeys({
+        ...previewEnv,
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: strongTenant,
+        FORMS_ENCRYPTION_MASTER_KEY: strongForms,
+      }),
+    ).toEqual({
+      tenantEncryptionKey: strongTenant,
+      formsEncryptionMasterKey: strongForms,
+    })
+
+    const generated = resolveEphemeralEncryptionKeys(previewEnv)
+    expect(
+      inspectTenantEncryptionSecret({ TENANT_DATA_ENCRYPTION_FALLBACK_KEY: generated.tenantEncryptionKey }),
+    ).toBe('ok')
+    expect(isPublishedFormsMasterKey(generated.formsEncryptionMasterKey)).toBe(false)
+  })
+
+  it('persists generated fixture keys in ephemeral-env.json and keeps them identical across reuse and attach', async () => {
+    const baseUrl = 'http://127.0.0.1:5001'
+    const createdKeys = generateEphemeralEncryptionKeys()
+    const fetchSpy = mockHealthyReadinessFetch()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+    try {
+      await writeEphemeralEnvironmentState({
+        baseUrl,
+        port: 5001,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'integration',
+        captureScreenshots: false,
+        tenantEncryptionKey: createdKeys.tenantEncryptionKey,
+        formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+      })
+
+      const stored = await readEphemeralEnvironmentState()
+      expect(stored?.tenantEncryptionKey).toBe(createdKeys.tenantEncryptionKey)
+      expect(stored?.formsEncryptionMasterKey).toBe(createdKeys.formsEncryptionMasterKey)
+
+      // Simulate reusing/attaching from a shell with unrelated/published host env vars
+      process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = PUBLISHED_INTEGRATION_TENANT_PROBE
+      process.env.TENANT_DATA_ENCRYPTION_KEY = 'host-legacy-key-must-not-leak-0123456789abcdef'
+      process.env.FORMS_ENCRYPTION_MASTER_KEY = PUBLISHED_INTEGRATION_FORMS_HEX_PROBE
+
+      const reused = await tryReuseExistingEnvironment({
+        verbose: false,
+        captureScreenshots: false,
+        logPrefix: 'integration',
+        forceRebuild: false,
+      })
+
+      expect(reused).not.toBeNull()
+      expect(reused?.ownedByCurrentProcess).toBe(false)
+      expect(reused?.commandEnvironment.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(createdKeys.tenantEncryptionKey)
+      expect(reused?.commandEnvironment.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
+      expect(reused?.commandEnvironment.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
+
+      let attachedEnv: NodeJS.ProcessEnv | null = null
+      await runIntegrationTestsInEphemeralEnvironment([], {
+        runSuiteWithRecovery: async (startOptions) => {
+          const attached = await tryReuseExistingEnvironment({
+            ...startOptions,
+            logPrefix: 'integration',
+          })
+          expect(attached).not.toBeNull()
+          attachedEnv = attached!.commandEnvironment
+          return {
+            environment: attached!,
+            testRunResult: { retried: false, error: null },
+          }
+        },
+      })
+
+      expect(attachedEnv?.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(createdKeys.tenantEncryptionKey)
+      expect(attachedEnv?.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
+      expect(attachedEnv?.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        '[integration] Attached to an already running ephemeral environment from .ai/qa/ephemeral-env.json.',
+      )
+    } finally {
+      consoleLogSpy.mockRestore()
+      fetchSpy.mockRestore()
+    }
+  }, 60000)
+
+  it.each([
+    ['missing both keys', {}],
+    ['missing tenant key', { formsEncryptionMasterKey: generateEphemeralEncryptionKeys().formsEncryptionMasterKey }],
+    ['missing forms key', { tenantEncryptionKey: generateEphemeralEncryptionKeys().tenantEncryptionKey }],
+    [
+      'published tenant key',
+      {
+        tenantEncryptionKey: PUBLISHED_INTEGRATION_TENANT_PROBE,
+        formsEncryptionMasterKey: generateEphemeralEncryptionKeys().formsEncryptionMasterKey,
+      },
+    ],
+    [
+      'weak tenant key',
+      {
+        tenantEncryptionKey: 'too-short',
+        formsEncryptionMasterKey: generateEphemeralEncryptionKeys().formsEncryptionMasterKey,
+      },
+    ],
+    [
+      'published forms key',
+      {
+        tenantEncryptionKey: generateEphemeralEncryptionKeys().tenantEncryptionKey,
+        formsEncryptionMasterKey: PUBLISHED_INTEGRATION_FORMS_HEX_PROBE,
+      },
+    ],
+    [
+      'invalid-length forms key',
+      {
+        tenantEncryptionKey: generateEphemeralEncryptionKeys().tenantEncryptionKey,
+        formsEncryptionMasterKey: 'deadbeef',
+      },
+    ],
+  ])('treats stored ephemeral state with %s as stale, clears it, and triggers recreation', async (_label, keyFields) => {
+    const fetchSpy = mockHealthyReadinessFetch()
+    const logs: string[] = []
+
+    try {
+      await mkdir(path.dirname(ephemeralEnvFilePath), { recursive: true })
+      await writeFile(
+        ephemeralEnvFilePath,
+        `${JSON.stringify({
+          status: 'running',
+          baseUrl: 'http://127.0.0.1:5001',
+          port: 5001,
+          databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+          queueBaseDir: '/tmp/open-mercato-queue',
+          source: 'integration',
+          crudApiCache: 'true',
+          captureScreenshots: false,
+          startedAt: new Date().toISOString(),
+          ownerPid: 424242,
+          ...keyFields,
+        }, null, 2)}\n`,
+        'utf8',
+      )
+
+      // Raw state remains readable for stop/isolated-port detection prior to reuse validation
+      const beforeReuse = await readEphemeralEnvironmentState()
+      expect(beforeReuse?.ownerPid).toBe(424242)
+      expect(
+        shouldUseIsolatedPortForFreshEnvironment({
+          reuseExisting: true,
+          existingStateBeforeReuseAttempt: beforeReuse,
+        }),
+      ).toBe(true)
+
+      const reused = await tryReuseExistingEnvironment({
+        verbose: false,
+        captureScreenshots: false,
+        logPrefix: 'integration',
+        forceRebuild: false,
+        log: (message) => logs.push(message),
+      })
+
+      expect(reused).toBeNull()
+      expect(await readEphemeralEnvironmentState()).toBeNull()
+      expect(logs.some((line) => line.includes('without valid encryption keys'))).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 })

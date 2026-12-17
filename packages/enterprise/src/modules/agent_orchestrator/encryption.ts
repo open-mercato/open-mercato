@@ -104,15 +104,18 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     // The execution read model carries the resolved start input, the failure
     // reason (which may echo part of a malformed input back on validation
     // failure), and the free-text person-readable subject title (e.g.
-    // "High-value case — settlement adjudication"). The filter-driving subject
-    // facets (subject_type/value/fraud) stay deliberate plaintext typed columns
-    // because they must be SQL-queryable. Same unchecked-string hazard as the
-    // definition entry above.
+    // "High-value case — settlement adjudication"). `subject_facets` holds the
+    // free-form display extras (subject party, owner label), so it is encrypted
+    // too and the KPI raw-SQL read decrypts it per row. The filter-driving
+    // subject columns (subject_type/value/fraud) stay deliberate plaintext typed
+    // columns because they must be SQL-queryable. Same unchecked-string hazard
+    // as the definition entry above.
     entityId: 'agent_orchestrator:process_instance',
     fields: [
       { field: 'input' },
       { field: 'failure_reason' },
       { field: 'subject_title' },
+      { field: 'subject_facets' },
     ],
   },
   {
@@ -122,6 +125,14 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'agent_orchestrator:agent_run_artifact',
     fields: [
       { field: 'caption' },
+    ],
+  },
+  {
+    // Human review acknowledgements carry optional free-text reviewer notes
+    // about a trace run, which may reference customer/case details.
+    entityId: 'agent_orchestrator:agent_run_review',
+    fields: [
+      { field: 'note' },
     ],
   },
 ]

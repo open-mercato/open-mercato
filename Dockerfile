@@ -102,9 +102,16 @@ COPY packages/cache-provider-redis/package.json ./packages/cache-provider-redis/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
+COPY packages/calendar-sync/package.json ./packages/calendar-sync/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/fulltext-meilisearch/package.json ./packages/fulltext-meilisearch/
+COPY packages/enterprise-search-kit/package.json ./packages/enterprise-search-kit/
+COPY packages/enterprise-search-algolia/package.json ./packages/enterprise-search-algolia/
+COPY packages/enterprise-search-aws-opensearch/package.json ./packages/enterprise-search-aws-opensearch/
+COPY packages/enterprise-search-azure-ai-search/package.json ./packages/enterprise-search-azure-ai-search/
+COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/enterprise-search-gcp-vertex-ai-search/
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
@@ -135,6 +142,7 @@ COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-channel-google-calendar/package.json ./packages/enterprise-channel-google-calendar/
 COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
 COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
@@ -171,9 +179,9 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
-COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -184,6 +192,7 @@ COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterpr
 COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
@@ -318,9 +327,16 @@ COPY packages/cache-provider-redis/package.json ./packages/cache-provider-redis/
 COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlite/
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
+COPY packages/calendar-sync/package.json ./packages/calendar-sync/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
 COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
 COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
+COPY packages/fulltext-meilisearch/package.json ./packages/fulltext-meilisearch/
+COPY packages/enterprise-search-kit/package.json ./packages/enterprise-search-kit/
+COPY packages/enterprise-search-algolia/package.json ./packages/enterprise-search-algolia/
+COPY packages/enterprise-search-aws-opensearch/package.json ./packages/enterprise-search-aws-opensearch/
+COPY packages/enterprise-search-azure-ai-search/package.json ./packages/enterprise-search-azure-ai-search/
+COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/enterprise-search-gcp-vertex-ai-search/
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
@@ -351,6 +367,7 @@ COPY packages/customer-groups/package.json ./packages/customer-groups/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/ecommerce/package.json ./packages/ecommerce/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-channel-google-calendar/package.json ./packages/enterprise-channel-google-calendar/
 COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
 COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
@@ -387,9 +404,9 @@ COPY packages/events/package.json ./packages/events/
 COPY packages/gateway-autopay/package.json ./packages/gateway-autopay/
 COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
+COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
-COPY packages/marketing-automation/package.json ./packages/marketing-automation/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -400,6 +417,7 @@ COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterpr
 COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
 COPY packages/onboarding/package.json ./packages/onboarding/
+COPY packages/ledger/package.json ./packages/ledger/
 COPY packages/promotions/package.json ./packages/promotions/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
@@ -506,6 +524,7 @@ COPY --from=dev-build /app/packages/enterprise-ocr-provider-openrouter/dist /opt
 COPY --from=dev-build /app/packages/enterprise-ocr-provider-tesseract/dist /opt/prebuilt/dist/enterprise-ocr-provider-tesseract
 COPY --from=dev-build /app/packages/ocr-provider-openai/dist /opt/prebuilt/dist/ocr-provider-openai
 COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
+COPY --from=dev-build /app/packages/fulltext-meilisearch/dist /opt/prebuilt/dist/fulltext-meilisearch
 COPY --from=dev-build /app/packages/vector-store-pgvector/dist /opt/prebuilt/dist/vector-store-pgvector
 COPY --from=dev-build /app/packages/vector-store-qdrant/dist /opt/prebuilt/dist/vector-store-qdrant
 COPY --from=dev-build /app/packages/scheduler-provider-bullmq/dist /opt/prebuilt/dist/scheduler-provider-bullmq
@@ -520,6 +539,7 @@ COPY --from=dev-build /app/packages/availability/dist /opt/prebuilt/dist/availab
 COPY --from=dev-build /app/packages/cart/dist /opt/prebuilt/dist/cart
 COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/customer-groups
 COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
+COPY --from=dev-build /app/packages/ledger/dist /opt/prebuilt/dist/ledger
 COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
 COPY --from=dev-build /app/packages/event-transport-provider-postgres/dist /opt/prebuilt/dist/event-transport-provider-postgres
@@ -538,6 +558,9 @@ COPY --from=dev-build /app/packages/create-app/dist /opt/prebuilt/dist/create-ap
 # The documents-collab sidecar runs `dist/server/documents-collab-server.js` out of the shared
 # pkg_documents_dist volume, so this package must be seedable like the rest.
 COPY --from=dev-build /app/packages/documents/dist /opt/prebuilt/dist/documents
+COPY --from=dev-build /app/packages/calendar-sync/dist /opt/prebuilt/dist/calendar-sync
+COPY --from=dev-build /app/packages/google-auth/dist /opt/prebuilt/dist/google-auth
+COPY --from=dev-build /app/packages/enterprise-channel-google-calendar/dist /opt/prebuilt/dist/enterprise-channel-google-calendar
 
 # Entrypoint scripts are also bind-mounted at runtime (.:/app); baking them in
 # keeps the image runnable/consistent on its own and matches the runner stage.

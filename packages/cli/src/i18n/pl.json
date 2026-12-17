@@ -5,5 +5,15 @@
   "cli.init.errors.superadminPasswordPolicy": "Hasło superadministratora w środowisku produkcyjnym nie spełnia skonfigurowanej polityki haseł. Flagi pomijające politykę haseł działają tylko poza środowiskiem produkcyjnym.",
   "cli.init.errors.superadminPasswordRequired": "Inicjalizacja produkcyjna wymaga unikalnego hasła superadministratora podanego przez OM_INIT_SUPERADMIN_PASSWORD lub --password; wbudowane hasła przykładowe są niedozwolone.",
   "cli.init.messages.interruptedAttemptCleared": "♻️  Usunięto przerwaną próbę inicjalizacji, która nie utworzyła żadnych użytkowników.",
-  "cli.init.messages.standaloneDevSuperadminConfig": "Przed uruchomieniem yarn dev ustaw w pliku .env aplikacji zmienne {variables} zgodnie z danymi właśnie utworzonego konta superadministratora."
+  "cli.init.messages.standaloneDevSuperadminConfig": "Przed uruchomieniem yarn dev ustaw w pliku .env aplikacji zmienne {variables} zgodnie z danymi właśnie utworzonego konta superadministratora.",
+  "cli.init.passwordProvided": "zgodnie z podanym hasłem",
+  "cli.reset.greenfieldRequiresYes": "Greenfield usuwa dane i pliki migracji. Użyj --yes (-y), aby potwierdzić.",
+  "cli.reset.redisDatabaseFlushed": "   Wyczyszczono logiczną bazę Redis {database}.",
+  "cli.reset.reinstallCancelled": "Anulowano ponowną instalację.",
+  "cli.reset.reinstallHelp": "Reinstalacja wymaga potwierdzenia w terminalu; zatwierdzanie bez terminala jest przestarzałe w 0.12.x. Podaj --yes, aby jawnie zatwierdzić.",
+  "cli.reset.reinstallPrompt": "Wpisz nazwę bazy danych {database}, aby potwierdzić ponowną instalację: ",
+  "cli.reset.reinstallRequiresYes": "Ponowna instalacja wymaga --yes, gdy standardowe wejście nie jest terminalem.",
+  "cli.reset.reinstallTargetChanged": "Baza danych zmieniła się od wyświetlenia podglądu. Sprawdź cel i spróbuj ponownie.",
+  "cli.reset.reinstallUnattendedDeprecated": "Przestarzałe: reinstalacja bez terminala i bez --yes nadal resetuje wskazany cel w okresie zgodności 0.12.x; najwcześniejsze usunięcie: 0.13.0. Dodaj --yes do automatyzacji, która celowo resetuje tę bazę danych.",
+  "cli.reset.target": "Cel resetowania bazy danych: {target}, schemat: {schema}, tabele: {tableCount}."
 }

@@ -5,5 +5,15 @@
   "cli.init.errors.superadminPasswordPolicy": "Production superadmin password does not meet the configured password policy. Password-policy bypass flags apply only outside production.",
   "cli.init.errors.superadminPasswordRequired": "Production initialization requires a unique superadmin password via OM_INIT_SUPERADMIN_PASSWORD or --password; built-in placeholders are not allowed.",
   "cli.init.messages.interruptedAttemptCleared": "♻️  Cleared an interrupted initialization attempt that had not created any users.",
-  "cli.init.messages.standaloneDevSuperadminConfig": "Before running yarn dev, set {variables} in the app's .env to match the superadmin account you just initialized."
+  "cli.init.messages.standaloneDevSuperadminConfig": "Before running yarn dev, set {variables} in the app's .env to match the superadmin account you just initialized.",
+  "cli.init.passwordProvided": "as provided",
+  "cli.reset.greenfieldRequiresYes": "Greenfield deletes data and migration files. Pass --yes (-y) to confirm.",
+  "cli.reset.redisDatabaseFlushed": "   Redis logical database {database} flushed.",
+  "cli.reset.reinstallCancelled": "Reinstall cancelled.",
+  "cli.reset.reinstallHelp": "Reinstall prompts in a terminal; non-terminal approval is deprecated during 0.12.x. Pass --yes to approve explicitly.",
+  "cli.reset.reinstallPrompt": "Type the database name {database} to confirm reinstall: ",
+  "cli.reset.reinstallRequiresYes": "Reinstall requires --yes when standard input is not a terminal.",
+  "cli.reset.reinstallTargetChanged": "The database changed since the reset preview. Review the target and retry.",
+  "cli.reset.reinstallUnattendedDeprecated": "Deprecated: unattended reinstall without --yes still resets the displayed target during the 0.12.x compatibility bridge; earliest removal: 0.13.0. Add --yes to automation that intentionally resets this database.",
+  "cli.reset.target": "Database reset target: {target}, schema: {schema}, tables: {tableCount}."
 }

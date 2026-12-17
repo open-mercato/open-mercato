@@ -202,6 +202,25 @@ describe('customers.people.update — syncOrigin provenance (#5750)', () => {
 describe('customers.people create/delete — syncOrigin provenance (#5750)', () => {
   afterEach(() => jest.clearAllMocks())
 
+  it('runs the create guard in the write transaction and rolls back before any side effects', async () => {
+    const { entity, profile } = makeFixtures()
+    const em = makeEm(entity, profile)
+    const { ctx, queue } = makeCtx(em, SYNC_ORIGIN)
+    const handler = commandRegistry.get('customers.people.create') as CommandHandler
+    const input = { organizationId: ORG_ID, tenantId: TENANT_ID, firstName: 'Alex', lastName: 'Lee' }
+    const duplicate = new Error('[internal] Duplicate attendee')
+    ctx.beforeTransactionalWrite = jest.fn(async transaction => {
+      expect(transaction).toBe(em)
+      expect(em.begin).toHaveBeenCalledTimes(1)
+      expect(em.persist).not.toHaveBeenCalled()
+      throw duplicate
+    })
+    await expect(handler.execute(input, ctx)).rejects.toBe(duplicate)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(queue).toHaveLength(0)
+  })
+
   it('forwards syncOrigin and actorUserId from customers.people.create', async () => {
     const sideEffect = await runCreate(SYNC_ORIGIN)
 

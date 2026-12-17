@@ -33,6 +33,10 @@ import {
   AUTH_RATE_LIMIT_CLIENT_COOKIE,
   createAuthRateLimitClientToken,
 } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AUTH_DEVICE_COOKIE,
+  createAuthDeviceToken,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { NextResponse } from 'next/server'
 
 const tenantId = randomUUID()
@@ -131,7 +135,7 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     authServiceMock.verifyPassword.mockResolvedValueOnce(false)
     expect((await login()).status).toBe(401)
     expect(jest.mocked(emitAuthEvent).mock.calls).toEqual([
-      ['auth.login.success', { id: expect.any(String), email: 'user@example.com', tenantId, organizationId: orgId }],
+      ['auth.login.success', { id: expect.any(String), email: 'user@example.com', tenantId, organizationId: orgId }, { tenantId, organizationId: orgId }],
       ['auth.login.failed', { email: 'user@example.com', reason: 'invalid_password' }],
     ])
   })
@@ -535,6 +539,12 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     const setCookie = res.headers.get('set-cookie') ?? ''
     expect(setCookie).toContain('auth_token=jwt-token')
     expect(setCookie).toContain('session_token=session-token')
+    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      expect.objectContaining({ id: '1', email: 'user@example.com', tenantId, organizationId: orgId }),
+      { tenantId, organizationId: orgId, persistent: true, skipPersistentSubscribersInline: true },
+    )
   })
 
   test('rejects raw // bypass in the redirect parameter (issue #1560)', async () => {
@@ -818,7 +828,7 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(body.refreshToken).toBeUndefined()
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
-    expect(emitAuthEvent).not.toHaveBeenCalledWith('auth.login.success', expect.anything(), expect.anything())
+    expect(jest.mocked(emitAuthEvent).mock.calls.map(([eventId]) => eventId)).not.toContain('auth.login.success')
     expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.failed',
       expect.objectContaining({ email: 'user@example.com', reason: 'after_interceptor_failed' }),
@@ -1417,5 +1427,82 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
     // Legitimate user from another IP is unaffected and succeeds
     const legitimate = await submitLogin('correct-password', victimHeaders)
     expect(legitimate.status).toBe(200)
+  })
+})
+
+describe('POST /api/auth/login device identity cookie', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true' })
+    registerApiInterceptors([])
+    jest.clearAllMocks()
+    mockTenantLookup.mockResolvedValue({ id: tenantId })
+    jest.mocked(checkAuthRateLimit).mockResolvedValue({ error: null, compoundKey: null })
+    authServiceMock.verifyPassword.mockResolvedValue(true)
+  })
+
+  afterEach(() => jest.restoreAllMocks())
+
+  test('mints om_device_id cookie and emits deviceId on durable login success, reuses valid cookie, and replaces forged cookie', async () => {
+    const first = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'user-agent': 'Firefox/132 on Linux' },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(first.status).toBe(200)
+    const firstSetCookie = first.headers.get('set-cookie') ?? ''
+    const match = firstSetCookie.match(new RegExp(`${AUTH_DEVICE_COOKIE}=([^;,]+)`))
+    expect(match).toBeTruthy()
+    expect(firstSetCookie).toMatch(/om_device_id=v1\.[a-f0-9]{32}\.[a-f0-9]{64};.*Path=\/api\/auth;.*HttpOnly;.*SameSite=lax/i)
+    const firstDeviceId = match![1].split('.')[1]
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      expect.objectContaining({ deviceId: firstDeviceId }),
+      expect.objectContaining({ persistent: true }),
+    )
+
+    jest.mocked(emitAuthEvent).mockClear()
+    const second = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'user-agent': 'Firefox/132 on Linux',
+        cookie: `${AUTH_DEVICE_COOKIE}=${match![1]}`,
+      },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(second.status).toBe(200)
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.success',
+      expect.objectContaining({ deviceId: firstDeviceId }),
+      expect.objectContaining({ persistent: true }),
+    )
+
+    jest.mocked(emitAuthEvent).mockClear()
+    const forgedId = 'a'.repeat(32)
+    const forged = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'user-agent': 'Firefox/132 on Linux',
+        cookie: `${AUTH_DEVICE_COOKIE}=v1.${forgedId}.${'0'.repeat(64)}`,
+      },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(forged.status).toBe(200)
+    const forgedCall = jest.mocked(emitAuthEvent).mock.calls.find(([ev]) => ev === 'auth.login.success')
+    expect(forgedCall).toBeDefined()
+    const emittedDeviceId = (forgedCall![1] as { deviceId?: string }).deviceId
+    expect(emittedDeviceId).toMatch(/^[a-f0-9]{32}$/)
+    expect(emittedDeviceId).not.toBe(forgedId)
+  })
+
+  test('never sets om_device_id cookie on failed login', async () => {
+    const existing = createAuthDeviceToken()!
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+    const failed = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { cookie: `${AUTH_DEVICE_COOKIE}=${existing.token}` },
+      body: makeFormData({ email: 'user@example.com', password: 'wrongpass' }),
+    }))
+    expect(failed.status).toBe(401)
+    expect(failed.headers.get('set-cookie')).toBeNull()
   })
 })

@@ -25,13 +25,13 @@ import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato/ui/backend/crud/CollapsibleZoneLayout'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
-import { CompanyHierarchySection } from '../../../../components/detail/CompanyHierarchySection'
+import { lazyCompanySection } from '../../../../components/detail/lazyCompanySection'
 import { CompanyPeopleSection, type CompanyPersonSummary } from '../../../../components/detail/CompanyPeopleSection'
 import type { TagSummary } from '../../../../components/detail/types'
 import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
@@ -56,14 +56,21 @@ import {
   type CompanyOverview,
 } from '../../../../components/formConfig'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { useRecordAccess, withRecordAccessMeta } from '@open-mercato/ui/backend/access/useRecordAccess'
+import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
+import { readRecordAccessMeta, useRecordAccess } from '@open-mercato/ui/backend/access/useRecordAccess'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
 type CompanyDetailOverview = CompanyOverview & {
-  company: CompanyOverview['company'] & { createdByUserId?: string | null }
+  company: CompanyOverview['company'] & {
+    createdByUserId?: string | null
+    createdByName?: string | null
+  }
 }
+
+const CompanyHierarchySection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection)
+const CompanyIdentifiersSection = lazyCompanySection(async () => (await import('../../../../components/identifiers/CompanyIdentifiersSection')).default)
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
@@ -78,6 +85,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   const [data, setData] = React.useState<CompanyDetailOverview | null>(null)
   const recordAccess = useRecordAccess(data?.company)
+  const profileAccess = useRecordAccess(data?.profile)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [refreshStatus, setRefreshStatus] = React.useState<'idle' | 'failed' | 'retrying'>('idle')
@@ -106,6 +114,11 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const grantedFeatures = chrome?.grantedFeatures
   const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
   const canEditCompany = canManageCompany && recordAccess.canEdit
+  const vatAccess = [recordAccess, profileAccess].flatMap((access) => [access.levelOf('taxId'), access.levelOf('tax_id')])
+  const vatLevel = vatAccess.includes('hidden') ? 'hidden' : vatAccess.includes('masked') ? 'masked'
+    : !profileAccess.canEdit || vatAccess.includes('read_only') ? 'read_only' : 'editable'
+  const showIdentifiers = vatLevel !== 'hidden' && vatLevel !== 'masked'
+  const manageIdentifiers = canEditCompany && vatLevel === 'editable'
   const canManageTags = canEditCompany
     && hasFeature(grantedFeatures, 'customers.activities.view')
     && hasFeature(grantedFeatures, 'customers.activities.manage')
@@ -113,10 +126,11 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
-  const [hierarchyRefreshKey, setHierarchyRefreshKey] = React.useState(0)
+  const [companyRefreshKey, setCompanyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
   const { organizationId } = useOrganizationScopeDetail()
+  const scopeVersion = useOrganizationScopeVersion()
   const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
   const companyFormOptions = React.useMemo(
     () => ({
@@ -129,10 +143,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const formSchema = React.useMemo(() => createCompanyEditSchema(companyFormOptions), [companyFormOptions])
   const formFields = React.useMemo(() => createCompanyEditFields(t, companyFormOptions), [t, companyFormOptions])
   const formGroups = React.useMemo(() => createCompanyDaneFiremyGroups(t, companyFormOptions), [t, companyFormOptions])
-  const initialValues = React.useMemo(
-    () => (data ? withRecordAccessMeta(mapCompanyOverviewToFormValues(data, locale), data.company) : undefined),
-    [data, locale],
-  )
+  const initialValues = React.useMemo(() => {
+    if (!data) return undefined
+    const values = mapCompanyOverviewToFormValues(data, locale)
+    const access = readRecordAccessMeta(data.company)
+    if (!access && vatLevel === 'editable') return values
+    return { ...values, [RECORD_ACCESS_META_KEY]: { ...access, fields: { ...access?.fields, taxId: vatLevel } } }
+  }, [data, locale, vatLevel])
   const zoneSections = React.useMemo<ZoneSectionDescriptor[]>(() => [
     { id: 'identity', icon: Building2, label: t('customers.companies.form.sections.identity', 'Identity') },
     { id: 'contact', icon: Hash, label: t('customers.companies.form.sections.contact', 'Contact') },
@@ -466,15 +483,16 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           }
           throw err
         }
+        if (!manageIdentifiers || (values.taxId ?? '').trim() === (initialValues?.taxId ?? '').trim()) delete payload.taxId
         await updateCrud('customers/companies', payload)
-        setHierarchyRefreshKey((current) => current + 1)
+        setCompanyRefreshKey((current) => current + 1)
         flash(t('customers.companies.form.updateSuccess', 'Company updated.'), 'success')
         await loadData()
       } finally {
         setIsSaving(false)
       }
     },
-    [canEditCompany, companyFormOptions, initialValues, loadData, locale, organizationId, t],
+    [canEditCompany, companyFormOptions, initialValues, loadData, locale, manageIdentifiers, organizationId, t],
   )
 
   // Save handler (triggers form submit via ref)
@@ -544,6 +562,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             actions={<InjectionSpot spotId={extensionPoints.hosts.companyHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
             createdByUserId={data.company.createdByUserId}
+            createdByName={data.company.createdByName}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
@@ -610,6 +629,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
+                hiddenTabIds={showIdentifiers ? undefined : ['identifiers']}
                 injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
                 peopleCount={data.counts?.people ?? 0}
                 dealsCount={dealCount}
@@ -636,7 +656,19 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 )}
 
                 {activeTab === 'hierarchy' && (
-                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={hierarchyRefreshKey} />
+                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={companyRefreshKey} />
+                )}
+
+                {activeTab === 'identifiers' && showIdentifiers && (
+                  <CompanyIdentifiersSection
+                    key={`${scopeVersion}:${companyId}`}
+                    companyId={companyId}
+                    canManage={manageIdentifiers}
+                    companyBusy={isDirty || isSaving}
+                    refreshKey={companyRefreshKey}
+                    onChange={loadData}
+                    runGuardedMutation={runMutationWithContext}
+                  />
                 )}
 
                 {activeTab === 'deals' && canViewDeals && (

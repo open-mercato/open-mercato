@@ -8,10 +8,10 @@
     "cases": "packages/create-app/agentic/shared/ai/harness/cases.json"
   },
   "derived": {
-    "ownerCount": 35,
-    "recordCount": 175,
-    "sourceRequiredCount": 149,
-    "renderedLinkCount": 151,
+    "ownerCount": 36,
+    "recordCount": 177,
+    "sourceRequiredCount": 151,
+    "renderedLinkCount": 153,
     "baselineSha": "f7c941570003f3abe920b1765995cbef98dcad0b"
   },
   "notCovered": [
@@ -1658,6 +1658,38 @@
       ]
     },
     {
+      "topicId": "guides/infrastructure-providers:src/providers/fulltext.ts",
+      "referenceId": "guides/infrastructure-providers:src/providers/fulltext.ts",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/infrastructure-providers.md",
+      "originAuthoringPath": "agentic/guides/infrastructure-providers.md",
+      "heading": "App Infrastructure Providers",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": "src/providers/fulltext.ts",
+      "targetAuthoringPath": "template/src/providers/fulltext.ts",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "../../src/providers/fulltext.ts",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
+    },
+    {
       "topicId": "guides/infrastructure-providers:src/providers/kms.ts",
       "referenceId": "guides/infrastructure-providers:src/providers/kms.ts",
       "requirement": "source-required",
@@ -1956,6 +1988,41 @@
       ],
       "packageName": "@open-mercato/cli",
       "packageRelativePath": "src/lib/module-install.ts"
+    },
+    {
+      "topicId": "guides/privacy:.ai/guides/privacy-bookings-example.md",
+      "referenceId": "guides/privacy:.ai/guides/privacy-bookings-example.md",
+      "requirement": "source-required",
+      "originAsset": ".ai/guides/privacy.md",
+      "originAuthoringPath": "agentic/guides/privacy.md",
+      "heading": "Phase Ordering",
+      "targetKind": "local-owner",
+      "readStatus": "readable",
+      "resolvedPath": ".ai/guides/privacy-bookings-example.md",
+      "targetAuthoringPath": "agentic/guides/privacy-bookings-example.md",
+      "moduleId": null,
+      "capabilityIds": [],
+      "integrationTestPaths": [],
+      "affectedCaseIds": [
+        "OMH-004",
+        "OMH-095"
+      ],
+      "replacesBaselineBlockIds": [],
+      "citedByBaselineBlockIds": [],
+      "href": "privacy-bookings-example.md",
+      "renderedLinkCount": 1,
+      "presets": [
+        "classic",
+        "crm",
+        "empty",
+        "wms",
+        "wms-inventory"
+      ],
+      "tiers": [
+        "automation",
+        "core",
+        "migration"
+      ]
     },
     {
       "topicId": "om-backend-ui-design/crud-surfaces:README.md",

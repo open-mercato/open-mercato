@@ -12,6 +12,8 @@ export async function register(): Promise<void> {
     const { assertJwtSecretPolicy } = await import('@open-mercato/shared/lib/auth/jwt')
     try {
       assertJwtSecretPolicy()
+      const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+      assertEncryptionKeyPolicy()
     } catch (err) {
       // Next.js reports a throwing instrumentation hook as an unhandled rejection and then leaves
       // the process running, answering 500s — an orchestrator would read that container as healthy
@@ -75,6 +77,15 @@ export async function register(): Promise<void> {
         const { initializeVectorStoreProviders } = await import('@open-mercato/search/vector/provider')
         await initializeVectorStoreProviders(vectorManifest.vectorProviders)
       }
+      const fulltextManifest = await import('@/.mercato/generated/fulltext-providers.generated')
+      if (
+        fulltextManifest.fulltextProviders.length > 0
+        || process.env.FULLTEXT_DRIVER?.trim()
+        || process.env.MEILISEARCH_HOST?.trim()
+      ) {
+        const { initializeFulltextProviders } = await import('@open-mercato/search/fulltext/provider')
+        await initializeFulltextProviders(fulltextManifest.fulltextProviders)
+      }
     } catch (error) {
       const nodeProcess = process
       nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
@@ -82,7 +93,10 @@ export async function register(): Promise<void> {
     }
     const { enabledModuleIds } = await import('@/.mercato/generated/enabled-module-ids.generated')
     if (enabledModuleIds.includes('maintenance')) {
-      await import('@open-mercato/enterprise/modules/maintenance/di')
+      // Load the optional maintenance DI module at runtime only when enabled,
+      // keeping public-only TypeScript and Next.js builds free of static Enterprise imports.
+      const maintenanceDiSpecifier = ['@open-mercato', 'enterprise', 'modules', 'maintenance', 'di'].join('/')
+      await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ maintenanceDiSpecifier)
     }
 
     if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)) {
@@ -97,6 +111,9 @@ export async function register(): Promise<void> {
     // starts after a delay so the server bundle load does not push its requests past their deadline.
     const { startVaultCapabilityCheck, VAULT_CAPABILITY_CHECK_START_DELAY_MS } = await import('@open-mercato/shared/lib/encryption/kms')
     void startVaultCapabilityCheck({ startDelayMs: VAULT_CAPABILITY_CHECK_START_DELAY_MS })
+
+    const { emitEnterpriseGdprStartupNoticeOnce } = await import('@open-mercato/shared/lib/enterprise/gdpr-warning-server')
+    emitEnterpriseGdprStartupNoticeOnce({ env: process.env })
   }
 
 }

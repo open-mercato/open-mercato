@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/shared",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -37,9 +37,17 @@
       "types": "./src/lib/storage/testing/index.ts",
       "default": "./dist/lib/storage/testing/index.js"
     },
+    "./lib/search/fulltext-provider": {
+      "types": "./src/lib/search/fulltext-provider.ts",
+      "default": "./dist/lib/search/fulltext-provider.js"
+    },
     "./lib/openapi": {
       "types": "./src/lib/openapi/index.ts",
       "default": "./dist/lib/openapi/index.js"
+    },
+    "./lib/date-locale": {
+      "types": "./src/lib/date-locale/index.ts",
+      "default": "./dist/lib/date-locale/index.js"
     },
     "./lib/commands": {
       "types": "./src/lib/commands/index.ts",
@@ -112,6 +120,10 @@
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
+    },
+    "./lib/url/meetingEntryPoint": {
+      "types": "./src/lib/url/meetingEntryPoint.ts",
+      "default": "./dist/lib/url/meetingEntryPoint.js"
     },
     "./lib/events/patterns": {
       "types": "./src/lib/events/patterns.ts",
@@ -249,6 +261,7 @@
     "@types/sanitize-html": "^2.16.1",
     "bcryptjs": "^3.0.3",
     "big.js": "^7.0.1",
+    "clsx": "^2.1.1",
     "dotenv": "^17.4.2",
     "gpt-tokenizer": "^3.4.0",
     "html-to-text": "^10.0.0",
@@ -257,6 +270,7 @@
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
     "sanitize-html": "2.18.1",
+    "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"
   },

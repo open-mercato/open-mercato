@@ -19,7 +19,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { DATA_EXIT_PARTITION_CODE, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -30,6 +30,7 @@ import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
 import { lockAttachmentStorageForRemoval } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
 import { assertAttachmentScopeInvariant } from '../lib/access'
+import { withUploadProvenance } from '../lib/uploadProvenance'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
 import {
   mergeAttachmentMetadata,
@@ -409,7 +410,6 @@ async function uploadAttachment(req: Request) {
   const assignmentsFromForm = parseFormAssignments(form.get('assignments'))
   const primaryOwner = { type: entityId.trim(), id: recordId.trim() }
   const assignments = entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner)
-  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
 
   const em = container.resolve('em') as EntityManager
   const dataEngine = container.resolve('dataEngine')
@@ -433,10 +433,8 @@ async function uploadAttachment(req: Request) {
   if (uploadScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  // Owner-access checks (below) must authorize against the scope the attachment
-  // is actually created under, not the uploader's raw home org (#3765) — the
-  // delete handler builds the same scopedAuth for the identical reason.
   const scopedAuth = { ...auth, orgId }
+  const metadata = withUploadProvenance(mergeAttachmentMetadata(null, { assignments, tags }), scopedAuth)
   await assertUploadOwnerAccess({
     auth, container, em, scope: { tenantId, organizationId: orgId },
     owners: [primaryOwner, ...assignmentsFromForm],
@@ -469,6 +467,11 @@ async function uploadAttachment(req: Request) {
         partitionFromField = sanitizePartitionCode(cfg.partitionCode)
       }
     } catch {}
+  }
+  if (partitionOverride === DATA_EXIT_PARTITION_CODE || partitionFromField === DATA_EXIT_PARTITION_CODE) {
+    return NextResponse.json({
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
+    }, { status: 400 })
   }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
   if (file.size > effectiveMaxBytes) {
@@ -543,7 +546,7 @@ async function uploadAttachment(req: Request) {
   // Creating an attachment adds owner links. Apply the same manage policy as reassignment
   // to the proposed row and every destination before reserving quota or storing bytes.
   const ownerAccess = await evaluateAttachmentAccess({
-    auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), em, partition,
+    auth: scopedAuth, context: createAttachmentAccessContext(container), em, partition,
     attachment: {
       id: attachmentId, entityId, recordId, partitionCode: partition.code,
       tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,

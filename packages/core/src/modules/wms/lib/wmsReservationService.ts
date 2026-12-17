@@ -29,6 +29,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { LockMode } from '@mikro-orm/core'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
 import {
   InventoryBalance,
@@ -36,6 +37,7 @@ import {
   InventoryMovement,
   InventoryReservation,
   Warehouse,
+  type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
 import type {
@@ -55,7 +57,7 @@ import {
   ensureTenantScope,
   getAvailableQuantity,
   isUniqueConstraintError,
-  loadProfileForVariant,
+  loadEffectiveProfileForVariant,
   resolveScope,
   runInTransaction,
   setNumeric,
@@ -70,6 +72,7 @@ export type AllocationBucket = {
   lotId: string | null
   serialNumber: string | null
   quantity: number
+  idempotencyKeyVersion?: 2
 }
 
 export type ReservationMetadata = {
@@ -79,6 +82,8 @@ export type ReservationMetadata = {
   releasedReason?: string
   releasedAt?: string
   allocatedAt?: string
+  lastTrimmedReason?: string
+  lastTrimmedAt?: string
   [key: string]: unknown
 }
 
@@ -105,6 +110,14 @@ export type ReleaseInTransactionResult = {
   reservationEntity: InventoryReservation
   touchedBalances: InventoryBalance[]
   alreadyReleased?: boolean
+}
+
+export type ReleaseInTransactionOptions = {
+  /**
+   * Source types the caller may not release. The public `wms.inventory.release` command passes
+   * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
+   */
+  rejectSourceTypes?: InventoryReservationSourceType[]
 }
 
 function scopePredicate(scope: Scope): Scope {
@@ -287,7 +300,7 @@ async function emitBalanceDriftIfNeeded(
     clampedValue: '0',
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope(scope)).catch(() => undefined)
 }
 
 export function enforceNonNegativeBalance(
@@ -489,7 +502,7 @@ async function resolveReservationStrategy(
   input: InventoryReservationCreateInput,
   scope: Scope,
 ): Promise<InventoryStrategy> {
-  const profile = await loadProfileForVariant(em, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(em, ctx, input.catalogVariantId, scope)
   return resolveReservationStrategyFromProfile(profile, input.strategy)
 }
 
@@ -499,22 +512,75 @@ function requireSufficientAvailability(remaining: number) {
   }
 }
 
+const RESERVATION_DEMAND_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
+
+function reservationDemandLockKey(
+  scope: Scope,
+  input: { sourceType: InventoryReservationSourceType; sourceId: string; catalogVariantId: string },
+): string {
+  return [
+    'wms:inventory-reservation-demand',
+    scope.organizationId.toLowerCase(),
+    input.sourceType,
+    input.sourceId.toLowerCase(),
+    input.catalogVariantId.toLowerCase(),
+  ].join(':')
+}
+
+async function loadActiveReservedQuantity(
+  em: EntityManager,
+  scope: Scope,
+  input: { sourceType: InventoryReservationSourceType; sourceId: string; catalogVariantId: string },
+): Promise<number> {
+  const rows = await findWithDecryption(
+    em,
+    InventoryReservation,
+    {
+      ...scopePredicate(scope),
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+      catalogVariantId: input.catalogVariantId,
+      status: 'active',
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  return rows.reduce((sum, row) => sum + toNumber(row.quantity), 0)
+}
+
 export class WmsReservationService {
   async reserveInTransaction(
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationCreateInput,
   ): Promise<ReserveInTransactionResult> {
+    const result = await this.reserveIfNeededInTransaction(trx, ctx, input)
+    if (!result) throw new CrudHttpError(409, { error: 'reservation_demand_already_covered' })
+    return result
+  }
+
+  /**
+   * Takes a per (organization, source type, source id, variant) advisory lock before
+   * building the idempotency key, so two concurrent reserve calls for the same order+variant
+   * serialize even when they pick different warehouses; `requiredQuantity` then caps the
+   * reservation to what committed reservations inside the lock still leave outstanding.
+   * Returns null when other reservations already cover the demand.
+   */
+  async reserveIfNeededInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: InventoryReservationCreateInput,
+  ): Promise<ReserveInTransactionResult | null> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
-      const reservationIdempotencyKey = buildReservationIdempotencyKey({
-        sourceType: input.sourceType,
-        sourceId: input.sourceId,
-        catalogVariantId: input.catalogVariantId,
-        warehouseId: input.warehouseId,
-        quantity: input.quantity,
-      })
+      await innerTrx.execute(RESERVATION_DEMAND_LOCK_SQL, [reservationDemandLockKey(scope, input)])
+      const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
+      const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
+      const targetSerialNumber = targetSerialNumberInput?.trim() ?? ''
+      const reservationIdempotencyKey = buildReservationIdempotencyKey(input)
+      const legacyKey = targetLotId || targetSerialNumber ? buildReservationIdempotencyKey(untargetedInput) : null
       const replay = (existing: InventoryReservation): ReserveInTransactionResult => {
         const metadata = extractReservationMetadata(existing)
         const buckets = Array.isArray(metadata.allocatedBuckets)
@@ -533,14 +599,43 @@ export class WmsReservationService {
           idempotentReplay: true,
         }
       }
-      const existingReservation = await findExistingActiveReservationByIdempotencyKey(
-        innerTrx,
-        scope,
-        reservationIdempotencyKey,
-      )
+      const findReplay = async () => {
+        const reservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          reservationIdempotencyKey,
+        )
+        if (reservation || !legacyKey) return reservation
+        const legacyReservation = await findExistingActiveReservationByIdempotencyKey(
+          innerTrx,
+          scope,
+          legacyKey,
+        )
+        if (!legacyReservation) return null
+        const { allocatedBuckets } = extractReservationMetadata(legacyReservation)
+        const matchesTargets = Array.isArray(allocatedBuckets) && allocatedBuckets.length > 0 && allocatedBuckets.every(
+          (bucket) => bucket && bucket.idempotencyKeyVersion === undefined &&
+            (!targetLotId || bucket.lotId?.trim().toLowerCase() === targetLotId) &&
+            (!targetSerialNumber || bucket.serialNumber?.trim() === targetSerialNumber),
+        )
+        return matchesTargets ? legacyReservation : null
+      }
+      let existingReservation = await findReplay()
+      let lockedBalances: InventoryBalance[] | undefined
+      if (!existingReservation && legacyKey) {
+        lockedBalances = await listCandidateBalances(innerTrx, ctx, input, scope)
+        existingReservation = await findReplay()
+      }
       if (existingReservation) return replay(existingReservation)
+      let effectiveQuantity = input.quantity
+      if (typeof input.requiredQuantity === 'number') {
+        const alreadyReserved = await loadActiveReservedQuantity(innerTrx, scope, input)
+        const remainingDemand = Math.max(0, input.requiredQuantity - alreadyReserved)
+        effectiveQuantity = Math.min(input.quantity, remainingDemand)
+        if (effectiveQuantity <= 0.000001) return null
+      }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
-      const balances = await listCandidateBalances(innerTrx, ctx, input, scope)
+      const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(innerTrx, balances, scope)
       const now = new Date()
       const ordered = sortBalancesForStrategy(
@@ -558,7 +653,7 @@ export class WmsReservationService {
         written = await runInTransaction(
           innerTrx,
           async (writeTrx) => {
-            let remaining = input.quantity
+            let remaining = effectiveQuantity
             const buckets: AllocationBucket[] = []
             const touchedBalances: InventoryBalance[] = []
             for (const balance of ordered) {
@@ -591,6 +686,7 @@ export class WmsReservationService {
                 lotId,
                 serialNumber: balance.serialNumber ?? null,
                 quantity,
+                idempotencyKeyVersion: 2,
               })
               remaining -= quantity
             }
@@ -602,7 +698,7 @@ export class WmsReservationService {
               catalogVariantId: input.catalogVariantId,
               lot: buckets.length === 1 && buckets[0].lotId ? writeTrx.getReference(InventoryLot, buckets[0].lotId) : null,
               serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
-              quantity: toNumericString(input.quantity),
+              quantity: toNumericString(effectiveQuantity),
               sourceType: input.sourceType,
               sourceId: input.sourceId,
               expiresAt: input.expiresAt ?? null,
@@ -638,7 +734,7 @@ export class WmsReservationService {
         organizationId: scope.organizationId,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
-        quantity: input.quantity,
+        quantity: effectiveQuantity,
         reservationEntity: written.reservation,
         touchedBalances: written.touchedBalances,
         idempotentReplay: false,
@@ -650,10 +746,14 @@ export class WmsReservationService {
     trx: EntityManager,
     ctx: CommandRuntimeContext,
     input: InventoryReservationReleaseInput,
+    options?: ReleaseInTransactionOptions,
   ): Promise<ReleaseInTransactionResult> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      if (options?.rejectSourceTypes?.includes(reservation.sourceType)) {
+        throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
+      }
       // Checked inside the PESSIMISTIC_WRITE lock requireReservation just took: once the row is
       // no longer active its balances were already decremented by whichever caller won, so a
       // repeated or concurrent release changes nothing here.
@@ -672,54 +772,95 @@ export class WmsReservationService {
       }
       const reservationScope: Scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
       const metadata = extractReservationMetadata(reservation)
-      const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
       const allocationState = metadata.allocationState ?? 'reserved'
-      const touchedBalances: InventoryBalance[] = []
-      for (const bucket of buckets) {
-        const balance = await findReservationBucketBalance(
-          innerTrx,
-          ctx,
-          reservationScope,
-          reservation,
-          bucket,
-        )
-        if (!balance) {
-          if (await bucketBalanceExistsOutsideLookupScope(innerTrx, reservation.tenantId, bucket)) {
-            throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-          }
-          continue
-        }
-        if (allocationState === 'allocated') {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityAllocated',
-            toNumber(balance.quantityAllocated) - bucket.quantity,
-            reservation.id,
-            reservationScope,
-          )
-        } else {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityReserved',
-            toNumber(balance.quantityReserved) - bucket.quantity,
-            reservation.id,
-            reservationScope,
-          )
-        }
-        touchedBalances.push(balance)
+      /**
+       * Re-reads allocation state from the row this lock just fetched, so a picker who
+       * allocated the reservation after the caller last read its metadata (and before this
+       * lock was taken) is caught here rather than having their picked stock released out
+       * from under them.
+       */
+      if (input.rejectIfAllocated && allocationState === 'allocated') {
+        throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
-      reservation.status = 'released'
-      reservation.metadata = {
-        ...metadata,
-        releasedReason: input.reason,
-        releasedAt: new Date().toISOString(),
+      const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
+      const reservationQuantity = toNumber(reservation.quantity)
+      const releaseQuantity = input.quantity ?? reservationQuantity
+      if (releaseQuantity > reservationQuantity + 0.000001) {
+        throw new CrudHttpError(422, { error: 'invalid_release_quantity' })
+      }
+      const isPartial = releaseQuantity < reservationQuantity - 0.000001
+      const touchedBalances: InventoryBalance[] = []
+      const remainingBuckets: AllocationBucket[] = []
+      let remainingToRelease = releaseQuantity
+      /**
+       * Trim the most recently added bucket first so the earliest (usually most preferred)
+       * warehouse/lot allocation stays intact when this is a partial release.
+       */
+      for (let index = buckets.length - 1; index >= 0; index -= 1) {
+        const bucket = buckets[index]
+        const bucketRelease = remainingToRelease > 0 ? Math.min(bucket.quantity, remainingToRelease) : 0
+        if (bucketRelease > 0) {
+          const balance = await findReservationBucketBalance(
+            innerTrx,
+            ctx,
+            reservationScope,
+            reservation,
+            bucket,
+          )
+          if (!balance) {
+            if (await bucketBalanceExistsOutsideLookupScope(innerTrx, reservation.tenantId, bucket)) {
+              throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
+            }
+          } else {
+            if (allocationState === 'allocated') {
+              enforceNonNegativeBalance(
+                balance,
+                'quantityAllocated',
+                toNumber(balance.quantityAllocated) - bucketRelease,
+                reservation.id,
+                reservationScope,
+              )
+            } else {
+              enforceNonNegativeBalance(
+                balance,
+                'quantityReserved',
+                toNumber(balance.quantityReserved) - bucketRelease,
+                reservation.id,
+                reservationScope,
+              )
+            }
+            touchedBalances.push(balance)
+          }
+          remainingToRelease -= bucketRelease
+        }
+        const keptQuantity = bucket.quantity - bucketRelease
+        if (keptQuantity > 0.000001) {
+          remainingBuckets.unshift({ ...bucket, quantity: keptQuantity })
+        }
+      }
+
+      if (isPartial) {
+        reservation.quantity = toNumericString(reservationQuantity - releaseQuantity)
+        reservation.metadata = {
+          ...metadata,
+          allocatedBuckets: remainingBuckets,
+          lastTrimmedReason: input.reason,
+          lastTrimmedAt: new Date().toISOString(),
+        }
+      } else {
+        reservation.status = 'released'
+        reservation.metadata = {
+          ...metadata,
+          releasedReason: input.reason,
+          releasedAt: new Date().toISOString(),
+        }
       }
       await innerTrx.flush()
       return {
         reservationId: reservation.id,
         warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
         catalogVariantId: reservation.catalogVariantId,
-        quantity: reservation.quantity,
+        quantity: isPartial ? toNumericString(releaseQuantity) : reservation.quantity,
         tenantId: reservation.tenantId,
         organizationId: reservation.organizationId,
         reservationEntity: reservation,

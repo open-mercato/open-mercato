@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { CatalogProduct, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 import { buildPromotionsEffectsPhase, toPromotionCartLine } from '../promotionContext'
+import { applyUnitPriceOverrideSnapshot } from '../unitPriceOverride'
 
 const TENANT_ID = 'tenant-1'
 const ORG_ID = 'org-1'
@@ -131,6 +132,18 @@ describe('toPromotionCartLine', () => {
       unitPriceGross: '0',
       priceIsPromotional: false,
     })
+  })
+})
+
+describe('toPromotionCartLine — unitPriceOverride lines (slice CA2b, §4.2)', () => {
+  it.each([
+    ['gross', '49.00', '20', { unitPriceNet: '40.83', unitPriceGross: '49.00' }],
+    ['net', '10.005', '23', { unitPriceNet: '10.005', unitPriceGross: '12.306' }],
+    ['gross', '12.00', null, { unitPriceNet: '12', unitPriceGross: '12.00' }],
+  ] as const)('gives promotions both unit sides of a %s-basis override of %s at tax %s', (basis, amount, taxRate, expected) => {
+    const line = makeLine({ unitPriceNet: null, unitPriceGross: null })
+    applyUnitPriceOverrideSnapshot(line, { amount, basis, currencyDecimalPlaces: 2 }, taxRate, new Date('2026-02-01T00:00:00.000Z'))
+    expect(toPromotionCartLine(line)).toMatchObject(expected)
   })
 })
 
@@ -692,6 +705,80 @@ describe('buildPromotionsEffectsPhase', () => {
     // sync — nothing is persisted or removed.
     expect(persisted).toHaveLength(0)
     expect(removed).toHaveLength(0)
+  })
+
+  describe('gift-code rows name their gift line and survive a re-price (TC-CART-LOCK-06 finding)', () => {
+    const giftEffect = {
+      type: 'ADD_FREE_ITEM',
+      appliesTo: 'order',
+      currency: 'USD',
+      label: { en: 'Free gift' },
+      productId: 'gift-product-9',
+      variantId: null,
+      quantity: 1,
+      reason: 'FREE_PRODUCT',
+      promotionId: 'promo-9',
+    }
+    const evaluateGift = () => jest.fn(async () => ({ appliedPromotions: [{ promotionId: 'promo-9', promotionName: 'Gift', effects: [giftEffect] }] }))
+    const codeLinkage = { codeId: 'code-g', codeType: 'static', code: 'FREEGIFT', codeReservationId: 'reservation-g' }
+
+    function runPhase(lines: CartLine[], em: unknown, container: ReturnType<typeof makeContainer>) {
+      return buildPromotionsEffectsPhase({
+        em: em as never,
+        container,
+        cart: makeCart(),
+        lines,
+        assortmentScope: undefined,
+        tenantScope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        now: new Date('2026-02-01T00:00:00.000Z'),
+        adjustments: [],
+        warnings: [],
+        createdGiftLines: [],
+        removedGiftLines: [],
+      })()
+    }
+
+    it('creates the gift line with its id set before flush, so its application row names it', async () => {
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === CatalogProduct) return [{ id: 'gift-product-9', sku: 'GIFT-9', title: 'Gift' }]
+        return []
+      })
+      const { em } = makeEm()
+      await runPhase([makeLine({ id: 'line-1' })], em, makeContainer({ evaluate: evaluateGift() }))
+      const giftCreate = em.create.mock.calls.find(([, data]: [unknown, Row]) => data.origin === 'promotion')
+      expect(giftCreate[1].id).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/))
+      const applicationCreate = em.create.mock.calls.find(([, data]: [unknown, Row]) => data.promotionId === 'promo-9' && 'effect' in data)
+      expect(applicationCreate[1]).toMatchObject({ cartLineId: giftCreate[1].id, scope: 'line' })
+    })
+
+    it('keeps the code row of a kept gift line, pointed at the line, instead of deleting it', async () => {
+      const giftLine = makeLine({ id: 'gift-line-9', origin: 'promotion', promotionId: 'promo-9', productId: 'gift-product-9', unitPriceNet: '0', unitPriceGross: '0' })
+      const placeholder = { id: 'app-placeholder', promotionId: 'promo-9', cartLineId: null, scope: 'order', effect: {}, amountNet: null, amountGross: null, ...codeLinkage }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (entity === CartPromotionApplication ? [placeholder] : []))
+      const { em, persisted, removed } = makeEm({ reservedCodeIds: ['code-g'] })
+      const container = makeContainer({ evaluate: evaluateGift() })
+
+      await runPhase([makeLine({ id: 'line-1' }), giftLine], em, container)
+
+      expect(container.evaluate.mock.calls[0][0].codes).toEqual([{ id: 'code-g', type: 'static' }])
+      expect(removed.map((row) => row.id)).toEqual(['app-placeholder'])
+      expect(persisted.filter((row) => row.promotionId === 'promo-9')).toEqual([
+        expect.objectContaining({ cartLineId: 'gift-line-9', scope: 'line', ...codeLinkage, amountNet: null, amountGross: null }),
+      ])
+    })
+
+    it('refreshes a code row that already names the kept gift line in place', async () => {
+      const giftLine = makeLine({ id: 'gift-line-9', origin: 'promotion', promotionId: 'promo-9', productId: 'gift-product-9', unitPriceNet: '0', unitPriceGross: '0' })
+      const row = { id: 'app-gift', promotionId: 'promo-9', cartLineId: 'gift-line-9', scope: 'line', effect: giftEffect, amountNet: null, amountGross: null, ...codeLinkage }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (entity === CartPromotionApplication ? [row] : []))
+      const { em, persisted, removed } = makeEm({ reservedCodeIds: ['code-g'] })
+
+      await runPhase([makeLine({ id: 'line-1' }), giftLine], em, makeContainer({ evaluate: evaluateGift() }))
+
+      expect(removed).toHaveLength(0)
+      expect(persisted.filter((entity) => entity.promotionId === 'promo-9')).toHaveLength(0)
+      expect(row).toMatchObject({ codeId: 'code-g', cartLineId: 'gift-line-9', effect: giftEffect })
+    })
   })
 
   // ---------------------------------------------------------------------------

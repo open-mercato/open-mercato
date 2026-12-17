@@ -15,7 +15,7 @@ const mockFindWithDecryption = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockSoftDelete = jest.fn(async () => undefined)
 const mockRevokeAllUserSessions = jest.fn(async () => undefined)
-const mockEmitCustomerAccountsEvent = jest.fn(async () => undefined)
+const mockEmitCustomerAccountsEvent = jest.fn().mockResolvedValue(undefined)
 
 const em = {
   findOne: jest.fn(),
@@ -25,7 +25,7 @@ const em = {
 const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return em
-    if (token === 'customerRbacService') return { loadAcl: mockLoadAcl }
+    if (token === 'customerRbacService') return { loadAcl: mockLoadAcl, invalidateUserCache: jest.fn(async () => undefined) }
     if (token === 'customerUserService') return { softDelete: mockSoftDelete }
     if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
     throw new Error(`Unexpected token: ${token}`)
@@ -139,11 +139,12 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
-    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId)
+    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.user.deleted',
       expect.objectContaining({ id: targetUserId, tenantId, organizationId }),
+      { tenantId, organizationId },
     )
   })
 
@@ -154,7 +155,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
-    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId)
+    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
   })
 
