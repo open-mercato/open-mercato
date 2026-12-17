@@ -1,17 +1,24 @@
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { assertCommandFeatures, withRequiredFeatures } from './featureGuard'
+import type { CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, conflict } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { SalesOrderWarehouseAssignment, Warehouse } from '../data/entities'
 import type { SalesOrderWarehouseAssignInput, SalesOrderWarehouseUnassignInput } from '../data/validators'
 import { z } from 'zod'
-import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
+import {
+  WMS_SALES_ORDER_SCOPE_LOOKUP,
+  type WmsSalesOrderScopeLookup,
+} from '../lib/integrationLabels'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
+
+const assignmentFeatures = [['wms.manage_reservations']] as const
 
 type AssignmentSnapshot = {
   id: string
@@ -52,6 +59,21 @@ function resolveScope(
   }
 }
 
+function ensureAssignmentScope(ctx: CommandRuntimeContext, scope: ReturnType<typeof resolveScope>): void {
+  if (!ctx.auth) return
+  if (scope.tenantId) ensureTenantScope(ctx, scope.tenantId)
+  if (scope.organizationId) ensureOrganizationScope(ctx, scope.organizationId)
+}
+
+export function resolveAssignmentFeatureScope(
+  input: { tenantId?: string | null; organizationId?: string | null },
+  ctx: CommandRuntimeContext,
+) {
+  const scope = resolveScope(ctx, input)
+  ensureAssignmentScope(ctx, scope)
+  return scope
+}
+
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
 }
@@ -80,8 +102,8 @@ function snapshotAssignment(
   assignment: SalesOrderWarehouseAssignment | null,
 ): AssignmentSnapshot | null {
   if (!assignment) return null
-  const warehouseRel = assignment.warehouse as { id?: string } | undefined
-  const warehouseId = warehouseRel?.id ?? ''
+  const warehouseRel = assignment.warehouse as { id?: string } | string | undefined
+  const warehouseId = typeof warehouseRel === 'string' ? warehouseRel : (warehouseRel?.id ?? '')
   return {
     id: assignment.id,
     salesOrderId: assignment.salesOrderId,
@@ -92,14 +114,53 @@ function snapshotAssignment(
   }
 }
 
+function isAssignmentSnapshot(value: unknown): value is AssignmentSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string' &&
+    record.id.length > 0 &&
+    typeof record.salesOrderId === 'string' &&
+    record.salesOrderId.length > 0 &&
+    typeof record.tenantId === 'string' &&
+    record.tenantId.length > 0 &&
+    typeof record.organizationId === 'string' &&
+    record.organizationId.length > 0
+  )
+}
+
+function unwrapAssignmentSnapshot(
+  value: unknown,
+  nestedKey: 'before' | 'after',
+): AssignmentSnapshot | null {
+  if (isAssignmentSnapshot(value)) return value
+  if (!value || typeof value !== 'object') return null
+  const nested = (value as Record<string, unknown>)[nestedKey]
+  return isAssignmentSnapshot(nested) ? nested : null
+}
+
+async function authorizeAssignmentReplay({
+  operation,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<SalesOrderWarehouseUnassignInput>): Promise<void> {
+  if (operation !== 'undo') return
+  const payload = extractUndoPayload<AssignWarehouseUndoPayload>(logEntry)
+  const snapshot = unwrapAssignmentSnapshot(payload?.after, 'after') ?? unwrapAssignmentSnapshot(payload?.before, 'before')
+  if (!snapshot) return
+  await assertCommandFeatures(ctx, assignmentFeatures, resolveAssignmentFeatureScope(snapshot, ctx))
+}
+
 const assignWarehouseHandler: CommandHandler<
   SalesOrderWarehouseAssignInput,
   { assignmentId: string; warehouseId: string }
 > = {
   id: 'wms.sales-order.assign-warehouse',
+  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
     const existing = await loadAssignment(em, input.salesOrderId, scope)
     return { before: snapshotAssignment(existing) }
@@ -110,6 +171,7 @@ const assignWarehouseHandler: CommandHandler<
     if (!scope.tenantId || !scope.organizationId) {
       throw new CrudHttpError(401, { error: 'Unauthorized' })
     }
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
 
     const warehouse = await findOneWithDecryption(
@@ -128,6 +190,27 @@ const assignWarehouseHandler: CommandHandler<
     ensureTenantScope(ctx, warehouse.tenantId)
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
+
+    const checkSalesOrderExists = tryResolve<WmsSalesOrderScopeLookup>(
+      ctx.container,
+      WMS_SALES_ORDER_SCOPE_LOOKUP,
+    )
+    if (!checkSalesOrderExists) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(503, {
+        error: translate('wms.errors.internalServerError', 'Internal server error'),
+        code: 'sales_order_scope_verification_unavailable',
+      })
+    }
+    const orderExists = await checkSalesOrderExists(
+      input.salesOrderId,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      ctx.container,
+    )
+    if (!orderExists) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('wms.errors.salesOrder.notFound', 'Sales order not found.'))
+    }
 
     const existing = await loadAssignment(em, input.salesOrderId, scope)
 
@@ -159,11 +242,12 @@ const assignWarehouseHandler: CommandHandler<
     const scope = resolveScope(ctx, input)
     const em = resolveEm(ctx)
     const updated = await loadAssignment(em, input.salesOrderId, scope)
-    return { after: snapshotAssignment(updated) }
+    return snapshotAssignment(updated)
   },
 
   buildLog: async ({ input, result, ctx, snapshots }) => {
     const { translate } = await resolveTranslations()
+    const snapshotBag = snapshots as { before?: unknown; after?: unknown } | undefined
     return {
       actionLabel: translate('wms.audit.salesOrder.assignWarehouse', 'Assign warehouse to order'),
       resourceKind: 'wms.sales_order_warehouse_assignment',
@@ -172,8 +256,8 @@ const assignWarehouseHandler: CommandHandler<
       organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
       payload: {
         undo: {
-          before: (snapshots as { before?: AssignmentSnapshot | null })?.before ?? null,
-          after: (snapshots as { after?: AssignmentSnapshot | null })?.after ?? null,
+          before: unwrapAssignmentSnapshot(snapshotBag?.before, 'before'),
+          after: unwrapAssignmentSnapshot(snapshotBag?.after, 'after'),
         } satisfies AssignWarehouseUndoPayload,
       },
     }
@@ -184,11 +268,12 @@ const assignWarehouseHandler: CommandHandler<
     if (!payload) return
     const em = resolveEm(ctx)
 
-    const after = payload.after
-    const before = payload.before
+    const after = unwrapAssignmentSnapshot(payload.after, 'after')
+    const before = unwrapAssignmentSnapshot(payload.before, 'before')
 
     if (after) {
       const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+      ensureAssignmentScope(ctx, scope)
       const assignment = await findOneWithDecryption(
         em,
         SalesOrderWarehouseAssignment,
@@ -198,7 +283,7 @@ const assignWarehouseHandler: CommandHandler<
       )
       if (!assignment) return
 
-      if (!before) {
+      if (!before || !before.warehouseId) {
         assignment.deletedAt = new Date()
         await em.flush()
         await invalidateAssignmentEnricherCache(ctx, scope.tenantId)
@@ -226,6 +311,8 @@ const assignWarehouseHandler: CommandHandler<
 
       assignment.warehouse = previousWarehouse
       assignment.notes = before.notes ?? null
+      assignment.deletedAt = null
+      assignment.updatedAt = new Date()
       await em.flush()
       await invalidateAssignmentEnricherCache(ctx, scope.tenantId)
     }
@@ -237,9 +324,11 @@ const unassignWarehouseHandler: CommandHandler<
   { ok: true }
 > = {
   id: 'wms.sales-order.unassign-warehouse',
+  authorizeReplay: authorizeAssignmentReplay,
 
   prepare: async (input, ctx) => {
     const scope = resolveScope(ctx, input)
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
     const existing = await loadAssignment(em, input.salesOrderId, scope)
     return { before: snapshotAssignment(existing) }
@@ -250,6 +339,7 @@ const unassignWarehouseHandler: CommandHandler<
     if (!scope.tenantId || !scope.organizationId) {
       throw new CrudHttpError(401, { error: 'Unauthorized' })
     }
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
     const existing = await loadAssignment(em, input.salesOrderId, scope)
 
@@ -283,6 +373,7 @@ const unassignWarehouseHandler: CommandHandler<
     if (!before?.salesOrderId || !before.warehouseId) return
 
     const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+    ensureAssignmentScope(ctx, scope)
     const em = resolveEm(ctx)
 
     const existingDeleted = await findOneWithDecryption(
@@ -327,8 +418,10 @@ const unassignWarehouseHandler: CommandHandler<
   },
 }
 
-registerCommand(assignWarehouseHandler)
-registerCommand(unassignWarehouseHandler)
+export function registerSalesOrderWarehouseAssignmentCommands(): void {
+  registerCommand(withRequiredFeatures(assignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
+  registerCommand(withRequiredFeatures(unassignWarehouseHandler, assignmentFeatures, resolveAssignmentFeatureScope))
+}
 
 export const reRunReservationInputSchema = z.object({
   salesOrderId: z.string().uuid(),
@@ -336,42 +429,3 @@ export const reRunReservationInputSchema = z.object({
   tenantId: z.string().uuid(),
 })
 export type ReRunReservationInput = z.infer<typeof reRunReservationInputSchema>
-
-const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boolean }> = {
-  id: 'wms.sales-order.re-run-reservation',
-  isUndoable: false,
-  async execute(rawInput, ctx) {
-    const input = reRunReservationInputSchema.parse(rawInput)
-    const eventCtx = {
-      resolve: <T>(name: string) => ctx.container.resolve<T>(name),
-    }
-    const lifecyclePayload = {
-      orderId: input.salesOrderId,
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-    }
-    if (await isSalesOrderCancelled(lifecyclePayload, eventCtx)) {
-      const { translate } = await resolveTranslations()
-      throw conflict(
-        translate(
-          'wms.errors.salesOrder.reRunReservationCancelled',
-          'A cancelled order cannot hold a stock reservation.',
-        ),
-      )
-    }
-    await reserveInventoryForConfirmedOrder(lifecyclePayload, eventCtx)
-    return { ok: true }
-  },
-  async buildLog({ input, ctx }) {
-    const { translate } = await resolveTranslations()
-    return {
-      actionLabel: translate('wms.audit.salesOrder.reRunReservation', 'Re-run reservation for order'),
-      resourceKind: 'wms.sales_order_reservation',
-      resourceId: input?.salesOrderId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-    }
-  },
-}
-
-registerCommand(reRunReservationHandler)

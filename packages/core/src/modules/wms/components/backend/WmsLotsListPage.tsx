@@ -1,12 +1,13 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/wms/extension-points'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Layers } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -16,6 +17,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { E } from '#generated/entities.ids.generated'
 import type { ExpiryWindow } from '../../lib/expiry'
@@ -71,7 +73,7 @@ export default function WmsLotsListPage() {
   const expiryWindow = parseExpiryWindow(searchParams.get('expiryWindow'))
   const warehouseId = searchParams.get('warehouseId')?.trim() || null
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'expiresAt', desc: false }])
   const [changeStatusOpen, setChangeStatusOpen] = React.useState(false)
   const [moveOpen, setMoveOpen] = React.useState(false)
@@ -84,16 +86,6 @@ export default function WmsLotsListPage() {
     setPage(1)
   }, [])
 
-  const expiryFormatter = React.useMemo(
-    () =>
-      new Intl.DateTimeFormat(locale, {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }),
-    [locale],
-  )
-
   const queryKey = React.useMemo(
     () => ['wms-lots-list', expiryWindow, warehouseId, page, search, sorting],
     [expiryWindow, warehouseId, page, search, sorting],
@@ -101,6 +93,7 @@ export default function WmsLotsListPage() {
 
   const lotsQuery = useQuery({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const sortCol = sorting[0]
       const params = new URLSearchParams({
@@ -170,7 +163,7 @@ export default function WmsLotsListPage() {
           const variant = resolveLotStatusVariant(expiresAt, row.original.status, nowMs)
           return (
             <StatusBadge variant={variant} dot>
-              {expiryFormatter.format(new Date(expiresAt))}
+              {formatDisplayDate(toUtcDateInputValue(expiresAt), locale) ?? expiresAt}
             </StatusBadge>
           )
         },
@@ -192,7 +185,7 @@ export default function WmsLotsListPage() {
         },
       },
     ],
-    [expiryFormatter, nowMs, t],
+    [locale, nowMs, t],
   )
 
   const rowActions = React.useCallback(
@@ -264,7 +257,7 @@ export default function WmsLotsListPage() {
               titleHeadingLevel={2}
               columns={columns}
               data={lotsQuery.data.items}
-              isLoading={lotsQuery.isLoading}
+              isLoading={lotsQuery.isLoading || (lotsQuery.isPlaceholderData && lotsQuery.isFetching)}
               entityId={E.wms.inventory_lot}
               searchValue={search}
               onSearchChange={(value) => {

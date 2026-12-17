@@ -94,6 +94,22 @@ describe('TimeGrid dense overlaps (#7500)', () => {
     expect(document.activeElement).toBe(overflow)
   })
 
+  it('opens a redacted external meeting as Busy in the overflow list even for editors', async () => {
+    installColumnWidth(170)
+    const items = denseItems()
+    items[2].external = {
+      key: 'external', id: 'external', sourceId: 'fixture', kind: 'busy', redacted: true, busy: true,
+      ownerUserId: null, startsAt: at(10).toISOString(), endsAt: at(11).toISOString(), allDay: false,
+    }
+    const { onItemClick } = renderGrid(items)
+    fireEvent.click(screen.getByRole('button', { name: /^5 more events, / }))
+    const list = screen.getByRole('list')
+    expect(within(list).queryByText('Charlie demo')).not.toBeInTheDocument()
+    fireEvent.click(within(list).getByRole('button', { name: /^Busy, / }))
+    await waitFor(() => expect(screen.getAllByText('Busy').length).toBeGreaterThan(1))
+    expect(onItemClick).not.toHaveBeenCalled()
+  })
+
   it('lists every hidden meeting with its full title and time range and opens the editor from a row', () => {
     installColumnWidth(170)
     const { onItemClick } = renderGrid(denseItems())
@@ -223,6 +239,34 @@ describe('TimeGrid dense overlaps (#7500)', () => {
     scroller.scrollTop = 760
     fireEvent.scroll(scroller)
     expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+  })
+
+  it('closes an open overflow list on a click beside it without creating an event', () => {
+    installColumnWidth(170)
+    const onCreateRange = jest.fn()
+    renderWithProviders(
+      <TimeGrid
+        anchor={anchor}
+        days={1}
+        items={denseItems()}
+        showWeekends
+        showConflicts={false}
+        aiSummaries={false}
+        conflictIds={new Set()}
+        onItemClick={() => {}}
+        onJoin={() => {}}
+        onNavigate={() => {}}
+        onCreateRange={onCreateRange}
+      />,
+      { dict },
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^5 more events, / }))
+    expect(screen.getByRole('list')).toBeInTheDocument()
+    const layer = document.querySelector('.cursor-cell')!
+    fireEvent(layer, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientY: 1300 }))
+    fireEvent(layer, new MouseEvent('pointerup', { bubbles: true, button: 0, clientY: 1300 }))
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+    expect(onCreateRange).not.toHaveBeenCalled()
   })
 
   it('keeps two overlapping meetings side by side without an overflow', () => {

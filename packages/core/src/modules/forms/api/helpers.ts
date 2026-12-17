@@ -10,10 +10,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createScopedApiHelpers } from '@open-mercato/shared/lib/api/scoped'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 const logger = createLogger('forms').child({ component: 'api' })
 
@@ -124,9 +121,8 @@ export function attachOperationMetadata(
 }
 
 /**
- * Wrap a non-CRUD mutation handler with the legacy mutation-guard contract.
- * The wrapper aborts with the guard's status/body if the guard rejects, and
- * runs the after-success hook when the operation completes.
+ * Run registered guards and the legacy DI service before the forms command, then
+ * notify the guards that requested an after-success callback.
  */
 export async function withMutationGuard<TResult>(opts: {
   ctx: CommandRuntimeContext
@@ -137,39 +133,26 @@ export async function withMutationGuard<TResult>(opts: {
   operation: 'create' | 'update' | 'delete' | 'custom'
   request: Request
   payload?: Record<string, unknown> | null
-  run: () => Promise<TResult>
+  run: (modifiedPayload?: Record<string, unknown>) => Promise<TResult>
 }): Promise<TResult> {
   const userId = opts.ctx.auth?.sub ?? null
   if (!userId) {
     throw new CrudHttpError(401, { error: 'forms.errors.unauthorized' })
   }
-  const validation = await validateCrudMutationGuard(opts.ctx.container, {
-    tenantId: opts.tenantId,
-    organizationId: opts.organizationId,
-    userId,
-    resourceKind: opts.resourceKind,
-    resourceId: opts.resourceId,
-    operation: opts.operation,
-    requestMethod: opts.request.method,
-    requestHeaders: opts.request.headers,
-    mutationPayload: opts.payload ?? null,
-  })
-  if (validation && !validation.ok) {
-    throw new CrudHttpError(validation.status ?? 422, validation.body)
-  }
-  const result = await opts.run()
-  if (validation?.ok && validation.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(opts.ctx.container, {
-      tenantId: opts.tenantId,
-      organizationId: opts.organizationId,
-      userId,
+  const guard = await runRouteMutationGuards({
+    container: opts.ctx.container,
+    req: opts.request,
+    auth: { userId, tenantId: opts.tenantId, organizationId: opts.organizationId },
+    legacyOperation: opts.operation,
+    input: {
       resourceKind: opts.resourceKind,
       resourceId: opts.resourceId,
       operation: opts.operation,
-      requestMethod: opts.request.method,
-      requestHeaders: opts.request.headers,
-      metadata: validation.metadata ?? null,
-    })
-  }
+      mutationPayload: opts.payload,
+    },
+  })
+  if (!guard.ok) throw new CrudHttpError(guard.errorStatus, guard.errorBody)
+  const result = await opts.run(guard.modifiedPayload)
+  await guard.runAfterSuccess()
   return result
 }

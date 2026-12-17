@@ -1,0 +1,107 @@
+---
+title: GDPR deployment hardening
+description: Security-by-design and security-by-default production configuration for Open Mercato under GDPR Art. 25 and Art. 32.
+---
+
+> **Not legal advice:** This page describes technical configuration choices in Open Mercato that support data protection by design and by default. It is not legal advice and does not certify GDPR compliance. The controller decides what measures are appropriate to its risk profile.
+
+References: [GDPR Art. 25 and Art. 32](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB Guidelines 4/2019](https://www.edpb.europa.eu/documents/guideline/guidelines-42019-on-article-25-data-protection-by-design-and-by-default_en), [ENISA Handbook on Security of Personal Data Processing](https://www.enisa.europa.eu/publications/handbook-on-security-of-personal-data-processing), [CNIL password recommendations](https://www.cnil.fr/fr/mots-de-passe-recommandations-pour-maitriser-sa-securite), and [CNIL logging recommendation](https://www.cnil.fr/fr/la-cnil-publie-une-recommandation-relative-aux-mesures-de-journalisation).
+
+Complete this page alongside the general [Production Readiness](../production-readiness) checklist and the [Readiness Scanner](../readiness-scanner).
+
+## 1. Generate unique secrets per deployment (OSS)
+
+Set unique, high-entropy values per environment for every secret:
+
+- `AUTH_SECRET` / `JWT_SECRET`
+- `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (or legacy `TENANT_DATA_ENCRYPTION_KEY`) — or configure a dedicated KMS (HashiCorp Vault, OpenBao, or Enterprise AWS/GCP/Azure KMS; see [Encryption setup](../../user-guide/encryption))
+- `LOOKUP_HASH_PEPPER` (dedicated lookup hash pepper; optionally enforce via `OM_ENCRYPTION_REQUIRE_DEDICATED_LOOKUP_PEPPER=true`)
+- `FORMS_ENCRYPTION_MASTER_KEY`
+- `MEILISEARCH_API_KEY` (and `MEILISEARCH_MASTER_KEY` in Compose)
+- PostgreSQL and Redis credentials
+
+:::caution Published encryption keys block production startup
+Production refuses effective tenant encryption secrets and Forms master keys published in the repository. Follow the [key replacement runbook](../../user-guide/encryption#replace-a-published-key) before upgrading an affected deployment.
+:::
+
+Before upgrading a deployment that used a published key, use the [key replacement runbook](../../user-guide/encryption#replace-a-published-key) to preserve access to existing encrypted records. Keep `OM_ALLOW_PUBLISHED_DEV_KEY` out of production configuration. The managed `mercato server start` command pins the development override off in production before Next.js loads dotenv files.
+
+The audit history cleanup migration clears replay payloads and undo tokens from affected historical staff, security, checkout, device and cart entries. Stripped entries preserve audit evidence and permanently lose undo and redo. Include restored copies in your [backup and erasure replay procedures](./backups-and-restore).
+
+## 2. Keep tenant field encryption enabled (OSS)
+
+- Ensure `TENANT_DATA_ENCRYPTION=yes` (the default) and `OM_ENCRYPTION_UNAVAILABLE_POLICY=reject` (the default) across web, workers, scheduler, and CLI processes.
+- Prefer a KMS (`VAULT_ADDR` + `VAULT_TOKEN_FILE`, `OM_KMS_DRIVER=open-mercato/openbao`, or an Enterprise cloud KMS driver) over a static environment key.
+- Remember that encryption maps protect data **at rest**, not read-side authorization. See [Encryption setup](../../user-guide/encryption).
+
+## 3. Exclude encrypted fields from Meilisearch (OSS)
+
+By default, `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` is `false` (`packages/search/src/di.ts:76-79`), which sends decrypted values of encrypted columns to Meilisearch.
+
+To keep encrypted fields out of fulltext search indexes:
+
+```bash
+SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true
+```
+
+Then rebuild indexes so previously indexed decrypted values are purged:
+
+```bash
+yarn mercato search reindex --tenant <tenantId> --force
+```
+
+If you also use vector search, remember that pgvector embeddings are stored unencrypted and that sending text to an external embedding API is an outbound transfer. See [Sub-processors](./sub-processors) and [Encryption setup](../../user-guide/encryption#vector-search-embeddings-important).
+
+## 4. Turn demo mode off explicitly (OSS)
+
+`DEMO_MODE` defaults to **on** when unset or set to any value that does not parse as false (`packages/core/src/modules/auth/lib/setup-app.ts:613-616`). Leaving it enabled exposes demo accounts and the demo feedback widget.
+
+Set explicitly in every production process:
+
+```bash
+DEMO_MODE=false
+```
+
+## 5. Enforce TLS, HSTS, and network isolation (OSS)
+
+- Terminate TLS at your reverse proxy with HSTS enabled and redirect all HTTP traffic to HTTPS.
+- Keep PostgreSQL, Redis, Meilisearch, Vault/OpenBao, and internal worker endpoints off the public internet.
+- Follow step 1 and step 6 of [Production Readiness](../production-readiness).
+
+## 6. Run workers and the scheduler (OSS / Enterprise)
+
+Automated cleanup and expiry jobs run asynchronously via background workers and the scheduler module:
+
+- **OSS:** Run dedicated worker and scheduler processes (`AUTO_SPAWN_WORKERS=false` / `AUTO_SPAWN_SCHEDULER=false` on multi-replica web nodes; see [Queue & Workers](../../framework/events/queue-workers)). Scheduled OSS operational retention pruners ship across core and package tables (`OM_<MODULE>_<TABLE>_RETENTION_DAYS`, `OM_FORMS_SUBMISSION_RETENTION_ENABLED`, `QUEUE_FAILED_JOB_RETENTION_HOURS`, plus AI agent runs, AI token usage, and cart sweeps). Existing installations upgrading to `0.11.0` must register core schedules via `configs.register-retention-schedules` and external-package schedules via `seed:defaults` (see [Retention](./retention)).
+- **Enterprise:** Workers and the scheduler are required for tenant-configured retention sweeps (`/backend/privacy` / `privacy` scheduled retention runner), Data Exit archive expiry (`OM_DATA_EXIT_RETENTION_DAYS` / `OM_DATA_EXIT_PLAIN_RETENTION_HOURS`), Privacy request inbox retention sweeps (`privacy:retention-sweep`), and Agent Orchestrator trace content retention.
+
+## 7. Require MFA for administrative accounts (OSS / Enterprise)
+
+Multi-factor authentication for administrative accounts is strongly recommended by [ENISA](https://www.enisa.europa.eu/publications/handbook-on-security-of-personal-data-processing) and [CNIL](https://www.cnil.fr/fr/mots-de-passe-recommandations-pour-maitriser-sa-securite) as an Art. 32 measure (though not explicitly mandated by name in the GDPR text):
+
+- **Enterprise:** Enable the `security` module's built-in MFA enforcement (`Settings → Security → MFA`) or delegate sign-in to your identity provider with enforced MFA via Enterprise `sso`.
+- **OSS:** Place `/backend` behind an identity-aware proxy or VPN that enforces MFA in front of Open Mercato.
+
+## 8. Apply least privilege and organization scoping (OSS)
+
+- Nothing is public by default (GDPR Art. 25(2)): grant roles only the minimum ACL features and organization visibility (`organizations_json`) needed for each job function.
+- Treat `data_exit.export_plain` and `data_exit.subject_export` (Enterprise) as plaintext-PII privileges and restrict them to authorized DPO/privacy roles.
+- Scope API keys to dedicated roles and rotate them on a schedule.
+
+## 9. Disable unused outbound flows and bound logs (OSS)
+
+- Review [Sub-processors](./sub-processors) and disable every external flow you do not use (`OM_DOCUMENT_OCR_PROVIDER=off`, `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true`, `OM_AI_INPUT_MODERATION=false`, `TELEMETRY_BACKEND` unset, `NEW_RELIC_LICENSE_KEY` unset, `NEXT_PUBLIC_OM_DEALS_MAP_TILE_URL` pointed at a self-hosted/contracted tile server).
+- Configure your external log aggregator with access control and a bounded retention window. [CNIL logging guidance](https://www.cnil.fr/fr/la-cnil-publie-une-recommandation-relative-aux-mesures-de-journalisation) suggests **6–12 months** for security/access logs depending on context.
+
+## 10. Encrypt and bound backups (OSS / Enterprise)
+
+- Encrypt all database and attachment backups at rest, restrict access to backup archives and key material separately, and set a maximum backup retention window.
+- Follow [Backups and restore](./backups-and-restore) so erased personal data is never silently reintroduced during recovery.
+
+## 11. Configure staff sign-in activity (Enterprise)
+
+Set `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_SECURITY=true` when generating and running the app. Keep `OM_SECURITY_SIGN_IN_ACTIVITY=true` (the default) and explicitly set `OM_AUTH_SIGN_IN_DURABLE_EVENTS=true` on every app instance handling staff password sign-in. This producer flag defaults to false. Run the `events` queue worker with the Enterprise security subscribers loaded. Enterprise security owns the persisted history.
+
+Enable tenant data encryption and configure the same managed `LOOKUP_HASH_PEPPER` on the app and workers. Before enabling the producer, review login event consumers, including wildcard webhook subscriptions, because the expanded payload can contain personal data. Apply access and expiry controls to queue jobs and downstream copies. See [Staff login events](../../framework/events/overview#staff-login-events) and [Retention](./retention).
+
+On a disposable deployment, make a failed password attempt for a known staff user and complete a successful sign-in with MFA where enforced. Allow time for the worker to process both, then verify the outcomes in **Security → Sign-in activity** and the user's **Recent sign-ins**. Verify that staff without the admin feature cannot read the admin list and that admins cannot read another tenant's rows. The gated sign-in activity and scope specs (`TC-SEC-016/017`) cover these checks.

@@ -16,8 +16,16 @@ export { features } from './acl'
 // Public re-exports (single source of the SDK + result contract).
 export { defineAgent, getAgentEntry, listAgentEntries } from './lib/sdk/defineAgent'
 export type { DefineAgentInput, AgentRegistryEntry, AgentResultKind } from './lib/sdk/defineAgent'
-export { AgentRuntimeService, AgentNotFoundError, AgentOutputInvalidError, AgentGuardrailBlockedError } from './lib/runtime/agentRuntime'
+export { AgentRuntimeService } from './lib/runtime/agentRuntime'
+export {
+  AgentNotFoundError,
+  AgentInvokeDeniedError,
+  AgentPrincipalMissingError,
+  AgentOutputInvalidError,
+  AgentGuardrailBlockedError,
+} from './lib/runtime/errors'
 export type { AgentRunCtx } from './lib/runtime/agentRuntime'
+export type { AgentInvoker, AgentEntryPoint } from './lib/runtime/persistence'
 export { AgentWorkflowBridgeService } from './lib/runtime/invokeAgentForWorkflow'
 export type {
   AgentWorkflowBridge,
@@ -41,6 +49,9 @@ export {
   guardrailEvidenceSchema,
   guardResultsSchema,
   guardrailSetBodySchema,
+  agentGuardrailSetBodySchema,
+  groundingSetBodySchema,
+  integritySetBodySchema,
   groundingClaimSchema,
   groundingCitationSchema,
   citableSourceSchema,
@@ -76,6 +87,11 @@ export type {
   GuardrailKindInput,
   GuardrailResultInput,
   GuardrailSetBody,
+  GroundingSetBody,
+  IntegritySetBody,
+  UntrustedInputDecl,
+  UntrustedInputDeclInput,
+  AgentGuardrailSetBody,
   GroundingClaim,
   GroundingCitation,
   CitableSource,
@@ -94,6 +110,14 @@ export {
 } from './lib/guardrails/groundingSets'
 export { checkGrounding, evaluateGrounding } from './lib/guardrails/grounding'
 export { syncGroundingSets, resolveCurrentGroundingSet } from './lib/guardrails/syncGroundingSets'
+export {
+  integritySetBodyFor,
+  integritySetVersionFor,
+  resolveIntegritySet,
+  syncIntegritySets,
+  isAgentIntegrityEnforced,
+  AGENT_INTEGRITY_ENV,
+} from './lib/guardrails/integrity/integritySets'
 
 // Context overlay (Phase 1) — TDCR resolver + registry + provenance schemas for
 // trace ("context assembled" panel), guardrails grounding, and compliance lineage.
@@ -114,6 +138,7 @@ export type {
   AssembleResult,
   RetrieveScope,
   RetrievedSnippet,
+  ContextViewerInput,
   ContextModule,
   ContextSourceDecl,
   ContextSourceHit,
@@ -148,6 +173,14 @@ export type {
   DispositionOnResult,
   DispositionCtx,
 } from './lib/disposition/dispositionService'
+export {
+  AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY,
+} from './lib/runtime/artifactDataExitService'
+export type {
+  AgentArtifactDataExitObjectRef,
+  AgentArtifactDataExitService,
+  AgentArtifactDataExitStream,
+} from './lib/runtime/artifactDataExitService'
 export { disposeProposalCommand } from './commands/dispose'
 export type {
   DisposeProposalCommandInput,

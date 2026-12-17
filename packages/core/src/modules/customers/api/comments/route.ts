@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerComment, CustomerDeal } from '../../data/entities'
 import { commentCreateSchema, commentUpdateSchema } from '../../data/validators'
@@ -89,6 +89,7 @@ const crud = makeCrudRoute({
       response: ({ result }) => ({
         id: result?.commentId ?? result?.id ?? null,
         authorUserId: result?.authorUserId ?? null,
+        updatedAt: result?.updatedAt,
       }),
       status: 201,
     },
@@ -97,9 +98,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return commentUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate))
+        return commentUpdateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate, {
+          organizationForbiddenError: () => notFound(translate('customers.errors.comment_not_found', 'Comment not found')),
+        }))
       },
-      response: () => ({ ok: true }),
+      response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt }),
     },
     delete: {
       commandId: 'customers.comments.delete',
@@ -210,6 +213,7 @@ const commentListItemSchema = z
 const commentCreateResponseSchema = z.object({
   id: z.string().uuid().nullable(),
   authorUserId: z.string().uuid().nullable(),
+  updatedAt: z.string().datetime().optional(),
 })
 
 export const openApi = createCustomersCrudOpenApi({
@@ -223,7 +227,7 @@ export const openApi = createCustomersCrudOpenApi({
   },
   update: {
     schema: commentUpdateSchema,
-    responseSchema: defaultOkResponseSchema,
+    responseSchema: defaultOkResponseSchema.extend({ updatedAt: z.string().datetime().optional() }),
     description: 'Updates an existing timeline comment.',
   },
   del: {

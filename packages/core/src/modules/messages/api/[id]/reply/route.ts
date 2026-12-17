@@ -12,13 +12,14 @@ import {
 import { MessageCommandExecuteResult } from '../../../commands/shared'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../../lib/externalEmailBudget'
+import { getOutboundPolicyErrorResponse } from '../../../lib/outboundPolicy'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['messages.compose'] },
 }
 
 export async function POST(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
   const body = await req.json().catch(() => ({}))
   const input = replyMessageSchema.parse(body)
@@ -70,6 +71,8 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   } catch (error) {
     const budgetResponse = getExternalEmailBudgetErrorResponse(error)
     if (budgetResponse) return budgetResponse
+    const policyResponse = getOutboundPolicyErrorResponse(error)
+    if (policyResponse) return policyResponse
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })

@@ -12,6 +12,7 @@ import {
 import { useTimeDisplayFormat } from '../../primitives/date-locale'
 
 export type TimePickerProps = {
+  id?: string
   value?: string | null
   onChange: (time: string | null) => void
   placeholder?: string
@@ -20,6 +21,7 @@ export type TimePickerProps = {
   className?: string
   minuteStep?: number
   showNowButton?: boolean
+  getNowValue?: (now: Date) => string
   showClearButton?: boolean
   /**
    * Clock convention for the trigger label and the slot list. Defaults to the one the active
@@ -28,10 +30,11 @@ export type TimePickerProps = {
    * pin one regardless of locale.
    */
   format?: TimeFormat
+  /** Opt in when the picker renders inside a Dialog, so the slot list stays scrollable. */
+  popoverModal?: boolean
 }
 
-function currentHHMM(): string {
-  const now = new Date()
+function localHHMM(now: Date): string {
   const hour = String(now.getHours()).padStart(2, '0')
   const minute = String(now.getMinutes()).padStart(2, '0')
   return `${hour}:${minute}`
@@ -46,6 +49,7 @@ function currentHHMM(): string {
  * `showNowButton` / `showClearButton` render as `legacyFooterActions`.
  */
 export function TimePicker({
+  id,
   value,
   onChange,
   placeholder,
@@ -54,12 +58,14 @@ export function TimePicker({
   className,
   minuteStep = 30,
   showNowButton = true,
+  getNowValue = localHHMM,
   // Default changed 2026-05-11 from `true` → `false`: the new primitive's Cancel
   // button already exits the popover without committing, which is what users mean
   // by "Clear" in most flows. Pass `showClearButton={true}` to opt back in when
   // you need an explicit "set value to null" action distinct from "dismiss".
   showClearButton = false,
   format,
+  popoverModal = false,
 }: TimePickerProps) {
   const t = useT()
   const localeFormat = useTimeDisplayFormat()
@@ -83,6 +89,7 @@ export function TimePicker({
   const triggerButton = (
     <button
       type="button"
+      id={id}
       data-crud-focus-target=""
       disabled={disabled}
       aria-haspopup="dialog"
@@ -111,8 +118,8 @@ export function TimePicker({
     icon?: React.ReactNode
     rightText?: string
   }> = []
-  if (showNowButton) {
-    const nowValue = currentHHMM()
+  if (showNowButton && open) {
+    const nowValue = getNowValue(new Date())
     const { main: nowMain, suffix: nowSuffix } = formatTimePickerDisplay(nowValue, timeFormat)
     pinnedTopActions.push({
       label: nowText,
@@ -157,6 +164,7 @@ export function TimePicker({
       open={open}
       onOpenChange={setOpen}
       disabled={disabled}
+      popoverModal={popoverModal}
     />
   )
 }

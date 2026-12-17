@@ -1,5 +1,6 @@
 "use client"
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
 import Link from 'next/link'
@@ -15,10 +16,12 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useLiveRunUpdates } from '../../components/run/useLiveRunUpdates'
+import { getWorkflowListPageBounds } from '../../data/pagination'
 
 type WorkflowInstance = {
   id: string
@@ -72,9 +75,10 @@ export default function WorkflowInstancesListPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(50)
   const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
+  const { lastAccessiblePage, reachableTotal, totalPages } = getWorkflowListPageBounds(total, pageSize)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const queryClient = useQueryClient()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
@@ -124,8 +128,6 @@ export default function WorkflowInstancesListPage() {
       const response = result.result
       if (response?.pagination) {
         setTotal(response.pagination.total || 0)
-        const calculatedPages = Math.ceil((response.pagination.total || 0) / pageSize)
-        setTotalPages(calculatedPages || 1)
         setTotalIsCapped(response.pagination?.totalIsCapped === true)
       }
 
@@ -232,7 +234,7 @@ export default function WorkflowInstancesListPage() {
       return
     }
 
-    const result = await apiCall(`/api/workflows/instances/${id}/retry`, {
+    const result = await apiCall<{ error?: string; code?: string }>(`/api/workflows/instances/${id}/retry`, {
       method: 'POST',
     })
 
@@ -240,7 +242,8 @@ export default function WorkflowInstancesListPage() {
       flash(t('workflows.instances.messages.retried'), 'success')
       queryClient.invalidateQueries({ queryKey: ['workflow-instances'] })
     } else {
-      flash(t('workflows.instances.messages.retryFailed'), 'error')
+      const heldByOpenRun = result.result?.code === 'WORKFLOW_BUSINESS_KEY_HELD'
+      flash((heldByOpenRun && result.result?.error) || t('workflows.instances.messages.retryFailed'), 'error')
     }
   }
 
@@ -407,7 +410,7 @@ export default function WorkflowInstancesListPage() {
 
         return (
           <div className="text-sm">
-            <div className="text-foreground">{started.toLocaleString()}</div>
+            <div className="text-foreground">{formatDisplayDateTime(started, locale)}</div>
             <div className="text-xs text-muted-foreground">
               {completed ? t('workflows.instances.duration') : t('workflows.instances.elapsed')}: {durationText}
             </div>
@@ -500,6 +503,7 @@ export default function WorkflowInstancesListPage() {
     <Page>
       <PageBody>
         <DataTable<InstanceRow>
+          tourAnchor={{ anchor: 'workflows.instances.row' }}
           title={t('workflows.instances.list.title')}
           titleHeadingLevel={1}
           actions={viewToggle}
@@ -512,7 +516,14 @@ export default function WorkflowInstancesListPage() {
           perspective={{
             tableId: extensionPoints.hosts.instancesTable.tableId,
           }}
-          pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          pagination={{
+            page,
+            pageSize,
+            total: reachableTotal,
+            totalPages,
+            totalIsCapped: totalIsCapped && page < lastAccessiblePage,
+            onPageChange: (nextPage) => setPage(Math.min(nextPage, lastAccessiblePage)),
+          }}
           isLoading={isLoading}
           {...(grouped ? {
             getSubRows: (row: InstanceRow) => row.children,

@@ -3,10 +3,14 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
-import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
+import {
+  inspectStoredCredentials,
+  type CredentialsService,
+} from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { areSalesChannelsAvailable } from './salesChannelsAvailability'
 import { createAkeneoClient } from './client'
 import { inferAkeneoProductMapping } from './inference'
 import {
@@ -382,15 +386,17 @@ async function loadLocalDiscoveryContext(em: EntityManager, scope: IntegrationSc
   priceKinds: PriceKindOption[]
 }> {
   const [channels, priceKinds] = await Promise.all([
-    findWithDecryption(em, SalesChannel, {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-      isActive: true,
-    }, {
-      fields: ['code', 'name'],
-      orderBy: { name: 'asc' },
-    }, scope),
+    areSalesChannelsAvailable(em)
+      ? findWithDecryption(em, SalesChannel, {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+        isActive: true,
+      }, {
+        fields: ['code', 'name'],
+        orderBy: { name: 'asc' },
+      }, scope)
+      : Promise.resolve<SalesChannel[]>([]),
     findWithDecryption(em, CatalogPriceKind, {
       tenantId: scope.tenantId,
       deletedAt: null,
@@ -448,7 +454,7 @@ async function hasExistingAkeneoConfiguration(
   scope: IntegrationScope,
 ): Promise<boolean> {
   const [credentials, mappings] = await Promise.all([
-    credentialsService.getRaw(AKENEO_INTEGRATION_ID, scope),
+    inspectStoredCredentials(credentialsService, AKENEO_INTEGRATION_ID, scope, { via: 'getRaw' }),
     findOneWithDecryption(em, SyncMapping, {
       integrationId: AKENEO_INTEGRATION_ID,
       organizationId: scope.organizationId,
@@ -457,7 +463,7 @@ async function hasExistingAkeneoConfiguration(
       fields: ['id'],
     }, scope),
   ])
-  return Boolean(credentials) || Boolean(mappings)
+  return credentials.state !== 'absent' || Boolean(mappings)
 }
 
 export async function applyAkeneoEnvPreset(params: {

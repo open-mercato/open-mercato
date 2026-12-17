@@ -20,11 +20,16 @@ import {
 export function createWorkflowsExtension(): GeneratorExtension {
   const imports: Array<ReturnType<typeof namespaceImportSpec>> = []
   const entries: WriterFunction[] = []
+  let registrarImport: string | undefined
 
   return {
     id: 'registry.workflows',
-    outputFiles: ['workflows.generated.ts'],
+    outputFiles: ['workflows.generated.ts', 'workflow-registrations.generated.ts'],
     scanModule(ctx) {
+      if (ctx.moduleId === 'workflows') {
+        const registrar = ctx.resolveModuleFile(ctx.roots, ctx.imps, 'lib/code-registry.ts')
+        if (registrar) registrarImport = ctx.sanitizeGeneratedModuleSpecifier(registrar.importPath)
+      }
       ctx.processStandaloneConfig({
         roots: ctx.roots,
         imps: ctx.imps,
@@ -135,7 +140,26 @@ export function createWorkflowsExtension(): GeneratorExtension {
         },
       })
 
-      return new Map([['workflows.generated.ts', output]])
+      const registrationOutput = renderGeneratedTsSource({
+        fileName: 'workflow-registrations.generated.ts',
+        imports: registrarImport ? [
+          { namedImports: [{ name: 'allCodeWorkflows' }], moduleSpecifier: './workflows.generated' },
+          { namedImports: [{ name: 'registerCodeWorkflows' }], moduleSpecifier: registrarImport },
+        ] : [],
+        build(sourceFile) {
+          sourceFile.addFunction({
+            name: 'registerGeneratedCodeWorkflows',
+            isExported: true,
+            returnType: 'void',
+            statements: registrarImport ? ['registerCodeWorkflows(allCodeWorkflows)'] : [],
+          })
+        },
+      })
+
+      return new Map([
+        ['workflows.generated.ts', output],
+        ['workflow-registrations.generated.ts', registrationOutput],
+      ])
     },
   }
 }

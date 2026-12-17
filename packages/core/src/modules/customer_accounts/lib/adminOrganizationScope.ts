@@ -2,20 +2,26 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
+  isExplicitlyEmptyOrganizationScope,
   organizationScopeRequiredResponse,
   resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
-export type AdminTargetOrganizationResult =
-  | { ok: true; organizationId: string }
-  | { ok: false; response: Response }
+type ScopeFailure = { ok: false; response: Response }
+
+export type AdminTargetOrganizationResult = { ok: true; organizationId: string } | ScopeFailure
 
 const organizationIdSchema = z.string().uuid()
 
-async function organizationNotFound(): Promise<AdminTargetOrganizationResult> {
+async function organizationNotFound(): Promise<ScopeFailure> {
   const { translate } = await resolveTranslations()
   return {
     ok: false,
@@ -47,13 +53,35 @@ export async function resolveAdminTargetOrganization({
   const requested = typeof requestedOrganizationId === 'string' && requestedOrganizationId.trim().length > 0
     ? requestedOrganizationId.trim()
     : null
-  const activeOrganizationId = resolveActiveOrganizationId(auth)
 
   if (!requested) {
-    if (!activeOrganizationId) return { ok: false, response: organizationScopeRequiredResponse() }
-    return { ok: true, organizationId: activeOrganizationId }
+    let organizationId: string | null
+    try {
+      organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request })
+    } catch (error) {
+      if (isCrudHttpError(error)) {
+        let body: Record<string, unknown>
+        if (typeof error.body === 'object' && error.body !== null && !Array.isArray(error.body)) {
+          body = { ...error.body, ok: false }
+        } else {
+          const { translate } = await resolveTranslations()
+          body = {
+            ok: false,
+            error: error.message || translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions'),
+          }
+        }
+        return {
+          ok: false,
+          response: NextResponse.json(body, { status: error.status, headers: error.headers }),
+        }
+      }
+      throw error
+    }
+    if (!organizationId) return { ok: false, response: organizationScopeRequiredResponse() }
+    return { ok: true, organizationId }
   }
 
+  const activeOrganizationId = resolveActiveOrganizationId(auth)
   if (!organizationIdSchema.safeParse(requested).success) return organizationNotFound()
   if (requested === activeOrganizationId) return { ok: true, organizationId: requested }
 
@@ -68,4 +96,61 @@ export async function resolveAdminTargetOrganization({
     return organizationNotFound()
   }
   return { ok: true, organizationId: requested }
+}
+
+async function insufficientRolePermissions(): Promise<ScopeFailure> {
+  const { translate } = await resolveTranslations()
+  return {
+    ok: false,
+    response: NextResponse.json({ ok: false, error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions') }, { status: 403 }),
+  }
+}
+
+export async function resolveAdminRoleScope({
+  container,
+  auth,
+  request,
+  feature,
+  requestedOrganizationId,
+}: {
+  container: AwilixContainer
+  auth: NonNullable<AuthContext>
+  request: Request
+  feature: 'customer_accounts.view' | 'customer_accounts.roles.manage'
+  requestedOrganizationId?: string | null
+}): Promise<{ ok: true; scope: { tenantId: string; organizationId: string } } | ScopeFailure> {
+  const tenantId = auth.tenantId
+  if (!tenantId) return insufficientRolePermissions()
+
+  const rbac = container.resolve<RbacService>('rbacService')
+  const requested = requestedOrganizationId?.trim() || undefined
+
+  // Keep the existing home-organization grant requirement for explicit role pickers.
+  if (requested && !await rbac.userHasAllFeatures(auth.sub, [feature], { tenantId, organizationId: auth.orgId })) {
+    return insufficientRolePermissions()
+  }
+  if (requested && !organizationIdSchema.safeParse(requested).success) return organizationNotFound()
+
+  const scopeInput = { container, auth, request, tenantId }
+  let resolved = await resolveOrganizationScopeForRequest({ ...scopeInput, selectedId: requested })
+  if (resolved.tenantId !== tenantId || resolved.selectionRejected || (requested && resolved.selectedId !== requested)) {
+    return organizationNotFound()
+  }
+  if (isExplicitlyEmptyOrganizationScope(resolved)) return insufficientRolePermissions()
+
+  if (!resolved.selectedId) {
+    const activeOrganizationId = resolveActiveOrganizationId(auth)
+    if (!activeOrganizationId) return organizationNotFound()
+    resolved = await resolveOrganizationScopeForRequest({ ...scopeInput, selectedId: activeOrganizationId })
+    if (resolved.tenantId !== tenantId || resolved.selectionRejected || resolved.selectedId !== activeOrganizationId) {
+      return organizationNotFound()
+    }
+    if (isExplicitlyEmptyOrganizationScope(resolved)) return insufficientRolePermissions()
+  }
+
+  const scope = { tenantId, organizationId: resolved.selectedId }
+  if ((!requested || scope.organizationId !== auth.orgId) && !await rbac.userHasAllFeatures(auth.sub, [feature], scope)) {
+    return insufficientRolePermissions()
+  }
+  return { ok: true, scope }
 }

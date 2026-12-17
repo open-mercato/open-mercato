@@ -102,6 +102,26 @@ describe('computeAvailabilityCached', () => {
     expect(cache.set).toHaveBeenCalledTimes(2)
   })
 
+  it('does not serve a cached result computed for a different warehouse scope', async () => {
+    const em = makeEm()
+    const cache = makeCache()
+    const container = makeContainer(cache)
+    await computeAvailabilityCached(em, container, makeQuery())
+    expect(cache.set).toHaveBeenCalledTimes(1)
+
+    const scoped = await computeAvailabilityCached(em, container, makeQuery({ warehouseIds: ['wh-2', 'wh-1'] }))
+    expect(scoped.byItem['p1:v1'].isAuthoritative).toBe(true)
+    expect(cache.set).toHaveBeenCalledTimes(2)
+
+    const reordered = await computeAvailabilityCached(em, container, makeQuery({ warehouseIds: ['wh-1', 'wh-2'] }))
+    expect(reordered.byItem['p1:v1'].isAuthoritative).toBe(false)
+    expect(cache.set).toHaveBeenCalledTimes(2)
+
+    const locationScoped = await computeAvailabilityCached(em, container, makeQuery({ locationIds: ['wh-1', 'wh-2'] }))
+    expect(locationScoped.byItem['p1:v1'].isAuthoritative).toBe(true)
+    expect(cache.set).toHaveBeenCalledTimes(3)
+  })
+
   it('always computes live when bypassCache is set, never reading or writing the cache', async () => {
     const em = makeEm()
     const cache = makeCache()

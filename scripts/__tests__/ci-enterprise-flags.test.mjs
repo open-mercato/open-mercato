@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import test from 'node:test'
+import { parse } from 'yaml'
+
+const ci = parse(fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'))
+const backupsFlag = 'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS'
+
+test('CI builds and type checks the app with enterprise backups enabled (#11703)', () => {
+  assert.equal(ci.env.OM_ENABLE_ENTERPRISE_MODULES, 'true')
+  assert.equal(ci.env[backupsFlag], 'true')
+})
+
+test('no job or step overrides the backups flag', () => {
+  for (const [jobId, job] of Object.entries(ci.jobs)) {
+    assert.ok(!(backupsFlag in (job.env ?? {})), `job ${jobId} overrides ${backupsFlag}`)
+    for (const step of job.steps ?? []) {
+      assert.ok(!(backupsFlag in (step.env ?? {})), `a step of job ${jobId} overrides ${backupsFlag}`)
+    }
+  }
+})

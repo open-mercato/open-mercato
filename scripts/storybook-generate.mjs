@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readGallery } from '../packages/create-app/scripts/design-system-sources.mjs'
 import { buildFigmaLibrary } from './storybook-figma-library.mjs'
+import { buildVariantStory } from './storybook-variant-source.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const output = path.join(root, 'packages/ui/.storybook/generated')
@@ -35,7 +36,7 @@ for (const entry of entries) {
     'export const Overview: Story = { render: () => <EntryOverview entry={entry} /> }',
   ]
   for (const variantId of entry.variantIds) {
-    lines.push(`export const Variant${pascal(variantId)}: Story = { name: ${JSON.stringify(variantId)}, render: () => <EntryVariant entry={entry} variantId=${JSON.stringify(variantId)} />, parameters: { docs: { source: { code: entry.variants.find(variant => variant.id === ${JSON.stringify(variantId)})!.code } } } }`)
+    lines.push(buildVariantStory(variantId))
   }
   files.set(`${family.id}-${entry.entryId}.stories.tsx`, lines.join('\n') + '\n')
 }
@@ -45,6 +46,8 @@ const figmaLibrary = buildFigmaLibrary(root, catalogue)
 files.set('figma-library.generated.json', JSON.stringify(figmaLibrary, null, 2) + '\n')
 const canonicalCss = fs.readFileSync(path.join(root, 'apps/mercato/src/app/globals.css'), 'utf8')
 const previewCss = canonicalCss
+  .replace(/^:root \{/m, ':root, :where([data-design-specimen]) {')
+  .replace(/^\.dark \{/m, '.dark, .dark :where([data-design-specimen]) {')
   .replace('@import "tailwindcss";', '@import "tailwindcss" source(none);')
   .replace(/^@import .*module-package-sources\.css.*\n/gm, '')
   .replace(/^@source .*\n/gm, '')

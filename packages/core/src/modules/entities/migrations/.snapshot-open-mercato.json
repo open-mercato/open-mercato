@@ -81,6 +81,15 @@
           "default": "false",
           "mappedType": "boolean"
         },
+        "privacy_policy_json": {
+          "name": "privacy_policy_json",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "mappedType": "json"
+        },
         "organization_id": {
           "name": "organization_id",
           "type": "uuid",
@@ -229,6 +238,16 @@
           "primary": false,
           "nullable": false,
           "mappedType": "json"
+        },
+        "anonymized_at": {
+          "name": "anonymized_at",
+          "type": "timestamptz",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "length": 6,
+          "mappedType": "datetime"
         },
         "created_at": {
           "name": "created_at",

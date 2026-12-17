@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { agentTypeSchema } from '../../../data/validators'
+import { agentTypeSchema, guardrailKind } from '../../../data/validators'
 import { normalizeProposalEnvelope } from '../../../data/proposalEnvelope'
-import type { Json, ScorerDefinition } from '../types'
+import type { Json, ScorerDefinition, ScorerGuardrailCheckView } from '../types'
 import { SKIP_REASON, skipped } from '../types'
 import { baseConfigSchema, directionSchema, toText, verdict } from './shared'
 
@@ -58,11 +58,8 @@ const requiredKeysConfig = baseConfigSchema.extend({
 export type RequiredKeysConfig = z.infer<typeof requiredKeysConfig>
 
 /**
- * Retained as its own scorer rather than folded into `json_match`: user-authored
- * rows may carry `gate` severity, and rewriting their config blind risks moving an
- * online verdict for zero benefit. New assertions should prefer `json_match`.
- *
- * @deprecated for new assertions — use `json_match` with `source: 'config'`.
+ * Kept as its own scorer rather than folded into `json_match`: it needs no
+ * expected value, so it works on the online plane where there is none.
  */
 export const requiredKeys: ScorerDefinition<RequiredKeysConfig> = {
   scorerKey: 'required_keys',
@@ -96,33 +93,16 @@ export const requiredKeys: ScorerDefinition<RequiredKeysConfig> = {
   },
 }
 
-/**
- * Evaluation schema is deliberately as loose as the code it replaces
- * (`typeof config.threshold === 'number' ? config.threshold : 0.5`). An
- * out-of-range threshold such as `85` — the percent-vs-fraction mistake — used to
- * make a gate assertion fail EVERY run; rejecting it here would skip the
- * assertion, drop it from the gate, and flip `evalPassed` from false to true. The
- * gate would fail open.
- */
 const confidenceThresholdConfig = baseConfigSchema.extend({
-  threshold: z.number().catch(0.5),
-  direction: directionSchema.catch('gte'),
-})
-export type ConfidenceThresholdConfig = z.infer<typeof confidenceThresholdConfig>
-
-/** Range is enforced only on write, where rejecting cannot move a stored verdict. */
-const confidenceThresholdWriteConfig = baseConfigSchema.extend({
   threshold: z.number().min(0).max(1).default(0.5),
   direction: directionSchema.default('gte'),
 })
+export type ConfidenceThresholdConfig = z.infer<typeof confidenceThresholdConfig>
 
 /**
- * Supersedes `min_confidence` (kept as a deprecated alias in the registry index).
- *
  * NOTE — deliberate exception to the skip doctrine: a run with no confidence
- * returns `passed: false`, NOT a skip. This reproduces the shipped
- * `min_confidence` behaviour exactly; skipping instead would silently convert an
- * existing online failure into a non-result and move `evalPassed`.
+ * returns `passed: false`, NOT a skip, so a confidence gate never passes on a run
+ * that reported none.
  */
 export const confidenceThreshold: ScorerDefinition<ConfidenceThresholdConfig> = {
   scorerKey: 'confidence_threshold',
@@ -130,7 +110,6 @@ export const confidenceThreshold: ScorerDefinition<ConfidenceThresholdConfig> = 
   group: 'agent',
   kind: 'deterministic',
   configSchema: confidenceThresholdConfig,
-  writeConfigSchema: confidenceThresholdWriteConfig,
   fields: [
     {
       name: 'threshold',
@@ -324,6 +303,124 @@ export const actionVocabulary: ScorerDefinition<ActionVocabularyConfig> = {
   },
 }
 
+const GUARDRAIL_RESULT_EXPECTATIONS = ['pass', 'warn', 'block', 'not_block'] as const
+const GUARDRAIL_OUTCOME_PREFIX = 'outcome:'
+const GUARDRAIL_OUTCOME_OPTIONS = ['none', 'not_applicable', 'needs_review'] as const
+
+const guardrailExpectSchema = z.union([
+  z.enum(GUARDRAIL_RESULT_EXPECTATIONS),
+  z.string().regex(/^outcome:[a-z0-9_]+$/),
+])
+
+const guardrailCheckConfig = baseConfigSchema
+  .extend({
+    kind: guardrailKind.optional(),
+    ruleId: z.string().trim().min(1).max(200).optional(),
+    expect: guardrailExpectSchema,
+  })
+  .refine((config) => Boolean(config.kind || config.ruleId), {
+    message: '[internal] guardrail_check needs a kind or a ruleId',
+    path: ['ruleId'],
+  })
+export type GuardrailCheckConfig = z.infer<typeof guardrailCheckConfig>
+
+function meetsGuardrailExpectation(check: ScorerGuardrailCheckView, expectation: string): boolean {
+  if (expectation.startsWith(GUARDRAIL_OUTCOME_PREFIX)) {
+    return check.outcome === expectation.slice(GUARDRAIL_OUTCOME_PREFIX.length)
+  }
+  if (expectation === 'not_block') return check.result !== 'block'
+  return check.result === expectation
+}
+
+/**
+ * Asserts the verdict of a persisted guardrail check (spec
+ * `2026-10-21-output-integrity-guardrails`, Phase 5): `pass`/`warn`/`block` match the
+ * check's result, `not_block` accepts anything short of a block, and `outcome:<value>`
+ * matches the `abstain_or_review` outcome. Every check matching the target must meet
+ * the expectation. A missing target check FAILS rather than skips: an expectation about
+ * a rule that never ran is a regression (the rule was removed or stopped running), and a
+ * skip would drop it from the gate.
+ */
+export const guardrailCheck: ScorerDefinition<GuardrailCheckConfig> = {
+  scorerKey: 'guardrail_check',
+  labelKey: `${I18N}.guardrail_check`,
+  group: 'agent',
+  kind: 'deterministic',
+  configSchema: guardrailCheckConfig,
+  fields: [
+    {
+      name: 'kind',
+      kind: 'select',
+      labelKey: `${I18N}.guardrail_check.field.kind`,
+      hintKey: `${I18N}.guardrail_check.field.kind.hint`,
+      options: guardrailKind.options.map((value) => ({
+        value,
+        labelKey: `agent_orchestrator.traces.detail.guardrailKind.${value}`,
+      })),
+    },
+    {
+      name: 'ruleId',
+      kind: 'text',
+      labelKey: `${I18N}.guardrail_check.field.ruleId`,
+      hintKey: `${I18N}.guardrail_check.field.ruleId.hint`,
+    },
+    {
+      name: 'expect',
+      kind: 'select',
+      labelKey: `${I18N}.guardrail_check.field.expect`,
+      hintKey: `${I18N}.guardrail_check.field.expect.hint`,
+      required: true,
+      default: 'pass',
+      options: [
+        ...GUARDRAIL_RESULT_EXPECTATIONS.map((value) => ({
+          value,
+          labelKey: `${I18N}.guardrail_check.expect.${value}`,
+        })),
+        ...GUARDRAIL_OUTCOME_OPTIONS.map((value) => ({
+          value: `${GUARDRAIL_OUTCOME_PREFIX}${value}`,
+          labelKey: `${I18N}.guardrail_check.expect.outcome.${value}`,
+        })),
+      ],
+    },
+  ],
+  needsExpected: () => false,
+  score: (run, _expected, config) => {
+    if (!config.kind && !config.ruleId) {
+      return skipped(SKIP_REASON.invalidConfig, { reason: 'guardrail_check needs a kind or a ruleId' })
+    }
+    const target = { kind: config.kind ?? null, ruleId: config.ruleId ?? null }
+    const matching = (run.guardrailChecks ?? []).filter(
+      (check) =>
+        (!config.kind || check.kind === config.kind) && (!config.ruleId || check.ruleId === config.ruleId),
+    )
+    if (matching.length === 0) {
+      return verdict(false, 0, { reason: 'target guardrail check not found', target, expect: config.expect })
+    }
+    const failing = matching.filter((check) => !meetsGuardrailExpectation(check, config.expect))
+    const evidence: Json = {
+      target,
+      expect: config.expect,
+      matched: matching.length,
+      ...(failing.length
+        ? {
+            failing: failing.map((check) => ({
+              kind: check.kind,
+              phase: check.phase,
+              result: check.result,
+              ruleId: check.ruleId,
+              outcome: check.outcome,
+            })),
+          }
+        : {}),
+    }
+    return {
+      passed: failing.length === 0,
+      score: (matching.length - failing.length) / matching.length,
+      evidence,
+    }
+  },
+}
+
 export const agentScorers = [
   outputPresent,
   requiredKeys,
@@ -331,4 +428,5 @@ export const agentScorers = [
   dispositionEquals,
   noPii,
   actionVocabulary,
+  guardrailCheck,
 ] as const

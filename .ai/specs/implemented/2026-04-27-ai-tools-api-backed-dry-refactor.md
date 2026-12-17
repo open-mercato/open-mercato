@@ -258,6 +258,8 @@ Each tool should:
 
 These tools were left on their existing direct-ORM / service paths because the documented API surface does not expose what they need. None should be migrated until the missing API is created in a separate spec.
 
+Direct data access resolves the caller's effective organization scope before querying. In the all-organizations view, restricted callers receive results only from their allowed organizations. Mutation previews and confirmed writes resolve scope independently so a grant change between those stages takes effect.
+
 | Tool | Reason |
 |------|--------|
 | `catalog.list_categories` | Route hardcodes `deletedAt: null` so `includeArchived: true` cannot be honored, and there is no `parentId` filter; tree-shaped output is not represented in the documented HTTP API. |
@@ -414,6 +416,10 @@ Do not add the missing APIs in this refactor. Each gap above is a candidate for 
 Approved for implementation as a minimal, BC-preserving refactor. The only known non-compliant item is intentionally out of scope and documented as follow-up debt.
 
 ## Changelog
+
+### 2026-11-29
+
+- Applied the directory organization-scope policy to direct catalog, CRM and attachment AI tool reads and mutation target checks. A validated organization selection scopes the lookup to that organization. An empty allowlist denies access.
 
 ### 2026-04-29
 

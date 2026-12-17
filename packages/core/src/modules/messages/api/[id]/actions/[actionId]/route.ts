@@ -16,7 +16,7 @@ export async function POST(
   req: Request,
   { params }: { params: { id: string; actionId: string } }
 ) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
 
   const rawBody = await req.json().catch(() => ({}))
@@ -141,7 +141,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Action executed', schema: actionResultResponseSchema },
         { status: 403, description: 'Access denied' },
         { status: 404, description: 'Action not found' },
-        { status: 409, description: 'Action already taken, or the message was modified concurrently (optimistic lock conflict)' },
+        { status: 409, description: 'Action already taken, action target unavailable, or the message was modified concurrently (optimistic lock conflict)' },
         { status: 410, description: 'Action expired' },
       ],
     },

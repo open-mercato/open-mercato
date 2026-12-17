@@ -28,7 +28,9 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   buildInventoryMutationReferenceId,
@@ -40,7 +42,7 @@ import {
   ScopeEstimateError,
   ScopeQueueError,
   buildCycleCountScopeQueue,
-  fetchBalanceOnHand,
+  fetchCycleCountOnHand,
   fetchCycleCountScopeEstimate,
   filterLocationsByCodeRange,
   formatCycleCountZoneLabel,
@@ -109,8 +111,10 @@ const EMPTY_FORM: CycleCountFormState = {
   countedQuantity: 0,
   setupNotes: '',
   countNotes: '',
-  reason: 'cycle_count',
+  reason: '',
 }
+
+const DEFAULT_CYCLE_COUNT_REASON_CODE = 'cycle_count'
 
 function CycleCountStepIndicator({ step }: { step: WizardStep }) {
   const steps = [1, 2, 3] as const
@@ -195,12 +199,23 @@ export function CycleCountWizardDialog({
   const [step, setStep] = React.useState<WizardStep>(1)
   const [form, setForm] = React.useState<CycleCountFormState>(EMPTY_FORM)
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
-  const [systemOnHand, setSystemOnHand] = React.useState(0)
+  const [systemOnHand, setSystemOnHand] = React.useState('0')
   const [loadingBalance, setLoadingBalance] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [linesPosted, setLinesPosted] = React.useState(0)
   const [autoAdjust, setAutoAdjust] = React.useState(true)
-  const [referenceId] = React.useState(() => buildInventoryMutationReferenceId())
+  const [referenceId, setReferenceId] = React.useState(() => buildInventoryMutationReferenceId())
+  const balanceScopeKey = JSON.stringify([
+    referenceId, access.tenantId, access.organizationId,
+    form.warehouseId.trim(), form.locationId.trim(), form.catalogVariantId.trim(), form.lotId.trim(),
+  ])
+  const reportedBalanceRef = React.useRef<{ scopeKey: string; quantity: string } | null>(null)
+  const loadReviewedOnHand = React.useCallback(async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
+    const reported = reportedBalanceRef.current
+    if (reported?.scopeKey === balanceScopeKey) return reported.quantity
+    reportedBalanceRef.current = null
+    return fetchCycleCountOnHand(input)
+  }, [balanceScopeKey])
   const [optionLabelByValue, setOptionLabelByValue] = React.useState<Record<string, string>>({})
   const [loadingScopeEstimate, setLoadingScopeEstimate] = React.useState(false)
   const [scopeStats, setScopeStats] = React.useState<{ expectedSkus: number; binCount: number } | null>(
@@ -281,7 +296,7 @@ export function CycleCountWizardDialog({
     [],
   )
 
-  const variance = computeCycleCountVariance(systemOnHand, form.countedQuantity)
+  const variance = computeCycleCountVariance(Number(systemOnHand), form.countedQuantity)
 
   const setupSchema = React.useMemo(
     () =>
@@ -313,7 +328,7 @@ export function CycleCountWizardDialog({
   const commitSchema = React.useMemo(
     () =>
       z.object({
-        reason: z.string().trim().min(1).max(500),
+        reason: z.string().trim().max(500),
       }),
     [],
   )
@@ -322,7 +337,8 @@ export function CycleCountWizardDialog({
     setStep(1)
     setForm(EMPTY_FORM)
     setFieldErrors({})
-    setSystemOnHand(0)
+    setSystemOnHand('0')
+    setReferenceId(buildInventoryMutationReferenceId())
     setLoadingBalance(false)
     setSubmitting(false)
     setAutoAdjust(true)
@@ -353,7 +369,8 @@ export function CycleCountWizardDialog({
 
     setStep(2)
     setFieldErrors({})
-    setSystemOnHand(0)
+    setSystemOnHand('0')
+    setReferenceId(buildInventoryMutationReferenceId())
     setLoadingBalance(false)
     setBalanceError(null)
     setAutoAdjust(true)
@@ -368,7 +385,7 @@ export function CycleCountWizardDialog({
         lotId: nextItem.lotId ?? '',
         countedQuantity: 0,
         countNotes: '',
-        reason: 'cycle_count',
+        reason: '',
       }))
     } else {
       setForm((current) => ({
@@ -378,7 +395,7 @@ export function CycleCountWizardDialog({
         lotId: '',
         countedQuantity: 0,
         countNotes: '',
-        reason: 'cycle_count',
+        reason: '',
       }))
     }
   }, [])
@@ -619,12 +636,12 @@ export function CycleCountWizardDialog({
   }, [form.zoneId, open, registerOptionLabels, scopeStats])
 
   React.useEffect(() => {
-    if (!open || step < 2) return
+    if (!open || step !== 2) return
     const warehouseId = form.warehouseId.trim()
     const locationId = form.locationId.trim()
     const catalogVariantId = form.catalogVariantId.trim()
     if (!warehouseId || !locationId || !catalogVariantId) {
-      setSystemOnHand(0)
+      setSystemOnHand('0')
       setBalanceError(null)
       return
     }
@@ -632,7 +649,7 @@ export function CycleCountWizardDialog({
     let cancelled = false
     setLoadingBalance(true)
     setBalanceError(null)
-    void fetchBalanceOnHand({
+    void loadReviewedOnHand({
       warehouseId,
       locationId,
       catalogVariantId,
@@ -646,24 +663,19 @@ export function CycleCountWizardDialog({
       })
       .catch((error: unknown) => {
         if (cancelled) return
-        setSystemOnHand(0)
-        if (error instanceof BalanceLookupError) {
-          if (error.code === 'LOT_REQUIRED') {
-            setBalanceError(
-              t(
-                'wms.backend.inventory.cycleCount.errors.ambiguousLot',
-                'Multiple lots found at this location — select a lot to continue.',
-              ),
-            )
-            void seedLotSuggestionsFromCandidates(error.candidateLotIds)
-            return
-          }
+        setSystemOnHand('0')
+        if (error instanceof BalanceLookupError && error.code === 'LOT_REQUIRED') {
           setBalanceError(
-            t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
+            t(
+              'wms.backend.inventory.cycleCount.errors.ambiguousLot',
+              'Select the lot to count at this location.',
+            ),
           )
+          void seedLotSuggestionsFromCandidates(error.candidateLotIds)
           return
         }
-        logger.error('fetchBalanceOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+        logger.error('fetchCycleCountOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+        reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_balance_load_failed' })
         setBalanceError(
           t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
         )
@@ -680,6 +692,7 @@ export function CycleCountWizardDialog({
     form.locationId,
     form.lotId,
     form.warehouseId,
+    loadReviewedOnHand,
     open,
     seedLotSuggestionsFromCandidates,
     step,
@@ -820,7 +833,7 @@ export function CycleCountWizardDialog({
 
     setLoadingBalance(true)
     try {
-      const onHand = await fetchBalanceOnHand({
+      const onHand = await loadReviewedOnHand({
         warehouseId: parsed.data.warehouseId,
         locationId: parsed.data.locationId,
         catalogVariantId: parsed.data.catalogVariantId,
@@ -832,14 +845,15 @@ export function CycleCountWizardDialog({
       if (error instanceof BalanceLookupError && error.code === 'LOT_REQUIRED') {
         const message = t(
           'wms.backend.inventory.cycleCount.errors.ambiguousLot',
-          'Multiple lots found at this location — select a lot to continue.',
+          'Select the lot to count at this location.',
         )
         setFieldErrors({ lotId: message })
         flash(message, 'error')
         void seedLotSuggestionsFromCandidates(error.candidateLotIds)
         return
       }
-      logger.error('fetchBalanceOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+      logger.error('fetchCycleCountOnHand failed', { component: 'CycleCountWizardDialog', err: error })
+      reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_balance_load_failed' })
       flash(
         t('wms.backend.inventory.cycleCount.errors.balance', 'Failed to load system on-hand.'),
         'error',
@@ -847,7 +861,7 @@ export function CycleCountWizardDialog({
     } finally {
       setLoadingBalance(false)
     }
-  }, [applyValidationErrors, countSchema, form, seedLotSuggestionsFromCandidates, t])
+  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, seedLotSuggestionsFromCandidates, t])
 
   const handlePost = React.useCallback(async () => {
     const parsed = commitSchema.safeParse({ reason: form.reason })
@@ -887,6 +901,7 @@ export function CycleCountWizardDialog({
     }
 
     setSubmitting(true)
+    let balanceIsCurrent = true
     try {
       const notes = [form.setupNotes.trim(), form.countNotes.trim()].filter(Boolean).join(' · ')
       const setupMetadata = {
@@ -904,8 +919,9 @@ export function CycleCountWizardDialog({
         locationId: form.locationId,
         catalogVariantId: form.catalogVariantId,
         countedQuantity: form.countedQuantity,
+        expectedOnHand: systemOnHand,
         autoAdjust,
-        reason: parsed.data.reason,
+        reason: parsed.data.reason || DEFAULT_CYCLE_COUNT_REASON_CODE,
         referenceId,
         performedBy: form.assigneeId.trim() || access.userId,
       }
@@ -926,10 +942,17 @@ export function CycleCountWizardDialog({
             body: JSON.stringify(payload),
           })
           if (!call.ok) {
-            const errorBody = await readJsonSafe<{ error?: string; committedQuantity?: string }>(
+            const errorBody = await readJsonSafe<{ error?: string; committedQuantity?: string; currentOnHand?: string }>(
               call.response.clone(),
               null,
             )
+            if (call.response.status === 409 && errorBody?.error === 'stale_balance') {
+              balanceIsCurrent = false
+              const currentOnHand = decimalStringSchema.safeParse(errorBody.currentOnHand)
+              reportedBalanceRef.current = currentOnHand.success
+                ? { scopeKey: balanceScopeKey, quantity: currentOnHand.data }
+                : null
+            }
             if (errorBody?.error === 'insufficient_stock') {
               throw new Error(
                 t(
@@ -948,6 +971,7 @@ export function CycleCountWizardDialog({
         },
         context: mutationContext,
         mutationPayload: payload,
+        isCurrent: () => balanceIsCurrent,
       })
 
       const deltaLabel = formatSignedQuantity(variance)
@@ -962,6 +986,14 @@ export function CycleCountWizardDialog({
       setLinesPosted((n) => n + 1)
       resetToStep2()
     } catch (error) {
+      if (!balanceIsCurrent) {
+        setStep(2)
+        flash(
+          t('wms.backend.inventory.cycleCount.errors.staleBalance', 'Stock changed after review. Review the updated variance before posting.'),
+          'error',
+        )
+        return
+      }
       flashMutationError(error, t('wms.backend.inventory.cycleCount.errors.submit', 'Failed to post cycle count.'), t)
     } finally {
       setSubmitting(false)
@@ -970,6 +1002,7 @@ export function CycleCountWizardDialog({
     access,
     applyValidationErrors,
     autoAdjust,
+    balanceScopeKey,
     commitSchema,
     form,
     mutationContext,
@@ -977,6 +1010,7 @@ export function CycleCountWizardDialog({
     referenceId,
     resetToStep2,
     runMutation,
+    systemOnHand,
     t,
     variance,
   ])
@@ -1086,11 +1120,12 @@ export function CycleCountWizardDialog({
     async (query?: string) => {
       const warehouseId = form.warehouseId.trim()
       if (!warehouseId) return []
+      const inactiveLabel = t('wms.common.inactive', 'Inactive')
 
       const fromLocId = form.fromLocationId.trim()
       const toLocId = form.toLocationId.trim()
       if (!fromLocId && !toLocId) {
-        const options = await loadLocationOptions(warehouseId, query)
+        const options = await loadLocationOptions(warehouseId, query, { inactiveLabel })
         registerOptionLabels(options)
         return options.map((option) => ({ value: option.value, label: option.label }))
       }
@@ -1110,11 +1145,11 @@ export function CycleCountWizardDialog({
               : undefined)
           : undefined
         const filtered = filterLocationsByCodeRange(allLocations, fromCode, toCode)
-        const options = mapLocationOptions(filtered)
+        const options = mapLocationOptions(filtered, { inactiveLabel })
         registerOptionLabels(options)
         return options.map((option) => ({ value: option.value, label: option.label }))
       } catch {
-        const options = await loadLocationOptions(warehouseId, query)
+        const options = await loadLocationOptions(warehouseId, query, { inactiveLabel })
         registerOptionLabels(options)
         return options.map((option) => ({ value: option.value, label: option.label }))
       }
@@ -1124,6 +1159,7 @@ export function CycleCountWizardDialog({
       form.toLocationId,
       form.warehouseId,
       registerOptionLabels,
+      t,
     ],
   )
 
@@ -1428,7 +1464,7 @@ export function CycleCountWizardDialog({
                     </p>
                   ) : null}
                   {scopeEstimateError ? (
-                    <p className="mt-1 text-xs text-status-warning-fg">{scopeEstimateError}</p>
+                    <p className="mt-1 text-xs text-status-warning-text">{scopeEstimateError}</p>
                   ) : null}
                 </FormField>
 
@@ -1500,7 +1536,7 @@ export function CycleCountWizardDialog({
                 ) : null}
 
                 {!scopeQueueLoading && scopeQueueError ? (
-                  <p className="text-xs text-status-warning-fg">{scopeQueueError}</p>
+                  <p className="text-xs text-status-warning-text">{scopeQueueError}</p>
                 ) : null}
 
                 {!scopeQueueLoading && scopeQueueReady && isQueueActive && !isQueueComplete ? (
@@ -1540,7 +1576,7 @@ export function CycleCountWizardDialog({
 
                 {isQueueComplete ? (
                   <div className="rounded-lg border border-status-success-border bg-status-success-bg px-4 py-3">
-                    <p className="text-sm font-semibold text-status-success-fg">
+                    <p className="text-sm font-semibold text-status-success-text">
                       {t(
                         'wms.backend.inventory.cycleCount.steps.counting.queueComplete',
                         'All {total} items counted — session complete',
@@ -1754,7 +1790,7 @@ export function CycleCountWizardDialog({
                           </p>
                         ) : null}
                         {balanceError ? (
-                          <p className="mt-1 text-xs text-status-warning-fg">{balanceError}</p>
+                          <p className="mt-1 text-xs text-status-warning-text">{balanceError}</p>
                         ) : null}
                       </SummaryPanel>
                     ) : null}
@@ -1874,7 +1910,6 @@ export function CycleCountWizardDialog({
 
                 <FormField
                   label={t('wms.backend.inventory.cycleCount.form.reason', 'Reason')}
-                  required
                   error={fieldErrors.reason}
                 >
                   <Textarea
@@ -1882,7 +1917,7 @@ export function CycleCountWizardDialog({
                     onChange={(event) => patchForm({ reason: event.target.value })}
                     placeholder={t(
                       'wms.backend.inventory.cycleCount.form.reasonPlaceholder',
-                      'Required for variances — auditor context',
+                      'Optional — leave empty to record “Cycle count”',
                     )}
                     rows={3}
                     disabled={submitting}
@@ -1985,7 +2020,7 @@ export function CycleCountWizardDialog({
                 </Button>
               ) : null}
               {finishConfirmPending ? (
-                <p className="order-first text-xs text-status-warning-fg sm:order-none sm:self-center">
+                <p className="order-first text-xs text-status-warning-text sm:order-none sm:self-center">
                   {t(
                     'wms.backend.inventory.cycleCount.steps.counting.finishWarning',
                     '{remaining} item(s) still in scope — confirm to finish early.',

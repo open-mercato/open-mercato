@@ -2,10 +2,13 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { User, UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 import { verifyConsentIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
-import { assertActorCanAccessUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanAccessUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -26,8 +29,7 @@ const querySchema = z.object({
   userId: z.string().uuid(),
 })
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, { auth }: { auth: AuthContext }) {
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
@@ -57,6 +59,15 @@ export async function GET(req: Request) {
 
   if (auth.sub) {
     try {
+      await assertActorCanModifySuperAdminUserTarget({
+        em,
+        rbacService,
+        actorUserId: auth.sub,
+        tenantId,
+        organizationId,
+        targetUserId: parsed.data.userId,
+        actorIsSuperAdmin,
+      })
       await assertActorCanAccessUserTarget({
         em,
         rbacService,
@@ -112,14 +123,23 @@ export async function GET(req: Request) {
     withdrawnAt: c.withdrawnAt?.toISOString() ?? null,
     source: c.source ?? null,
     ipAddress: c.ipAddress ?? null,
+    documentId: c.documentId ?? null,
+    documentKind: c.documentKind ?? null,
+    documentVersion: typeof c.documentVersion === 'number' ? c.documentVersion : null,
+    documentContentHash: c.documentContentHash ?? null,
     integrityValid: verifyConsentIntegrityHash({
       userId: c.userId,
+      tenantId: c.tenantId ?? null,
       consentType: c.consentType,
       isGranted: c.isGranted,
       grantedAt: c.grantedAt,
       withdrawnAt: c.withdrawnAt,
       ipAddress: c.ipAddress,
       source: c.source,
+      documentId: c.documentId ?? null,
+      documentKind: c.documentKind ?? null,
+      documentVersion: typeof c.documentVersion === 'number' ? c.documentVersion : null,
+      documentContentHash: c.documentContentHash ?? null,
     }, c.integrityHash),
     createdAt: c.createdAt.toISOString(),
     updatedAt: c.updatedAt?.toISOString() ?? null,

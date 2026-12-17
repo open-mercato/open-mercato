@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { S3StorageDriver } from '../../../../lib/s3-driver'
+import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
+import type { S3StorageDriver } from '../../../../lib/s3-driver'
+import { resolveTenantS3Driver } from '../../../../lib/tenant-credentials'
 
 export const metadata = {
   path: '/storage-providers/s3/list',
@@ -30,16 +31,6 @@ const responseSchema = z.object({
 })
 
 const DEFAULT_LIST_NAMESPACE = 'uploads'
-
-async function resolveDriver(tenantId: string, orgId: string): Promise<S3StorageDriver | null> {
-  const { resolve } = await createRequestContainer()
-  const credentialsService = resolve('integrationCredentialsService') as {
-    resolve(integrationId: string, scope: { tenantId: string; organizationId: string }): Promise<Record<string, unknown> | null>
-  }
-  const creds = await credentialsService.resolve('storage_s3', { tenantId, organizationId: orgId })
-  if (!creds) return null
-  return new S3StorageDriver({ ...creds, organizationId: orgId, tenantId })
-}
 
 function buildTenantPrefix(namespace: string, tenantId: string, orgId: string): string {
   return `${namespace}/org_${orgId}/tenant_${tenantId}/`
@@ -73,10 +64,9 @@ function resolveTenantScopedPrefix(prefix: string, tenantId: string, orgId: stri
 
 export async function GET(req: Request) {
   const { t } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
-    return NextResponse.json({ error: t('storage_s3.errors.unauthorized', 'Unauthorized') }, { status: 401 })
-  }
+  const request = await resolveStorageProviderRequest(req, t)
+  if (!request.ok) return request.response
+  const { scope } = request.ctx
 
   const params = Object.fromEntries(new URL(req.url).searchParams.entries())
   const parsed = querySchema.safeParse(params)
@@ -85,7 +75,7 @@ export async function GET(req: Request) {
   }
 
   // Always scope list operations to the tenant namespace to prevent cross-tenant enumeration.
-  const effectivePrefix = resolveTenantScopedPrefix(parsed.data.prefix, auth.tenantId, auth.orgId)
+  const effectivePrefix = resolveTenantScopedPrefix(parsed.data.prefix, scope.tenantId, scope.organizationId)
   if (effectivePrefix === null) {
     return NextResponse.json(
       { error: t('storage_s3.errors.prefixAccessDenied', 'Access denied: prefix is not scoped to this tenant.') },
@@ -93,7 +83,12 @@ export async function GET(req: Request) {
     )
   }
 
-  const driver = await resolveDriver(auth.tenantId, auth.orgId)
+  let driver: S3StorageDriver | null
+  try {
+    driver = await resolveTenantS3Driver(request.ctx)
+  } catch (error) {
+    return credentialsErrorResponse(error, t, scope.tenantId)
+  }
   if (!driver) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
   }
@@ -127,6 +122,8 @@ export const openApi: OpenApiRouteDoc = {
       query: querySchema,
       responses: [{ status: 200, description: 'File listing', schema: responseSchema }],
       errors: [
+        { status: 409, description: 'Stored S3 credentials cannot be opened', schema: z.object({ error: z.string(), code: z.string() }) },
+        { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Invalid params or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Prefix not scoped to this tenant', schema: z.object({ error: z.string() }) },

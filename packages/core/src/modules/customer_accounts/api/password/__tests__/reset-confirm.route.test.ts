@@ -6,7 +6,7 @@ const mockUpdatePassword = jest.fn()
 const mockRevokeAllUserSessions = jest.fn()
 const mockNativeUpdate = jest.fn()
 const mockTransactional = jest.fn(async (cb: (trx: unknown) => Promise<unknown>) =>
-  cb({ nativeUpdate: (...args: unknown[]) => mockNativeUpdate(...args) }),
+  cb({ findOne: mockFindById, nativeUpdate: (...args: unknown[]) => mockNativeUpdate(...args) }),
 )
 const mockEmit = jest.fn(async () => undefined)
 
@@ -29,6 +29,7 @@ const mockEm = {
 }
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
     if (token === 'customerTokenService') return customerTokenService
     if (token === 'customerUserService') return customerUserService
@@ -64,15 +65,26 @@ describe('customer /api/customer_accounts/password/reset-confirm — atomicity a
   beforeEach(() => {
     jest.clearAllMocks()
     mockVerifyPasswordResetToken.mockResolvedValue({ userId, tenantId })
-    mockFindById.mockResolvedValue({ id: userId, tenantId, organizationId: orgId, email: 'user@example.com' })
+    mockFindById.mockResolvedValue({ id: userId, tenantId, organizationId: orgId, email: 'user@example.com', isActive: true, emailVerifiedAt: new Date() })
     mockUpdatePassword.mockResolvedValue(undefined)
     mockRevokeAllUserSessions.mockResolvedValue(undefined)
     mockNativeUpdate.mockResolvedValue(undefined)
     mockTransactional.mockImplementation(async (cb) =>
-      cb({ nativeUpdate: (...args: unknown[]) => mockNativeUpdate(...args) }),
+      cb({ findOne: mockFindById, nativeUpdate: (...args: unknown[]) => mockNativeUpdate(...args) }),
     )
     mockEmit.mockResolvedValue(undefined)
   })
+
+  it.each(['longpassword', 'LongPassword1', 'long-password-1!', 'Long-password!'])(
+    'rejects a sub-policy credential before mutation: %s',
+    async (password) => {
+      const response = await POST(makeRequest({ token: 'a'.repeat(40), password: password }))
+      expect(response.status).toBe(400)
+      expect(mockUpdatePassword).not.toHaveBeenCalled()
+      expect(mockTransactional).not.toHaveBeenCalled()
+      expect(mockEmit).not.toHaveBeenCalled()
+    },
+  )
 
   it('runs updatePassword + revokeAllUserSessions inside em.transactional and emits the audit event after commit', async () => {
     const res = await POST(
@@ -91,8 +103,9 @@ describe('customer /api/customer_accounts/password/reset-confirm — atomicity a
     const emitOrder = mockEmit.mock.invocationCallOrder[0]
     expect(txOrder).toBeLessThan(emitOrder)
 
-    const [eventId, payload] = mockEmit.mock.calls[0]
+    const [eventId, payload, options] = mockEmit.mock.calls[0]
     expect(eventId).toBe('customer_accounts.password.changed')
+    expect(options).toEqual({ tenantId, organizationId: orgId })
     expect(payload).toMatchObject({
       userId,
       tenantId,
@@ -124,7 +137,7 @@ describe('customer /api/customer_accounts/password/reset-confirm — atomicity a
     )
 
     expect(res.status).toBe(400)
-    expect(mockTransactional).not.toHaveBeenCalled()
+    expect(mockUpdatePassword).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })
 
@@ -138,7 +151,7 @@ describe('customer /api/customer_accounts/password/reset-confirm — atomicity a
 
     expect(res.status).toBe(400)
     expect(body).toEqual({ ok: false, error: 'Invalid or expired token' })
-    expect(mockTransactional).not.toHaveBeenCalled()
+    expect(mockUpdatePassword).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })
 

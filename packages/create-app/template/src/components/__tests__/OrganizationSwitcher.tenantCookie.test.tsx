@@ -11,7 +11,7 @@
  * in the first place, so neither side depends on the other for the fix to hold.
  */
 import '@testing-library/jest-dom'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const apiCallMock = jest.fn()
 
@@ -159,5 +159,132 @@ describe('OrganizationSwitcher tenant cookie', () => {
     render(<OrganizationSwitcher />)
 
     await waitFor(() => expect(readTenantCookie()).toBe(tenantId))
+  })
+
+  it('keeps the top-bar switcher expandable when the selected tenant has no organizations', async () => {
+    mockSwitcherPayload({
+      items: [],
+      selectedId: null,
+      canManage: false,
+      canViewAllOrganizations: true,
+      tenantId,
+      tenants: [{ id: tenantId, name: 'Tenant', isActive: true }],
+      isSuperAdmin: true,
+    })
+
+    render(<OrganizationSwitcher />)
+
+    const switcher = await screen.findByRole('button', { name: /All organizations/ })
+    fireEvent.click(switcher)
+
+    expect(screen.getByText('No organizations')).toBeInTheDocument()
+  })
+
+  it('preserves __all__ instead of falling back to the first org when om_selected_org switches externally before load completes', async () => {
+    const siblingOrganizationId = '33333333-3333-4333-8333-333333333333'
+    document.cookie = `om_selected_tenant=${tenantId}; path=/; max-age=3600`
+    document.cookie = `om_selected_org=${organizationId}; path=/; max-age=3600`
+
+    apiCallMock.mockImplementationOnce(async () => {
+      // Simulates an external update (another tab or Playwright addCookies) switching
+      // om_selected_org to __all__ after mount; the request carries __all__ and the server
+      // answers with selectedId: null.
+      document.cookie = 'om_selected_org=__all__; path=/; max-age=3600'
+      return {
+        ok: true,
+        status: 200,
+        result: {
+          items: [
+            { id: siblingOrganizationId, name: 'Sibling Org', depth: 0, selectable: true, children: [] },
+            { id: organizationId, name: 'Target Org', depth: 0, selectable: true, children: [] },
+          ],
+          selectedId: null,
+          canManage: true,
+          canViewAllOrganizations: true,
+          tenantId,
+          tenants: [{ id: tenantId, name: 'Tenant', isActive: true }],
+          isSuperAdmin: true,
+        },
+      }
+    })
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        items: [
+          { id: siblingOrganizationId, name: 'Sibling Org', depth: 0, selectable: true, children: [] },
+          { id: organizationId, name: 'Target Org', depth: 0, selectable: true, children: [] },
+        ],
+        selectedId: null,
+        canManage: true,
+        canViewAllOrganizations: true,
+        tenantId,
+        tenants: [{ id: tenantId, name: 'Tenant', isActive: true }],
+        isSuperAdmin: true,
+      },
+    })
+
+    render(<OrganizationSwitcher />)
+
+    await screen.findByRole('button', { name: /All organizations/ })
+    expect(readSelectedOrgCookie()).toBe('__all__')
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not overwrite an external __all__ cookie with a stale in-flight selectedId response', async () => {
+    const siblingOrganizationId = '33333333-3333-4333-8333-333333333333'
+    document.cookie = `om_selected_tenant=${tenantId}; path=/; max-age=3600`
+    document.cookie = `om_selected_org=${organizationId}; path=/; max-age=3600`
+
+    let resolveFirst!: (value: unknown) => void
+    apiCallMock.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveFirst = resolve
+      }),
+    )
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        items: [
+          { id: siblingOrganizationId, name: 'Sibling Org', depth: 0, selectable: true, children: [] },
+          { id: organizationId, name: 'Target Org', depth: 0, selectable: true, children: [] },
+        ],
+        selectedId: null,
+        canManage: true,
+        canViewAllOrganizations: true,
+        tenantId,
+        tenants: [{ id: tenantId, name: 'Tenant', isActive: true }],
+        isSuperAdmin: true,
+      },
+    })
+
+    render(<OrganizationSwitcher />)
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(1))
+
+    // Cookie switches externally while the initial request (sent with organizationId) is in flight.
+    document.cookie = 'om_selected_org=__all__; path=/; max-age=3600'
+
+    await act(async () => {
+      resolveFirst({
+        ok: true,
+        status: 200,
+        result: {
+          items: [
+            { id: siblingOrganizationId, name: 'Sibling Org', depth: 0, selectable: true, children: [] },
+            { id: organizationId, name: 'Target Org', depth: 0, selectable: true, children: [] },
+          ],
+          selectedId: organizationId,
+          canManage: true,
+          canViewAllOrganizations: true,
+          tenantId,
+          tenants: [{ id: tenantId, name: 'Tenant', isActive: true }],
+          isSuperAdmin: true,
+        },
+      })
+    })
+
+    await screen.findByRole('button', { name: /All organizations/ })
+    expect(readSelectedOrgCookie()).toBe('__all__')
   })
 })

@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { createHash } from 'crypto'
 import type {
   SearchStrategy,
@@ -7,9 +8,14 @@ import type {
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { VectorDriver, VectorDriverDocument } from '../vector/types'
+import type { VectorDriver, VectorDriverDocument, VectorDriverListParams } from '../vector/types'
 import { searchDebugWarn } from '../lib/debug'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { decryptVectorResultFields } from '../vector/lib/result-decryption'
+
+/** @internal Marks an explicit vector opt-out returned by a configured source. */
+export const VECTOR_SOURCE_EXCLUDED = Symbol('vectorSourceExcluded')
 
 /**
  * Embedding service interface - minimal subset needed by VectorSearchStrategy.
@@ -25,6 +31,7 @@ export interface EmbeddingService {
 export type VectorStrategyConfig = {
   /** Default limit for search results */
   defaultLimit?: number
+  encryptionService?: TenantDataEncryptionService | null
 }
 
 function normalizeOrganizationIds(options: SearchOptions): string[] | null {
@@ -51,7 +58,12 @@ export class VectorSearchStrategy implements SearchStrategy {
     return this.vectorDriver.supportsIndexDocFilter === true
   }
 
+  get supportsAccessTerms(): boolean {
+    return this.vectorDriver.supportsAccessTerms === true
+  }
+
   private readonly defaultLimit: number
+  private readonly encryptionService: TenantDataEncryptionService | null
   private ready = false
   private readyPromise: Promise<void> | null = null
 
@@ -61,6 +73,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     config?: VectorStrategyConfig,
   ) {
     this.defaultLimit = config?.defaultLimit ?? 20
+    this.encryptionService = config?.encryptionService ?? null
   }
 
   async isAvailable(): Promise<boolean> {
@@ -78,6 +91,8 @@ export class VectorSearchStrategy implements SearchStrategy {
     if (!this.readyPromise) {
       this.readyPromise = this.vectorDriver.ensureReady().then(() => {
         this.ready = true
+      }).finally(() => {
+        this.readyPromise = null
       })
     }
     return this.readyPromise
@@ -87,6 +102,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
+    if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })
@@ -100,10 +116,12 @@ export class VectorSearchStrategy implements SearchStrategy {
       organizationIds?: string[] | null
       entityIds?: EntityId[]
       indexDocFilter?: SearchOptions['indexDocFilter']
+      accessRestrictions?: SearchOptions['accessRestrictions']
     } = {
       tenantId: options.tenantId,
       entityIds: options.entityTypes as EntityId[],
       ...(options.indexDocFilter ? { indexDocFilter: options.indexDocFilter } : {}),
+      ...(options.accessRestrictions?.length ? { accessRestrictions: options.accessRestrictions } : {}),
     }
 
     if (organizationIds) {
@@ -113,30 +131,81 @@ export class VectorSearchStrategy implements SearchStrategy {
       }
     }
 
-    const results = await this.vectorDriver.query({
+    const rawResults = await this.vectorDriver.query({
       vector: embedding,
       limit: options.limit ?? this.defaultLimit,
       filter,
     })
 
-    return results.map((hit) => ({
-      entityId: hit.entityId,
-      recordId: hit.recordId,
-      score: hit.score,
-      source: this.id,
-      organizationId: hit.organizationId ?? null,
-      presenter: hit.presenter ?? undefined,
-      url: hit.primaryLinkHref ?? hit.url ?? undefined,
-      links: hit.links?.map((link) => ({
-        href: link.href,
-        label: link.label ?? '',
-        kind: link.kind,
-      })),
-      metadata: hit.payload ?? undefined,
+    // Host-side identity verification: never trust an external vector store blindly.
+    // Drop hits with missing identity, mismatched tenantId (when echoed), disallowed
+    // entityId, or non-null organizationId outside the requested organization scope.
+    const allowedEntityTypes = Array.isArray(options.entityTypes) && options.entityTypes.length > 0
+      ? new Set(options.entityTypes)
+      : null
+    const allowedOrganizationIds = organizationIds ? new Set(organizationIds) : null
+    const results = rawResults.filter((hit) => {
+      if (!hit || typeof hit.entityId !== 'string' || !hit.entityId.trim()) return false
+      if (typeof hit.recordId !== 'string' || !hit.recordId.trim()) return false
+      const hitTenantId = (hit as { tenantId?: unknown }).tenantId
+      if (typeof hitTenantId === 'string' && hitTenantId !== options.tenantId) return false
+      if (allowedEntityTypes && !allowedEntityTypes.has(hit.entityId)) return false
+      if (
+        allowedOrganizationIds
+        && hit.organizationId !== null
+        && hit.organizationId !== undefined
+        && !allowedOrganizationIds.has(hit.organizationId)
+      ) {
+        return false
+      }
+      return true
+    })
+
+    return Promise.all(results.map(async (hit) => {
+      const fields = await decryptVectorResultFields({
+        tenantId: options.tenantId,
+        organizationId: hit.organizationId ?? options.organizationId ?? null,
+        resultTitle: hit.resultTitle,
+        resultSubtitle: hit.resultSubtitle ?? null,
+        resultIcon: hit.resultIcon ?? null,
+        resultSnapshot: hit.resultSnapshot ?? null,
+        primaryLinkHref: hit.primaryLinkHref ?? null,
+        primaryLinkLabel: hit.primaryLinkLabel ?? null,
+        links: hit.links ?? null,
+        payload: hit.payload ?? null,
+      }, this.encryptionService)
+      const presenter = isEncryptedReadEnabled(this.encryptionService)
+        ? {
+          title: fields.resultTitle,
+          subtitle: fields.resultSubtitle ?? undefined,
+          icon: fields.resultIcon ?? undefined,
+          badge: hit.presenter?.badge ?? hit.resultBadge ?? undefined,
+        }
+        : hit.presenter ?? undefined
+      return {
+        entityId: hit.entityId,
+        recordId: hit.recordId,
+        score: hit.score,
+        source: this.id,
+        organizationId: hit.organizationId ?? null,
+        presenter,
+        url: fields.primaryLinkHref ?? hit.url ?? undefined,
+        links: (Array.isArray(fields.links) ? fields.links : undefined)?.map((link) => ({
+          href: link.href,
+          label: link.label ?? '',
+          kind: link.kind,
+        })),
+        metadata: (typeof fields.payload === 'object' ? fields.payload : undefined) ?? undefined,
+      }
     }))
   }
 
   async index(record: IndexableRecord): Promise<void> {
+    if (VECTOR_SOURCE_EXCLUDED in record) {
+      await this.delete(record.entityId as EntityId, record.recordId, record.tenantId)
+      return
+    }
+
     await this.ensureReady()
     // Use text from buildSource if available, otherwise fall back to generic extraction
     const textContent = record.text !== undefined
@@ -169,6 +238,14 @@ export class VectorSearchStrategy implements SearchStrategy {
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
     await this.ensureReady()
     await this.vectorDriver.delete(entityId, recordId, tenantId)
+  }
+
+  async deleteAndWait(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
+    if (this.vectorDriver.deleteForPrivacy) {
+      await this.vectorDriver.deleteForPrivacy(entityId, recordId, tenantId)
+      return
+    }
+    await this.delete(entityId, recordId, tenantId)
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
@@ -221,13 +298,7 @@ export class VectorSearchStrategy implements SearchStrategy {
   /**
    * List entries in the vector index (for admin/debugging).
    */
-  async listEntries(options: {
-    tenantId: string
-    organizationId?: string | null
-    entityId?: string
-    limit?: number
-    offset?: number
-  }): Promise<Array<{
+  async listEntries(options: VectorDriverListParams): Promise<Array<{
     entityId: string
     recordId: string
     tenantId: string
@@ -236,16 +307,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     url?: string
   }>> {
     await this.ensureReady()
-    // Delegate to vector driver's list method if available
-    const listMethod = (this.vectorDriver as unknown as {
-      list?: (options: {
-        tenantId: string
-        organizationId?: string | null
-        entityId?: string
-        limit?: number
-        offset?: number
-      }) => Promise<unknown[]>
-    }).list
+    const listMethod = this.vectorDriver.list
 
     if (typeof listMethod === 'function') {
       const entries = await listMethod.call(this.vectorDriver, options)

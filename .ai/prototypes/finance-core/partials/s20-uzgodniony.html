@@ -1,0 +1,18 @@
+<!--meta
+{
+  "id": "s20-uzgodniony", "order": 20.2, "label": "20b Wyciąg uzgodniony",
+  "task": "Po zaksięgowaniu opłaty wszystkie operacje z wyciągu mają dopasowanie; salda banku i księgi są równe.",
+  "base": "s20", "overlay": "modal",
+  "refs": ["Figma 14:40184"],
+  "notes": ["Komunikat wynikowy: po zamknięciu wyciąg WB/09/2026 ma status uzgodniony, a przycisk \"Zakończ uzgodnienie\" na stronie staje się aktywny.", "\"Otwórz saldo rachunku\" prowadzi do salda konta bankowego (ekran 18), \"Zamknij\" wraca na pulpit."]
+}
+meta-->
+<div class="fin-modal">
+  <div class="fin-modal-head"><div><b>Wyciąg uzgodniony</b><small>WB/09/2026</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s01"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-option"><div><b>3 z 3 operacji uzgodnione</b><small>Saldo banku i księgi: <span class="num">824 180,00 PLN</span></small></div></div>
+    <div class="fin-option"><div><b>Różnica: <span class="num">0,00 PLN</span></b><small>Opłata bankowa została ujęta w zapisie</small></div></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s01">Zamknij</button><a class="btn btn-primary" href="#s18" data-goto="s18">Otwórz saldo rachunku</a></div>
+</div>

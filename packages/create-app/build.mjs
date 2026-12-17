@@ -87,8 +87,13 @@ mkdirSync(guidesDestDir, { recursive: true })
 // `core.<module>.md` redirect stubs (#3754) and the unreachable package-level `<pkg>.md` guides are
 // absent unless this build writes them — which it does not. The conceptual `module-system.md` remains.
 
+const isPrivateEnterprisePackage = (packageName) =>
+  packageName === '@open-mercato/enterprise'
+  || (typeof packageName === 'string' && packageName.startsWith('@open-mercato/enterprise-'))
+
 let guidesFound = 0
 for (const pkg of readdirSync(packagesDir)) {
+  if (pkg === 'enterprise' || pkg.startsWith('enterprise-')) continue
   // Module-level guides: packages/<pkg>/src/modules/<mod>/agentic/standalone-guide.md → <pkg>.<mod>.md
   // Package-level source guides stay monorepo-only: standalone apps route through the conceptual
   // guides and the generated module fact-sheets, so they are never emitted into the staged tree.
@@ -127,6 +132,8 @@ let renderReferenceModuleFactsJson
 let discoverLocalReferenceModuleSource
 let discoverPackageModuleSources
 let createResolver
+let buildModuleIndex
+let buildPresetInventory
 try {
   ;({
     assertPackageModuleFactsOnly,
@@ -145,6 +152,8 @@ try {
     )
   ))
   ;({ createResolver } = await import(resolveCliBuildImport('resolver.js', '@open-mercato/cli/lib/resolver')))
+  ;({ buildModuleIndex } = await import(resolveCliBuildImport('module-index.js', '@open-mercato/cli/lib/module-index')))
+  ;({ buildPresetInventory } = await import('./scripts/preset-inventory.mjs'))
 } catch (error) {
   throw describeMissingSiblingBuild(error) ?? error
 }
@@ -155,7 +164,8 @@ try {
 // from the generated app's own `src/modules/example`.
 const REFERENCE_MODULE_IDS = ['example']
 
-const sources = discoverPackageModuleSources(createResolver(resolve(packagesDir, '..')))
+const resolver = createResolver(repositoryRoot)
+const sources = discoverPackageModuleSources(resolver)
 if (sources.length > 0) {
   const registryPath = join(packagesDir, '..', 'apps', 'mercato', '.mercato', 'generated', 'modules.runtime.generated.ts')
   let coreVersion = null
@@ -204,6 +214,7 @@ if (sources.length > 0) {
   for (const warning of warnings) console.warn(warning)
   console.log(`Generated ${extractedModuleIds.length} module fact-sheets → dist/agentic.staging/guides/modules/`)
 
+  const publicSources = sources.filter((source) => !isPrivateEnterprisePackage(source.from))
   const referenceBundle = {}
   const referenceGuidesDir = join(guidesDestDir, 'reference-modules')
   for (const moduleId of REFERENCE_MODULE_IDS) {
@@ -212,7 +223,7 @@ if (sources.length > 0) {
       throw new Error(`[module-facts] reference module "${moduleId}" is missing from the create-app template`)
     }
     const { entry, directory, warnings: referenceWarnings, unresolvedTargets } = extractLocalReferenceModuleFacts({
-      packageSources: sources,
+      packageSources: publicSources,
       reference,
       registryPath: existsSync(registryPath) ? registryPath : null,
       coreVersion,
@@ -246,5 +257,8 @@ if (existsSync(agenticDist)) renameSync(agenticDist, agenticPrevious)
 renameSync(agenticStaging, agenticDist)
 rmSync(agenticPrevious, { recursive: true, force: true })
 console.log('Published agentic/ → dist/agentic/')
+
+const presetInventory = buildPresetInventory(buildModuleIndex(resolver))
+writeFileSync(join('dist', 'preset-inventory.json'), `${JSON.stringify(presetInventory, null, 2)}\n`)
 
 console.log('Build complete: dist/index.js')

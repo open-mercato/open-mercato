@@ -2,8 +2,9 @@
 
 import { extensionPoints } from '@open-mercato/core/modules/staff/extension-points'
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -27,7 +28,7 @@ import { formatCurrency, formatDate } from '@open-mercato/ui/utils/format'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ProjectColorDot } from '../../../../lib/timesheets-ui/ProjectColorDot'
 import { resolveProjectColorHex } from '../../../../lib/timesheets-ui/colors'
 import { formatDuration } from '../../../../lib/time-tracking/duration'
@@ -163,7 +164,7 @@ function formatRelativeTime(iso: string | null, fallback: string, t: TranslateFn
   if (hours < 24) return t('staff.timesheets.projects.portfolio.relativeTime.hoursAgo', '{hours}h ago', { hours })
   const days = Math.round(hours / 24)
   if (days < 14) return t('staff.timesheets.projects.portfolio.relativeTime.daysAgo', '{days}d ago', { days })
-  return formatDateTime(iso) ?? fallback
+  return formatDisplayDateTime(iso) ?? fallback
 }
 
 function mapApiProject(item: Record<string, unknown>): ProjectRow {
@@ -230,6 +231,7 @@ function mapApiProject(item: Record<string, unknown>): ProjectRow {
 
 export default function TimesheetProjectsPage() {
   const t = useT()
+  const pathname = usePathname()
   const router = useRouter()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
@@ -242,7 +244,7 @@ export default function TimesheetProjectsPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [totalPages, setTotalPages] = React.useState(1)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'updatedAt', desc: true }])
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
@@ -579,10 +581,11 @@ export default function TimesheetProjectsPage() {
       const params = new URLSearchParams(searchParams.toString())
       if (id === 'all') params.delete('tab')
       else params.set('tab', id)
-      router.replace(`?${params.toString()}`)
+      const query = params.toString()
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
       setPage(1)
     },
-    [router, searchParams],
+    [pathname, router, searchParams],
   )
 
   const handleViewModeChange = React.useCallback(
@@ -591,9 +594,10 @@ export default function TimesheetProjectsPage() {
       const params = new URLSearchParams(searchParams.toString())
       if (next === 'table') params.delete('view')
       else params.set('view', next)
-      router.replace(`?${params.toString()}`)
+      const query = params.toString()
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
     },
-    [router, searchParams, setViewMode],
+    [pathname, router, searchParams, setViewMode],
   )
 
   const handleSearchChange = React.useCallback((value: string) => {

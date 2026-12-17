@@ -5,6 +5,7 @@ import type { SsoIdentityPayload, SsoProtocolProvider } from './types'
 import type { UrlSafetyReason } from '@open-mercato/shared/lib/url-safety'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createOidcFetch, UnsafeOidcUrlError } from './oidc-url-safety'
+import { extractAssuranceClaims } from './mfa-assurance'
 
 const OIDC_DISCOVERY_TIMEOUT_SECONDS = 10
 const OIDC_DISCOVERY_CACHE_TTL_MS = 5 * 60 * 1000
@@ -89,7 +90,7 @@ export class OidcProvider implements SsoProtocolProvider {
 
     const claims = tokens.claims()
     if (!claims) {
-      throw new Error('No ID token claims received from IdP')
+      throw new Error('[internal] No ID token claims received from IdP')
     }
 
     const mergedClaims = await mergeWithUserInfoClaims(oidcConfig, tokens, claims)
@@ -100,11 +101,12 @@ export class OidcProvider implements SsoProtocolProvider {
     const upnAsEmail = typeof upnCandidate === 'string' && upnCandidate.includes('@') ? upnCandidate : undefined
     const email = rawEmail ?? upnAsEmail
     if (!email) {
-      throw new Error('IdP did not return an email claim (checked: email, upn, unique_name)')
+      throw new Error('[internal] IdP did not return an email claim (checked: email, upn, unique_name)')
     }
 
     const emailVerified = normalizeEmailVerifiedClaim(mergedClaims.email_verified)
     const groups = extractIdentityGroups(mergedClaims)
+    const assurance = extractAssuranceClaims(claims as Record<string, unknown>)
 
     return {
       subject,
@@ -112,6 +114,7 @@ export class OidcProvider implements SsoProtocolProvider {
       ...(emailVerified === undefined ? {} : { emailVerified }),
       name: (mergedClaims.name as string) ?? undefined,
       groups,
+      ...assurance,
     }
   }
 
@@ -119,6 +122,12 @@ export class OidcProvider implements SsoProtocolProvider {
     config: SsoConfig,
     params?: { clientSecret?: string },
   ): Promise<{ ok: boolean; error?: string }> {
+    if (!config.issuer || !config.clientId) {
+      const { translate } = await resolveTranslations()
+      return config.issuer
+        ? { ok: false, error: translate('sso.errors.discovery.missingClientId', 'SSO config is missing client ID') }
+        : { ok: false, error: translate('sso.errors.discovery.missingIssuer', 'SSO config is missing issuer URL') }
+    }
     try {
       await this.discover(config, params?.clientSecret)
       return { ok: true }
@@ -144,10 +153,10 @@ export class OidcProvider implements SsoProtocolProvider {
     clientSecret?: string,
   ): Promise<client.Configuration> {
     if (!config.issuer) {
-      throw new Error('SSO config is missing issuer URL')
+      throw new Error('[internal] SSO config is missing issuer URL')
     }
     if (!config.clientId) {
-      throw new Error('SSO config is missing client ID')
+      throw new Error('[internal] SSO config is missing client ID')
     }
 
     const clientSecretFingerprint = createHash('sha256')

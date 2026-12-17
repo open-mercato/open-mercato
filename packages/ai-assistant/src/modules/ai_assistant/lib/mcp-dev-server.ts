@@ -5,20 +5,52 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z, type ZodType } from 'zod'
 import { getToolRegistry } from './tool-registry'
-import { executeTool } from './tool-executor'
+import { buildPendingApprovalMcpResponse, executeTool } from './tool-executor'
 import { loadAllModuleTools, indexToolsForSearch } from './tool-loader'
-import { authenticateMcpRequest, extractApiKeyFromHeaders, hasRequiredFeatures } from './auth'
+import { authenticateMcpRequest, extractApiKeyFromHeaders } from './auth'
+import {
+  assertValidMcpExposureConfig,
+  buildDirectMutationModeWarning,
+  describeMcpExposureConfig,
+  filterToolsForCaller,
+  resolveMcpExposureConfig,
+  type McpExposureConfig,
+} from './mcp-exposure'
 import { jsonSchemaToZod } from './schema-utils'
 import { buildMcpToolAnnotations } from './mcp-tool-annotations'
+import {
+  advertisedOutputZodSchema,
+  buildToolSuccessResponse,
+  filterRunnableAgentTools,
+  resolveAgentToolAuditIds,
+  resolveAgentToolPendingActionIds,
+  type AgentToolAuditIds,
+} from './mcp-agent-tool-results'
 import { getApiKeyFromMcpJson } from './mcp-dev-key-resolution'
+import {
+  CORRELATION_ID_HEADER,
+  EMPTY_MCP_AUDIT_IDENTITY,
+  attachCorrelationMeta,
+  extractSafeApiKeyPrefix,
+  isMutationTool,
+  logTransportAuthRejection,
+  mapToolResultToAuditOutcome,
+  recordMcpToolCall,
+  resolveAuditActorUserId,
+  resolveCorrelationId,
+  type McpAuditIdentity,
+  type McpAuditOutcome,
+} from './mcp-audit'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
-import type { McpToolContext } from './types'
+import { createMcpSdkRefusalAudit } from './mcp-sdk-refusal-audit'
+import { reportAiAssistantError } from './report-ai-assistant-error'
+import type { McpToolContext, McpToolDefinition } from './types'
 import type { SearchService } from '@open-mercato/search/service'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 const logger = createLogger('ai_assistant')
 
 const DEFAULT_PORT = 3001
+const SHUTDOWN_GRACE_MS = 1_000
 
 const log = (message: string, ...args: unknown[]) => {
   logger.info(message, args.length > 0 ? { details: args.map((arg) => String(arg)).join(' ') } : undefined)
@@ -41,6 +73,28 @@ export function isMatchingApiKey(expected: string, provided: string): boolean {
  * Maximum request body size (1MB).
  */
 const MAX_BODY_SIZE = 1 * 1024 * 1024
+
+type DevMcpAuthentication = Extract<Awaited<ReturnType<typeof authenticateMcpRequest>>, { success: true }>
+
+export function buildDevToolContext(
+  authResult: DevMcpAuthentication,
+  container: McpToolContext['container'],
+  apiKey: string,
+  sessionId: string,
+): McpToolContext {
+  return {
+    tenantId: authResult.tenantId,
+    organizationId: authResult.organizationId,
+    userId: authResult.userId,
+    container,
+    userFeatures: authResult.features,
+    isSuperAdmin: authResult.isSuperAdmin,
+    apiKeySecret: apiKey,
+    principalApiKeyId: authResult.keyId,
+    ...(authResult.apiKeyUserId ? { apiKeyUserId: authResult.apiKeyUserId } : {}),
+    sessionId,
+  }
+}
 
 /**
  * Parse JSON body from request with size limit.
@@ -75,11 +129,14 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
  * Create MCP server with tools pre-authenticated for dev use.
  * No session tokens required - uses API key authentication directly.
  */
-function createDevMcpServer(
+export function createDevMcpServer(
   toolContext: McpToolContext,
   authFeatures: string[],
   isSuperAdmin: boolean,
-  debug: boolean
+  debug: boolean,
+  exposureConfig: McpExposureConfig = resolveMcpExposureConfig(process.env),
+  auditIdentity: McpAuditIdentity = EMPTY_MCP_AUDIT_IDENTITY,
+  candidateTools?: McpToolDefinition[]
 ): McpServer {
   const server = new McpServer(
     { name: 'open-mercato-mcp-dev', version: '0.1.0' },
@@ -87,17 +144,37 @@ function createDevMcpServer(
   )
 
   const registry = getToolRegistry()
-  const tools = Array.from(registry.getTools().values())
+  const tools = candidateTools ?? Array.from(registry.getTools().values())
 
-  // Filter tools based on API key permissions
-  const rbacService = toolContext.container.resolve<RbacService>('rbacService')
-  const accessibleTools = tools.filter((tool) =>
-    hasRequiredFeatures(tool.requiredFeatures, authFeatures, isSuperAdmin, rbacService)
-  )
+  const accessibleTools = filterToolsForCaller(tools, exposureConfig, { features: authFeatures, isSuperAdmin })
 
   if (debug) {
-    log(`Registering ${accessibleTools.length}/${tools.length} tools (filtered by API key permissions)`)
+    log(`Registering ${accessibleTools.length}/${tools.length} tools (filtered by exposure config and API key permissions)`)
   }
+
+  const refusalAudit = createMcpSdkRefusalAudit(async (call) => {
+    const correlationId = resolveCorrelationId(null)
+    const registeredTool = registry.getTools().get(call.toolName)
+    await recordMcpToolCall(toolContext.container, {
+      ...auditIdentity,
+      ...resolveAgentToolAuditIds(registeredTool),
+      toolName: call.toolName,
+      tenantId: toolContext.tenantId,
+      organizationId: toolContext.organizationId,
+      channel: 'mcp',
+      mcpServer: 'dev',
+      sessionKeyId: null,
+      principal: 'api_key',
+      outcome: mapToolResultToAuditOutcome({ success: false, errorCode: call.errorCode }),
+      errorCode: call.errorCode,
+      durationMs: call.durationMs,
+      isMutation: isMutationTool(registeredTool),
+      pendingActionIds: null,
+      correlationId,
+      args: call.args,
+    })
+    return correlationId
+  })
 
   for (const tool of accessibleTools) {
     if (debug) {
@@ -121,46 +198,101 @@ function createDevMcpServer(
       safeSchema = z.object({}).passthrough()
     }
 
+    const outputSchema = advertisedOutputZodSchema(tool)
+
     try {
       server.registerTool(
         tool.name,
         {
           description: tool.description,
           inputSchema: safeSchema,
+          ...(outputSchema ? { outputSchema } : {}),
           annotations: buildMcpToolAnnotations(tool),
         },
-        async (args: unknown) => {
+        async (args: unknown, extra: unknown) => {
+          refusalAudit.markHandled(extra)
           const toolArgs = (args ?? {}) as Record<string, unknown>
+          const correlationId = resolveCorrelationId(null)
+          const startedAt = Date.now()
 
           if (debug) {
             log(`Calling tool: ${tool.name}`, JSON.stringify(toolArgs))
           }
 
-          const result = await executeTool(tool.name, toolArgs, toolContext)
+          const audit = (
+            outcome: McpAuditOutcome,
+            errorCode: string | null,
+            pendingActionIds: string[] | null = null,
+            agentAuditIds: AgentToolAuditIds = resolveAgentToolAuditIds(tool)
+          ) =>
+            recordMcpToolCall(toolContext.container, {
+              ...auditIdentity,
+              ...agentAuditIds,
+              toolName: tool.name,
+              tenantId: toolContext.tenantId,
+              organizationId: toolContext.organizationId,
+              channel: 'mcp',
+              mcpServer: 'dev',
+              sessionKeyId: null,
+              principal: 'api_key',
+              outcome,
+              errorCode,
+              durationMs: Date.now() - startedAt,
+              isMutation: isMutationTool(tool),
+              pendingActionIds,
+              correlationId,
+              args: toolArgs,
+            })
+
+          let result: Awaited<ReturnType<typeof executeTool>>
+          try {
+            result = await executeTool(tool.name, toolArgs, toolContext, {
+              channel: 'mcp',
+              mutationMode: exposureConfig.mutationMode,
+              requester: {
+                userId: resolveAuditActorUserId(auditIdentity),
+                apiKeyId: auditIdentity.apiKeyId,
+              },
+              correlationId,
+            })
+          } catch (error) {
+            await audit('error', 'EXCEPTION')
+            throw error
+          }
+
+          if (result.pendingApproval) {
+            await audit(mapToolResultToAuditOutcome(result), null, [result.pendingApproval.pendingActionId])
+            return attachCorrelationMeta(buildPendingApprovalMcpResponse(result), correlationId)
+          }
+
+          const toolResultValue = result.success ? result.result : undefined
+          await audit(
+            mapToolResultToAuditOutcome(result),
+            result.errorCode ?? null,
+            resolveAgentToolPendingActionIds(tool, toolResultValue),
+            resolveAgentToolAuditIds(tool, toolResultValue)
+          )
 
           if (!result.success) {
             log(`Tool error: ${result.error}`)
-            return {
-              content: [
-                {
-                  type: 'text' as const,
-                  text: JSON.stringify({ error: result.error, code: result.errorCode }),
-                },
-              ],
-              isError: true,
-            }
+            return attachCorrelationMeta(
+              {
+                content: [
+                  {
+                    type: 'text' as const,
+                    text: JSON.stringify({ error: result.error, code: result.errorCode }),
+                  },
+                ],
+                isError: true,
+              },
+              correlationId
+            )
           }
 
-          return {
-            content: [
-              {
-                type: 'text' as const,
-                text: JSON.stringify(result.result, null, 2),
-              },
-            ],
-          }
+          return attachCorrelationMeta(buildToolSuccessResponse(tool, result.result), correlationId)
         }
       )
+      refusalAudit.markRegistered(tool.name)
     } catch (error) {
       if (debug) {
         log(`Skipping tool ${tool.name} - registration failed:`, error instanceof Error ? error.message : error)
@@ -169,6 +301,7 @@ function createDevMcpServer(
     }
   }
 
+  refusalAudit.attach(server)
   return server
 }
 
@@ -183,7 +316,14 @@ function createDevMcpServer(
  *
  * Configure in .mcp.json for Claude Code with HTTP transport.
  */
-export async function runMcpDevServer(): Promise<void> {
+export type McpDevServerOptions = {
+  exposureConfig?: McpExposureConfig
+  cliArgs?: Record<string, unknown>
+}
+
+export async function runMcpDevServer(options: McpDevServerOptions = {}): Promise<void> {
+  if (!options.exposureConfig) assertValidMcpExposureConfig(process.env, options.cliArgs ?? {})
+  const exposureConfig = options.exposureConfig ?? resolveMcpExposureConfig(process.env, options.cliArgs ?? {})
   const apiKey = await getApiKeyFromMcpJson()
   const port = parseInt(process.env.MCP_DEV_PORT ?? '', 10) || DEFAULT_PORT
   // Loopback by default: this server authenticates once at startup and reuses a single,
@@ -241,6 +381,17 @@ export async function runMcpDevServer(): Promise<void> {
   // Load tools
   log('Loading tools...')
   await loadAllModuleTools()
+  log(
+    'MCP exposure config:',
+    JSON.stringify(describeMcpExposureConfig(exposureConfig, Array.from(getToolRegistry().getTools().values())))
+  )
+  const directMutationWarning = buildDirectMutationModeWarning(
+    exposureConfig,
+    Array.from(getToolRegistry().getTools().values()),
+  )
+  if (directMutationWarning) {
+    logger.warn(directMutationWarning)
+  }
 
   // Generate and cache entity graph
   try {
@@ -298,16 +449,10 @@ export async function runMcpDevServer(): Promise<void> {
   log(`Session ID: ${devSessionId} (stable for this server instance)`)
 
   // Create tool context from auth result
-  const toolContext: McpToolContext = {
-    tenantId: authResult.tenantId,
-    organizationId: authResult.organizationId,
-    userId: authResult.userId,
-    container,
-    userFeatures: authResult.features,
-    isSuperAdmin: authResult.isSuperAdmin,
-    apiKeySecret: apiKey,
-    sessionId: devSessionId,
-  }
+  const toolContext = buildDevToolContext(authResult, container, apiKey, devSessionId)
+
+  let shuttingDown = false
+  const activeRequests = new Set<() => Promise<void>>()
 
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url || '/', `http://localhost:${port}`)
@@ -337,8 +482,18 @@ export async function runMcpDevServer(): Promise<void> {
       headers[key] = Array.isArray(value) ? value[0] : value
     }
 
+    const correlationId = resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+    const remoteAddress = req.socket?.remoteAddress ?? null
+
     const providedApiKey = extractApiKeyFromHeaders(headers)
     if (!providedApiKey) {
+      logTransportAuthRejection({
+        reason: 'api_key_missing',
+        keyPrefix: null,
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'API key required (x-api-key header)' }))
       return
@@ -346,6 +501,13 @@ export async function runMcpDevServer(): Promise<void> {
 
     // Validate against the configured API key (constant-time; see isMatchingApiKey)
     if (!isMatchingApiKey(apiKey, providedApiKey)) {
+      logTransportAuthRejection({
+        reason: 'invalid_or_expired',
+        keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+        remoteAddress,
+        correlationId,
+        mcpServer: 'dev',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Invalid API key' }))
       return
@@ -356,34 +518,55 @@ export async function runMcpDevServer(): Promise<void> {
     }
 
     try {
-      // Create stateless transport
+      // Create server with pre-authenticated context (no session tokens needed)
+      const runnableTools = await filterRunnableAgentTools(
+        Array.from(getToolRegistry().getTools().values()),
+        toolContext.container
+      )
+      if (shuttingDown || res.destroyed) {
+        res.destroy()
+        return
+      }
+
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: req.method === 'POST',
       })
+      const mcpServer = createDevMcpServer(
+        toolContext,
+        authResult.features,
+        authResult.isSuperAdmin,
+        debug,
+        exposureConfig,
+        {
+          apiKeyId: authResult.keyId,
+          apiKeySessionUserId: authResult.keySessionUserId ?? null,
+          apiKeyCreatedBy: authResult.keyCreatedBy ?? null,
+          sessionUserId: null,
+        },
+        runnableTools
+      )
 
-      // Create server with pre-authenticated context (no session tokens needed)
-      const mcpServer = createDevMcpServer(toolContext, authResult.features, authResult.isSuperAdmin, debug)
-
-      // Connect server to transport
-      await mcpServer.connect(transport)
-
-      // Handle the request
-      if (req.method === 'POST') {
-        const body = await parseJsonBody(req)
-        await transport.handleRequest(req, res, body)
-      } else {
-        await transport.handleRequest(req, res)
+      let closing: Promise<void> | undefined
+      const closeRequest = () => {
+        closing ??= mcpServer.close().catch((error) => {
+          reportAiAssistantError(error, 'ai_assistant.mcp_dev_request_close_failed')
+        }).finally(() => {
+          activeRequests.delete(closeRequest)
+          if (debug) {
+            log('Request completed, cleaned up')
+          }
+        })
+        return closing
       }
+      activeRequests.add(closeRequest)
+      res.once('close', () => void closeRequest())
 
-      // Cleanup after response finishes
-      res.on('finish', () => {
-        transport.close()
-        mcpServer.close()
-        if (debug) {
-          log(`Request completed, cleaned up`)
-        }
-      })
+      await mcpServer.connect(transport)
+      if (closing) return
+
+      const body = req.method === 'POST' ? await parseJsonBody(req) : undefined
+      if (!closing) await transport.handleRequest(req, res, body)
     } catch (error) {
       log('Error handling request:', error)
       if (!res.headersSent) {
@@ -425,11 +608,28 @@ export async function runMcpDevServer(): Promise<void> {
     })
 
     const shutdown = async () => {
+      if (shuttingDown) return
+      shuttingDown = true
       log('Shutting down...')
-      httpServer.close(() => {
-        log('Server closed')
-        resolve()
+      const closed = new Promise<void>((complete) => {
+        httpServer.close(() => complete())
       })
+      let deadline: NodeJS.Timeout | undefined
+      await Promise.race([
+        Promise.all([closed, ...Array.from(activeRequests, (closeRequest) => closeRequest())]),
+        new Promise<void>((complete) => {
+          deadline = setTimeout(() => {
+            httpServer.closeAllConnections()
+            complete()
+          }, SHUTDOWN_GRACE_MS)
+        }),
+      ])
+      clearTimeout(deadline)
+      await closed
+      process.off('SIGINT', shutdown)
+      process.off('SIGTERM', shutdown)
+      log('Server closed')
+      resolve()
     }
 
     process.on('SIGINT', shutdown)

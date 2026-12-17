@@ -12,7 +12,7 @@ import type { JsonValue } from '@open-mercato/shared/lib/json'
 export type WarehouseLocationType = 'zone' | 'aisle' | 'rack' | 'bin' | 'slot' | 'dock' | 'staging'
 export type InventoryStrategy = 'fifo' | 'lifo' | 'fefo'
 export type InventoryLotStatus = 'available' | 'hold' | 'quarantine' | 'expired'
-export type InventoryReservationSourceType = 'order' | 'transfer' | 'manual'
+export type InventoryReservationSourceType = 'order' | 'transfer' | 'manual' | 'checkout'
 export type InventoryReservationStatus = 'active' | 'released' | 'fulfilled'
 export type InventoryMovementType =
   | 'receipt'
