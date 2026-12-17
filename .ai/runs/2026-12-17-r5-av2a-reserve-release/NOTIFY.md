@@ -24,3 +24,7 @@
 ## 2026-12-17T18:20:00Z — run complete
 - `om-auto-review-pr 12975 --autofix` (subagent): 2 majors fixed (pool budget for exact lines first, 7ba0973a92; hold's wms rows stored in variant/warehouse order for release, 8ce634c3ed), 1 minor deferred for an owner decision (same-session hold reusing another hold's wms row). Re-review clean.
 - PR flipped to ready: https://github.com/open-mercato/open-mercato/pull/12975
+
+## 2026-12-17T20:00:00Z — owner decision RL-36 applied (om-auto-continue-pr)
+- RL-36 (own wms key per hold): `reserveLinesForCheckout` takes the hold id, the row key ends with `|hold:<id>`; Step 2.9-owner-fix, 2c261f1c6f. Real-Postgres case added to `reservationCommands.concurrency.integration.test.ts`; spec §4.4 and §18 updated.
+- Gates (local mode, Node 24, turbo `--force`, sequential): availability unit 175 pass; core `src/modules/wms/` unit 1080 pass; availability `test:pg-integration` 6 suites / 35 tests pass; core wms + wms_sales `*.integration` on testcontainers 6 suites / 34 tests pass; `moved-ecommerce-modules-compat` 479 pass; typecheck, lint, `check:module-coupling --fail` pass. build:app not rerun (no export change).
