@@ -62,7 +62,7 @@ type RbacServiceLike = {
   ) => Promise<{
     unrestricted: boolean
     filterOrganizationIds?: (
-      organizations: readonly Array<{ id: string; ancestorIds?: readonly string[] | null }>,
+      organizations: ReadonlyArray<{ id: string; ancestorIds?: readonly string[] | null }>,
     ) => string[]
   }>
 }
@@ -172,17 +172,27 @@ async function resolveFeatureDisplayNameScope(
   }
 
   if (typeof rbac.loadAcl === 'function') {
-    const acl = await loadInvokerAcl(container, invokerFromAuth(auth), {
-      tenantId: scope.tenantId,
-      organizationId: null,
-    })
-    const allowed = authorizeFeatures([feature], {
-      grantedFeatures: acl.features,
-      unrestricted: acl.isSuperAdmin,
-    })
-    if (!allowed) return { allowed: false, organizationIds: [] }
-    if (acl.organizations == null) return { allowed: true, organizationIds: null }
-    return { allowed: acl.organizations.length > 0, organizationIds: [...acl.organizations] }
+    try {
+      const acl = await rbac.loadAcl(principalId, {
+        tenantId: scope.tenantId,
+        organizationId: null,
+      })
+      const allowed = authorizeFeatures([feature], {
+        grantedFeatures: acl.features ?? [],
+        unrestricted: acl.isSuperAdmin === true,
+      })
+      if (!allowed) return { allowed: false, organizationIds: [] }
+      if (acl.organizations == null) return { allowed: true, organizationIds: null }
+      return { allowed: acl.organizations.length > 0, organizationIds: [...acl.organizations] }
+    } catch (err) {
+      logger.warn('Failed to load tenant-wide display-name ACL; failing closed', { feature, err })
+      reportTelemetryError(err, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.user_display_names_feature_check_failed',
+        attributes: { feature },
+      })
+      return { allowed: false, organizationIds: [] }
+    }
   }
 
   return { allowed: false, organizationIds: [] }
