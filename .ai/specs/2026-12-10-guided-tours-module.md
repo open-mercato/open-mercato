@@ -654,3 +654,5 @@ Every test creates its own fixtures (users, toggle overrides, records) through t
   - Locales include `ko` in addition to `en`, `pl`, `de` and `es`.
 
 - 2026-12-17 — Fixed #13041: use the existing rendered profile-menu injection slot to gate the entry on the memoized effective config (hidden while loading, disabled, or unavailable); match account-menu row spacing, close the account menu when selecting a rendered menu item, and use “Przewodniki” consistently in Polish. Regression coverage includes disabled/standalone-off/access-denied/request-failure cases and the enabled dialog launcher; existing config, tours, dialog and bootstrap suites cover the related API/runtime behavior.
+
+- 2026-12-17 — PR #13046 review follow-up: key the shared config request by organization-scope epoch, reload launcher and runtime on tenant/organization changes, and discard obsolete responses. Real-loader tests cover enabled/disabled transitions, remount deduplication, denied access and late success/failure races. Updated the Polish standalone viewport test selector.
