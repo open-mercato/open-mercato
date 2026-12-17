@@ -167,16 +167,25 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'workflows', from: '@open-mercato/core' },
   { id: 'search', from: '@open-mercato/search' },
   { id: 'currencies', from: '@open-mercato/core' },
-  // General Ledger core engine — ships with the scaffold but stays disabled
-  // here until its module fact-sheet gains catalog coverage (run the
+  { id: 'finance_previews', from: '@app' },
+  // General Ledger core engine — stays disabled in the scaffold until its
+  // module fact-sheet gains catalog coverage (run the
   // om-refresh-standalone-harness skill to add it, then enable this line).
   // Tracked in TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a
-  // deliberate divergence, not drift.
-  // { id: 'ledger', from: '@open-mercato/core' },
+  // deliberate divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'ledger', from: '@open-mercato/ledger' },
   // Sales Invoice GL Posting — requires the General Ledger above, so it stays
   // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
-  // (scripts/template-sync.ts) as a deliberate divergence, not drift.
-  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },
+  // (scripts/template-sync.ts) as a deliberate divergence, not drift. To enable it
+  // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },
+  // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
+  // ledger, so it stays disabled here while ledger is. Tracked in
+  // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
+  // divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
@@ -297,16 +306,6 @@ if (enabledModules.some((entry) => entry.id === 'example')) {
 
 if (parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)) {
   enabledModules.push({ id: 'storage_s3', from: '@open-mercato/storage-s3' })
-}
-
-/**
- * Marketing automation Phase 1a: the opt-in schema and module vocabulary.
- *
- * Registers 23 tables, metadata, ACL, events, notifications and translations.
- * Campaign execution, public routes and token configuration arrive in later phases.
- */
-if (parseBooleanWithDefault(process.env.OM_ENABLE_MARKETING_AUTOMATION, false)) {
-  enabledModules.push({ id: 'marketing_automation', from: '@open-mercato/marketing-automation' })
 }
 
 const enterpriseModulesEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)

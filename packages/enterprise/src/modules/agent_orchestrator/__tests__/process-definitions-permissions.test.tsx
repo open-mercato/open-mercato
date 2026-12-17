@@ -1,7 +1,8 @@
 /** @jest-environment jsdom */
 
 import type { ReactNode } from 'react'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -33,7 +34,9 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   ),
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
-jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: () => null }))
+jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ fields }: { fields: Array<{ id: string; seedOptions?: Array<{ value: string; label?: string }> }> }) => (
+  <output>{fields.find((field) => field.id === 'workflowId')?.seedOptions?.map((option) => option.label ?? option.value).join('|')}</output>
+) }))
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({ useAppEvent: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({ runMutation: jest.fn(), retryLastMutation: jest.fn() }),
@@ -96,6 +99,49 @@ it.each([
   expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
     `${translations}.list.actions.open`,
   ])
+})
+
+it('loads workflow choices from the definitions data shape, deduplicates versions, and refreshes across org switches', async () => {
+  jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'ready', features: [view, manage] })
+  const original = jest.mocked(apiCall).getMockImplementation()!
+  let switched = false
+  let resolveOrgB: ((value: Awaited<ReturnType<typeof apiCall>>) => void) | null = null
+  jest.mocked(apiCall).mockImplementation(async (path) => {
+    if (path !== '/api/workflows/definitions?limit=100') return original(path)
+    if (switched) {
+      return new Promise<Awaited<ReturnType<typeof apiCall>>>((resolve) => {
+        resolveOrgB = resolve
+      })
+    }
+    const result = {
+      data: [
+        { workflowId: 'workflow-a', workflowName: 'Org A Workflow' },
+        { workflowId: 'workflow-a', workflowName: 'Org A Workflow' },
+      ],
+    }
+    return { ok: true, status: 200, result } as Awaited<ReturnType<typeof apiCall>>
+  })
+  renderWithProviders(<ProcessDefinitionsPage />)
+  const openForm = async () => {
+    await screen.findByText(definition.name)
+    fireEvent.click(screen.getByRole('button', { name: `${translations}.actions.new` }))
+  }
+  await openForm()
+  expect(await screen.findByText('Org A Workflow (workflow-a)')).toBeTruthy()
+
+  switched = true
+  act(() => emitOrganizationScopeChanged({ organizationId: 'org-b', tenantId: 'tenant-1' }))
+  await openForm()
+  expect(screen.getByRole('status').textContent).toBe('')
+
+  await act(async () => {
+    resolveOrgB?.({
+      ok: true,
+      status: 200,
+      result: { data: [{ workflowId: 'workflow-b', workflowName: 'Org B Workflow' }] },
+    } as Awaited<ReturnType<typeof apiCall>>)
+  })
+  expect(await screen.findByText('Org B Workflow (workflow-b)')).toBeTruthy()
 })
 
 it.each([manage, 'agent_orchestrator.processes.*', '*'])(

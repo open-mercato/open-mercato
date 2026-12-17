@@ -70,6 +70,24 @@ describe('createDefaultFormState', () => {
     expect(state.kind).toBe('meeting')
     expect(state.status).toBe('planned')
   })
+
+  it('rolls today defaultDate forward to the next day when the next full hour crosses midnight', () => {
+    const state = createDefaultFormState(new Date(2026, 11, 16), new Date(2026, 11, 16, 23, 15, 0))
+    expect(state.date).toBe('2026-12-17')
+    expect(state.startTime).toBe('00:00')
+    expect(state.endDate).toBe('2026-12-17')
+    expect(state.endTime).toBe('01:30')
+    // 2026-12-17 is a Thursday (index 3 in Mon-first repeatDays).
+    expect(state.repeatDays).toEqual([false, false, false, true, false, false, false])
+  })
+
+  it('keeps an explicitly selected non-today defaultDate when the next full hour crosses midnight', () => {
+    const state = createDefaultFormState(new Date(2026, 11, 20), new Date(2026, 11, 16, 23, 15, 0))
+    expect(state.date).toBe('2026-12-20')
+    expect(state.startTime).toBe('00:00')
+    expect(state.endDate).toBe('2026-12-20')
+    expect(state.endTime).toBe('01:30')
+  })
 })
 
 describe('buildInteractionPayload — meeting', () => {

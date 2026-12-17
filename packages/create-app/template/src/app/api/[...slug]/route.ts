@@ -580,68 +580,104 @@ async function dispatchRequest(
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
   const startedAt = Date.now()
-  const requestId = buildRequestId(req)
-  const { t } = await resolveTranslations()
-  const params = await paramsPromise
-  const pathname = '/' + (params.slug?.join('/') ?? '')
-  const receivedPayload = {
-    requestId,
-    method,
-    pathname,
-    receivedAt: new Date().toISOString(),
+  const routeContext: AdmittedRouteTelemetryContext = {
+    routePath: null,
+    admissionRejected: false,
+    skipDuration: false,
+    reported5xx: false,
   }
-  await emitLifecycleEvent(applicationLifecycleEvents.requestReceived, receivedPayload)
-  const admission = await admitRequest({
-    surface: 'api',
-    method,
-    pathname: req.nextUrl.pathname,
-    headers: req.headers,
-    cookies: { get: (name: string) => req.cookies.get(name)?.value },
-  })
-  if (!admission.admitted) {
-    await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
-      ...receivedPayload,
-      status: admission.response.status,
-      userId: null,
-      tenantId: null,
-      durationMs: Date.now() - startedAt,
-    })
-    getTelemetryRuntime()?.recordHttpDuration(method, ADMISSION_REJECTED_ROUTE_LABEL, admission.response.status, startedAt)
-    return admission.response
-  }
-  const routeContext: AdmittedRouteTelemetryContext = { routePath: null, reported5xx: false }
+  let releaseAdmission: (() => void) | null = null
+  let responseStatus: number | null = null
+  let threw = false
   try {
-    return await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt, routeContext)
+    const requestId = buildRequestId(req)
+    const { t } = await resolveTranslations()
+    const params = await paramsPromise
+    const pathname = '/' + (params.slug?.join('/') ?? '')
+    const receivedPayload = {
+      requestId,
+      method,
+      pathname,
+      receivedAt: new Date().toISOString(),
+    }
+    await emitLifecycleEvent(applicationLifecycleEvents.requestReceived, receivedPayload)
+    const admission = await admitRequest({
+      surface: 'api',
+      method,
+      pathname: req.nextUrl.pathname,
+      headers: req.headers,
+      cookies: { get: (name: string) => req.cookies.get(name)?.value },
+    })
+    if (!admission.admitted) {
+      routeContext.admissionRejected = true
+      await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
+        ...receivedPayload,
+        status: admission.response.status,
+        userId: null,
+        tenantId: null,
+        durationMs: Date.now() - startedAt,
+      })
+      responseStatus = admission.response.status
+      return admission.response
+    }
+    releaseAdmission = admission.release
+    const response = await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt, routeContext)
+    responseStatus = response.status
+    return response
   } catch (error) {
+    threw = true
     if (!routeContext.reported5xx) {
-      reportDispatcher5xx(method, routeContext.routePath ?? UNMATCHED_ROUTE_LABEL, startedAt, error)
+      reportDispatcher5xx(method, routeContext.routePath ?? UNMATCHED_ROUTE_LABEL, error)
     }
     throw error
   } finally {
-    admission.release()
+    try {
+      const durationRouteLabel = threw
+        ? (routeContext.routePath ?? UNMATCHED_ROUTE_LABEL)
+        : routeContext.admissionRejected
+          ? ADMISSION_REJECTED_ROUTE_LABEL
+          : routeContext.routePath !== null && !routeContext.skipDuration
+            ? routeContext.routePath
+            : null
+      const durationStatus = threw ? 500 : responseStatus
+      if (durationRouteLabel !== null && durationStatus !== null) {
+        try {
+          getTelemetryRuntime()?.recordHttpDuration(method, durationRouteLabel, durationStatus, startedAt)
+        } catch (telemetryError) {
+          // Do not call reportError here — recursing into a failing telemetry sink would compound the failure.
+          logger.warn('Failed to record HTTP request duration telemetry', {
+            method,
+            route: durationRouteLabel,
+            status: durationStatus,
+            err: telemetryError,
+          })
+        }
+      }
+    } finally {
+      releaseAdmission?.()
+    }
   }
 }
 
 type AdmittedRouteTelemetryContext = {
   routePath: string | null
+  admissionRejected: boolean
+  skipDuration: boolean
   reported5xx: boolean
 }
 
 function reportDispatcher5xx(
   method: HttpMethod,
   routePath: string,
-  startedAt: number,
   error: unknown,
 ): void {
-  const telemetry = getTelemetryRuntime()
-  telemetry?.reportError(error, {
+  getTelemetryRuntime()?.reportError(error, {
     attributes: {
       'http.request.method': method,
       'http.route': routePath,
       'http.response.status_code': 500,
     },
   })
-  telemetry?.recordHttpDuration(method, routePath, 500, startedAt)
 }
 
 type ReceivedPayload = {
@@ -662,6 +698,7 @@ async function routeAdmittedRequest(
 ): Promise<Response> {
   const match = findApiRouteManifestMatch(getApiRouteManifests(), method, pathname, req)
   if (!match) {
+    routeContext.skipDuration = true
     const response = NextResponse.json({ error: t('api.errors.notFound', 'Not Found') }, { status: 404 })
     await emitLifecycleEvent(applicationLifecycleEvents.requestNotFound, {
       ...receivedPayload,
@@ -676,6 +713,7 @@ async function routeAdmittedRequest(
     ? (loadedRouteModule.default ?? loadedRouteModule[method] ?? loadedRouteModule.handler)
     : loadedRouteModule[method]
   if (typeof rawHandler !== 'function') {
+    routeContext.skipDuration = true
     const response = NextResponse.json({ error: t('api.errors.notFound', 'Not Found') }, { status: 404 })
     await emitLifecycleEvent(applicationLifecycleEvents.requestNotFound, {
       ...receivedPayload,
@@ -694,7 +732,6 @@ async function routeAdmittedRequest(
         response.status === 429 ? applicationLifecycleEvents.requestRateLimited : applicationLifecycleEvents.requestCompleted,
         { ...receivedPayload, status: response.status, userId: null, tenantId: null, durationMs: Date.now() - startedAt },
       )
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
     }
   }
@@ -752,7 +789,6 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
-        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
         return response
       }
       const response = authResolution.status === 'invalid' && authError.status === 401
@@ -765,7 +801,6 @@ async function routeAdmittedRequest(
         tenantId: auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
     }
 
@@ -799,7 +834,6 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
-        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, unavailableResponse.status, startedAt)
         return unavailableResponse
       }
 
@@ -823,7 +857,6 @@ async function routeAdmittedRequest(
             durationMs: Date.now() - startedAt,
           },
         )
-        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, admissionOutcome.response.status, startedAt)
         return admissionOutcome.response
       }
     }
@@ -847,7 +880,6 @@ async function routeAdmittedRequest(
             tenantId: auth?.tenantId ?? null,
             durationMs: Date.now() - startedAt,
           })
-          getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, rateLimitError.status, startedAt)
           return rateLimitError
         }
       }
@@ -901,7 +933,6 @@ async function routeAdmittedRequest(
             tenantId: auth.tenantId ?? null,
             durationMs: Date.now() - startedAt,
           })
-          getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, admission.statusCode, startedAt)
           return NextResponse.json(admission.body, { status: admission.statusCode })
         }
       }
@@ -941,7 +972,6 @@ async function routeAdmittedRequest(
         tenantId: auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, finalResponse.status, startedAt)
       return finalResponse
     } catch (error) {
       // A CrudHttpError is a deliberate, typed HTTP outcome (403 from an org-scope
@@ -965,14 +995,13 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
-        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
         return response
       }
       // Unhandled throws become 500s (Next renders the error). This is the 5xx
-      // error funnel: record the exception (correlated to the active trace) and
-      // the request-duration metric, then re-throw unchanged.
+      // error funnel: record the exception (correlated to the active trace) here,
+      // while dispatchRequest records the duration metric in finally, then re-throw unchanged.
       routeContext.reported5xx = true
-      reportDispatcher5xx(method, match.route.path, startedAt, error)
+      reportDispatcher5xx(method, match.route.path, error)
       await emitLifecycleEvent(applicationLifecycleEvents.requestFailed, {
         ...receivedPayload,
         userId: auth?.sub ?? null,
@@ -993,7 +1022,6 @@ async function routeAdmittedRequest(
     )
   } catch (error) {
     if (isInvalidDatabaseExecutionContextError(error)) {
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, 403, startedAt)
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
     throw error

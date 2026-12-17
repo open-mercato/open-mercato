@@ -5,6 +5,8 @@ import * as React from 'react'
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import PortalSecurityPage from '../PortalSecurityPage'
 
 const mockApiCall = jest.fn()
@@ -232,5 +234,35 @@ describe('PortalSecurityPage', () => {
     renderPage()
 
     expect(await screen.findByTestId('portal-mfa-grace-notice')).toBeInTheDocument()
+  })
+
+  it('formats method createdAt and lastUsedAt using tenant DateLocaleSettings', async () => {
+    const settings: ResolvedDateLocaleSettings = {
+      locale: 'en-GB',
+      dateFormat: "dd.MM.yyyy 'PORTAL'",
+      dateTimeFormat: 'yyyy-MM-dd HH:mm',
+      timeFormat: 'HH:mm',
+      timeZone: 'Pacific/Kiritimati',
+      firstDayOfWeek: 1,
+    }
+    mockSecurityData({
+      methods: [{
+        ...totpMethod,
+        createdAt: '2026-07-12T22:30:00.000Z',
+        lastUsedAt: '2026-07-14T22:15:00.000Z',
+      }],
+    })
+
+    render(
+      <I18nProvider locale="en" dict={{}}>
+        <DateLocaleSettingsProvider value={settings}>
+          <PortalSecurityPage orgSlug="acme" />
+        </DateLocaleSettingsProvider>
+      </I18nProvider>,
+    )
+
+    const row = (await screen.findAllByTestId('portal-mfa-method-row'))[0]
+    expect(row).toHaveTextContent('13.07.2026 PORTAL')
+    expect(row).toHaveTextContent('15.07.2026 PORTAL')
   })
 })

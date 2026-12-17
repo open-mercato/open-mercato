@@ -74,8 +74,8 @@
     "@open-mercato/enterprise": "{{PACKAGE_VERSION}}",
     "@open-mercato/event-transport-provider-postgres": "{{PACKAGE_VERSION}}",
     "@open-mercato/events": "{{PACKAGE_VERSION}}",
+    "@open-mercato/fulltext-meilisearch": "{{PACKAGE_VERSION}}",
     "@open-mercato/kms-driver-vault": "{{PACKAGE_VERSION}}",
-    "@open-mercato/marketing-automation": "{{PACKAGE_VERSION}}",
     "@open-mercato/ocr-provider-openai": "{{PACKAGE_VERSION}}",
     "@open-mercato/onboarding": "{{PACKAGE_VERSION}}",
     "@open-mercato/queue": "{{PACKAGE_VERSION}}",
@@ -145,7 +145,7 @@
     "remark-gfm": "^4.0.1",
     "resend": "^6.24.0",
     "sanitize-html": "^2.17.5",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "svix": "^1.96.1",
     "tailwind-merge": "^3.6.0",
     "zod": "^4.6.6",
@@ -187,6 +187,7 @@
     "ioredis": "^6.0.0"
   },
   "resolutions": {
+    "css-what": "8.1.0",
     "lodash": "4.18.1",
     "lodash-es": "4.18.1",
     "node-forge": "1.4.4",

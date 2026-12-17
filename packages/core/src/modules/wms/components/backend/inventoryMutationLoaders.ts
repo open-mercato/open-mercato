@@ -548,6 +548,13 @@ export async function resolveZoneWarehouseId(zoneId: string): Promise<string | n
   return option?.label ?? null
 }
 
+function fetchAssigneeUsers(params: string) {
+  return apiCall<PagedResponse<AuthUserListRow>>(
+    `/api/auth/users?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
+  ).catch(() => null)
+}
+
 export async function loadAssigneeOptions(
   query?: string,
   fallback?: { userId: string; label: string },
@@ -564,8 +571,8 @@ export async function loadAssigneeOptions(
     pageSize: 50,
     search: query?.trim() || undefined,
   })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) {
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) {
     return {
       options: fallbackOption,
       canListUsers: false,
@@ -591,8 +598,8 @@ export async function loadAssigneeOptions(
 
 export async function resolveAssigneeLabel(userId: string): Promise<string | null> {
   const params = buildQuery({ page: 1, pageSize: 1, id: userId.trim() })
-  const call = await apiCall<PagedResponse<AuthUserListRow>>(`/api/auth/users?${params}`)
-  if (!call.ok) return null
+  const call = await fetchAssigneeUsers(params)
+  if (!call?.ok) return null
   const item = call.result?.items?.[0]
   if (!item?.id) return null
   const email = item.email?.trim() || item.id

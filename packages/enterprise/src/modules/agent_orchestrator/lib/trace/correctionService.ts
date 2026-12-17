@@ -11,8 +11,8 @@ export type DraftEvalCaseInput = {
   tenantId: string
   organizationId: string
   sourceType: AgentEvalCaseSourceType
-  /** FK id → agent_corrections or agent_runs (per sourceType). */
-  sourceId: string
+  /** FK id → agent_corrections or agent_runs (per sourceType); null for a manual case. */
+  sourceId: string | null
   agentDefinitionId: string
   processType?: string | null
   input: unknown
@@ -72,9 +72,11 @@ export type RecordCorrectionResult = { correctionId: string; evalCaseId: string 
 
 /**
  * Record an append-only `AgentCorrection` and auto-draft an `AgentEvalCase`
- * (status `draft`) from it — the flywheel's write step. Pure over the
- * EntityManager (no command bus / request scope) so it is unit-testable and
- * reusable by both the disposition hook and the explicit corrections route.
+ * (status `draft`) from it — the flywheel's write step. Both rows and their
+ * link commit in one transaction, so a failed draft leaves no orphan correction
+ * and the caller can retry. Pure over the EntityManager (no command bus /
+ * request scope) so it is unit-testable and reusable by both the disposition
+ * hook and the explicit corrections route.
  */
 export async function recordCorrection(
   em: EntityManager,
@@ -83,35 +85,37 @@ export async function recordCorrection(
   const reason = input.reason?.trim()
   if (!reason) throw new Error('[internal] correction reason is required')
 
-  const correction = em.create(AgentCorrection, {
-    tenantId: input.tenantId,
-    organizationId: input.organizationId,
-    workflowInstanceId: input.workflowInstanceId ?? null,
-    stepId: input.stepId ?? null,
-    agentRunId: input.agentRunId ?? null,
-    proposalId: input.proposalId,
-    correctedByUserId: input.correctedByUserId,
-    action: input.action,
-    proposedValue: input.proposedValue,
-    correctedValue: input.correctedValue ?? null,
-    reason,
+  return em.transactional(async (trx) => {
+    const correction = trx.create(AgentCorrection, {
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      workflowInstanceId: input.workflowInstanceId ?? null,
+      stepId: input.stepId ?? null,
+      agentRunId: input.agentRunId ?? null,
+      proposalId: input.proposalId,
+      correctedByUserId: input.correctedByUserId,
+      action: input.action,
+      proposedValue: input.proposedValue,
+      correctedValue: input.correctedValue ?? null,
+      reason,
+    })
+    trx.persist(correction)
+    await trx.flush()
+
+    const evalCase = await draftEvalCase(trx, {
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      sourceType: 'correction',
+      sourceId: correction.id,
+      agentDefinitionId: input.agentDefinitionId,
+      processType: input.processType ?? null,
+      input: input.evalInput,
+      expected: input.correctedValue ?? null,
+    })
+
+    correction.evalCaseId = evalCase.id
+    await trx.flush()
+
+    return { correctionId: correction.id, evalCaseId: evalCase.id }
   })
-  em.persist(correction)
-  await em.flush()
-
-  const evalCase = await draftEvalCase(em, {
-    tenantId: input.tenantId,
-    organizationId: input.organizationId,
-    sourceType: 'correction',
-    sourceId: correction.id,
-    agentDefinitionId: input.agentDefinitionId,
-    processType: input.processType ?? null,
-    input: input.evalInput,
-    expected: input.correctedValue ?? null,
-  })
-
-  correction.evalCaseId = evalCase.id
-  await em.flush()
-
-  return { correctionId: correction.id, evalCaseId: evalCase.id }
 }

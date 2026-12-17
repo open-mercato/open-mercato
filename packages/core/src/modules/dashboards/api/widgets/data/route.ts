@@ -5,9 +5,9 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import type { CacheStrategy } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveEntityApprovedOrganizationScope } from '../../../lib/widgetDataBatch'
 import {
   buildWidgetDataCachePartitionKey,
   createWidgetDataService,
@@ -23,6 +23,7 @@ import { widgetDataRequestSchema, widgetDataResponseSchema } from './schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../lib/optionalBaseCurrency'
+import { resolveWeekStartsOnScope } from '../../../lib/weekStartsOnScope'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data' })
 
@@ -62,29 +63,34 @@ export async function POST(req: Request) {
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
-  const rbacService = container.resolve<RbacService>('rbacService')
-  const canReadEntity = async (entityType: string): Promise<boolean> => {
-    const entityFeatures = analyticsRegistry.getRequiredFeatures(entityType)
-    if (!entityFeatures?.length) return true
-    return checkFeatureSetsWithLegacy(
-      entityFeatures,
-      analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
-      (features) => rbacService.userHasAllFeatures(auth.sub, features, { tenantId, organizationId: rbacOrganizationId }),
-    )
-  }
-  if (!await canReadEntity(parsed.data.entityType)) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-
   const em = (container.resolve('em') as EntityManager).fork({
     clear: true,
     freshEventManager: true,
     useContext: true,
   })
 
+  const rbacService = container.resolve<RbacService>('rbacService')
+  const entityOrgAccess = await resolveEntityApprovedOrganizationScope({
+    em,
+    rbacService,
+    subject: auth.sub,
+    tenantId,
+    organizationIds,
+    rbacOrganizationId,
+    requiredFeatures: analyticsRegistry.getRequiredFeatures(parsed.data.entityType),
+    legacyFeatureSets: analyticsRegistry.getLegacyRequiredFeatures?.(parsed.data.entityType),
+  })
+  if (!entityOrgAccess.allowed) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const scopedOrganizationIds = entityOrgAccess.organizationIds
+  const effectiveRbacOrganizationId =
+    scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : rbacOrganizationId
+
   const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
     tenantId,
-    organizationId: rbacOrganizationId,
+    organizationId: effectiveRbacOrganizationId,
   })
 
   const interceptorResult = await runWidgetDataBeforeInterceptors(req, parsed.data, {
@@ -92,8 +98,8 @@ export async function POST(req: Request) {
     container,
     userId: auth.sub,
     tenantId,
-    organizationId: rbacOrganizationId ?? '',
-    organizationIds: organizationIds ?? null,
+    organizationId: effectiveRbacOrganizationId ?? '',
+    organizationIds: scopedOrganizationIds ?? null,
     auth,
     userFeatures,
   })
@@ -112,7 +118,7 @@ export async function POST(req: Request) {
     })
     const service = createWidgetDataService(
       em,
-      { tenantId, organizationIds, actorUserId: auth.sub, cachePartitionKey },
+      { tenantId, organizationIds: scopedOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...(await resolveWeekStartsOnScope(container, tenantId)) },
       analyticsRegistry,
       cache,
       resolveOptionalBaseCurrencyResolver(container),

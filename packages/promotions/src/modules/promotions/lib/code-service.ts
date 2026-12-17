@@ -1,4 +1,5 @@
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { AwilixContainer } from 'awilix'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -133,9 +134,9 @@ export function hasRemainingGlobalUses(code: Code): boolean {
 
 type CodeReinstateRefusalReason = Extract<CodeExhaustedPayload['reason'], 'generated_code_claimed' | 'code_cap_exceeded'>
 
-async function emitCodeExhaustedEvent(payload: CodeExhaustedPayload): Promise<void> {
+async function emitCodeExhaustedEvent(payload: CodeExhaustedPayload, scope: PromotionsCodeScope): Promise<void> {
   try {
-    await emitPromotionsEvent('promotions.code.exhausted', { ...payload }, { persistent: true })
+    await emitPromotionsEvent('promotions.code.exhausted', { ...payload }, { persistent: true, ...organizationEventScope(scope) })
   } catch (err) {
     logger.warn('[internal] promotions.code.exhausted emit failed', { codeId: payload.codeId, orderId: payload.orderId, err })
     getTelemetryRuntime()?.reportError(err, {
@@ -871,7 +872,7 @@ export class PromotionCodeService {
         generatedCodeId: usage.generatedCodeId ?? null,
         reason,
       }
-      await runOrDefer(options.postCommit, () => emitCodeExhaustedEvent(payload))
+      await runOrDefer(options.postCommit, () => emitCodeExhaustedEvent(payload, usage))
     }
     const affectedCodeIds = Array.from(new Set(matchedRows.map((usage) => usage.codeId))).sort(byId)
     for (const codeId of affectedCodeIds) {

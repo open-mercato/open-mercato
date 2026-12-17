@@ -14,6 +14,7 @@ import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatCostMicros, type LlmStepRow } from './llmStepRows'
 import {
   MESSAGE_PAGE_SIZE,
@@ -343,6 +344,8 @@ function shouldFetch(row: LlmStepRow, kind: LlmContentKind, canViewContent: bool
 
 export function LlmStepPanels({ runId, row, canViewContent, kind }: LlmStepPanelsProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [selectedTab, setActiveTab] = React.useState<LlmContentKind>('llm_request')
   const activeTab = kind ?? selectedTab
   const [states, setStates] = React.useState<FetchStates>({
@@ -358,6 +361,16 @@ export function LlmStepPanels({ runId, row, canViewContent, kind }: LlmStepPanel
   const activeKey = fetchKeys[activeTab]
 
   React.useEffect(() => {
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    if (scopeChanged) {
+      lastScopeVersionRef.current = scopeVersion
+      requestedRef.current.clear()
+      settledRef.current.clear()
+      setStates({
+        llm_request: { status: 'idle' },
+        llm_response: { status: 'idle' },
+      })
+    }
     const kind = activeTab
     const requested = requestedRef.current
     const settled = settledRef.current
@@ -378,7 +391,7 @@ export function LlmStepPanels({ runId, row, canViewContent, kind }: LlmStepPanel
       cancelled = true
       if (!settled.has(kind)) requested.delete(kind)
     }
-  }, [activeTab, activeKey, runId])
+  }, [activeTab, activeKey, runId, scopeVersion])
 
   if (kind) {
     return (

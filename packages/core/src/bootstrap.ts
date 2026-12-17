@@ -6,7 +6,9 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
 import { createScopedEventBusFactory, type EventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService, describeCacheSelection } from '@open-mercato/cache'
-import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheStrategy } from '@open-mercato/cache'
+import { readCacheSealingMode } from '@open-mercato/cache/record-sealing'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheSealingIssue, CacheStrategy } from '@open-mercato/cache'
 import {
   formatCacheProviderStrategyLabel,
   isCacheProviderError,
@@ -31,6 +33,7 @@ import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } fro
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
+import { prepareFulltextProvider, prepareLegacyFulltextProvider, registerFulltextProviderLifecycle } from '@open-mercato/search/fulltext/provider'
 import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
@@ -198,10 +201,81 @@ function createMemoryFallbackObserver(
   }
 }
 
+const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
+  'content:legal-documents:*',
+  'content:legal-document-domains:*',
+  'domain_routing:*',
+  'sso:scim-admission:*',
+  'database_usage:*',
+  'module-config:*',
+  'rbac:*',
+  'customer_rbac:*',
+  'org-scope:*',
+  'nav:sidebar:*',
+  'crud:cf-def-index:*',
+  'query_index:cf-defs:*',
+  'query_index:cf-kinds:*',
+  'communication_channels:poll-lease:*',
+  'inbox_ops:rate_limit:*',
+]
+const CACHE_SEALING_LOG_INTERVAL_MS = 60_000
+const cacheSealingLoggedAt = new Map<string, number>()
+let cacheSealingWithoutEncryptionWarned = false
+
+function reportCacheSealingIssue(issue: CacheSealingIssue): void {
+  const labels = { operation: issue.operation, reason: issue.reason, strategy: issue.strategy }
+  try {
+    recordTelemetryMetric({ kind: 'counter', name: 'om.cache.sealing_issues', value: 1, unit: '{issue}', labels })
+    if (issue.error !== undefined) {
+      reportTelemetryError(issue.error, {
+        module: 'cache',
+        code: issue.operation === 'seal' ? 'cache.seal_failed' : 'cache.open_failed',
+        attributes: labels,
+      })
+    }
+    if (issue.reason === 'unscoped') return
+    const throttleKey = `${issue.operation}:${issue.reason}:${issue.strategy}`
+    const now = Date.now()
+    if (now - (cacheSealingLoggedAt.get(throttleKey) ?? 0) < CACHE_SEALING_LOG_INTERVAL_MS) return
+    cacheSealingLoggedAt.set(throttleKey, now)
+    const message = issue.operation === 'seal'
+      ? 'Persistent cache fill skipped because the record could not be sealed'
+      : 'Sealed persistent cache record could not be opened; serving a miss'
+    logger.warn(message, issue.error === undefined ? labels : { ...labels, err: issue.error })
+  } catch {
+    // Observability must never break cache operations.
+  }
+}
+
+function createTenantCacheRecordSealerForApp() {
+  return createTenantCacheRecordSealer(async () => {
+    await prepareSelectedKmsDriver()
+    const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+    const orm = await getOrm()
+    return new TenantDataEncryptionService(orm.em, { kms: createKmsService(), defaultEncryptionMaps: [] })
+  })
+}
+
+function warnOnSealingWithoutEncryption(sealingMode: 'read-only' | 'write'): void {
+  if (sealingMode !== 'write' || cacheSealingWithoutEncryptionWarned || isTenantDataEncryptionEnabled()) return
+  cacheSealingWithoutEncryptionWarned = true
+  logger.warn(
+    'CACHE_PERSISTENCE_ENCRYPTION_MODE=write needs TENANT_DATA_ENCRYPTION; tenant cache fills are skipped until it is enabled',
+  )
+}
+
 function createObservedCacheService(): CacheStrategy {
   const observer = createCacheTelemetryObserver()
+  const sealingMode = readCacheSealingMode()
   try {
-    return createCacheService({ observer })
+    if (sealingMode === 'off') return createCacheService({ observer })
+    warnOnSealingWithoutEncryption(sealingMode)
+    return createCacheService({
+      observer,
+      recordSealer: createTenantCacheRecordSealerForApp(),
+      onSealingIssue: reportCacheSealingIssue,
+      unsealedGlobalKeyPatterns: UNSEALED_GLOBAL_CACHE_KEY_PATTERNS,
+    })
   } catch (err) {
     if (isCacheProviderError(err)) throw err
     const configuredStrategy = resolveConfiguredStrategyLabelForFallback()
@@ -544,10 +618,12 @@ export async function bootstrap(container: AwilixContainer) {
   }
 
   // Register search module
+  const fulltextProvider = await prepareLegacyFulltextProvider()
+  if (fulltextProvider) container.register({ activeFulltextProvider: asValue(fulltextProvider) })
   try {
     // Get configs from global registry (registered during app bootstrap)
     const searchModuleConfigs = getSearchModuleConfigs()
-    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs })
+    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs, fulltextProvider })
 
     // Register searchModuleConfigs in container so status API can access vector-enabled entities
     container.register({
@@ -696,8 +772,8 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
         ...bus,
         emit,
         emitEvent: emit,
-        dispatchQueued: (event, payload, options, resolve, container) => {
-          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container)
+        dispatchQueued: (event, payload, options, resolve, container, targetSubscriberIds) => {
+          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container, targetSubscriberIds)
           if (container) return runWithRequestScopeContainer(container, dispatch)
           return resolve ? dispatch() : runWithRequestScopeContainer(caller, dispatch)
         },
@@ -705,7 +781,9 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
     }),
   })
   if (rateLimiterService) root.register({ rateLimiterService: asValue(rateLimiterService) })
-  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs })
+  const fulltextProvider = await prepareFulltextProvider()
+  if (fulltextProvider) registerFulltextProviderLifecycle(root, fulltextProvider)
+  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs, fulltextProvider })
   processEventSetupBuses.set(root, definitions)
 
   return () => {
