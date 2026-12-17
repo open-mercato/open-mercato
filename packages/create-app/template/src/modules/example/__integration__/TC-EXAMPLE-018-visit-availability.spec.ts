@@ -82,7 +82,8 @@ test.describe('TC-EXAMPLE-018: Visit availability API and direct write guard', (
       await dialog.getByRole('combobox', { name: 'Time zone', exact: true }).click()
       await page.getByRole('option', { name: 'UTC', exact: true }).click()
       for (const [label, time] of [['Starts', '10:00'], ['Ends', '11:30']]) {
-        await dialog.getByRole('button', { name: label, exact: true }).click()
+        const dateTrigger = dialog.getByRole('button', { name: label, exact: true })
+        await dateTrigger.click()
         const day = page.locator(`[data-day="${eventDate}"]:not([data-outside]) button`)
         for (let attempt = 0; attempt < 3; attempt += 1) {
           if (await day.isVisible()) break
@@ -93,7 +94,8 @@ test.describe('TC-EXAMPLE-018: Visit availability API and direct write guard', (
           await page.getByRole('button', { name: direction }).click()
         }
         await day.click()
-        if (await day.isVisible()) await dialog.getByRole('button', { name: label, exact: true }).click()
+        if (await dateTrigger.getAttribute('aria-expanded') === 'true') await dateTrigger.click()
+        await expect(day).not.toBeVisible()
         await dialog.getByRole('combobox', { name: label, exact: true }).click()
         await page.getByRole('option', { name: time, exact: true }).click()
       }
