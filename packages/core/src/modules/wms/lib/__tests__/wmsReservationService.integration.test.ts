@@ -720,6 +720,10 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       createdAt: createdLater,
     })
     await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, product_id, tenant_id, organization_id) values (?, ?, ?, ?)',
+      [catalogVariantId, catalogProductId, tenantId, organizationId],
+    )
     return {
       tenantId,
       organizationId,
