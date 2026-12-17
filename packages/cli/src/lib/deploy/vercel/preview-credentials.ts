@@ -20,11 +20,13 @@ export function requireFreshInputs(env: NodeJS.ProcessEnv, environment: Environm
   for (const key of keys) {
     const value = env[key]
     if (!value || value.trim().length < 32 || /[\r\n]/.test(value)) {
-      throw new Error(`Set ${key} to a stable, secret value of at least 32 characters in the operator environment before provisioning.`)
+      const name = environment === 'Production' ? `OM_VERCEL_PRODUCTION_${key}` : key
+      throw new Error(`Set ${name} to a stable, secret value of at least 32 characters in the operator environment before provisioning.`)
     }
   }
   if (!env.OM_INIT_SUPERADMIN_PASSWORD?.trim() || !z.string().email().safeParse(env.OM_INIT_SUPERADMIN_EMAIL).success) {
-    throw new Error(`Set OM_INIT_SUPERADMIN_EMAIL and OM_INIT_SUPERADMIN_PASSWORD before provisioning a fresh ${environment} database.`)
+    const prefix = environment === 'Production' ? 'OM_VERCEL_PRODUCTION' : 'OM_INIT'
+    throw new Error(`Set ${prefix}_SUPERADMIN_EMAIL and ${prefix}_SUPERADMIN_PASSWORD before provisioning a fresh ${environment} database.`)
   }
   resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production' })
 }
