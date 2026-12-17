@@ -1,6 +1,6 @@
 {
   "changeClass": "knowledge-contract",
-  "baseRef": "9fc524a3b7bff2db8a359d0f629793d9a4190f1c",
+  "baseRef": "ec3f86a713571ff709b1664b3cd19914620891d4",
   "affectedCaseIds": [
     "OMH-030",
     "OMH-221",
@@ -33,7 +33,7 @@
     },
     {
       "path": "packages/create-app/agentic/guides/backend-ui.md",
-      "sha256": "469324788079fb998744d197f38f12b855a0fa440051545e07df06e6effc944f"
+      "sha256": "205a50a4ec7fd84fbe1c6e0da980484aee1b914dba21f75cd412adddaf758902"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/harness/README.md",
@@ -61,7 +61,7 @@
     },
     {
       "path": "packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/SKILL.md",
-      "sha256": "2d58c20eb4e19a236160f17305c6e5104fdaffbcc20292b3015f5bf3fb7ed38a"
+      "sha256": "c190283c99657b9acd9acfbc0c54130bf39d64a51b4a86a79148a2bc321b72dd"
     },
     {
       "path": "packages/create-app/agentic/shared/ai/skills/om-backend-ui-design/references/frontend-and-design-system.md",
