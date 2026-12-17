@@ -20,3 +20,9 @@
 
 ## 2026-12-17T15:00:00Z — final gate run
 - Gate commands ran sequentially in local mode (no compose app container). Results in `final-gate-checks.md`. `yarn test` failures are the known pre-existing set plus one load flake (`PriceEditorOmnibusRow`) that passed on rerun.
+
+## 2026-12-17T17:00:00Z — review pass
+- `om-auto-review-pr 12969 --autofix` (inherited claim). One Medium finding: `sales.documents.retire_creation_key` did not check the caller's tenant/organization. Fixed in `ef1e80b928` (2.4-review-fix) with a 403 unit test. Inline comments became JSDoc. The verdict was posted as a comment review because self-approval is blocked.
+
+## 2026-12-17T17:30:00Z — run end
+- PR https://github.com/open-mercato/open-mercato/pull/12969 flipped to ready; Status: complete. Lock released after this commit.

@@ -1,27 +1,25 @@
 # Handoff — 2026-12-17-r5-sa4b-document-creation-key
 
-**Last updated:** 2026-12-17T15:45:00Z
+**Last updated:** 2026-12-17T17:30:00Z
 **Branch:** feat/r5-sa4b-document-creation-key
-**PR:** https://github.com/open-mercato/open-mercato/pull/12969
-**Current phase/step:** all Tasks rows done; final gate run; next the `om-auto-review-pr` pass
-**Last commit:** b100fabbcb (code), plus the run-folder commit with the gate records
+**PR:** https://github.com/open-mercato/open-mercato/pull/12969 (ready for review)
+**Current phase/step:** complete; every Tasks row done
+**Last commit:** ef1e80b928 (review fix), plus this closing run-folder commit
 
 ## What just happened
-- Steps 1.1–2.4 landed one commit each; checkpoint 1 and the final gate recorded (`checkpoint-1-checks.md`, `final-gate-checks.md`).
-- Playwright TC-SALES-R5-SA4b passed 5/5 on a fresh ephemeral env.
+- Steps 1.1–2.4 and 2.4-review-fix landed. The final gate was recorded in `final-gate-checks.md`. The `om-auto-review-pr` pass found one Medium (scope checks in the retire command) and fixed it, with no findings left.
+- Labels: review, feature, needs-qa, priority-medium, risk-high (+ partner-request kept).
 
 ## Next concrete action
-- Run `om-auto-review-pr 12969 --autofix`; land fixes as `X.Y-review-fix` Steps; then labels, outcome comment, ready, lock release.
+- Independent human approval (self-approval is blocked) and manual QA per the QA comment. CI runs now that the PR is ready.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: not needed (no UI)
-- Browser / UI checks: skipped, the change has no UI
-- Database/migration state: no `db:migrate`; real-PG suites ran on throwaway testcontainers
-- `build:app` and the ephemeral app build need `OM_BUILD_NODE_OPTIONS=--max-old-space-size=16384` under load
+- `build:app` and the ephemeral app build need `OM_BUILD_NODE_OPTIONS=--max-old-space-size=16384` under load.
+- Real-PG suites ran on throwaway testcontainers; no `db:migrate`.
 
 ## Worktree
-- Path: .ai/tmp/om-auto-create-pr-loop/r5-sa4b-document-creation-key-20261217-125841
+- Path: .ai/tmp/om-auto-create-pr-loop/r5-sa4b-document-creation-key-20261217-125841 (removed at run end)
 - Created this run: yes
