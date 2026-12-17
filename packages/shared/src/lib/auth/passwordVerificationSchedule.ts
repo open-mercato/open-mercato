@@ -57,8 +57,8 @@ export function validateVerificationSchedule(
     || keys.length > budgets.maxProfileCount
     || maxMemory > budgets.maxMemoryKiB
     || BigInt(maxMemory) * BigInt(budgets.maxConcurrency) > BigInt(budgets.maxConcurrentMemoryKiB)
-    || 2n * work > BigInt(budgets.maxWorkKiBPasses)
-    || 2 * bcryptWork > budgets.maxBcryptWork
+    || 3n * work > BigInt(budgets.maxWorkKiBPasses)
+    || 3 * bcryptWork > budgets.maxBcryptWork
     || argon2Profiles.some((profile) => profile.saltLength > budgets.maxSaltLength || profile.outputLength > budgets.maxOutputLength)
   ) throw new Error('[internal] Invalid password verification schedule: duplicate/missing creation profile or exceeded operator budget')
   schedule.profiles.sort((left, right) => {

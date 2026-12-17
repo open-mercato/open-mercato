@@ -19,8 +19,8 @@ function useHasher(algorithm: 'bcrypt' | 'argon2id', scheduled = false): Passwor
         { algorithm: 'bcrypt' as const, cost: 4 },
         { algorithm: 'argon2id' as const, version: 19 as const, ...FAST_ARGON2, saltLength: 16, outputLength: 32 },
       ],
-      budgets: { maxProfileCount: 2, maxMemoryKiB: 1024, maxWorkKiBPasses: 2048,
-        maxBcryptWork: 32, maxSaltLength: 16, maxOutputLength: 32,
+      budgets: { maxProfileCount: 2, maxMemoryKiB: 1024, maxWorkKiBPasses: 3072,
+        maxBcryptWork: 48, maxSaltLength: 16, maxOutputLength: 32,
         maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
     } } : {}),
   })

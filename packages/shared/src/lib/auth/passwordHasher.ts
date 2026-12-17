@@ -82,6 +82,7 @@ export interface PasswordHasher {
    * hash, so response latency does not reveal whether an account exists.
    */
   equalizeTiming(password: string): Promise<void>
+  prepare?(): Promise<void>
 }
 
 export const PASSWORD_HASH_ENV = 'OM_PASSWORD_HASH'
@@ -392,7 +393,9 @@ export function createPasswordHasher(
       const argon2 = await getArgon2()
       return withArgon2Slot(() => argon2.hash(password, argon2Params))
     }
-    return bcryptHash(password, config.bcryptCost)
+    return schedule
+      ? withArgon2Slot(() => bcryptHash(password, config.bcryptCost))
+      : bcryptHash(password, config.bcryptCost)
   }
 
   const verifyStoredArgon2id = async (
@@ -445,11 +448,11 @@ export function createPasswordHasher(
     return parsed ? { algorithm: 'argon2id' as const, ...parsed } : null
   }
 
-  let scheduleDummies: Promise<string[]> | null = null
-  const getScheduleDummies = (profiles: PasswordVerificationProfile[]): Promise<string[]> => {
+  let scheduleDummies: Promise<Array<{ hash: string; password: string }>> | null = null
+  const getScheduleDummies = (profiles: PasswordVerificationProfile[]): Promise<Array<{ hash: string; password: string }>> => {
     if (!scheduleDummies) {
       scheduleDummies = (async () => {
-        const dummies: string[] = []
+        const dummies: Array<{ hash: string; password: string }> = []
         for (const profile of profiles) {
           const password = randomBytes(32).toString('hex')
           const dummy = profile.algorithm === 'bcrypt'
@@ -465,7 +468,7 @@ export function createPasswordHasher(
           if (!actual || verificationProfileKey(actual) !== verificationProfileKey(profile)) {
             throw new Error('[internal] Password hashing adapter cannot create exact verification profile')
           }
-          dummies.push(dummy)
+          dummies.push({ hash: dummy, password })
         }
         return dummies
       })().catch((error: unknown) => {
@@ -474,6 +477,22 @@ export function createPasswordHasher(
       })
     }
     return scheduleDummies
+  }
+
+  const prepare = async (): Promise<void> => {
+    if (!schedule) return
+    await withArgon2Slot(async () => {
+      const dummies = await getScheduleDummies(schedule.profiles)
+      for (const [index, slot] of schedule.profiles.entries()) {
+        const dummy = dummies[index]
+        const verifyDummy = slot.algorithm === 'bcrypt'
+          ? (password: string) => bcryptCompare(password, dummy.hash)
+          : async (password: string) => (await getArgon2()).verify(dummy.hash, password)
+        if (!await verifyDummy(dummy.password) || await verifyDummy(`${dummy.password}-incorrect`)) {
+          throw new Error('[internal] Password verification adapter failed startup capability validation')
+        }
+      }
+    })
   }
 
   const verifySchedule = async (password: string, storedHash?: string): Promise<boolean> => {
@@ -486,7 +505,7 @@ export function createPasswordHasher(
       let matched = false
       for (const [index, slot] of schedule.profiles.entries()) {
         const real = matchingKey === verificationProfileKey(slot)
-        const encoded = real && storedHash ? storedHash : dummies[index]
+        const encoded = real && storedHash ? storedHash : dummies[index].hash
         found ||= real
         try {
           const result = slot.algorithm === 'bcrypt'
@@ -584,6 +603,7 @@ export function createPasswordHasher(
     verify,
     needsRehash,
     equalizeTiming,
+    prepare,
   }
 }
 

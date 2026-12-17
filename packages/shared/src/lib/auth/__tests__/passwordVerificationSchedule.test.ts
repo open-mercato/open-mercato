@@ -28,8 +28,8 @@ const profiles = [creation, bcrypt, ...historical]
 function manifest(): PasswordVerificationSchedule {
   return {
     profiles: structuredClone(profiles),
-    budgets: { maxProfileCount: 10, maxMemoryKiB: 6140, maxWorkKiBPasses: 120_000,
-      maxBcryptWork: 32, maxSaltLength: 16, maxOutputLength: 64,
+    budgets: { maxProfileCount: 10, maxMemoryKiB: 6140, maxWorkKiBPasses: 180_000,
+      maxBcryptWork: 48, maxSaltLength: 16, maxOutputLength: 64,
       maxConcurrentMemoryKiB: 12_280, maxConcurrency: 2, maxQueue: 1 },
   }
 }
@@ -134,7 +134,7 @@ describe('exact synthetic native verification schedule', () => {
     const schedule = manifest()
     schedule.profiles.push({ algorithm: 'bcrypt', cost: 5 })
     schedule.budgets.maxProfileCount = 11
-    schedule.budgets.maxBcryptWork = 96
+    schedule.budgets.maxBcryptWork = 144
     const compare = bcryptNative.compare
     const costs: number[] = []
     const spy = jest.spyOn(bcryptNative, 'compare').mockImplementation(async (password, encoded) => {
@@ -295,12 +295,84 @@ describe('schedule config and real singleton wiring', () => {
       const schedule = manifest()
       schedule.profiles.push({ ...creation, memoryCost: 19456, timeCost: 2 }, { ...bcrypt, cost: 10 })
       Object.assign(schedule.budgets, { maxProfileCount: 12, maxMemoryKiB: 19456,
-        maxWorkKiBPasses: 240_000, maxConcurrentMemoryKiB: 38912, maxBcryptWork: 2080 })
+        maxWorkKiBPasses: 360_000, maxConcurrentMemoryKiB: 38912, maxBcryptWork: 3120 })
       process.env.OM_PASSWORD_HASH = 'argon2id'
       process.env.OM_PASSWORD_VERIFY_SCHEDULE = JSON.stringify(schedule)
       setPasswordHasher(null)
       expect(await getPasswordHasher().verify('correct', await fixture(historical[2]))).toBe(true)
       expect(await getPasswordHasher().verify('wrong', await fixture(historical[2]))).toBe(false)
     } finally { process.env = previous }
+  })
+})
+
+describe('scheduled startup and creation boundaries', () => {
+  function smallConfig(algorithm: 'argon2id' | 'bcrypt' = 'argon2id'): PasswordHasherConfig {
+    const argon2id = { memoryCost: 1024, timeCost: 1, parallelism: 1 }
+    return {
+      algorithm, bcryptCost: 4, argon2id, argon2LegacyVerify: true,
+      verificationSchedule: {
+        profiles: [{ algorithm: 'argon2id', version: 19, ...argon2id, saltLength: 16, outputLength: 32 }, bcrypt],
+        budgets: { maxProfileCount: 2, maxMemoryKiB: 1024, maxWorkKiBPasses: 3072,
+          maxBcryptWork: 48, maxSaltLength: 16, maxOutputLength: 32,
+          maxConcurrentMemoryKiB: 1024, maxConcurrency: 1, maxQueue: 0 },
+      },
+    }
+  }
+
+  test.each(['throw', 'always-false', 'always-true'])('startup rejects a %s dummy verifier', async (failure) => {
+    const hasher = createPasswordHasher(smallConfig(), { loadArgon2: async () => ({
+      hash: native.hash,
+      verify: async () => {
+        if (failure === 'throw') throw new Error('[internal] synthetic verifier unavailable')
+        return failure === 'always-true'
+      },
+    }) })
+    expect(hasher.prepare).toBeDefined()
+    await expect(hasher.prepare!()).rejects.toThrow()
+  })
+
+  test('native preparation validates positive and negative passwords then retains ordinary acceptance', async () => {
+    const hasher = createPasswordHasher(smallConfig())
+    await expect(hasher.prepare!()).resolves.toBeUndefined()
+    const encoded = await hasher.hash('correct')
+    expect(await hasher.verify('correct', encoded)).toBe(true)
+    expect(await hasher.verify('wrong', encoded)).toBe(false)
+  })
+
+  test('scheduled bcrypt creation shares occupied admission and recovers after release', async () => {
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const hasher = createPasswordHasher(smallConfig('bcrypt'), { loadArgon2: async () => ({
+      hash: native.hash,
+      verify: async (encoded, password) => { entered(); await gate; return native.verify(encoded, password) },
+    }) })
+    const occupied = hasher.equalizeTiming('absent')
+    await started
+    try { await expect(hasher.hash('correct')).rejects.toBeInstanceOf(PasswordHasherBusyError) }
+    finally { release(); await occupied }
+    expect(await bcryptNative.compare('correct', await hasher.hash('correct'))).toBe(true)
+  })
+
+  test('cold verification plus eligible rehash stays within its accepted explicit work budget', async () => {
+    const settings = smallConfig()
+    let work = 0
+    const hasher = createPasswordHasher(settings, { loadArgon2: async () => ({
+      hash: async (password, options) => { work += options.memoryCost * options.timeCost; return native.hash(password, options) },
+      verify: async (encoded, password) => {
+        const options = native.parseOptions(encoded)
+        work += options.memoryCost * options.timeCost
+        return native.verify(encoded, password)
+      },
+    }) })
+    const old = await bcryptNative.hash('correct', 4)
+    expect(await hasher.verify('correct', old)).toBe(true)
+    expect(hasher.needsRehash(old)).toBe(true)
+    await hasher.hash('correct')
+    expect(work).toBe(3072)
+    expect(work).toBeLessThanOrEqual(settings.verificationSchedule!.budgets.maxWorkKiBPasses)
+    settings.verificationSchedule!.budgets.maxWorkKiBPasses = 2048
+    expect(() => createPasswordHasher(settings)).toThrow('operator budget')
   })
 })
