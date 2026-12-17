@@ -52,8 +52,9 @@ async function readRecord(request: APIRequestContext, actor: ScopedActor, fixtur
 
 async function openDealForm(page: Page): Promise<void> {
   const expand = page.getByRole('button', { name: 'Expand form panel', exact: true })
-  if (await expand.isVisible()) await expand.click()
   const details = page.getByRole('button', { name: 'Deal details', exact: true })
+  await expect(expand.or(details).first()).toBeVisible()
+  if (await expand.isVisible()) await expand.click()
   if (await details.getAttribute('aria-expanded') === 'false') await details.click()
 }
 
