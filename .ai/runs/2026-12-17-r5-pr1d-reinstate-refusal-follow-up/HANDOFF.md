@@ -1,16 +1,16 @@
 # Handoff — 2026-12-17-r5-pr1d-reinstate-refusal-follow-up
 
-**Last updated:** 2026-12-17T09:46:13Z
+**Last updated:** 2026-12-17T11:54:17Z
 **Branch:** fix/r5-pr1d-reinstate-refusal-follow-up
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder only)
+**PR:** https://github.com/open-mercato/open-mercato/pull/12951
+**Current phase/step:** all Steps done; final gate recorded; review pass next
+**Last commit:** see branch head
 
 ## What just happened
-- Run folder created; prerequisites on main verified (PR1c markers, `restoredFromDeletion`, fence before the cancel guards in `updateOrderCommand`).
+- Steps 1.1–3.2 landed; final gate in `final-gate-checks.md`.
 
 ## Next concrete action
-- Step 1.1: apply the SPEC-055 "Docs prerequisites" from `.ai/plans/wave5-parts/PR1d.md`.
+- `om-auto-review-pr 12951 --autofix`, then labels, summary, ready flip, lock release.
 
 ## Blockers / open questions
 - none
@@ -18,7 +18,7 @@
 ## Environment caveats
 - Dev runtime runnable: not needed (no UI)
 - Browser / UI checks: skipped — no UI change
-- Database/migration state: clean; never `yarn db:migrate` on the shared DB
+- Database/migration state: clean; no `db:migrate` run
 
 ## Worktree
 - Path: .ai/tmp/om-auto-create-pr-loop/r5-pr1d-reinstate-refusal-follow-up-20261217-104139
