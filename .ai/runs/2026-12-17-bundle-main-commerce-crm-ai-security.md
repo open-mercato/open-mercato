@@ -59,6 +59,8 @@ Bundle 4 open maintenance PRs targeting `main` (no backport labels) into one ver
 
 ## Progress
 
+PR: #13000
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Agent Orchestrator deal facts (#12715 / Closes #12059)
@@ -80,5 +82,5 @@ Bundle 4 open maintenance PRs targeting `main` (no backport labels) into one ver
 
 ### Phase 5: Bundle validation, PR lifecycle, review & QA rounds
 
-- [ ] 5.1 Run validation gate, finalize PR metadata/labels, and close superseded PRs
-- [ ] 5.2 Complete 2-3 rounds of om-auto-review-pr --autofix and om-auto-qa-pr on port 3106
+- [x] 5.1 Run validation gate, finalize PR metadata/labels, and close superseded PRs — 63109eca45
+- [x] 5.2 Complete 2-3 rounds of om-auto-review-pr --autofix and om-auto-qa-pr on port 3106 — dfc182d264
