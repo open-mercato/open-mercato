@@ -19,6 +19,7 @@
     "channel_ses.credentials.region.placeholder": "eu-west-2",
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+    "channel_teams.notifications.channel.label": "Microsoft Teams",
     "content.legalDocuments.publicAccess.hostnamePlaceholder": "legal.example.com",
     "design_system.gallery.screens.recordDetail.fields.addressValue": "18 Quarry Lane, Riverton",
     "directory.legalEntity.placeholders.email": "privacy@example.com",

@@ -98,6 +98,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | Module-specific work (customers as CRUD reference, plus sales, catalog, auth, customer_accounts, currencies, workflows, integrations, data_sync, progress, warranty_claims / RMA, cart, promotions) | `packages/core/src/modules/<module>/AGENTS.md`; cart and promotions: `packages/<module>/src/modules/<module>/AGENTS.md` |
 | Agent orchestration: propose-only agents, runs/proposals, traces, evals, guardrails, cockpit, OpenCode file agents, `INVOKE_AGENT` | `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md` + `.ai/skills/om-create-opencode-agent/SKILL.md` |
 | Webhooks (outbound/inbound, Standard Webhooks signing, delivery queues, admin UI) | `webhooks` (cross-refs `queue`, `events`, `core:integrations`, `ui`) |
+| Teams notification channel / bot | `channel-teams` |
 | New integration provider (adapter, health check, credentials, bundle wiring) | `.ai/skills/om-integration-builder/SKILL.md` + `core:integrations` + `core:data_sync` + `channel-*` |
 | Agent web search/fetch — a new `@open-mercato/web-research-*` adapter, or racing/fusion/SSRF/policy | `.ai/skills/om-create-web-research-adapter/SKILL.md` + `web-research` |
 | **Packages** | |

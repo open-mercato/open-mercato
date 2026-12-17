@@ -48,6 +48,7 @@
     "@open-mercato/channel-resend": "workspace:*",
     "@open-mercato/channel-ses": "workspace:*",
     "@open-mercato/channel-smtp": "workspace:*",
+    "@open-mercato/channel-teams": "workspace:*",
     "@open-mercato/checkout": "workspace:*",
     "@open-mercato/cli": "workspace:*",
     "@open-mercato/content": "workspace:*",

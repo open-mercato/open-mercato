@@ -115,6 +115,8 @@ export const deliveryStrategies = [myChannelDeliveryStrategy]
 
 A strategy declares `id` (the channel id), `label`, `defaultEnabled`, and an async `deliver(ctx)`. Keep `deliver` fast: enqueue, do not send. `packages/core/src/modules/push_notifications/lib/push-delivery-strategy.ts` is the reference.
 
+A package can contribute a whole channel through these two files without editing `notifications`. `@open-mercato/channel-teams` does this for `teams`: see its `notification-channels.ts` and `notifications.delivery-strategies.ts` under `packages/channel-teams/src/modules/channel_teams/`. No built-in type lists `teams` in `channels`, so an operator enables it per type (below), as with push; types that omit `channels` are eligible automatically, except `hiddenFromSettings` types (such as `admin.custom_message`), which the Teams strategy skips unless an operator override lists `teams`. Setup: [Teams Notifications](./teams-notifications.mdx).
+
 ## The delivery gate
 
 `shouldDeliver` is the one place a per-channel decision is made. A channel delivers when **all four** hold, in this order:

@@ -27,6 +27,7 @@
       "channel_resend",
       "channel_ses",
       "channel_smtp",
+      "channel_teams",
       "gateway_autopay",
       "gateway_stripe",
       "gateway_tpay",
