@@ -1,3 +1,10 @@
+import {
+  parseAvailabilityRuleWindow,
+  type AvailabilityRepeat,
+  type AvailabilityRuleLike,
+} from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
+import { zonedDateKey, zonedTimeOfDay, zonedWeekday } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
+
 export type AvailabilityRuleSetOption = {
   id: string
 }
@@ -29,4 +36,28 @@ export function selectCustomRuleIdsToDelete(
 
 export function requiresResetConfirmation(rules: AvailabilityRuleRef[]): boolean {
   return rules.length > 0
+}
+
+export type AvailabilityRuleWallWindow = {
+  repeat: AvailabilityRepeat
+  weekday: number
+  dateKey: string
+  start: string
+  end: string
+}
+
+// Reads a stored rule back as the wall-clock window it was written as, in the
+// rule's own declared zone rather than the browser's. Writes anchor DTSTART in
+// that zone, so reading it through the host clock showed (and on the next save
+// re-stored) a shifted window whenever the two zones differed (#5862).
+export function resolveRuleWallWindow(rule: AvailabilityRuleLike & { timezone?: string | null }): AvailabilityRuleWallWindow {
+  const window = parseAvailabilityRuleWindow(rule)
+  const timeZone = rule.timezone ?? ''
+  return {
+    repeat: window.repeat,
+    weekday: zonedWeekday(window.startAt, timeZone),
+    dateKey: zonedDateKey(window.startAt, timeZone),
+    start: zonedTimeOfDay(window.startAt, timeZone),
+    end: zonedTimeOfDay(window.endAt, timeZone),
+  }
 }

@@ -39,8 +39,10 @@ import { deleteAvailabilityRuleSet } from '@open-mercato/core/modules/planner/li
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { Calendar, Clock, List, PencilLine, Plus, Trash2 } from 'lucide-react'
+import { buildZonedWeeklyRrule } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import {
   resolveRuleSetSelectValue,
+  resolveRuleWallWindow,
   requiresResetConfirmation,
   selectCustomRuleIdsToDelete,
 } from './availabilityRulesEditorState'
@@ -49,7 +51,6 @@ import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-
 
 const logger = createLogger('planner').child({ component: 'AvailabilityRulesEditor' })
 
-type AvailabilityRepeat = 'once' | 'daily' | 'weekly'
 type AvailabilitySubjectType = 'member' | 'resource' | 'ruleset'
 
 type AvailabilityRule = {
@@ -228,12 +229,6 @@ function getTimezoneOptions(): string[] {
   return Array.from(options).sort((a, b) => a.localeCompare(b))
 }
 
-function formatTimeInput(value: Date): string {
-  const hours = String(value.getHours()).padStart(2, '0')
-  const minutes = String(value.getMinutes()).padStart(2, '0')
-  return `${hours}:${minutes}`
-}
-
 function formatDateInput(value: Date): string {
   const year = value.getFullYear()
   const month = String(value.getMonth() + 1).padStart(2, '0')
@@ -293,36 +288,10 @@ function getWindowError(window: TimeWindow, labels: { windowErrorRequired: strin
   return null
 }
 
-function formatDuration(minutes: number): string {
-  const clamped = Math.max(1, minutes)
-  const hours = Math.floor(clamped / 60)
-  const mins = clamped % 60
-  if (hours > 0 && mins > 0) return `PT${hours}H${mins}M`
-  if (hours > 0) return `PT${hours}H`
-  return `PT${mins}M`
-}
-
-function buildAvailabilityRrule(start: Date, end: Date, repeat: AvailabilityRepeat): string {
-  const dtStart = start.toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z'
-  const durationMinutes = Math.max(1, Math.round((end.getTime() - start.getTime()) / 60000))
-  const duration = formatDuration(durationMinutes)
-  let rule = ''
-  if (repeat === 'once') {
-    rule = 'FREQ=DAILY;COUNT=1'
-  } else if (repeat === 'weekly') {
-    const dayCode = DAY_LABELS[start.getDay()].code
-    rule = `FREQ=WEEKLY;BYDAY=${dayCode}`
-  } else {
-    rule = 'FREQ=DAILY'
-  }
-  return `DTSTART:${dtStart}\nDURATION:${duration}\nRRULE:${rule}`
-}
-
 function groupRulesByDate(rules: AvailabilityRule[]): Map<string, AvailabilityRule[]> {
   const map = new Map<string, AvailabilityRule[]>()
   rules.forEach((rule) => {
-    const window = parseAvailabilityRuleWindow(rule)
-    const key = formatDateInput(window.startAt)
+    const key = resolveRuleWallWindow(rule).dateKey
     const list = map.get(key) ?? []
     list.push(rule)
     map.set(key, list)
@@ -333,11 +302,8 @@ function groupRulesByDate(rules: AvailabilityRule[]): Map<string, AvailabilityRu
 function buildWindowsFromRules(rules: AvailabilityRule[]): TimeWindow[] {
   return rules
     .map((rule) => {
-      const window = parseAvailabilityRuleWindow(rule)
-      return {
-        start: formatTimeInput(window.startAt),
-        end: formatTimeInput(window.endAt),
-      }
+      const window = resolveRuleWallWindow(rule)
+      return { start: window.start, end: window.end }
     })
     .sort((a, b) => a.start.localeCompare(b.start))
 }
@@ -365,21 +331,17 @@ function normalizeWeeklyWindows(windows: WeeklyWindows): WeeklyWindows {
 function buildWeeklyDraft(rules: AvailabilityRule[]): WeeklyWindows {
   const draft = createEmptyWeeklyWindows()
   rules.forEach((rule) => {
-    const window = parseAvailabilityRuleWindow(rule)
+    const window = resolveRuleWallWindow(rule)
     const repeat = window.repeat
     if (repeat === 'once') return
-    const windowValue = {
-      start: formatTimeInput(window.startAt),
-      end: formatTimeInput(window.endAt),
-    }
+    const windowValue = { start: window.start, end: window.end }
     if (repeat === 'daily') {
       for (let day = 0; day < 7; day += 1) {
         draft[day].push(windowValue)
       }
       return
     }
-    const day = window.startAt.getDay()
-    draft[day].push(windowValue)
+    draft[window.weekday].push(windowValue)
   })
   return normalizeWeeklyWindows(draft)
 }
@@ -531,16 +493,16 @@ export function AvailabilityRulesEditor({
     const dateBlockers = new Set<string>()
     activeRules.forEach((rule) => {
       if (rule.kind !== 'unavailability') return
-      const window = parseAvailabilityRuleWindow(rule)
+      const window = resolveRuleWallWindow(rule)
       if (window.repeat !== 'once') return
-      dateBlockers.add(formatDateInput(window.startAt))
+      dateBlockers.add(window.dateKey)
     })
     if (!dateBlockers.size) return activeRules
     return activeRules.filter((rule) => {
-      const window = parseAvailabilityRuleWindow(rule)
+      const window = resolveRuleWallWindow(rule)
       if (window.repeat !== 'once') return true
       if (rule.kind === 'unavailability') return true
-      return !dateBlockers.has(formatDateInput(window.startAt))
+      return !dateBlockers.has(window.dateKey)
     })
   }, [activeRules])
   const scheduleItems = React.useMemo(
@@ -1294,11 +1256,10 @@ export function AvailabilityRulesEditor({
     if (!id) throw new Error(listLabels.ruleSetCreateError)
     const creations: Array<Promise<unknown>> = []
     const weeklyWindows = buildWeeklyPayload(normalizeWeeklyWindows(weeklyWindowsRef.current))
+    const anchorFrom = new Date()
     weeklyWindows.forEach((window) => {
-      const start = toDateForWeekday(window.weekday, window.start)
-      const end = toDateForWeekday(window.weekday, window.end)
-      if (!start || !end) return
-      const rrule = buildAvailabilityRrule(start, end, 'weekly')
+      const rrule = buildZonedWeeklyRrule(window.weekday, window.start, window.end, timezoneValue, anchorFrom)
+      if (!rrule) return
       creations.push(createCrud('planner/availability', {
         subjectType: 'ruleset',
         subjectId: id,
@@ -1468,11 +1429,10 @@ export function AvailabilityRulesEditor({
         )
 
         const creations: Array<Promise<unknown>> = []
+        const anchorFrom = new Date()
         validWindows.forEach((window) => {
-          const start = toDateForWeekday(editorWeekday, window.start)
-          const end = toDateForWeekday(editorWeekday, window.end)
-          if (!start || !end) return
-          const rrule = buildAvailabilityRrule(start, end, 'weekly')
+          const rrule = buildZonedWeeklyRrule(editorWeekday, window.start, window.end, timezone, anchorFrom)
+          if (!rrule) return
           creations.push(createCrud('planner/availability', {
             subjectType: subjectForRules,
             subjectId: subjectIdForRules,
@@ -1530,21 +1490,21 @@ export function AvailabilityRulesEditor({
     if (usingRuleSet || isReadOnly) return
     const rule = item.metadata?.rule as AvailabilityRule | undefined
     if (!rule || !activeRules.some((activeRule) => activeRule.id === rule.id)) return
-    const window = parseAvailabilityRuleWindow(rule)
+    const window = resolveRuleWallWindow(rule)
     if (window.repeat === 'weekly') {
-      const weekday = window.startAt.getDay()
+      const weekday = window.weekday
       const rules = activeRules.filter((candidate) => {
-        const candidateWindow = parseAvailabilityRuleWindow(candidate)
-        return candidateWindow.repeat === 'weekly' && candidateWindow.startAt.getDay() === weekday
+        const candidateWindow = resolveRuleWallWindow(candidate)
+        return candidateWindow.repeat === 'weekly' && candidateWindow.weekday === weekday
       })
       openEditor('weekday', { weekday, rules })
     } else {
-      const dateKey = formatDateInput(window.startAt)
+      const dateKey = window.dateKey
       const rules = activeRules.filter((candidate) => {
-        const candidateWindow = parseAvailabilityRuleWindow(candidate)
-        return candidateWindow.repeat === 'once' && formatDateInput(candidateWindow.startAt) === dateKey
+        const candidateWindow = resolveRuleWallWindow(candidate)
+        return candidateWindow.repeat === 'once' && candidateWindow.dateKey === dateKey
       })
-      openEditor('date', { date: window.startAt, rules })
+      openEditor('date', { date: parseDateInput(dateKey) ?? undefined, rules })
     }
   }, [activeRules, openEditor, usingRuleSet, isReadOnly])
 
