@@ -26,8 +26,10 @@
 
 ```bash
 yarn workspace @open-mercato/storefront-ui typecheck
+yarn workspace @open-mercato/storefront-ui lint
 yarn workspace @open-mercato/storefront-ui test
 yarn workspace @open-mercato/storefront-ui build
 yarn storefront-ui:budget
 yarn build-storybook:storefront
+yarn test:storybook:storefront
 ```
