@@ -30,17 +30,16 @@ export function getLocalizedDefaultCheckoutCustomerFields(t?: TranslateFn): Defa
   }))
 }
 
-// Every shipped locale's translation of `checkout.defaultCustomerFields.<key>.label`, so a label
-// snapshotted while a merchant used any supported locale is still recognized as the untouched
-// default. Kept in sync with i18n/*.json by defaults.test.ts.
+// Matches labels snapshotted by current and older versions. Append updated translations
+// and retain previous text so existing links still render in the buyer's locale.
 export const SHIPPED_DEFAULT_CHECKOUT_CUSTOMER_FIELD_LABELS: Record<string, readonly string[]> = {
-  firstName: ['First name', 'Imię', '이름'],
-  lastName: ['Last name', 'Nazwisko', '성'],
-  email: ['Email', 'E-mail', '이메일'],
-  phone: ['Phone', 'Telefon', '전화번호'],
-  companyName: ['Company name', 'Nazwa firmy', '회사명'],
-  companyId: ['Company ID', 'NIP / ID firmy', '사업자 등록번호'],
-  address: ['Address', 'Adres', '주소'],
+  firstName: ['First name', 'Imię', '이름', 'Nombre'],
+  lastName: ['Last name', 'Nazwisko', '성', 'Apellido'],
+  email: ['Email', 'E-mail', '이메일', 'Correo electrónico'],
+  phone: ['Phone', 'Telefon', '전화번호', 'Teléfono'],
+  companyName: ['Company name', 'Nazwa firmy', '회사명', 'Nombre de la empresa'],
+  companyId: ['Company ID', 'NIP / ID firmy', '사업자 등록번호', 'ID de la empresa'],
+  address: ['Address', 'Adres', '주소', 'Dirección'],
 }
 
 export function isShippedDefaultCheckoutCustomerFieldLabel(key: string, label: string): boolean {

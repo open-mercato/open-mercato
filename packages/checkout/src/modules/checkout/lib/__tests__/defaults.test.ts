@@ -38,7 +38,7 @@ describe('localizeStoredCheckoutCustomerFieldLabel', () => {
     }
   })
 
-  it('leaves a customized label untouched even if it happens to match another default key’s text', () => {
+  it('leaves a customized label untouched', () => {
     expect(localizeStoredCheckoutCustomerFieldLabel('firstName', 'Mobile number', translateToPolish))
       .toBe('Mobile number')
   })
