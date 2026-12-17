@@ -97,7 +97,7 @@ function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }
         if (raw !== '') commit(Number(raw))
       }}
       onBlur={() => {
-        if (draft !== null && normalize(Number(draft)) !== emitted.current) commit(Number(draft))
+        if (draft !== null && draft !== '' && normalize(Number(draft)) !== emitted.current) commit(Number(draft))
         setDraft(null)
         editing.current = false
       }}

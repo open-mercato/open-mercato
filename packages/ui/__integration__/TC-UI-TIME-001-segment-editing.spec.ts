@@ -83,12 +83,14 @@ test('supports clear, immediate bounds, paste, arrows and minute steps', async (
   await hour.fill('')
   await expect(hour).toHaveValue('')
   await hour.press('Tab')
-  await expect(page.getByTestId('time')).toHaveText('00:00')
+  await expect(page.getByTestId('time')).toHaveText('23:00')
+  await expect(hour).toHaveValue('23')
+  await expect(page.getByTestId('calls')).toHaveText('["23:00"]')
   await hour.focus()
   await hour.press('ArrowDown')
-  await expect(page.getByTestId('time')).toHaveText('23:00')
+  await expect(page.getByTestId('time')).toHaveText('22:00')
   await hour.press('ArrowUp')
-  await expect(page.getByTestId('time')).toHaveText('00:00')
+  await expect(page.getByTestId('time')).toHaveText('23:00')
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.evaluate(() => navigator.clipboard.writeText('14'))
   await hour.press('Home')
@@ -100,6 +102,19 @@ test('supports clear, immediate bounds, paste, arrows and minute steps', async (
   await expect(stepped).toHaveValue('15')
   await stepped.press('ArrowUp')
   await expect(page.getByTestId('time')).toHaveText('14:20')
+})
+
+test('clearing nonzero hours or minutes and tabbing away restores the value without a write', async ({ page }) => {
+  await page.getByRole('button', { name: 'Set external time', exact: true }).click()
+  for (const label of ['Hour', 'Minute']) {
+    const segment = page.getByRole('spinbutton', { name: label, exact: true })
+    await segment.fill('')
+    await expect(segment).toHaveValue('')
+    await segment.press('Tab')
+    await expect(segment).toHaveValue(label === 'Hour' ? '18' : '47')
+    await expect(page.getByTestId('time')).toHaveText('18:47')
+    await expect(page.getByTestId('calls')).toHaveText('[]')
+  }
 })
 
 test('DateTimePicker applies typed segments without changing the local calendar date', async ({ page }) => {
@@ -156,7 +171,7 @@ for (const replacement of ['typing', 'paste']) {
   })
 }
 
-test('emits normalized edits immediately once and defers only clear until blur', async ({ page }) => {
+test('emits normalized edits immediately once and restores clear on blur', async ({ page }) => {
   const hour = page.getByRole('spinbutton', { name: 'Hour', exact: true })
   const calls = page.getByTestId('calls')
   await hour.click()
@@ -171,12 +186,12 @@ test('emits normalized edits immediately once and defers only clear until blur',
   await expect(calls).toHaveText('["01:00","11:00","23:00"]')
   await hour.fill('')
   await hour.press('Tab')
-  await expect(calls).toHaveText('["01:00","11:00","23:00","00:00"]')
+  await expect(calls).toHaveText('["01:00","11:00","23:00"]')
   const stepped = page.getByRole('spinbutton', { name: 'Step minute', exact: true })
   await stepped.fill('13')
   await stepped.press('Tab')
   await expect(stepped).toHaveValue('15')
-  await expect(calls).toHaveText('["01:00","11:00","23:00","00:00","00:15"]')
+  await expect(calls).toHaveText('["01:00","11:00","23:00","23:15"]')
 })
 
 test('reconciles an external controlled update while editing', async ({ page }) => {
