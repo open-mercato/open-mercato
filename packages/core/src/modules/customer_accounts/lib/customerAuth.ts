@@ -1,7 +1,6 @@
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { NextResponse } from 'next/server.js'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { requireCustomerPortalEnabled } from './portalAccess'
+import { isCustomerPortalAccessError, requireCustomerPortalEnabled } from './portalAccess'
 import { verifyAudienceJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -219,13 +218,13 @@ async function readCustomerAuthFromRequest(req: Request): Promise<CustomerAuthCo
             isPortalAdmin: userState.isPortalAdmin,
           }
         } catch (error) {
-          if (isCrudHttpError(error)) throw error
+          if (isCustomerPortalAccessError(error)) throw error
           throw new CustomerAuthUnavailableError(error)
         }
       },
     )
   } catch (error) {
-    if (isCrudHttpError(error) || error instanceof CustomerAuthUnavailableError) throw error
+    if (isCustomerPortalAccessError(error) || error instanceof CustomerAuthUnavailableError) throw error
     // Invalid or expired JWT — treat as unauthenticated
     return null
   }
@@ -243,22 +242,33 @@ export class CustomerAuthUnavailableError extends Error {
   }
 }
 
-export async function resolveCustomerAuthFromRequestDetailed(req: Request): Promise<CustomerAuthResolution> {
+type CustomerAuthRequestOptions = { throwOnPortalUnavailable?: boolean }
+
+export async function resolveCustomerAuthFromRequestDetailed(
+  req: Request,
+  options?: CustomerAuthRequestOptions,
+): Promise<CustomerAuthResolution> {
   try {
     const auth = await readCustomerAuthFromRequest(req)
     return { auth, status: auth ? 'authenticated' : 'unauthenticated' }
   } catch (error) {
-    if (isCrudHttpError(error)) throw error
+    if (isCustomerPortalAccessError(error)) {
+      if (options?.throwOnPortalUnavailable) throw error
+      if (error.status === 403) return { auth: null, status: 'unauthenticated' }
+    }
     return { auth: null, status: 'error' }
   }
 }
 
-export async function getCustomerAuthFromRequest(req: Request): Promise<CustomerAuthContext | null> {
-  return (await resolveCustomerAuthFromRequestDetailed(req)).auth
+export async function getCustomerAuthFromRequest(
+  req: Request,
+  options?: CustomerAuthRequestOptions,
+): Promise<CustomerAuthContext | null> {
+  return (await resolveCustomerAuthFromRequestDetailed(req, options)).auth
 }
 
 export async function requireCustomerAuth(req: Request): Promise<CustomerAuthContext> {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     throw NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }

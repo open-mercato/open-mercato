@@ -11,10 +11,11 @@ import { CustomerSessionService } from '../services/customerSessionService'
 import { CustomerTokenService } from '../services/customerTokenService'
 import { CustomerInvitationService } from '../services/customerInvitationService'
 import { isCustomerTenantActive } from '../lib/tenantEligibility'
-import { getCustomerAuthFromRequest } from '../lib/customerAuth'
+import { getCustomerAuthFromRequest, resolveCustomerAuthFromRequestDetailed } from '../lib/customerAuth'
 import { getCustomerAuthFromCookies } from '../lib/customerAuthServer'
 import { POST as login } from '../api/login'
 import { POST as verifyMagicLink } from '../api/magic-link/verify'
+import { GET as getPortalProfile } from '../api/portal/profile'
 import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 
 const mockFindOneWithDecryption = jest.fn()
@@ -186,7 +187,12 @@ describe('portal tenant suspension authentication (#7813)', () => {
         : { authorization: `Bearer ${token}` },
     })
 
-    await expect(getCustomerAuthFromRequest(request)).rejects.toMatchObject({ status: 403 })
+    await expect(getCustomerAuthFromRequest(request)).resolves.toBeNull()
+    await expect(resolveCustomerAuthFromRequestDetailed(request)).resolves.toEqual({
+      auth: null,
+      status: 'unauthenticated',
+    })
+    await expect(getPortalProfile(request)).rejects.toMatchObject({ status: 403 })
     expect(mockGetBoolConfig).toHaveBeenCalledWith('portal_enabled', tenantId)
     expect(mockGetEffectiveFeatures).not.toHaveBeenCalled()
 

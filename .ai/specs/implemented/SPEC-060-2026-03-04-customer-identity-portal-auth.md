@@ -1633,8 +1633,9 @@ default. Invalid toggle configuration fails closed with 503; operational read fa
 propagate rather than granting access. Existing feature-toggle cache semantics apply.
 
 The shared live-user validation gates both API and server-cookie authentication before
-loading permissions. API authentication preserves the deliberate HTTP denial; server
-components continue treating denied authentication as absent. Password login, signup,
+loading permissions. Protected Customer Accounts routes surface the HTTP denial.
+Optional identity lookups and server components receive an absent identity for disabled
+portals. Password login, signup,
 magic-link and password-reset requests check before account lookup or email delivery.
 Magic-link/email verification, password-reset confirmation and invitation acceptance
 check the stored credential's tenant before atomic consumption or account creation.
@@ -1643,7 +1644,7 @@ existing callers retain their signatures and behavior. Session refresh checks th
 persisted user's tenant before refreshing. Logout remains available for revocation;
 staff administration and public domain-discovery endpoints retain their behavior.
 
-### Migration & Backward Compatibility
+### Migration & Backward Compatibility for portal availability
 
 This intentionally narrows STABLE HTTP authentication behavior: requests that previously
 bypassed a disabled portal now return 403, including existing cookie/bearer sessions.
@@ -1661,7 +1662,8 @@ See the [security exception record](../../../upgrade-notes/security-exceptions/2
   reject before account, token, email, event or session writes; tenant isolation, optional
   service/toggle defaults and configuration failures.
 - `__tests__/tenant-authentication.test.ts`: existing cookie/bearer sessions, SSR denial,
-  re-enabling, real magic-link consumption and invitation side-effect ordering.
+  optional identity resolution, protected profile denial, re-enabling, real magic-link
+  consumption and invitation side-effect ordering.
 - `__tests__/customerTokenService.test.ts`: email/reset guards run before atomic updates.
 - `__integration__/TC-PORTAL-014-disabled-api.spec.ts`: isolated tenant/user/token/session
   fixtures exercise HTTP 403 across auth routes and existing sessions, verify unused
