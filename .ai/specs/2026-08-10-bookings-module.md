@@ -4539,7 +4539,8 @@ cover five languages.
 
 ### What we do not know yet
 
-Re-read against `main` on 17 December 2026 (`146e75f63f`). The list of version 4.3 mixed three
+Re-read against `main` on 17 December 2026 (`146e75f63f`, and again at `965c32c6c5` — section 26).
+The list of version 4.3 mixed three
 kinds of item: questions the repository has answered since, decisions that belong to the
 maintainers, and questions only the proposal's owner can answer. They are separated here. Every
 decision for the maintainers is written as a proposal with its alternative and the step of
@@ -5295,6 +5296,14 @@ This is a proposal, not an implementation. The report checks the design of phase
 rules of the core repository as they stand on `main` at `146e75f63f`; each row is verified again
 against the code of each phase. It replaces the report of 27 October 2026 (version 4.3, against
 `9117e4b0b`), which is in the history of this file.
+
+**Revision.** The report was written against `146e75f63f`. Before this update was sent, `main`
+had moved six commits to `965c32c6c5`, and the difference was read for every file this document
+cites. Nothing changed in `planner`, `staff`, the `customers` extension points, the CI workflow,
+the lockfile, the module-coupling check or the guard tests this document names. `notifications`
+changed in how a notification's action is authorized (#12784); `createForFeature`, its batch size
+and its default organization restriction are unchanged. So no statement of this document changed,
+and the report holds at `965c32c6c5`.
 
 **What was re-checked for this report**, by reading the code on that revision — no build, no test
 and no application was run:
