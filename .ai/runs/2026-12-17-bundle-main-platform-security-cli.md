@@ -502,3 +502,32 @@ commit: read back the ordinary head push, update existing outcome/body/triage,
 record current hosted CI and cleanup, then release only own exact lease last.
 Its completion is recorded externally in platform-cli-base-followup-final.md/json
 and the single existing PR outcome; no source write follows lease release.
+
+
+## Commissioned lesson catalog metadata correction — 2026-12-17
+
+Owner: run `ff96d480-7195-45a3-9bcf-6efd04267c76`, starting exact public
+head `649adaf353a82a1e95f292e944273b87257d79ff`. Parent completed only
+terminal-state bookkeeping for its own prior delegated claim before this fresh
+normal create-only acquisition; no force or foreign-owner recovery is used.
+
+### Phase 11: Deduplicate one lesson topic without changing its rules
+
+- [ ] 11.1 Reproduce the exact hosted lesson-schema failure with own-source Node24, remove redundant `module-coupling` from the one lesson and its matching index row, retaining six important concepts and every byte of lesson prose.
+- [ ] 11.2 Run the actual targeted Node24 lesson test and catalog validator; prove unchanged validator/caps/tests, runtime/CLI/native/harness blobs, original credit records and source ancestry.
+- [ ] 11.3 Publish ordinary existing-branch update after the fresh head fence, update the existing single outcome/body/current-head triage/rationale, preserve QA/changes-requested, report current hosted CI and cleanup, then release only this exact owned lease last.
+
+Scope is exactly the lesson front matter, its necessary matching catalog row
+and this existing plan. The hosted failure is test job154642729908 of
+run50147209502; workspace Jest passed but Test scripts rejects seven topics
+because the catalog schema accepts two through six. `module-boundaries` retains
+the module-ownership concept while `template-sync`, `public-contracts`,
+`custom-fields`, `i18n` and `native-fixtures` remain distinct routing topics.
+
+No production, generator, CLI, contract, native fixture, test, timeout, cap,
+baseline, dependency, workflow or governance rule changes. No install/build,
+service, full-suite, base merge/push, history rewrite, native approval or
+human-QA waiver. Historical native evidence remains tied to9ec with scoped
+identity; full hosted CI and independent/human acceptance remain unverified
+and owned by root. The external final action11.3 is recorded in the existing
+PR outcome and root Assets after the last source commit.
