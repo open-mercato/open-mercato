@@ -12,3 +12,11 @@
 - Targeted tests and core typecheck pass; see checkpoint-1-checks.md. UI pass skipped: no UI in this run.
 - Decision: `emitSideEffects` flushes the data engine's queued CRUD side effects itself, because under a caller transaction it runs after the command bus has already flushed.
 - Decision: the gate's balance read for `released` events falls back to the context scope only when no matching reservation entity is passed; availability's release passes the entities.
+
+## 2026-12-17T14:10:00Z — delegation
+- Steps 2.3 and 2.4 (real-Postgres suites) ran in executor subagents one at a time; both committed and pushed (3713999431, 15603ffd40). No production code changed by them.
+
+## 2026-12-17T17:30:00Z — final gate
+- Full validation gate ran; see final-gate-checks.md. One real failure (core compat locale copies) fixed in Step 2.6-gate-fix. Remaining failures are pre-existing (Polish locale, module-facts CPU cap, promotions P95, create-app live harness).
+- Playwright integration suite and DS pass skipped: no UI and no route in this PR.
+- Decision: the module-facts CPU cap is not raised; the failure is load-dependent and pre-existing.

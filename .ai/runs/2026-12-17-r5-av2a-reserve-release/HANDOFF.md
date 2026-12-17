@@ -1,19 +1,19 @@
 # Handoff — 2026-12-17-r5-av2a-reserve-release
 
-**Last updated:** 2026-12-17T13:40:00Z
+**Last updated:** 2026-12-17T17:30:00Z
 **Branch:** feat/r5-av2a-reserve-release
-**PR:** #12975 (draft)
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** 1a0db233d9 (Step 1.5)
+**PR:** #12975
+**Current phase/step:** all Steps done; review pass next
+**Last commit:** e1345058d6 (Step 2.6-gate-fix)
 
 ## What just happened
-- Phase 1 landed: spec amendments, deleted-lot rule, low-stock move to wms/lib/lowStockCheck.ts, shared `resolveSelectedAvailabilityProvider`, wms gate `reserveLinesForCheckout` + `emitSideEffects` with unit tests (`wmsReservationService.checkoutGate.test.ts`).
+- Every Step is done, the final gate ran (see final-gate-checks.md). Only pre-existing failures remain.
 
 ## Next concrete action
-- Step 2.1: availability reserve/release schemas, three event ids, i18n keys in five locales.
+- `om-auto-review-pr 12975 --autofix`, labels, summary comment, mark ready, release the lock.
 
 ## Blockers / open questions
-- none. #12901 still open (re-check before the final gate).
+- none. #12901 still open.
 
 ## Environment caveats
 - Dev runtime runnable: not needed (no UI)
