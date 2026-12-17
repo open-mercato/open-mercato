@@ -406,39 +406,39 @@ test('loads the interaction and sharing inputs once while preserving private own
 
 test('formatted boolean history cannot replace the typed current field-policy context', async () => {
   const { em } = fixture(['*'])
-  const context = { id: resourceId, organizationId, tenantId, isConfidential: true, secret: 'new secret' }
+  const context = { id: resourceId, organizationId, tenantId, isActive: false, primaryEmail: 'new@example.test' }
   jest.mocked(findOneWithDecryption).mockResolvedValue(context as never)
   const access = createRecordAccess({ fieldHook: {
     governs: () => true,
     validateQuery: async () => {},
-    projectRows: async (_entity, _subject, rows) => rows.map((row) => row.isConfidential === true ? { ...row, secret: 'MASKED' } : row),
+    projectRows: async (_entity, _subject, rows) => rows.map((row) => row.isActive === false ? { ...row, primaryEmail: 'MASKED' } : row),
   } })
   const subject = { kind: 'principal' as const, userId, tenantId, effectiveOrganizationId: organizationId, requiredFeatures: ['customers.people.view'] }
-  expect((await access.projectRecord('customers:customer_entity', subject, context)).secret).toBe('MASKED')
+  expect((await access.projectRecord('customers:customer_entity', subject, context)).primaryEmail).toBe('MASKED')
   const rows = [
-    { field: 'Confidential', fieldKey: 'isConfidential', current: 'false', incoming: 'true' },
-    { field: 'Secret', fieldKey: 'secret', current: 'old secret', incoming: 'new secret' },
+    { field: 'Active', fieldKey: 'isActive', current: 'true', incoming: 'false' },
+    { field: 'Primary Email', fieldKey: 'primaryEmail', current: 'old@example.test', incoming: 'new@example.test' },
   ]
-  const result = await projectRecordLockNotificationChanges(em, target, [userId], { changedFields: 'Confidential, Secret', changedRowsJson: JSON.stringify(rows) }, () => access)
+  const result = await projectRecordLockNotificationChanges(em, target, [userId], { changedFields: 'Active, Primary Email', changedRowsJson: JSON.stringify(rows) }, () => access)
   const delivered = JSON.parse(result.get(userId)!.changedRowsJson)
-  expect(delivered.find((row: { field: string }) => row.field === 'Secret')).toEqual({ field: 'Secret', current: 'MASKED', incoming: '-' })
+  expect(delivered.find((row: { field: string }) => row.field === 'Primary Email')).toEqual({ field: 'Primary Email', current: 'MASKED', incoming: '-' })
 })
 
-test('historical public state cannot weaken the current private field-policy context', async () => {
+test('historical ownership cannot weaken the current field-policy context', async () => {
   const { em } = fixture(['*'])
-  const context = { id: resourceId, privacy: 'private', secret: 'new secret' }
+  const context = { id: resourceId, ownerUserId: '40000000-0000-4000-8000-000000000002', primaryEmail: 'new@example.test' }
   jest.mocked(findOneWithDecryption).mockResolvedValue(context as never)
   const access = createRecordAccess({ fieldHook: {
     governs: () => true, validateQuery: async () => {},
-    projectRows: async (_entity, _subject, rows) => rows.map((row) => row.privacy === 'private' ? { ...row, secret: 'MASKED' } : row),
+    projectRows: async (_entity, subject, rows) => rows.map((row) => subject.kind === 'principal' && row.ownerUserId !== subject.userId ? { ...row, primaryEmail: 'MASKED' } : row),
   } })
   const rows = [
-    { field: 'Privacy', fieldKey: 'privacy', current: 'public', incoming: 'private' },
-    { field: 'Secret', fieldKey: 'secret', current: 'old secret', incoming: 'new secret' },
+    { field: 'Owner', fieldKey: 'ownerUserId', current: userId, incoming: '40000000-0000-4000-8000-000000000002' },
+    { field: 'Primary Email', fieldKey: 'primaryEmail', current: 'old@example.test', incoming: 'new@example.test' },
   ]
-  const result = await projectRecordLockNotificationChanges(em, target, [userId], { changedFields: 'Privacy, Secret', changedRowsJson: JSON.stringify(rows) }, () => access)
+  const result = await projectRecordLockNotificationChanges(em, target, [userId], { changedFields: 'Owner, Primary Email', changedRowsJson: JSON.stringify(rows) }, () => access)
   const delivered = JSON.parse(result.get(userId)!.changedRowsJson)
-  expect(delivered.find((row: { field: string }) => row.field === 'Secret')).toEqual({ field: 'Secret', current: 'MASKED', incoming: '-' })
+  expect(delivered.find((row: { field: string }) => row.field === 'Primary Email')).toEqual({ field: 'Primary Email', current: 'MASKED', incoming: '-' })
 })
 
 test('share-query failure denies single and batched readers consistently', async () => {
@@ -488,4 +488,45 @@ test('no-organization dictionary single and batch both include authorized descen
   const input = { ...target, organizationId: null, resourceKind: 'dictionaries.dictionary' }
   expect(await canReadRecordLockTarget(em, rbac, input)).toBe(true)
   expect(await filterRecordLockTargetReaders(em, batchRbac, input, [userId])).toEqual([userId])
+})
+
+
+test.each([
+  { grantFailure: true, channelFailure: false, viaChannel: false },
+  { grantFailure: true, channelFailure: false, viaChannel: true },
+  { grantFailure: false, channelFailure: true, viaChannel: false },
+  { grantFailure: false, channelFailure: true, viaChannel: true },
+  { grantFailure: true, channelFailure: true, viaChannel: false },
+  { grantFailure: true, channelFailure: true, viaChannel: true },
+])('interaction failure parity: %j', async ({ grantFailure, channelFailure, viaChannel }) => {
+  const { em, readEm, rbac, findMetadata } = fixture(['*'])
+  findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  Object.assign(readEm, {
+    getConnection: () => ({ execute: jest.fn(async () => {
+      if (grantFailure) throw new Error('[internal] grant unavailable')
+      return []
+    }) }),
+    find: jest.fn(async (entity) => {
+      if (typeof entity !== 'string') {
+        if (grantFailure) throw new Error('[internal] grant unavailable')
+        return []
+      }
+      if (channelFailure) throw new Error('[internal] channel unavailable')
+      return [{ id: 'shared-channel', userId: 'other-owner' }]
+    }),
+  })
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? [{ id: userId, organizationId }] : [{ id: organizationId }]
+  ) as never)
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? { id: userId, organizationId } : { id: resourceId, interactionType: 'email', visibility: 'private',
+      authorUserId: viaChannel ? 'other-owner' : userId, channelId: 'shared-channel' }
+  ) as never)
+  const batchRbac = { ...rbac, loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(new Map([[userId, {
+    features: ['*'], organizations: [organizationId], isSuperAdmin: false,
+  }]])) }
+  const input = { ...target, resourceKind: 'customers.interaction' }
+  const single = await canReadRecordLockTarget(em, rbac, input)
+  expect(single).toBe(!grantFailure && !viaChannel)
+  expect(await filterRecordLockTargetReaders(em, batchRbac, input, [userId])).toEqual(single ? [userId] : [])
 })
