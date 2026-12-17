@@ -75,5 +75,5 @@ jobs:
           gh label create backport-conflict --force --color d93f0b \
             --description 'Backport failed (cherry-pick conflict); port it by hand'
           gh pr edit "$PR_NUMBER" --add-label backport-conflict
-          echo "::error::Backport failed for: $(printf '%s\n' "$RESULTS" | grep '=false$' | sed 's/=false$//' | paste -sd ' ' -)"
+          echo "::error::Backport failed for: $(printf '%s' "$RESULTS" | tr -s ' \n' '\n\n' | grep '=false$' | sed 's/=false$//' | paste -sd ' ' -)"
           exit 1
