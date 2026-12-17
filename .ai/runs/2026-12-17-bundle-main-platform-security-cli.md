@@ -364,3 +364,12 @@ cache/queue are private and remove owned cache resources after stopping all
 own processes. No test SQL, production API addition, name/metadata workaround,
 fixture baseline exception or dependency change is needed. Root's later
 retention decision supersedes its earlier integration-only SQL authorization.
+
+Root's source rereview also found an integration-policy violation: the new
+spec set its own 180-second budget. Remove that override and its template
+mirror; the unchanged central configuration owns the 20-second default.
+Historical actual test bodies were below 10 seconds, so no timeout/retry
+relaxation or production fixture change is justified. The owned `fc5a47c806`
+bootstrap was stopped before this test-only edit, with no native QA counted
+at that head. The next managed build and all three native rounds will use
+the resulting head; its runtime route is identical to `fc5a47c806`.

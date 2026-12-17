@@ -49,8 +49,6 @@ async function cleanupFixtures(request: APIRequestContext, actor: ScopedActor, o
 }
 
 test.describe('TC-EXAMPLE-12999: real committed command recovery HTTP boundaries', () => {
-  test.setTimeout(180_000)
-
   test('post-commit encryption returns HTTP503/Retry-After, preserves snapshots, and gates undoable payloads', async ({ request, page }, testInfo) => {
     const actor = await createMinimalRoleUser(request, { features: ['example.todos.manage'], label: '12999-encryption' })
     const operations: string[] = []
