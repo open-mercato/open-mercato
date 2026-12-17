@@ -42,7 +42,10 @@ function contextWithNotifications(enabled: boolean): Context {
   const em = { getMetadata: () => ({ find: (entity: unknown) => enabled && entity === Notification }) }
   const services: Record<string, unknown> = {
     em,
-    recordLockService: { canReadTarget: jest.fn().mockResolvedValue(true) },
+    recordLockService: {
+      canReadTarget: jest.fn().mockResolvedValue(true),
+      filterTargetReaders: jest.fn(async (_input, ids: string[]) => ids),
+    },
   }
   return { resolve: <Value,>(name: string) => services[name] as Value }
 }

@@ -1,6 +1,7 @@
 import { createRecordAccess } from '@open-mercato/shared/lib/access/facade'
 import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import * as grantChecks from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
@@ -257,4 +258,50 @@ test('batches principals, ACLs, scopes and target lookup while rechecking queued
   expect(await filterRecordLockTargetReaders(em, batchRbac, target, ids, access)).toEqual(ids.filter((id) => !revoked.has(id)))
   expect(decide).toHaveBeenCalledTimes(24)
   expect(findOneWithDecryption).toHaveBeenCalledTimes(2)
+})
+
+
+test('shares custom target classification across recipients but keeps each principal row decision', async () => {
+  const { em, rbac, findMetadata } = fixture(['*'])
+  const ids = [userId, '40000000-0000-4000-8000-000000000002', '40000000-0000-4000-8000-000000000003']
+  findMetadata.mockImplementation((name: string) => name === 'CustomEntity'
+    ? undefined : { class: name, properties: { deletedAt: {} } })
+  jest.mocked(isOrmBackedSystemEntityId).mockReturnValue(false)
+  jest.mocked(getModules).mockReturnValue([{ customEntities: [{ id: 'acme:work_item', accessRestricted: false }] }] as never)
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? ids.map((id) => ({ id, organizationId }))
+      : entity === 'CustomEntityStorage' ? [{ id: resourceId, entityType: 'acme:work_item' }] : [{ id: organizationId }]
+  ) as never)
+  const batchRbac = { ...rbac, loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(new Map(ids.map((id) => [id, {
+    features: ['*'], organizations: [organizationId], isSuperAdmin: false,
+  }]))) }
+  const decide = jest.fn(async (_entity, subject) => subject.userId === ids[1]
+    ? { kind: 'deny' as const, reason: 'row-denied' } : { kind: 'unrestricted' as const })
+  const access = () => createRecordAccess({ queryHook: { governs: () => true, decide } })
+  expect(await filterRecordLockTargetReaders(em, batchRbac, { ...target, resourceKind: 'entities.record' }, ids, access))
+    .toEqual([ids[0], ids[2]])
+  expect(findWithDecryption).toHaveBeenCalledTimes(3)
+  expect(isOrmBackedSystemEntityId).toHaveBeenCalledTimes(1)
+  expect(decide).toHaveBeenCalledTimes(3)
+})
+
+test('shares a protected role-ACL target lookup without conflating recipients row policies', async () => {
+  const { em, rbac, findMetadata } = fixture(['*'])
+  const ids = [userId, '40000000-0000-4000-8000-000000000002']
+  findMetadata.mockImplementation((name: string) => ({ class: name, properties: { deletedAt: {} } }))
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? ids.map((id) => ({ id, organizationId })) : [{ id: organizationId }]
+  ) as never)
+  jest.mocked(findOneWithDecryption).mockResolvedValue({ id: resourceId, role: { id: resourceId } } as never)
+  const protectedRole = jest.spyOn(grantChecks, 'isRoleEffectivelySuperAdmin').mockResolvedValue(false)
+  try {
+    const batchRbac = { ...rbac, loadAclsForUsersWithEntityManager: jest.fn().mockResolvedValue(new Map(ids.map((id) => [id, {
+      features: ['*'], organizations: [organizationId], isSuperAdmin: false,
+    }]))) }
+    expect(await filterRecordLockTargetReaders(em, batchRbac, { ...target, resourceKind: 'auth.role_acl' }, ids)).toEqual(ids)
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(protectedRole).toHaveBeenCalledTimes(1)
+  } finally {
+    protectedRole.mockRestore()
+  }
 })

@@ -1,3 +1,5 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { expect, type APIRequestContext, type APIResponse } from '@playwright/test';
 import { apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { deleteEntityIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
@@ -1952,8 +1954,15 @@ export async function cleanupCustomEntityRecord(
   if (!token || !entityId || !recordId) return;
   try {
     await apiRequest(request, 'DELETE', '/api/entities/records', { token, data: { entityId, recordId } });
-  } catch {
-    return;
+  } finally {
+    if (parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
+      if (!process.env.DATABASE_URL) throw new Error('[internal] Managed integration cleanup requires DATABASE_URL');
+      const { tenantId, organizationId } = getTokenContext(token);
+      await withClient((client) => client.query(
+        'delete from custom_entities_storage where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id = $4',
+        [entityId, recordId, tenantId, organizationId],
+      ));
+    }
   }
 }
 
