@@ -4831,19 +4831,23 @@ places of phase 1; each needs design's confirmation before the screen is built, 
 decided here.
 
 - **The label of an unavailability block.** The prototype writes the reason on the block and in
-  the conflict text: "Cleaning" on the timeline (`index.html:257`, `:333`, `:429`, `:478`), "blocked
-  by Cleaning" in a refused change (`:317`) and "conflict: Cleaning" in a bar's tooltip (`:334`).
+  the conflict text: "Cleaning" on the hatched block of Theatre A on screens 2, 3, 5 and 6
+  (`index.html:257`, `:333`, `:429`, `:478`), "blocked by Cleaning" in the refused change of
+  screen 3 (`:317`) and "conflict: Cleaning" in a bar's tooltip there (`:334`).
   With dates only (decision 1c) no read of phase 1 carries that word. This holds also for a
-  window entered through our own form: the form still asks for a reason and a note (`:529`,
-  `:537`), but both are written to the planner rule and the module keeps no copy, so what a
+  window entered through our own form, screen 7: the form still asks for a reason and a note
+  (`:529`, `:537`), but both are written to the planner rule and the module keeps no copy, so what a
   dispatcher typed a moment ago does not come back on the timeline. Open for design: what a block
   and a conflict with unavailability say without a reason — the legend's word "Unavailable"
   (`:275`) is the obvious candidate — and whether the form should still ask for a reason that this
   module then cannot show.
-- **The settings screen.** Its conflict policy section lists product occupancy sources with a
-  severity only (`index.html:183`). The per-organization switch of the review (decision 12 and its
+- **The settings screen, screen 1.** Its conflict policy section lists product occupancy sources
+  with a severity only (`index.html:183`–`:184`). The per-organization switch of the review (decision 12 and its
   point 3) adds an "in use" switch per source, built-in ones included, and a list of providers
-  with the same switch (7.5). The review accepts either "`bookings` settings or
+  with the same switch (7.5). A provider switched off shows on three more screens, with states
+  the prototype already draws for a disabled module: its kind is not offered on screen 10, its tab
+  is not offered on screen 11 (`:727`), and its subjects on screen 9 are read-only and marked
+  "Unavailability unknown" (as `:656`). The review accepts either "`bookings` settings or
   `createBookingsAvailabilityService` options"; the factory option needs no screen. Open for
   design: the two lists on the settings screen, or — if design prefers no new control in phase 1 —
   the stored setting without a screen, changed through the API only.
