@@ -563,7 +563,7 @@ describe('wms inventory cycle count command', () => {
         }
         return null
       })
-      const run = (countedQuantity: number, autoAdjust = true) =>
+      const run = (countedQuantity: number, autoAdjust = true, expectedOnHand?: string) =>
         commandRegistry.get('wms.inventory.cycleCount')!.execute!(
           {
             organizationId: ORG,
@@ -572,6 +572,7 @@ describe('wms inventory cycle count command', () => {
             locationId: LOCATION_ID,
             catalogVariantId: VARIANT_ID,
             countedQuantity,
+            expectedOnHand,
             autoAdjust,
             reason: 'count',
             referenceId: REFERENCE_ID,
@@ -607,6 +608,16 @@ describe('wms inventory cycle count command', () => {
       expect(balance.quantityOnHand).toBe('11')
       expect(movements()).toHaveLength(1)
       expect(movements()[0][1]).toMatchObject({ type: 'cycle_count', quantity: '-2', idempotencyKey: keyFor(11) })
+    })
+
+    it('replays a stored count with expectedOnHand after stock moved instead of throwing stale_balance', async () => {
+      const { balance, run, movements } = setup('15', 10)
+
+      await expect(run(10, true, '12')).resolves.toEqual({ adjustmentDelta: '-2', movementId: STORED_MOVEMENT_ID })
+      expect(balance.quantityOnHand).toBe('15')
+      expect(movements()).toHaveLength(0)
+      expect(emitWmsEvent).not.toHaveBeenCalled()
+      expect(emitCrudSideEffects).not.toHaveBeenCalled()
     })
   })
 
@@ -644,6 +655,7 @@ describe('wms inventory cycle count command', () => {
           where?.locationTo === LOCATION_ID &&
           where?.catalogVariantId === VARIANT_ID &&
           where?.type === 'cycle_count' &&
+          where?.serialNumber === null &&
           typeof key === 'object' &&
           key?.$like === 'movement|%'
         ) {
@@ -651,7 +663,7 @@ describe('wms inventory cycle count command', () => {
         }
         return null
       })
-      const run = (countedQuantity: number) =>
+      const run = (countedQuantity: number, expectedOnHand?: string) =>
         commandRegistry.get('wms.inventory.cycleCount')!.execute!(
           {
             organizationId: ORG,
@@ -660,6 +672,7 @@ describe('wms inventory cycle count command', () => {
             locationId: LOCATION_ID,
             catalogVariantId: VARIANT_ID,
             countedQuantity,
+            expectedOnHand,
             autoAdjust: true,
             reason: 'count',
             referenceId: REFERENCE_ID,
@@ -679,6 +692,14 @@ describe('wms inventory cycle count command', () => {
       expect(movements()).toHaveLength(0)
       expect(emitWmsEvent).not.toHaveBeenCalled()
       expect(emitCrudSideEffects).not.toHaveBeenCalled()
+    })
+
+    it('replays a pre-rollout count even when expectedOnHand is stale after stock moved', async () => {
+      const { balance, run, movements } = setupLegacy('7')
+
+      await expect(run(10, '12')).resolves.toEqual({ adjustmentDelta: '-2', movementId: LEGACY_MOVEMENT_ID })
+      expect(balance.quantityOnHand).toBe('7')
+      expect(movements()).toHaveLength(0)
     })
   })
 })

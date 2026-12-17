@@ -898,6 +898,7 @@ export function CycleCountWizardDialog({
   ])
 
   const handleCountContinue = React.useCallback(async () => {
+    if (profilePending) return
     const parsed = countSchema.safeParse({
       ...form,
       lotId: form.lotId.trim() || undefined,
@@ -950,7 +951,7 @@ export function CycleCountWizardDialog({
     } finally {
       setLoadingBalance(false)
     }
-  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, seedLotSuggestionsFromCandidates, t, trackSerial])
+  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, profilePending, seedLotSuggestionsFromCandidates, t, trackSerial])
 
   const handlePost = React.useCallback(async () => {
     const parsed = commitSchema.safeParse({ reason: form.reason })
@@ -1124,7 +1125,22 @@ export function CycleCountWizardDialog({
     variance,
   ])
 
+  const isQueueActive = scopeQueueReady && scopeQueue.length > 0
+  const isQueueComplete = isQueueActive && scopeQueueIndex >= scopeQueue.length
+  const queueCurrent = scopeQueueIndex + 1
+  const queueTotal = scopeQueue.length
+
+  const primaryDisabled =
+    submitting ||
+    (step === 2 &&
+      (loadingBalance ||
+        profilePending ||
+        (needsBalanceLookup && settledBalanceKey !== balanceLookupKey) ||
+        scopeQueueLoading ||
+        isQueueComplete))
+
   const handlePrimaryAction = React.useCallback(() => {
+    if (primaryDisabled) return
     if (step === 1) {
       handleSetupContinue()
       return
@@ -1134,7 +1150,7 @@ export function CycleCountWizardDialog({
       return
     }
     void handlePost()
-  }, [handleCountContinue, handlePost, handleSetupContinue, step])
+  }, [handleCountContinue, handlePost, handleSetupContinue, primaryDisabled, step])
 
   const handleDialogKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1145,11 +1161,11 @@ export function CycleCountWizardDialog({
       }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
-        if (submitting || loadingBalance) return
+        if (primaryDisabled) return
         handlePrimaryAction()
       }
     },
-    [closeDialog, handlePrimaryAction, loadingBalance, submitting],
+    [closeDialog, handlePrimaryAction, primaryDisabled],
   )
 
   const adjustCounted = React.useCallback((delta: -1 | 1) => {
@@ -1168,11 +1184,6 @@ export function CycleCountWizardDialog({
     }))
     setFieldErrors({})
   }, [])
-
-  const isQueueActive = scopeQueueReady && scopeQueue.length > 0
-  const isQueueComplete = isQueueActive && scopeQueueIndex >= scopeQueue.length
-  const queueCurrent = scopeQueueIndex + 1
-  const queueTotal = scopeQueue.length
 
   const stepSubtitle = React.useMemo(() => {
     if (step === 1) {
@@ -1220,15 +1231,6 @@ export function CycleCountWizardDialog({
   const locationLabel = form.locationId ? resolveOptionLabel(form.locationId) : '—'
   const variantLabel = form.catalogVariantId ? resolveOptionLabel(form.catalogVariantId) : '—'
   const lotLabel = form.lotId ? resolveOptionLabel(form.lotId) : '—'
-
-  const primaryDisabled =
-    submitting ||
-    (step === 2 &&
-      (loadingBalance ||
-        profilePending ||
-        (needsBalanceLookup && settledBalanceKey !== balanceLookupKey) ||
-        scopeQueueLoading ||
-        isQueueComplete))
 
   const loadRangeFilteredLocationOptions = React.useCallback(
     async (query?: string) => {
