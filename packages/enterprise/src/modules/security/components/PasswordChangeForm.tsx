@@ -149,6 +149,9 @@ export default function PasswordChangeForm({ onSuccess, onSavingChange }: Passwo
         type: 'custom',
         component: () => (
           <div id={requirementsId}>
+            <p className="sr-only">
+              {t('security.profile.password.form.requirementsTitle', 'Password requirements')}
+            </p>
             <PasswordStrengthStatus
               hasInput={hasNewPasswordInput}
               passwordPolicy={passwordPolicy}
