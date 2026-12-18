@@ -52,7 +52,12 @@ import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/cur
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { SHIPMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
-import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
+import {
+  applyOrderStatusTransitionState,
+  emitOrderLifecycleEventsForTransition,
+  notifyStaffOfCreatedOrder,
+  type OrderStatusTransition,
+} from '../lib/orderLifecycleEvents'
 import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -649,6 +654,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
       let order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
       ensureSameScope(order, input.organizationId, input.tenantId)
@@ -776,6 +782,9 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
@@ -800,6 +809,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     })
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -936,6 +946,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     const { translate } = await resolveTranslations()
 
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
       const shipmentEntity = await findOneWithDecryption(
         tx,
@@ -1114,6 +1125,9 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
@@ -1165,6 +1179,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     })
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,

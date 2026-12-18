@@ -197,7 +197,7 @@ The authorization regression coverage includes asymmetric customer and sales fea
 
 ### Historical Sync Excel upload protection (#8763)
 
-Historical `sync_excel:upload` owners require durable resolver authorization, including when Sync Excel is disabled during an upgrade. Retaining owner access without that check would preserve the authorization gap. The backfill applies only to partitions serving historical primary or assigned Sync Excel owners and preserves existing resolver requirements. Named core-team acknowledgment remains pending; this anchor documents the compatibility rationale and does not grant a waiver.
+The data migration persists `sync_excel.upload-attachments` on partitions that serve a historical `sync_excel:upload` primary owner or assignment. It preserves current and malformed requirements, accepts both legacy object and array assignments, and skips unrelated scopes. A missing resolver denies the protected rows through the existing requirement check, including when Sync Excel is disabled at upgrade time. A bridge that keeps serving those rows without owner authorization would preserve the gap. A core-team maintainer still needs to acknowledge the historical-access change. [Client and operator migration](../../upgrade-notes/unreleased/2026-12-17-sync-excel-attachment-protection.md) · [Source feedback](https://github.com/open-mercato/open-mercato/pull/9879#pullrequestreview-6310949789).
 
 ### Customers adoption
 
