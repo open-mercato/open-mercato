@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 
@@ -22,6 +23,18 @@ export default async function handle(_job: QueuedJob, ctx: HandlerContext): Prom
 
   const intervalSeconds = parseSeconds(process.env.DOMAIN_AUTO_VERIFY_INTERVAL_SECONDS, 300)
   const olderThanMs = intervalSeconds * 1000
+
+  const expiredScopes = await service.findExpiredMappingScopes()
+  for (const scope of expiredScopes) {
+    try {
+      await service.pruneExpiredMappings(scope)
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'customer_accounts',
+        code: 'customer_accounts.domain_cleanup_tenant_failed',
+      })
+    }
+  }
 
   const candidates = await service.findPendingVerification({ olderThanMs })
   if (candidates.length === 0) return

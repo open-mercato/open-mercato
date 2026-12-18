@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ProgressJob } from '../data/entities'
 import type { CreateProgressJobInput, UpdateProgressInput, CompleteJobInput, FailJobInput } from '../data/validators'
 
@@ -13,6 +14,8 @@ export interface ProgressServiceContext {
   organizationIds?: string[] | null
   userId?: string | null
   listViewer?: ProgressListViewer
+  em?: EntityManager
+  deferAfterCommit?: (callback: () => void | Promise<void>) => void
 }
 
 export interface ProgressService {

@@ -5,11 +5,10 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
-import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+
+import { hasDomainMappingErrorCode } from '../../../../lib/domainMappingLifecycle'
 
 const FEATURE = 'customer_accounts.domain.manage'
 
@@ -34,24 +33,31 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   })
   if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId: record.organizationId,
-    userId: auth.sub,
-    resourceKind: 'customer_accounts.domain_mapping',
-    resourceId: id,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId: record.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: 'customer_accounts.domain_mapping',
+      resourceId: id,
+      operation: 'update',
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
 
   let result
   try {
     result = await service.verify(id)
   } catch (err) {
+    if (hasDomainMappingErrorCode(err, 'domain_mapping_unavailable')) {
+      return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
+    }
     return toRouteErrorResponse(err, {
       request: req,
       module: 'customer_accounts',
@@ -60,19 +66,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     })
   }
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: record.organizationId,
-      userId: auth.sub,
-      resourceKind: 'customer_accounts.domain_mapping',
-      resourceId: id,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({
     ok: true,
@@ -97,7 +91,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Trigger DNS verification',
       description:
-        'Runs DNS verification (CNAME → A → reverse-resolve fallback) for the domain mapping. Returns diagnostics on failure.',
+        'Checks the mapping-specific TXT record and the CNAME, A, or reverse-resolve routing configuration. Returns diagnostics on failure.',
       responses: [
         {
           status: 200,

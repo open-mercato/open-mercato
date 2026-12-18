@@ -1,3 +1,5 @@
+import type { OrganizationScope } from '../auth/principal-service'
+import type { CrudMutationGuardValidateInput } from './mutation-guard'
 import type { CrudFormSectionCapabilityProviderFact } from '../../modules/form-section-facts'
 import type { AwilixContainer } from 'awilix'
 import { authorizeFeatures } from '../../security/featurePolicy'
@@ -129,24 +131,30 @@ export async function runMutationGuards(
 // Legacy guard bridge
 // ---------------------------------------------------------------------------
 
-export function bridgeLegacyGuard(container: AwilixContainer): MutationGuard | null {
+export function bridgeLegacyGuard(
+  container: AwilixContainer,
+  organizationScope?: OrganizationScope | null,
+  legacyOperation?: CrudMutationGuardValidateInput['operation'],
+  legacyValidationResourceId?: string,
+): MutationGuard | null {
   const legacyService = resolveCrudMutationGuardService(container)
   if (!legacyService) return null
 
   return {
     id: '_legacy.crud-mutation-guard-service',
     targetEntity: '*',
-    operations: ['update', 'delete'],
+    operations: legacyOperation ? ['create', 'update', 'delete'] : ['update', 'delete'],
     priority: 0,
 
     async validate(input) {
       const result = await legacyService.validateMutation({
         tenantId: input.tenantId,
         organizationId: input.organizationId,
+        ...(organizationScope !== undefined ? { organizationScope } : {}),
         userId: input.userId,
         resourceKind: input.resourceKind,
-        resourceId: input.resourceId ?? '',
-        operation: input.operation,
+        resourceId: legacyValidationResourceId ?? input.resourceId ?? '',
+        operation: legacyOperation ?? input.operation,
         requestMethod: input.requestMethod,
         requestHeaders: input.requestHeaders,
         mutationPayload: input.mutationPayload,
@@ -160,10 +168,11 @@ export function bridgeLegacyGuard(container: AwilixContainer): MutationGuard | n
       await legacyService.afterMutationSuccess({
         tenantId: input.tenantId,
         organizationId: input.organizationId,
+        ...(organizationScope !== undefined ? { organizationScope } : {}),
         userId: input.userId,
         resourceKind: input.resourceKind,
         resourceId: input.resourceId,
-        operation: input.operation,
+        operation: legacyOperation ?? input.operation,
         requestMethod: input.requestMethod,
         requestHeaders: input.requestHeaders,
         metadata: input.metadata,

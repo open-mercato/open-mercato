@@ -69,6 +69,7 @@ function buildLock(overrides: Partial<Record<string, unknown>> = {}) {
     token: '30000000-0000-4000-8000-000000000001',
     strategy: 'optimistic',
     status: 'active',
+    releaseReason: null,
     lockedByUserId: '40000000-0000-4000-8000-000000000001',
     baseActionLogId: '50000000-0000-4000-8000-000000000001',
     lockedAt: now,
@@ -1328,6 +1329,79 @@ describe('RecordLockService.resolveConflictById', () => {
       conflict,
       'accept_incoming',
       '40000000-0000-4000-8000-000000000001',
+    )
+  })
+})
+
+describe('consecutive catalog product saves with Enterprise Record Locks (#8070)', () => {
+  it('releases the user active lock on save even when the mutation header carried a rotated token', async () => {
+    const activeLock = buildLock({
+      resourceKind: 'catalog.product',
+      token: 'rotated-token',
+      baseActionLogId: 'log-1',
+    })
+    const { service, em } = createService({ ...DEFAULT_SETTINGS, enabledResources: ['*'] })
+    em.findOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(activeLock)
+
+    await service.releaseAfterMutation({
+      tenantId: activeLock.tenantId,
+      organizationId: activeLock.organizationId,
+      userId: activeLock.lockedByUserId,
+      resourceKind: activeLock.resourceKind,
+      resourceId: activeLock.resourceId,
+      token: 'stale-token',
+      reason: 'saved',
+    })
+
+    expect(activeLock.status).toBe('released')
+    expect(activeLock.releaseReason).toBe('saved')
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('advances the baseline only after an exact-organization save release (found=%s)', async (found) => {
+    const now = new Date()
+    const activeLock = buildLock({
+      resourceKind: 'catalog.product',
+      token: 'active-token',
+      baseActionLogId: 'log-1',
+      lockedAt: now,
+      lastHeartbeatAt: now,
+      expiresAt: new Date(now.getTime() + 300_000),
+    })
+    const justSavedLog = {
+      id: 'log-2',
+      actorUserId: activeLock.lockedByUserId,
+      createdAt: new Date(),
+      changesJson: { title: { from: 'First', to: 'Second' } },
+      snapshotBefore: null,
+      snapshotAfter: null,
+    }
+    const { service, em } = createService({ ...DEFAULT_SETTINGS, enabledResources: ['*'] })
+    em.find.mockResolvedValue([activeLock])
+    em.findOne.mockResolvedValueOnce(justSavedLog)
+    em.findOne.mockResolvedValueOnce(found ? { id: 'recent-saved-release', releaseReason: 'saved' } : null)
+    em.findOne.mockResolvedValueOnce({ id: 'other-organization-release', releaseReason: 'saved' })
+
+    const acquired = await service.acquire({
+      tenantId: activeLock.tenantId,
+      organizationId: activeLock.organizationId,
+      userId: activeLock.lockedByUserId,
+      resourceKind: activeLock.resourceKind,
+      resourceId: activeLock.resourceId,
+    })
+
+    expect(acquired.ok).toBe(true)
+    if (!acquired.ok) throw new Error('Expected acquire to succeed')
+    expect(acquired.latestActionLogId).toBe('log-2')
+    expect(acquired.lock?.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
+    expect(activeLock.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
+    expect(em.findOne).toHaveBeenCalledTimes(2)
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: activeLock.organizationId, releaseReason: 'saved' }),
+      expect.anything(),
     )
   })
 })

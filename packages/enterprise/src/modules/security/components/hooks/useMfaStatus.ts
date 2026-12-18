@@ -1,8 +1,9 @@
 'use client'
 
 import * as React from 'react'
-import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import type { MfaMethod, MfaProvider } from '../../types'
+import { useMfaMutation } from './useMfaMutation'
 
 type MfaMethodsResponse = {
   methods?: MfaMethod[]
@@ -28,7 +29,8 @@ type UseMfaStatusResult = {
   setRecoveryCodes: (codes: string[]) => void
 }
 
-export function useMfaStatus(): UseMfaStatusResult {
+export function useMfaStatus(providerType?: string): UseMfaStatusResult {
+  const mutateMfa = useMfaMutation(providerType === undefined ? undefined : `security-mfa-provider:${providerType || 'unknown'}`)
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [methods, setMethods] = React.useState<MfaMethod[]>([])
@@ -57,20 +59,21 @@ export function useMfaStatus(): UseMfaStatusResult {
   const removeMethod = React.useCallback(async (methodId: string) => {
     setSaving(true)
     try {
-      await readApiResultOrThrow<{ ok: true }>(
+      await mutateMfa<{ ok: true }>(
         `/api/security/mfa/methods/${encodeURIComponent(methodId)}`,
         { method: 'DELETE' },
+        providerType === undefined ? undefined : { providerType, methodId },
       )
       await reload()
     } finally {
       setSaving(false)
     }
-  }, [reload])
+  }, [mutateMfa, providerType, reload])
 
   const regenerateRecoveryCodes = React.useCallback(async () => {
     setSaving(true)
     try {
-      const result = await readApiResultOrThrow<RecoveryResponse>(
+      const result = await mutateMfa<RecoveryResponse>(
         '/api/security/mfa/recovery-codes/regenerate',
         {
           method: 'POST',
@@ -83,7 +86,7 @@ export function useMfaStatus(): UseMfaStatusResult {
     } finally {
       setSaving(false)
     }
-  }, [])
+  }, [mutateMfa])
 
   return {
     loading,

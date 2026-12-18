@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server.js'
 import { z } from 'zod'
 import type { RateLimitConfig } from './types'
 import type { RateLimiterService } from './service'

@@ -1,6 +1,19 @@
+import { runInNewContext } from 'node:vm'
 import { GET, POST, DELETE } from '../domain-mappings'
 import { POST as verify } from '../domain-mappings/[id]/verify'
 import { POST as healthCheck } from '../domain-mappings/[id]/health-check'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import { guards as domainGuards } from '../../../data/guards'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (key: string) =>
+      key === 'customer_accounts.domainMapping.dns.txtNameTooLong'
+        ? 'localized TXT hostname guidance'
+        : key,
+  }),
+}))
 
 const mockGetAuth = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
@@ -9,9 +22,12 @@ const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockFilterOrganizationIds = jest.fn()
 const mockGuard = jest.fn()
 const mockAfterSuccess = jest.fn()
+const mockCreateRequestContainer = jest.fn()
 const mockService = {
   register: jest.fn(),
   findById: jest.fn(),
+  findByOrganization: jest.fn(),
+  resolveByHostname: jest.fn(),
   remove: jest.fn(),
   verify: jest.fn(),
   healthCheck: jest.fn(),
@@ -22,30 +38,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({
-    resolve: (name: string) => {
-      if (name === 'rbacService') return {
-        userHasAllFeatures: mockUserHasAllFeatures,
-        resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
-      }
-      if (name === 'em') return { find: mockFind }
-      if (name === 'domainMappingService') return mockService
-      throw new Error(`[internal] Unexpected service: ${name}`)
-    },
-  }),
+  createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFind(...args),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => mockGuard(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => mockAfterSuccess(...args),
-}))
-
-jest.mock('@open-mercato/core/modules/customer_accounts/services/domainMappingService', () => ({
-  DomainMappingOrgScopeError: class extends Error {},
 }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -106,6 +103,19 @@ const actions = [
 
 beforeEach(() => {
   jest.resetAllMocks()
+  registerMutationGuards([])
+  mockCreateRequestContainer.mockImplementation(async () => ({
+    resolve: (name: string) => {
+      if (name === 'crudMutationGuardService') return { validateMutation: mockGuard, afterMutationSuccess: mockAfterSuccess }
+      if (name === 'rbacService') return {
+        userHasAllFeatures: mockUserHasAllFeatures,
+        resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+      }
+      if (name === 'em') return { find: mockFind }
+      if (name === 'domainMappingService') return mockService
+      throw new Error(`[internal] Unexpected service: ${name}`)
+    },
+  }))
   mockGetAuth.mockResolvedValue({ sub: userId, tenantId, orgId: organizationA })
   mockUserHasAllFeatures.mockImplementation(async (_userId: string, _features: string[], scope: { organizationId: string }) => (
     scope.organizationId === organizationA
@@ -117,6 +127,8 @@ beforeEach(() => {
   mockFind.mockResolvedValue([])
   mockGuard.mockResolvedValue(null)
   mockService.findById.mockResolvedValue(mapping())
+  mockService.findByOrganization.mockResolvedValue([])
+  mockService.resolveByHostname.mockResolvedValue(null)
   mockService.register.mockResolvedValue(mapping())
   mockService.verify.mockResolvedValue({ domainMapping: mapping(), diagnostics: null })
   mockService.healthCheck.mockResolvedValue(mapping())
@@ -133,6 +145,10 @@ describe('domain mapping list authorization', () => {
     expect(response.status).toBe(200)
     expect(body.domainMappings).toHaveLength(1)
     expect(body.domainMappings[0].organizationId).toBe(organizationA)
+    expect(body.domainMappings[0]).toMatchObject({
+      ownershipRecord: { name: '_om-verify.portal.example.test', value: `open-mercato-verification=${mappingId}` },
+      verificationExpiresAt: '2026-10-03T00:00:00.000Z',
+    })
     expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledTimes(1)
     expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(userId, [feature], { tenantId })
     expect(mockUserHasAllFeatures).toHaveBeenCalledTimes(1)
@@ -142,7 +158,7 @@ describe('domain mapping list authorization', () => {
     )
     expect(mockFilterOrganizationIds).toHaveBeenCalledWith(organizations)
     expect(mockFind).toHaveBeenNthCalledWith(2,
-      expect.anything(), expect.anything(), { tenantId, organizationId: { $in: [organizationA] } },
+      expect.anything(), expect.anything(), expect.objectContaining({ tenantId, organizationId: { $in: [organizationA] }, deletedAt: null }),
       { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: null },
     )
   })
@@ -157,7 +173,7 @@ describe('domain mapping list authorization', () => {
     expect((await response.json()).domainMappings).toHaveLength(2)
     expect(mockFind).toHaveBeenCalledTimes(1)
     expect(mockFind).toHaveBeenCalledWith(
-      expect.anything(), expect.anything(), { tenantId }, { orderBy: { createdAt: 'desc' } },
+      expect.anything(), expect.anything(), expect.objectContaining({ tenantId, deletedAt: null }), { orderBy: { createdAt: 'desc' } },
       { tenantId, organizationId: null },
     )
   })
@@ -170,7 +186,7 @@ describe('domain mapping list authorization', () => {
     expect(response.status).toBe(200)
     expect((await response.json()).domainMappings).toEqual([])
     expect(mockFind).toHaveBeenLastCalledWith(
-      expect.anything(), expect.anything(), { tenantId, organizationId: { $in: [] } },
+      expect.anything(), expect.anything(), expect.objectContaining({ tenantId, organizationId: { $in: [] }, deletedAt: null }),
       { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: null },
     )
   })
@@ -190,7 +206,7 @@ describe('domain mapping list authorization', () => {
     expect(response.status).toBe(200)
     expect(mockResolveFeatureOrganizationAccess).not.toHaveBeenCalled()
     expect(mockFind).toHaveBeenCalledWith(
-      expect.anything(), expect.anything(), { tenantId, organizationId: organizationA },
+      expect.anything(), expect.anything(), expect.objectContaining({ tenantId, organizationId: organizationA, deletedAt: null }),
       { orderBy: { createdAt: 'desc' } }, { tenantId, organizationId: organizationA },
     )
   })
@@ -218,11 +234,23 @@ describe('domain registration authorization', () => {
 
     expect((await POST(createRequest(organizationA))).status).toBe(201)
     expect(mockService.register).toHaveBeenCalledWith({
-      hostname: 'portal.example.test', tenantId, organizationId: organizationA, replacesDomainId: undefined,
+      hostname: 'portal.example.test', tenantId, organizationId: organizationA,
     })
-    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.objectContaining({
       organizationId: organizationA, resourceId: mappingId, operation: 'create',
     }))
+  })
+
+  it('maps a registration refusal from another bundle to a translated conflict', async () => {
+    mockService.register.mockRejectedValueOnce(runInNewContext(
+      'Object.assign(new Error("internal details"), { code: "domain_registration_conflict", reason: "limit" })',
+    ))
+
+    const response = await POST(createRequest(organizationA))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ ok: false, error: 'customer_accounts.domainMapping.registrationLimit' })
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
   })
 
   it('honors mutation guard rejection for an authorized organization', async () => {
@@ -250,8 +278,8 @@ describe.each(actions)('domain $name authorization', ({ invoke, mutation }) => {
 
     expect((await invoke()).status).toBe(200)
     expect(mutation).toHaveBeenCalled()
-    expect(mockGuard).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: organizationA }))
-    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: organizationA }))
+    expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ organizationId: organizationA }))
+    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.objectContaining({ organizationId: organizationA }))
   })
 
   it('preserves tenant-scoped not-found handling', async () => {
@@ -268,5 +296,104 @@ describe.each(actions)('domain $name authorization', ({ invoke, mutation }) => {
     expect((await invoke()).status).toBe(409)
     expect(mutation).not.toHaveBeenCalled()
     expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+})
+
+describe('domain ownership TXT proof, stale delete, and request-scoped guards (#9146)', () => {
+  it.each(actions.filter(({ name }) => name !== 'delete'))('maps a concurrent removal during $name to 404', async ({ invoke, mutation }) => {
+    mutation.mockRejectedValueOnce(runInNewContext(
+      'Object.assign(new Error("internal details"), { code: "domain_mapping_unavailable" })',
+    ))
+
+    const response = await invoke()
+
+    expect(response.status).toBe(404)
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  afterEach(() => {
+    registerMutationGuards([])
+  })
+
+  it('forwards optimistic-lock expected version and returns 409 on stale DELETE', async () => {
+    mockService.remove.mockRejectedValueOnce(new CrudHttpError(409, {
+      error: 'Record changed',
+      code: 'optimistic_lock_conflict',
+      currentUpdatedAt: '2026-10-02T00:00:00.000Z',
+      expectedUpdatedAt: '2026-10-01T00:00:00.000Z',
+    }))
+
+    const response = await DELETE(new Request(`${baseUrl}?id=${mappingId}`, {
+      method: 'DELETE',
+      headers: { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-10-01T00:00:00.000Z' },
+    }))
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'optimistic_lock_conflict' })
+    expect(mockService.remove).toHaveBeenCalledWith(mappingId, expect.objectContaining({
+      tenantId,
+      expectedUpdatedAt: '2026-10-01T00:00:00.000Z',
+      container: expect.any(Object),
+    }))
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns documented 409 when TLS health-check runs before DNS ownership verification', async () => {
+    mockService.healthCheck.mockRejectedValueOnce(new CrudHttpError(409, {
+      error: 'Unverified',
+      code: 'domain_mapping_not_verified',
+    }))
+
+    const response = await healthCheck(new Request(`${baseUrl}/${mappingId}/health-check`, { method: 'POST' }), {
+      params: Promise.resolve({ id: mappingId }),
+    })
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: 'customer_accounts.domainMapping.dns.txtUnverified',
+      code: 'domain_mapping_not_verified',
+    })
+    expect(mockAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('translates the overlong TXT name field error before returning 400', async () => {
+    const hostname = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(51)].join('.')
+    const response = await POST(new Request(baseUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hostname, organizationId: organizationA }),
+    }))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      issues: { fieldErrors: { hostname: ['localized TXT hostname guidance'] } },
+    })
+    expect(mockService.register).not.toHaveBeenCalled()
+  })
+
+  it('refuses a registry guard transformation into an unauthorized organization', async () => {
+    registerMutationGuards([{
+      moduleId: 'customer_accounts',
+      guards: [{
+        id: 'test.org-swap',
+        targetEntity: 'customer_accounts.domain_mapping',
+        operations: ['create'],
+        validate: async () => ({ ok: true, modifiedPayload: { organizationId: organizationB } }),
+      }],
+    }])
+
+    expect((await POST(createRequest(organizationA))).status).toBe(400)
+    expect(mockService.register).not.toHaveBeenCalled()
+  })
+
+  it('reuses the route request container across first-party domain guards without creating extra containers', async () => {
+    registerMutationGuards([{ moduleId: 'customer_accounts', guards: domainGuards }])
+
+    expect((await POST(createRequest(organizationA))).status).toBe(201)
+    expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
+
+    mockCreateRequestContainer.mockClear()
+    expect((await DELETE(new Request(`${baseUrl}?id=${mappingId}`, { method: 'DELETE' }))).status).toBe(200)
+    expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
   })
 })

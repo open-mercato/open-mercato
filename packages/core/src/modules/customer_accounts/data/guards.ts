@@ -1,10 +1,24 @@
 import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getMutationGuardContainer } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
 import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import { DOMAIN_LIMIT_MESSAGE, DOMAIN_UNAVAILABLE_MESSAGE, MAX_DOMAINS_PER_ORG } from '../lib/domainMappingLifecycle'
+
+async function resolveDomainMappingService(): Promise<DomainMappingService | null> {
+  try {
+    const scoped = getMutationGuardContainer()
+    if (scoped) {
+      return scoped.resolve<DomainMappingService>('domainMappingService')
+    }
+    const container = await createRequestContainer()
+    return container.resolve<DomainMappingService>('domainMappingService')
+  } catch {
+    return null
+  }
+}
 
 const DOMAIN_MAPPING_ENTITY = 'customer_accounts.domain_mapping'
-const MAX_DOMAINS_PER_ORG = 2
 
 function readHostnameField(payload: Record<string, unknown> | null | undefined): string | null {
   if (!payload || typeof payload !== 'object') return null
@@ -56,13 +70,8 @@ const hostnameUniqueGuard: MutationGuard = {
     const hostname = tryNormalizeHostname(raw)
     if (!hostname) return { ok: true }
 
-    const container = await createRequestContainer()
-    let service: DomainMappingService | null = null
-    try {
-      service = container.resolve('domainMappingService') as DomainMappingService
-    } catch {
-      return { ok: true }
-    }
+    const service = await resolveDomainMappingService()
+    if (!service) return { ok: true }
 
     const existing = await service.resolveByHostname(hostname)
     if (!existing) return { ok: true }
@@ -75,7 +84,7 @@ const hostnameUniqueGuard: MutationGuard = {
       return {
         ok: false,
         status: 409,
-        message: 'This domain is not available. Please choose a different hostname.',
+        message: DOMAIN_UNAVAILABLE_MESSAGE,
       }
     }
     return { ok: true }
@@ -94,20 +103,15 @@ const orgLimitGuard: MutationGuard = {
       return { ok: false, status: 422, message: 'Organization is required' }
     }
 
-    const container = await createRequestContainer()
-    let service: DomainMappingService | null = null
-    try {
-      service = container.resolve('domainMappingService') as DomainMappingService
-    } catch {
-      return { ok: true }
-    }
+    const service = await resolveDomainMappingService()
+    if (!service) return { ok: true }
 
     const existing = await service.findByOrganization(orgId, { tenantId: input.tenantId })
     if (existing.length >= MAX_DOMAINS_PER_ORG) {
       return {
         ok: false,
         status: 409,
-        message: `Each organization can have at most ${MAX_DOMAINS_PER_ORG} custom domains (one active and one pending replacement). Remove an existing domain or finish the swap first.`,
+        message: DOMAIN_LIMIT_MESSAGE,
       }
     }
     return { ok: true }
@@ -131,13 +135,8 @@ const recordScopeGuard: MutationGuard = {
       return { ok: false, status: 422, message: 'Domain mapping id is required' }
     }
 
-    const container = await createRequestContainer()
-    let service: DomainMappingService | null = null
-    try {
-      service = container.resolve('domainMappingService') as DomainMappingService
-    } catch {
-      return { ok: true }
-    }
+    const service = await resolveDomainMappingService()
+    if (!service) return { ok: true }
 
     const record = await service.findById(resourceId, { tenantId: input.tenantId })
     if (!record) {

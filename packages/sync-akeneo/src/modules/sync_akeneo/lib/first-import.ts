@@ -4,7 +4,7 @@ import type { AwilixContainer } from 'awilix'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProgressJob } from '@open-mercato/core/modules/progress/data/entities'
 import type { ProgressService, ProgressServiceContext } from '@open-mercato/core/modules/progress/lib/progressService'
-import type { SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
+import { isSyncRunOverlapError, type SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 import { startDataSyncRun } from '@open-mercato/core/modules/data_sync/lib/start-run'
 
 export const AKENEO_FIRST_IMPORT_QUEUE = 'sync-akeneo-first-import'
@@ -157,8 +157,7 @@ export async function runAkeneoFirstImportSequence(params: {
   )
 
   for (const [stepIndex, entityType] of FIRST_IMPORT_STEPS.entries()) {
-    const overlap = await syncRunService.findRunningOverlap('sync_akeneo', entityType, 'import', scope)
-    const run = overlap ?? (await startDataSyncRun({
+    const startStepRun = () => startDataSyncRun({
       syncRunService,
       progressService,
       scope,
@@ -168,7 +167,22 @@ export async function runAkeneoFirstImportSequence(params: {
         direction: 'import',
         triggeredBy: scope.userId ?? null,
       },
-    })).run
+    })
+
+    const overlap = await syncRunService.findRunningOverlap('sync_akeneo', entityType, 'import', scope)
+    let run = overlap
+    if (!run) {
+      try {
+        run = (await startStepRun()).run
+      } catch (error) {
+        if (!isSyncRunOverlapError(error)) throw error
+        em.clear()
+        run = error.runId
+          ? await syncRunService.getRun(error.runId, scope)
+          : await syncRunService.findRunningOverlap('sync_akeneo', entityType, 'import', scope)
+        if (!run) throw error
+      }
+    }
 
     await progressService.updateProgress(
       progressJobId,

@@ -55,6 +55,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (name: string) => {
+      if (name === 'crudMutationGuardService') return { validateMutation: mockGuard, afterMutationSuccess: mockAfterSuccess }
       if (name === 'em') return mockEm
       if (name === 'rbacService') return mockRbac
       if (name === 'domainMappingService') return mockDomainService
@@ -76,11 +77,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     where: unknown,
     options: unknown,
   ) => em.findOne(entity, where, options),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => mockGuard(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => mockAfterSuccess(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/services/domainMappingService', () => ({
@@ -215,7 +211,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
     )
     expect(mockEm.find).toHaveBeenCalledWith(
       DomainMapping,
-      { tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A] } },
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A] }, deletedAt: null }),
       { orderBy: { createdAt: 'desc' } },
     )
   })
@@ -234,7 +230,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
     })
     expect(mockEm.find).toHaveBeenCalledWith(
       DomainMapping,
-      { tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A, childOrganizationId] } },
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A, childOrganizationId] }, deletedAt: null }),
       { orderBy: { createdAt: 'desc' } },
     )
   })
@@ -249,7 +245,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
     expect(mockEm.find).not.toHaveBeenCalledWith(Organization, expect.anything(), expect.anything())
     expect(mockEm.find).toHaveBeenCalledWith(
       DomainMapping,
-      { tenantId: TENANT_ID },
+      expect.objectContaining({ tenantId: TENANT_ID, deletedAt: null }),
       { orderBy: { createdAt: 'desc' } },
     )
   })
@@ -274,7 +270,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
   it.each<Operation>(['create', 'delete', 'verify', 'health-check'])('allows %s through a wildcard grant in organization A', async (operation) => {
     const response = await invokeOperation(operation, ORGANIZATION_A, MAPPING_A)
     expect(response.status).toBe(operation === 'create' ? 201 : 200)
-    expect(mockGuard).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: ORGANIZATION_A }))
+    expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ organizationId: ORGANIZATION_A }))
   })
 
   it('keeps a global feature wildcard confined to its role organization', async () => {

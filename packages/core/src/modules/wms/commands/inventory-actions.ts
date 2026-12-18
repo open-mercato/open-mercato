@@ -396,7 +396,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, ...resolvedScope, deletedAt: null },
+    { id: warehouseId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -411,7 +411,7 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, ...resolvedScope, deletedAt: null },
+    { id: locationId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -421,19 +421,19 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
-async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
-  const resolvedScope = scope ?? resolveScope(ctx)
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
   const lot = await findOneWithDecryption(
     em,
     InventoryLot,
     {
       id: lotId,
-      tenantId: resolvedScope.tenantId,
-      organizationId: resolvedScope.organizationId,
+      catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       deletedAt: null,
     },
     { lockMode: LockMode.PESSIMISTIC_READ },
-    resolvedScope,
+    scope,
   )
   if (!lot) {
     const { translate } = await resolveTranslations()
@@ -530,7 +530,7 @@ async function resolveReceiveLotId(
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
   if (input.lotId?.trim()) {
-    const lot = await requireLot(em, ctx, input.lotId.trim(), scope)
+    const lot = await requireLot(em, ctx, input.lotId.trim(), scope, input.catalogVariantId)
     return lot.id
   }
   const lotNumber = input.lotNumber?.trim()
@@ -793,6 +793,7 @@ async function findExactBalanceForUpdate(
     InventoryBalance,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -869,6 +870,7 @@ function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): st
   return [
     'wms:inventory-balance-bucket',
     scope.tenantId.toLowerCase(),
+    scope.organizationId.toLowerCase(),
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -956,6 +958,7 @@ async function resolveReceivedAtForBalance(
     InventoryMovement,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,
       lot: lotId,
@@ -1536,7 +1539,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
       if (input.lotId) {
-        await requireLot(trx, ctx, input.lotId, scope)
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
@@ -1909,7 +1912,7 @@ export async function applyInventoryMoveInTransaction(
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
   if (input.lotId) {
-    await requireLot(trx, ctx, input.lotId, scope)
+    await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
   }
   const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
     warehouseId: input.warehouseId,
@@ -2126,7 +2129,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
       if (input.lotId) {
-        await requireLot(trx, ctx, input.lotId, scope)
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
       const existingBalance = await lockBalanceBucket(trx, scope, input)
       const currentOnHand = decimalToString(existingBalance?.quantityOnHand ?? '0')

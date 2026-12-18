@@ -116,6 +116,11 @@ import { ProductUomSection } from "@open-mercato/core/modules/catalog/components
 import { ProductComplianceSection } from "@open-mercato/core/modules/catalog/components/products/ProductComplianceSection";
 import { canonicalizeUnitCode } from "@open-mercato/core/modules/catalog/lib/unitCodes";
 import {
+  offerChangesHeader,
+  offerChangesProtocol,
+  offerChangesResultSchema,
+} from "@open-mercato/core/modules/catalog/lib/offerChangesProtocol";
+import {
   applyProductMarkdownPreference,
   UNIT_PRICE_REFERENCE_UNITS,
   toTrimmedOrNull,
@@ -143,7 +148,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@open-mercato/ui/primitives/dialog";
-import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog.tsx";
+import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('catalog')
@@ -350,6 +355,7 @@ export default function EditCatalogProductPage({
   const [error, setError] = React.useState<string | null>(null);
   const [isNotFound, setIsNotFound] = React.useState(false);
   const offerSnapshotsRef = React.useRef<OfferSnapshot[]>([]);
+  const versionedOffersRef = React.useRef(false);
   const initialConversionsRef = React.useRef<ProductUnitConversionDraft[]>([]);
   const [categorizeOptions, setCategorizeOptions] = React.useState<{
     categories: ProductCategorizePickerOption[];
@@ -689,6 +695,7 @@ export default function EditCatalogProductPage({
         const customValues = extractCustomFieldEntries(record);
         const offers = readOfferSnapshots(record);
         offerSnapshotsRef.current = offers;
+        versionedOffersRef.current = record.offerChangesProtocol === offerChangesProtocol;
         const channelIds = extractChannelIds(offers);
         const channelOptionEntries = buildChannelOptions(offers);
         const { ids: categoryIds, options: categoryOptions } =
@@ -1367,12 +1374,39 @@ export default function EditCatalogProductPage({
           defaultMediaUrl: defaultMediaUrl ?? undefined,
         },
       });
-      payload.offers = offersPayload;
       const removedOffers = previousSnapshots.filter(
         (offer) =>
           typeof offer.id === "string" && !channelIds.includes(offer.channelId),
       );
-      if (removedOffers.length) {
+      const versionedOffers = versionedOffersRef.current;
+      if (versionedOffers) {
+        const byChannel = new Map(previousSnapshots.map((offer) => [offer.channelId, offer]));
+        const requireVersion = (offer: OfferSnapshot) => {
+          if (!offer.id || !offer.updatedAt) {
+            throw createCrudFormError(t(
+              "catalog.products.edit.offers.refreshError",
+              "Refresh the product before saving sales channel offers.",
+            ));
+          }
+          return { id: offer.id, updatedAt: offer.updatedAt };
+        };
+        payload.offerChanges = {
+          upserts: offersPayload.map((entry) => {
+            const existing = byChannel.get(entry.channelId);
+            return existing ? {
+              ...entry,
+              ...requireVersion(existing),
+              description: existing.description,
+              defaultMediaId: existing.defaultMediaId,
+              defaultMediaUrl: existing.defaultMediaUrl,
+            } : entry;
+          }),
+          deletes: removedOffers.map(requireVersion),
+        };
+      } else {
+        payload.offers = offersPayload;
+      }
+      if (!versionedOffers && removedOffers.length) {
         try {
           for (const offer of removedOffers) {
             if (!offer.id) continue;
@@ -1399,7 +1433,19 @@ export default function EditCatalogProductPage({
           );
         }
       }
-      const updateResult = await updateCrud("catalog/products", payload);
+      const updateResult = await updateCrud("catalog/products", payload, versionedOffers
+        ? { headers: { [offerChangesHeader]: offerChangesProtocol } }
+        : undefined);
+      const versionedResult = versionedOffers ? offerChangesResultSchema.safeParse(updateResult.result) : null;
+      if (versionedResult && !versionedResult.success) {
+        throw createCrudFormError(t(
+          "catalog.products.edit.offers.refreshError",
+          "Refresh the product before saving sales channel offers.",
+        ));
+      }
+      const refreshedOffers = versionedResult?.success
+        ? readOfferSnapshots({ offers: versionedResult.data.offers })
+        : null;
       // The update route echoes the server-bumped updatedAt, so refresh the
       // optimistic-lock token from it — without this, a second consecutive save
       // reuses the stale pre-edit updatedAt and the lock guard falsely reports a
@@ -1426,12 +1472,14 @@ export default function EditCatalogProductPage({
       // whenever that prop's identity changes, so leaving the other fields at
       // their stale pre-edit snapshot here made a successful save visually
       // revert the field the user just changed back to its old value (#6170).
+      if (refreshedOffers) offerSnapshotsRef.current = refreshedOffers;
       setInitialValues((prev) =>
         prev
           ? {
               ...prev,
               ...withLocaleUomFields(values, locale),
               ...refreshedEnrichments,
+              ...(refreshedOffers && { channelIds: extractChannelIds(refreshedOffers) }),
               updatedAt: refreshedUpdatedAt ?? prev.updatedAt,
             }
           : prev,
@@ -1519,10 +1567,9 @@ export default function EditCatalogProductPage({
         });
       }
       initialConversionsRef.current = persistedConversions;
-      offerSnapshotsRef.current = mergeOfferSnapshots(
-        previousSnapshots,
-        offersPayload,
-      );
+      if (!versionedOffers) {
+        offerSnapshotsRef.current = mergeOfferSnapshots(previousSnapshots, offersPayload);
+      }
       flash(t("catalog.products.edit.success", "Product updated."), "success");
       if (fallbackVariantName) {
         flash(
