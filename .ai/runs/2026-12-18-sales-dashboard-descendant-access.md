@@ -30,6 +30,8 @@ Non-goals: record locks, providers, notifications, permissions/schema/public con
 
 ## Risks and compatibility
 
+Live qualification: the current widget scope adapter reduces explicit selections to the exact selected organization. The raw organization resolver expands parent/child, but the factory unit injects that raw scope past the adapter. A public explicit-parent disclosure was NOT reproduced. Keep the factory correction as defense in depth; native coverage preserves exact selection and uses All organizations for the broader positive/cache control. The first native attempt failed two incorrect broad-control assertions; retain its raw evidence. Explicit fixture document numbers must differ across organizations.
+
 No contract surface changes: denied descendant reads violate the existing feature contract. Preserve unauthorized explicit-parent rejection, empty-array row denial, null/global scope, tenant/deleted/date predicates, narrowed cache key and optional row hooks. Do not extend the earlier human record-lock exception to this fix. Pending CI or native failures remain explicit blockers, never successful evidence.
 
 ## Progress
