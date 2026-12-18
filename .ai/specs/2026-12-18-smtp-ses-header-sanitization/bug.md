@@ -39,4 +39,4 @@ Searched with `grep -rnE "(meta|metadata|channelMetadata)\.(from|replyTo|subject
 - THEN `convertOutbound` returns them with CR/LF replaced by spaces, and `sendMessage` passes values without CR/LF to nodemailer
 
 ## Follow-ups
-- IMAP adapter `sendMessage` forwards subject/cc/bcc/threading headers from raw metadata without `sanitizeHeaderValue` (reachable via test-send): ISSUE_PLACEHOLDER
+- IMAP adapter `sendMessage` forwards subject/cc/bcc/threading headers from raw metadata without `sanitizeHeaderValue` (reachable via test-send): https://github.com/open-mercato/open-mercato/issues/13184
