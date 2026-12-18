@@ -22,6 +22,4 @@ Settings, through `ModuleConfigService` (no screen):
 
 `PLATFORM_PORTAL_BASE_URL` is required in production for these e-mails. Without it the subscriber reports the error and the event is retried until the variable is set.
 
-`customer_groups` now lists `customers` as an optional dependency.
-
 Nothing is requested until the cart requests approvals (CA7). Decisions on approvals created by other means already send the requester e-mail.

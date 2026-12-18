@@ -261,7 +261,7 @@ describe('sendApprovalRequestedBuyerEmails', () => {
       { id: 'decider-2', email: 'decider2@example.com' },
     ])
     mockSendEmail.mockImplementation(async (input) => {
-      throw new Error(`transport failure ${input.to === 'decider1@example.com' ? 1 : 2}`)
+      throw new Error(`550 mailbox ${input.to} rejected`)
     })
 
     const caught = await sendApprovalRequestedBuyerEmails(em, makeContainer({ customerRbacService: allowAll }), baseFacts)
@@ -269,8 +269,9 @@ describe('sendApprovalRequestedBuyerEmails', () => {
 
     expect((caught as AggregateError).errors).toHaveLength(2)
     expect(mockReportTelemetryError).toHaveBeenCalledTimes(2)
-    const reported = JSON.stringify([mockReportTelemetryError.mock.calls.map((call) => call[1]), mockLoggerWarn.mock.calls.map((call) => call[1].code)])
-    expect(reported).not.toContain('@example.com')
+    expect(JSON.stringify(mockReportTelemetryError.mock.calls.map((call) => call[1]))).not.toContain('@example.com')
+    expect(mockLoggerWarn).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(mockLoggerWarn.mock.calls)).not.toContain('@example.com')
   })
 
   it('reports and rethrows a recipient lookup failure', async () => {

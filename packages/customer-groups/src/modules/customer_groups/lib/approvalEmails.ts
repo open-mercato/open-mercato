@@ -103,7 +103,9 @@ function reportEmailFailure(error: unknown, code: string, context: ApprovalEmail
     approvalId: context.approvalId,
     kind: context.kind,
   }
-  logger.warn('Approval e-mail failed', { code, ...attributes, err: error })
+  // A transport error message can quote the recipient address, so only its name is logged.
+  const errorName = error instanceof Error ? error.name : typeof error
+  logger.warn('Approval e-mail failed', { code, ...attributes, errorName })
   reportTelemetryError(error, { module: 'customer_groups', code, attributes })
 }
 
