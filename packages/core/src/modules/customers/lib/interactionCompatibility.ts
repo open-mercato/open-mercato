@@ -37,6 +37,7 @@ export function mapInteractionRecordToActivitySummary(interaction: InteractionRe
     bodyFormat: interaction.bodyFormat ?? null,
     occurredAt: interaction.occurredAt ?? interaction.scheduledAt ?? null,
     createdAt: interaction.createdAt,
+    updatedAt: interaction.updatedAt,
     appearanceIcon: interaction.appearanceIcon ?? null,
     appearanceColor: interaction.appearanceColor ?? null,
     entityId: interaction.entityId ?? null,

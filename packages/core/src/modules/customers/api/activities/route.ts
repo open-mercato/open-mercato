@@ -140,6 +140,7 @@ type ActivityItem = {
   bodyFormat?: InteractionBodyFormat | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null
@@ -319,6 +320,7 @@ function mapLegacyActivity(activity: CustomerActivity): ActivityItem {
     body: activity.body ?? null,
     occurredAt: activity.occurredAt ? activity.occurredAt.toISOString() : null,
     createdAt: activity.createdAt.toISOString(),
+    updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
     appearanceIcon: activity.appearanceIcon ?? null,
     appearanceColor: activity.appearanceColor ?? null,
     entityId: typeof activity.entity === 'string' ? activity.entity : activity.entity.id,
@@ -914,6 +916,7 @@ const activityListItemSchema = z
     bodyFormat: interactionBodyFormatSchema.nullish(),
     occurredAt: z.string().nullable().optional(),
     createdAt: z.string(),
+    updatedAt: z.string().nullable().optional(),
     appearanceIcon: z.string().nullable().optional(),
     appearanceColor: z.string().nullable().optional(),
     entityId: z.string().uuid().nullable().optional(),
