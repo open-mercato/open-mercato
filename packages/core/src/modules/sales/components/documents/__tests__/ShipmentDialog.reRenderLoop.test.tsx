@@ -288,6 +288,11 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
       await expect(capturedShipmentSubmit?.({ shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: true })).rejects.toThrow('currencies must match')
     })
     expect(createCrud).not.toHaveBeenCalled()
+    await act(async () => {
+      await capturedShipmentSubmit?.({ shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: false })
+    })
+    expect(createCrud).toHaveBeenCalledTimes(1)
+    expect(createCrud).toHaveBeenCalledWith('sales/shipments', expect.objectContaining({ orderId: 'order-1', shippingMethodId: 'usd-method', items: [{ orderLineId: 'line-1', quantity: 2 }] }), expect.anything())
   })
 
 })
