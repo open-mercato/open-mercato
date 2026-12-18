@@ -168,7 +168,6 @@ for (const targetField of ['lotId', 'serialNumber'] as const) {
 }
 
 test('TC-WMS-11148 rejects a reservation for a warehouse outside the operation scope', async ({ request }) => {
-  const adminToken = await getAuthToken(request, 'admin')
   const superadminToken = await getAuthToken(request, 'superadmin')
   const { tenantId, organizationId: homeOrganizationId, userId } = getTokenScope(superadminToken)
   const suffix = randomUUID().slice(0, 8)
@@ -255,7 +254,7 @@ test('TC-WMS-11148 rejects a reservation for a warehouse outside the operation s
       const deletion = await foreignRequest('DELETE', `/api/wms/warehouses?id=${warehouseId}`).catch(() => null)
       warehouseDeleted = deletion?.ok()
     }
-    await deleteCatalogProductIfExists(request, adminToken, productId)
+    if (productId) await foreignRequest('DELETE', `/api/catalog/products?id=${productId}`).catch(() => undefined)
     await deleteOrganizationIfExists(request, superadminToken, foreignOrganizationId)
   }
   expect(warehouseDeleted).toBe(true)
