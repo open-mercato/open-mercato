@@ -24,7 +24,8 @@
 | 2 | 2.2 | wms: real-Postgres standalone conversion racing the order reserve | dispatch:capable | done | e452a5d82e |
 | 2 | 2.3 | availability: real-Postgres commit suites (restored concurrency cases, commit.integration) | dispatch:capable | done | 79d9bd2206 |
 | 2 | 2.4 | availability: real-Postgres confirmed-first conversion suite | dispatch:capable | done | d1102a942a |
-| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | — |
+| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | 380451c07a |
+| 2 | 2.6-review-fix | Review: recovery CASes the hold before any wms row; lowercase orderId | inline | done | — |
 
 Steps 1.1–2.1 and 2.5 carry one design (lock order, conversion, CAS state machine, deferral) that an executor would have to re-derive, so they run inline. The three real-Postgres steps are self-contained test ports with a complete brief, so they go to executors one at a time (sequential, never in parallel with a gate).
 
@@ -72,6 +73,7 @@ Add `availability.commit`: it converts a checkout hold's `wms` rows into order r
 17. **`stock_lost` CAS loser (2.1).** When the re-read hold is `committed` or `stock_lost` the stored result is returned; any other status answers `409 commit_conflict` (the spec names only the terminal replay).
 18. **`optionalRequires` (1.5).** `yarn check:module-coupling --fail` reported availability → notifications and availability → sales (the order link), so `index.ts` declares `optionalRequires: ['notifications', 'sales']` with capability labels in five locales, and the link is omitted when `sales` is disabled.
 19. **Docs registry (1.4).** The count follows what main has (96 + 1 = 97). Main gained the `customer_groups` row on 2026-12-18 (84ccb99d0f); after merging it the count conflict resolved to 97 and the docs registry test is green.
+20. **Review fixes (2.6-review-fix).** The independent review found that recovery locked the hold's `wms` rows before the hold row while `release` (and the sweep) lock the hold first: a commit recovering after a `not_convertible` row and a concurrent `release` could deadlock. Recovery now CASes the hold to `committed` right after the demand locks, before any `wms` row, and rewrites `wms_reservation_ids` at the end; spec §4.1 recovery steps 1 and 5 follow. `orderId` is lowercased by the schema so an uppercase replay matches the stored `order_id`. Not changed: recovery releases its own rows (balances in the hold's variant order) before the gate locks every candidate balance, so a concurrent `release` of another hold whose rows sit on a later-created balance of an earlier variant can still form a cycle; this is the batch-release balance ordering AV2a left as a residual for AV2b and AV3, tracked for AV3. A second commit of the same expired hold with the same order that loses the recovery CAS answers `409 commit_conflict` (spec error table), not the replay.
 
 ## Audit findings for this step (resolved in the spec on 2026-11-19)
 

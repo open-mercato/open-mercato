@@ -78,12 +78,12 @@ function createHoldStore(initial: Row | null) {
   let casOverride: ((where: Row, data: Row) => number | undefined) | null = null
   const em: Row = {
     nativeUpdate: jest.fn(async (_entity: unknown, where: Row, data: Row) => {
-      calls.push(`cas:${String(where.status)}->${String(data.status)}`)
+      calls.push(where.status === undefined ? 'rewrite-ids' : `cas:${String(where.status)}->${String(data.status)}`)
       casUpdates.push({ where, data })
       const forced = casOverride?.(where, data)
       if (forced !== undefined) return forced
       const hold = state.hold
-      if (!hold || hold.id !== where.id || hold.status !== where.status || hold.organizationId !== where.organizationId) return 0
+      if (!hold || hold.id !== where.id || (where.status !== undefined && hold.status !== where.status) || hold.organizationId !== where.organizationId) return 0
       Object.assign(hold, data)
       return 1
     }),
@@ -386,7 +386,7 @@ describe('commitAvailability', () => {
     expect(result).toEqual({ reservationId: HOLD_ID, status: 'recovered', shortfall: [] })
     expect(store.calls).toEqual([
       'begin', 'lock', 'cas:active->committed', 'convert:wms-1', 'convert:wms-2', 'rollback',
-      'begin', 'lock', 'find-owned', 'release:wms-1', 'gate', 'cas:active->committed', 'commit',
+      'begin', 'lock', 'cas:active->committed', 'find-owned', 'release:wms-1', 'gate', 'rewrite-ids', 'commit',
     ])
     expect(store.state.hold).toMatchObject({ status: 'committed', orderId: ORDER_ID, wmsReservationIds: ['order-0', 'order-1'] })
     expect(eventPayload('availability.reservation.committed')).toMatchObject({ orderId: ORDER_ID, recovered: true })
@@ -421,10 +421,14 @@ describe('commitAvailability', () => {
       expiresAt: null,
       warehouseIds: [WAREHOUSE_ID],
     })
-    expect(store.casUpdates.at(-1)).toEqual({
-      where: { id: HOLD_ID, tenantId: TENANT, organizationId: ORG, status: 'expired' },
-      data: expect.objectContaining({ status: 'committed', orderId: ORDER_ID, wmsReservationIds: ['order-0'] }),
-    })
+    expect(store.casUpdates.slice(-2)).toEqual([
+      {
+        where: { id: HOLD_ID, tenantId: TENANT, organizationId: ORG, status: 'expired' },
+        data: expect.objectContaining({ status: 'committed', orderId: ORDER_ID }),
+      },
+      { where: { id: HOLD_ID, tenantId: TENANT, organizationId: ORG }, data: { wmsReservationIds: ['order-0'] } },
+    ])
+    expect(store.state.hold).toMatchObject({ status: 'committed', orderId: ORDER_ID, wmsReservationIds: ['order-0'] })
   })
 
   it('skips gating when the order already holds every line and still rewrites the hold', async () => {
@@ -450,7 +454,7 @@ describe('commitAvailability', () => {
     const shortfall = [{ catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, requested: 3, available: 1 }]
     expect(result).toEqual({ reservationId: HOLD_ID, status: 'stock_lost', shortfall })
     expect(store.calls).toEqual([
-      'begin', 'lock', 'find-owned', 'release:wms-1', 'gate', 'rollback',
+      'begin', 'lock', 'cas:expired->committed', 'find-owned', 'release:wms-1', 'gate', 'rollback',
       'begin', 'cas:expired->stock_lost', 'commit',
     ])
     expect(store.state.hold).toMatchObject({
@@ -502,7 +506,7 @@ describe('commitAvailability', () => {
     expect(createForFeature).not.toHaveBeenCalled()
   })
 
-  it('answers 409 commit_conflict when the recovery CAS finds the hold moved and leaves nothing written', async () => {
+  it('answers 409 commit_conflict before touching any wms row when the recovery CAS finds the hold moved', async () => {
     const store = createHoldStore(makeHold({ status: 'expired' }))
     store.forceCas((where) => (where.status === 'expired' ? 0 : undefined))
     const wms = createWms(store.calls, {
@@ -514,7 +518,8 @@ describe('commitAvailability', () => {
       status: 409,
       body: { error: 'commit_conflict' },
     })
-    expect(store.calls.at(-1)).toBe('rollback')
+    expect(store.calls).toEqual(['begin', 'lock', 'cas:expired->committed', 'rollback'])
+    expect(wms.releaseInTransaction).not.toHaveBeenCalled()
     expect(store.state.hold).toMatchObject({ status: 'expired', orderId: null })
     expect(wms.emitSideEffects).not.toHaveBeenCalled()
     expect(eventIds()).toEqual([])
@@ -534,7 +539,7 @@ describe('commitAvailability', () => {
 
     await expect(commitAvailability(container, commitInput(), callerCtx(container))).resolves.toMatchObject({ status: 'recovered' })
     expect(wms.convertInTransaction).not.toHaveBeenCalled()
-    expect(store.casUpdates.at(-1)?.where).toMatchObject({ status: 'expired' })
+    expect(store.casUpdates.at(-2)?.where).toMatchObject({ status: 'expired' })
   })
 
   it('surfaces the gate error for a deleted variant during recovery and writes nothing', async () => {

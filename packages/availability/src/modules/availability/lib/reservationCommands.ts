@@ -934,10 +934,11 @@ async function markStockLost(
 /**
  * Commit recovery (§4.1): one transaction, for a hold the sweep or a compensation moved on, or one
  * with a row that was not convertible. It takes the order's warehouse rows and demand locks first,
- * releases the hold's leftover `'checkout'` rows, re-gates what the order still needs in `exact`
- * mode as `order` rows within the hold's warehouses, and moves the hold to `committed` by CAS on the
- * status it read, with `wms_reservation_ids` rewritten to the new rows. A shortfall rolls all of it
- * back and the hold becomes `stock_lost`.
+ * moves the hold to `committed` by CAS on the status it read before it touches any `wms` row (the
+ * lock order of `release` and the sweep: hold, then rows), releases the hold's leftover `'checkout'`
+ * rows, re-gates what the order still needs in `exact` mode as `order` rows within the hold's
+ * warehouses, and rewrites `wms_reservation_ids` to the new rows. A shortfall rolls all of it back
+ * and the hold becomes `stock_lost`.
  */
 async function recoverHold(commit: CommitContext, hold: AvailabilityReservation): Promise<CommitAvailabilityResult> {
   const { scope, wmsService, serviceCtx, orderId } = commit
@@ -954,6 +955,13 @@ async function recoverHold(commit: CommitContext, hold: AvailabilityReservation)
             warehouseIds: hold.warehouseIds ?? null,
           })
         : new Map<string, number>()
+
+      const claimed = await trx.nativeUpdate(
+        AvailabilityReservation,
+        { id: hold.id, tenantId: scope.tenantId, organizationId: scope.organizationId, status: readStatus },
+        { status: 'committed', orderId, updatedAt: new Date() },
+      )
+      if (claimed === 0) throw new CrudHttpError(409, { error: 'commit_conflict' })
 
       if (wmsService && hold.wmsReservationIds.length > 0) {
         const owned = await wmsService.findReservationsByIds(trx, serviceCtx, {
@@ -982,8 +990,9 @@ async function recoverHold(commit: CommitContext, hold: AvailabilityReservation)
       }
 
       const gateLines = nettedGateLines(lines, heldByVariant)
-      let wmsReservationIds = wmsService ? [] as string[] : hold.wmsReservationIds
-      if (wmsService && gateLines.length > 0) {
+      if (!wmsService) return
+      let wmsReservationIds: string[] = []
+      if (gateLines.length > 0) {
         const gate = await wmsService.reserveLinesForCheckout(trx, serviceCtx, {
           scope,
           lines: gateLines,
@@ -998,12 +1007,11 @@ async function recoverHold(commit: CommitContext, hold: AvailabilityReservation)
         wmsReservationIds = orderedWmsReservationIds(gateLines, gate.lines)
       }
 
-      const affected = await trx.nativeUpdate(
+      await trx.nativeUpdate(
         AvailabilityReservation,
-        { id: hold.id, tenantId: scope.tenantId, organizationId: scope.organizationId, status: readStatus },
-        { status: 'committed', orderId, wmsReservationIds, updatedAt: new Date() },
+        { id: hold.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        { wmsReservationIds },
       )
-      if (affected === 0) throw new CrudHttpError(409, { error: 'commit_conflict' })
     })
   } catch (err) {
     if (err instanceof CommitRecoveryRollback) return markStockLost(commit, hold, readStatus, err.shortfall)

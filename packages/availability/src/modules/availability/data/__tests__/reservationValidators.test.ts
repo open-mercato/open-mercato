@@ -106,6 +106,11 @@ describe('availabilityCommitInputSchema', () => {
     expect(parsed).toEqual({ ...scope, idempotencyKey: 'key-1', orderId: ORDER_ID })
   })
 
+  it('lowercases the order id so a replay matches the stored order_id', () => {
+    const parsed = availabilityCommitInputSchema.parse({ ...scope, idempotencyKey: 'key-1', orderId: 'ABCDEF01-2345-4678-89AB-CDEF01234567' })
+    expect(parsed.orderId).toBe('abcdef01-2345-4678-89ab-cdef01234567')
+  })
+
   it('rejects a missing or non-uuid order id, an empty or over-long key and a missing scope', () => {
     expect(availabilityCommitInputSchema.safeParse({ ...scope, idempotencyKey: 'key-1' }).success).toBe(false)
     expect(availabilityCommitInputSchema.safeParse({ ...scope, idempotencyKey: 'key-1', orderId: 'order-1' }).success).toBe(false)
