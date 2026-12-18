@@ -6036,8 +6036,8 @@ stored row, so P11's conditions are unchanged (section 21).
   consistent (5, 6, 7.4, 8, 9, 10, 12, 13, 20, 21, 22, 23, 25, 26).
 
 ### Review — 2026-12-18, version 4.6
-- **Reviewer**: independent pre-implementation audit, third pass
-  (`.ai/specs/analysis/ANALYSIS-2026-08-10-bookings-module.md`, outside this branch): no-go on
+- **Reviewer**: independent pre-implementation audit, third pass, done without the discussion
+  behind this version and kept outside this pull request: no-go on
   two misdescriptions of the code (C1, C2), conditional after them and the consistency fixes;
   the claim that 1b changes no value holds with the contract of I1. All findings are applied in
   this version; the open ones are in section 21.
