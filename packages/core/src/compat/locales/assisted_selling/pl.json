@@ -3,8 +3,10 @@
   "assisted_selling.errors.conflict": "Ten rekord został zmieniony przez kogoś innego. Odśwież i spróbuj ponownie.",
   "assisted_selling.errors.invalidInput": "Nieprawidłowe dane wejściowe",
   "assisted_selling.errors.invalid_store_id": "Nieprawidłowe ID sklepu",
+  "assisted_selling.errors.list_failed": "Nie udało się wczytać rozmów sprzedażowych.",
   "assisted_selling.errors.load_failed": "Nie udało się wczytać ustawień sprzedaży wspomaganej.",
   "assisted_selling.errors.save_failed": "Nie udało się zapisać ustawień sprzedaży wspomaganej.",
   "assisted_selling.errors.store_not_found": "Nie znaleziono sklepu",
-  "assisted_selling.errors.unauthorized": "Brak autoryzacji"
+  "assisted_selling.errors.unauthorized": "Brak autoryzacji",
+  "assisted_selling.errors.unexpected": "Coś poszło nie tak. Spróbuj ponownie."
 }
