@@ -27,6 +27,7 @@ export function VariantPriceInput({ amount, onAmountChange }: VariantPriceInputP
   return (
     <Input
       ref={inputRef}
+      className="min-w-0 flex-1"
       type="text"
       inputMode="decimal"
       defaultValue={amount}

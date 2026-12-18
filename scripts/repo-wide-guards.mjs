@@ -375,6 +375,21 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/storefront-ui',
+    workspaceDir: 'packages/storefront-ui',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/guards/tokens.test.ts',
+        scans: 'apps/mercato globals.css — storefront tokens shared with the admin keep the admin values',
+      },
+      {
+        path: 'src/__tests__/guards/size-budget.test.ts',
+        scans: 'scripts/check-storefront-ui-budget.mjs — the 45 kB size budget and fixed dependency list',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/cart',
     workspaceDir: 'packages/cart',
     jestConfig: 'jest.config.cjs',
