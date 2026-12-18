@@ -163,7 +163,7 @@ export function CompanyLinksSection({
 
   React.useEffect(() => {
     if (!linkTypeFilter || typesStatus === 'loading') return
-    if (!types.some((type) => type.id === linkTypeFilter)) setLinkTypeFilter(null)
+    if (types.length <= 1 || !types.some((type) => type.id === linkTypeFilter)) setLinkTypeFilter(null)
   }, [linkTypeFilter, types, typesStatus])
 
   React.useEffect(() => {

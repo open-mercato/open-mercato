@@ -1258,7 +1258,7 @@
   "customers.config.upgradeActions.companyLinkTypes.cta": "Standard-Beziehungstyp hinzufügen",
   "customers.config.upgradeActions.companyLinkTypes.loading": "Standard-Beziehungstyp wird hinzugefügt…",
   "customers.config.upgradeActions.companyLinkTypes.message": "Fügen Sie den Standard-Beziehungstyp für Firmen (Partner) hinzu, damit Firmen in dieser Organisation miteinander verbunden werden können.",
-  "customers.config.upgradeActions.companyLinkTypes.success": "Der Standard-Beziehungstyp ist eingerichtet.",
+  "customers.config.upgradeActions.companyLinkTypes.success": "Die Beziehungstypen sind auf dem neuesten Stand.",
   "customers.config.upgradeActions.companyRelationshipTypes.cta": "Unternehmenstypen hinzufügen",
   "customers.config.upgradeActions.companyRelationshipTypes.loading": "Unternehmenstypen werden hinzugefügt…",
   "customers.config.upgradeActions.companyRelationshipTypes.message": "Fügen Sie die Standard-Unternehmenstypen hinzu: Kundenkonto, Geschäftspartner, Wiederverkäufer, Lieferant, Wettbewerber und Kapitalgeber.",

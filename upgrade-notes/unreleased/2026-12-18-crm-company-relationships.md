@@ -15,4 +15,4 @@ spec: .ai/specs/2026-10-26-crm-company-relationships.md
 - **New events.** `customers.company_link_type.{created,updated,deleted}` and `customers.company_link.{created,updated,deleted}`.
 - **Behaviour change: deleting a company.** A company that still has relationships cannot be deleted: `DELETE /api/customers/companies` and undo of a company create answer with the existing dependents error, which now also lists the company's relationships. Remove the relationships first. Only data created with this feature is affected.
 - **Corporate parent unchanged.** Relationships never read or write `parentCompanyId`; the company hierarchy stays the only source of the corporate parent.
-- **Rollback.** Both tables are additive and can stay; older versions ignore them.
+- **Rollback.** Older versions do not read the new tables, but `customer_company_links` references companies with `on delete restrict`, so with the code rolled back a company that has a relationship row (removed ones included) cannot be deleted. Revert the migration, which drops both tables, or delete the rows of `customer_company_links` when rolling back.

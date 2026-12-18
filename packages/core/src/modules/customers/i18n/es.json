@@ -1258,7 +1258,7 @@
   "customers.config.upgradeActions.companyLinkTypes.cta": "Añadir el tipo de relación predeterminado",
   "customers.config.upgradeActions.companyLinkTypes.loading": "Añadiendo el tipo de relación predeterminado…",
   "customers.config.upgradeActions.companyLinkTypes.message": "Añade el tipo de relación entre empresas predeterminado (Socio) para poder relacionar las empresas de esta organización.",
-  "customers.config.upgradeActions.companyLinkTypes.success": "El tipo de relación predeterminado está listo.",
+  "customers.config.upgradeActions.companyLinkTypes.success": "Los tipos de relación están al día.",
   "customers.config.upgradeActions.companyRelationshipTypes.cta": "Añadir tipos de empresa",
   "customers.config.upgradeActions.companyRelationshipTypes.loading": "Añadiendo tipos de empresa…",
   "customers.config.upgradeActions.companyRelationshipTypes.message": "Añade los tipos de empresa predeterminados: cuenta de cliente, socio, revendedor, proveedor, competidor e inversor.",

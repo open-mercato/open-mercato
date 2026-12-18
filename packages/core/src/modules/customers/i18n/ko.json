@@ -1258,7 +1258,7 @@
   "customers.config.upgradeActions.companyLinkTypes.cta": "기본 관계 유형 추가",
   "customers.config.upgradeActions.companyLinkTypes.loading": "기본 관계 유형 추가 중…",
   "customers.config.upgradeActions.companyLinkTypes.message": "기본 회사 관계 유형(파트너)을 추가하여 이 조직의 회사들을 서로 연결할 수 있게 합니다.",
-  "customers.config.upgradeActions.companyLinkTypes.success": "기본 관계 유형이 준비되었습니다.",
+  "customers.config.upgradeActions.companyLinkTypes.success": "관계 유형이 최신 상태입니다.",
   "customers.config.upgradeActions.companyRelationshipTypes.cta": "회사 유형 추가",
   "customers.config.upgradeActions.companyRelationshipTypes.loading": "회사 유형 추가 중…",
   "customers.config.upgradeActions.companyRelationshipTypes.message": "기본 회사 유형으로 고객사, 파트너사, 재판매업체, 공급업체, 경쟁사, 투자사를 추가합니다.",

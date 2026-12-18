@@ -1258,7 +1258,7 @@
   "customers.config.upgradeActions.companyLinkTypes.cta": "Dodaj domyślny typ relacji",
   "customers.config.upgradeActions.companyLinkTypes.loading": "Dodawanie domyślnego typu relacji…",
   "customers.config.upgradeActions.companyLinkTypes.message": "Dodaj domyślny typ relacji między firmami (Partner), aby w tej organizacji można było łączyć firmy relacjami.",
-  "customers.config.upgradeActions.companyLinkTypes.success": "Domyślny typ relacji jest gotowy.",
+  "customers.config.upgradeActions.companyLinkTypes.success": "Typy relacji są aktualne.",
   "customers.config.upgradeActions.companyRelationshipTypes.cta": "Dodaj typy firm",
   "customers.config.upgradeActions.companyRelationshipTypes.loading": "Dodawanie typów firm…",
   "customers.config.upgradeActions.companyRelationshipTypes.message": "Dodaj domyślne typy firm: konto klienta, partner biznesowy, pośrednik handlowy, dostawca, konkurent i inwestor.",

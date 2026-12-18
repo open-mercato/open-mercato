@@ -245,7 +245,7 @@ These run inside `withAtomicFlush(em, …, { transaction: true })` in the create
   - **Relationship** — the related company's role as a neutral chip (the link type's own label, e.g. "Partner", or the per-side label of a `parent_child` type), followed by the type name as muted text only when it differs from the label. The cell wraps, so a long type name is readable in full;
   - row actions (Edit, Remove with a confirm dialog) in the actions column, pinned from the `md` breakpoint up. Below `md`, where the table scrolls sideways, the same menu is repeated next to the company name, so it is on screen at 390 px. Edit is offered once the relationship types are loaded, and a click on a row opens it, as in other tables.
 
-  The toolbar holds the search box with the type filter inline next to it (shown when the organization has more than one type). A filter whose type no longer exists is dropped, and clearing a filter that matched nothing keeps the table on screen while the full list loads. The **Add relationship** button is the tab's own toolbar action, following `2026-10-03-customer-tab-actions.md`; it is published only when the user may manage relationships and the organization has at least one type, so it is never shown disabled without a reason.
+  The toolbar holds the search box with the type filter inline next to it (shown when the organization has more than one type). A filter whose type no longer exists, or whose select is gone because one type is left, is dropped, and clearing a filter that matched nothing keeps the table on screen while the full list loads. The **Add relationship** button is the tab's own toolbar action, following `2026-10-03-customer-tab-actions.md`; it is published only when the user may manage relationships and the organization has at least one type, so it is never shown disabled without a reason.
 - **Add and edit (`CompanyLinkDialog`):** one dialog for both. Its fields come in the order the sentence is read:
   1. **Type** — preselected only when the organization has exactly one type;
   2. **Direction**, for `parent_child` types — "*{viewed company}* is the" with the type's two labels as a radio list ("Parent company" / "Subsidiary"), so long labels wrap. Nothing is preselected on add, and choosing another type on add clears the direction; on edit the stored direction is selected;
@@ -312,7 +312,7 @@ Both surfaces live inside **existing client roots**: the settings page at `/back
 | Entity/table identity collision with the classification spec | High | schema, entity discovery | This feature uses `CustomerCompanyLinkType` / `customer_company_link_types` and `CustomerCompanyLink` / `customer_company_links`; `CustomerCompanyRelationshipType` / `customer_company_relationship_types` remains owned by `2026-10-22-crm-company-relationship-types.md` | None |
 | Contract surfaces (`BACKWARD_COMPATIBILITY.md`) | Low | API, events, DB, UI | Everything is additive: new tables, routes and events; a new built-in tab id (`CompanyTabId` already accepts `string`); a new optional `relationshipsCount` prop on `CompanyDetailTabs` for the badge; a new optional `labels` prop on `ParentCompanySelectField`; a new upgrade action id (`customers.seed-company-link-types`); no existing route, event or ACL id changes | None |
 
-**Rollback:** turn off the UI by reverting the tab and settings section. The tables are additive and can stay. Reverting the migration drops both new tables and nothing else.
+**Rollback:** revert the code and the migration; the migration drops both new tables and nothing else. The tables cannot simply stay behind older code: `customer_company_links` references companies with `on delete restrict`, and only this version removes a company's leftover relationship rows when the company is deleted.
 
 ## 📋 Phasing
 
@@ -392,6 +392,7 @@ Known gaps (deliberately not done in this iteration):
 - the type dialog has no preview line;
 - `CompanyLinksSection` and `CompanyLinkTypeSettings` are about 500 LOC each, above the 300-LOC guidance; neither aborts in-flight loads on unmount (late answers are ignored);
 - the settings table searches, sorts and paginates the loaded types in the browser (types are few per organization);
+- while a search or type filter is active, the tab count follows only this tab's own add and remove; other changes show once the filter is cleared;
 - existing organizations get the "Partner" type only after an administrator runs the upgrade action `customers.seed-company-link-types` there (it needs the optional `upgrade_actions` module); until then the tab points to the settings;
 - undo of a relationship delete and redo of a relationship create lock the relationship row before the company rows, so a concurrent company delete can deadlock (`40P01` → 500, no data damage).
 

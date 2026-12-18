@@ -373,6 +373,22 @@ describe('CompanyLinksSection', () => {
     await waitFor(() => expect(linksUrls().at(-1)).not.toContain('linkTypeId'))
   })
 
+  it('drops the type filter when its select disappears with the last other type', async () => {
+    let types: unknown[] = [FRANCHISE_TYPE, PARTNER_TYPE]
+    mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/company-link-types')) return { items: types }
+      return { items: [CHILD_ROW], total: 1, page: 1, pageSize: 20, totalPages: 1 }
+    })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.change(screen.getByTestId('type-filter'), { target: { value: 'type-franchise' } })
+    await waitFor(() => expect(linksUrls().at(-1)).toContain('linkTypeId=type-franchise'))
+    types = [FRANCHISE_TYPE]
+    act(() => emitAppEvent({ sourceCompanyEntityId: COMPANY_ID, targetCompanyEntityId: 'company-related' }))
+    await waitFor(() => expect(screen.queryByTestId('type-filter')).toBeNull())
+    await waitFor(() => expect(linksUrls().at(-1)).not.toContain('linkTypeId'))
+  })
+
   it('shows the empty state with an add action when types exist', async () => {
     mockApi({ types: [FRANCHISE_TYPE], links: [] })
     renderSection()

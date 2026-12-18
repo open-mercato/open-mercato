@@ -1258,7 +1258,7 @@
   "customers.config.upgradeActions.companyLinkTypes.cta": "Add default relationship type",
   "customers.config.upgradeActions.companyLinkTypes.loading": "Adding the default relationship type…",
   "customers.config.upgradeActions.companyLinkTypes.message": "Add the default company relationship type (Partner) so companies in this organization can be related to each other.",
-  "customers.config.upgradeActions.companyLinkTypes.success": "The default relationship type is ready.",
+  "customers.config.upgradeActions.companyLinkTypes.success": "Relationship types are up to date.",
   "customers.config.upgradeActions.companyRelationshipTypes.cta": "Add company types",
   "customers.config.upgradeActions.companyRelationshipTypes.loading": "Adding company types…",
   "customers.config.upgradeActions.companyRelationshipTypes.message": "Add the default company types: customer account, partner, reseller, supplier, competitor and investor.",
