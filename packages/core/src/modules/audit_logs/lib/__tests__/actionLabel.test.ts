@@ -126,6 +126,19 @@ describe('createActionLabelResolver', () => {
       .toBe('Update category')
   })
 
+  it('does not overwrite an interpolated actionLabel with an uninterpolated template placeholder', () => {
+    const templateEn = { 'customer_groups.audit.credit.adjust': 'Reversal of adjustment {entryId}' }
+    const templatePl = { 'customer_groups.audit.credit.adjust': 'Cofnięcie korekty {entryId}' }
+    const resolveTemplatePl = createActionLabelResolver(templatePl, [templateEn])
+
+    expect(
+      resolveTemplatePl({
+        commandId: 'customer_groups.credit.adjust',
+        actionLabel: 'Reversal of adjustment 42',
+      }),
+    ).toBe('Reversal of adjustment 42')
+  })
+
   it('preserves unknown labels, null without match, prototype keys, and empty viewerDict', () => {
     const resolvePl = createActionLabelResolver(plDict, [enDict])
     expect(resolvePl({ commandId: 'custom.unknown.action', actionLabel: 'Custom freeform label' }))

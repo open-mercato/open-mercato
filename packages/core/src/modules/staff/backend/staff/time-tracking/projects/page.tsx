@@ -28,6 +28,7 @@ import { formatCurrency, formatDate } from '@open-mercato/ui/utils/format'
 import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ProjectColorDot } from '../../../../lib/timesheets-ui/ProjectColorDot'
 import { resolveProjectColorHex } from '../../../../lib/timesheets-ui/colors'
@@ -467,8 +468,12 @@ export default function TimesheetProjectsPage() {
         )
         if (signal?.aborted || requestId !== kpisRequestIdRef.current) return
         setKpis(payload)
-      } catch {
+      } catch (error) {
         if (signal?.aborted || requestId !== kpisRequestIdRef.current) return
+        reportTelemetryError(error, {
+          module: 'staff',
+          code: 'staff.timesheets.projects_kpis_load_failed',
+        })
         setKpis(null)
       } finally {
         if (!signal?.aborted && requestId === kpisRequestIdRef.current) {
@@ -524,6 +529,10 @@ export default function TimesheetProjectsPage() {
       } catch (error) {
         if (signal?.aborted || requestId !== projectsRequestIdRef.current) return
         logger.error('staff.timesheets.projects.list', { err: error })
+        reportTelemetryError(error, {
+          module: 'staff',
+          code: 'staff.timesheets.projects_list_load_failed',
+        })
         flash(labels.errors.load, 'error')
       } finally {
         if (!signal?.aborted && requestId === projectsRequestIdRef.current) {

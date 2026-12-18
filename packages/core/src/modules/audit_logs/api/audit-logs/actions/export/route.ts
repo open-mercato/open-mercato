@@ -229,7 +229,8 @@ export async function GET(req: Request) {
 
   const { locale, dict, translate } = await resolveTranslations()
   const displayMaps = await loadAuditLogDisplayMaps(em, entries, { translate })
-  const localizeActionLabel = entries.length > 0
+  const hasSystemEntries = entries.some((entry) => deriveActionLogActionType(entry) === 'system')
+  const localizeActionLabel = hasSystemEntries
     ? await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
     : (entry: { commandId: string; actionLabel: string | null }) => entry.actionLabel
 

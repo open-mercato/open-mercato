@@ -97,6 +97,35 @@ describe('GroupPickerField', () => {
     expect(onChange).toHaveBeenCalledWith(null)
   })
 
+  it('does not re-query a deleted group id when loading replacement suggestions', async () => {
+    mockedReadApiResultOrThrow.mockImplementation(async (url) => {
+      if (typeof url === 'string' && url.includes(`ids=${DELETED_GROUP_ID}`)) {
+        return { items: [] }
+      }
+      return {
+        items: [{ id: ACTIVE_GROUP_ID, code: 'vip', name: 'VIP', priority: 10 }],
+      }
+    })
+
+    render(<GroupPickerField value={DELETED_GROUP_ID} onChange={jest.fn()} />)
+    const input = screen.getByRole('combobox') as HTMLInputElement
+    await waitFor(() => expect(input.value).toBe('Deleted or unknown group'))
+
+    fireEvent.focus(input)
+    await waitFor(() => {
+      expect(mockedReadApiResultOrThrow).toHaveBeenCalledWith(
+        expect.stringContaining('pageSize=20'),
+        undefined,
+        expect.anything(),
+      )
+    })
+
+    const deletedIdLookups = mockedReadApiResultOrThrow.mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.includes(`ids=${DELETED_GROUP_ID}`),
+    )
+    expect(deletedIdLookups).toHaveLength(1)
+  })
+
   it('resolves an active customer group label in a single lookup and allows clearing', async () => {
     mockedReadApiResultOrThrow.mockResolvedValue({
       items: [{ id: ACTIVE_GROUP_ID, code: 'vip', name: 'VIP', priority: 10 }],

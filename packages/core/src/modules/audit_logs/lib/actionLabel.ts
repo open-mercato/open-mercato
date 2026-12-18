@@ -12,12 +12,14 @@ export type ActionLabelLocalizer = (entry: ActionLabelEntry) => string | null
 
 const reverseIndexCache = new WeakMap<Dict, Map<string, string[]>>()
 const MAX_REVERSE_SCORE = 4
+const INTERPOLATION_PLACEHOLDER_RE = /\{\{?[a-zA-Z0-9_]+\}?\}/
 
 function hasNonEmptyTranslation(dict: Dict, key: string): boolean {
   return (
     Object.prototype.hasOwnProperty.call(dict, key)
     && typeof dict[key] === 'string'
-    && dict[key].length > 0
+    && dict[key].trim().length > 0
+    && !INTERPOLATION_PLACEHOLDER_RE.test(dict[key])
   )
 }
 

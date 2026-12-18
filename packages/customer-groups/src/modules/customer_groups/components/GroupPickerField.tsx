@@ -7,15 +7,13 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CustomFieldProps } from '@open-mercato/shared/modules/widgets/injection'
 
 const logger = createLogger('customer_groups').child({ component: 'GroupPickerField' })
 
 type RemoteGroup = Record<string, unknown>
-
-type LookupState =
-  | { id: string; status: 'found'; group: RemoteGroup }
-  | { id: string; status: 'unknown' }
+type ResolvedGroupEntry = RemoteGroup | 'unknown'
 
 function pickString(item: RemoteGroup, ...keys: string[]): string {
   for (const key of keys) {
@@ -61,6 +59,7 @@ async function loadGroupItems(query: string | undefined, pageSize: string): Prom
     return Array.isArray(payload.items) ? payload.items : []
   } catch (err) {
     logger.error('customer_groups.groupPicker.load failed', { err })
+    reportTelemetryError(err, { module: 'customer_groups', code: 'customer_groups.group_picker_load_failed' })
     return []
   }
 }
@@ -76,6 +75,7 @@ async function lookupGroup(id: string): Promise<RemoteGroup | null> {
     return items[0] ?? null
   } catch (err) {
     logger.error('customer_groups.groupPicker.lookup failed', { err, id })
+    reportTelemetryError(err, { module: 'customer_groups', code: 'customer_groups.group_picker_lookup_failed' })
     return null
   }
 }
@@ -99,39 +99,28 @@ export function GroupPickerField({
   const t = useT()
   const labelId = React.useId()
   const currentId = typeof value === 'string' ? value.trim() : ''
-  const [lookupState, setLookupState] = React.useState<LookupState | null>(null)
-  const [knownGroups, setKnownGroups] = React.useState<Record<string, RemoteGroup>>({})
+  const [resolvedGroups, setResolvedGroups] = React.useState<Record<string, ResolvedGroupEntry>>({})
 
-  const cachedGroup =
-    currentId && lookupState?.id !== currentId
-      ? knownGroups[currentId] ?? null
-      : null
-  const isLoading = Boolean(currentId) && lookupState?.id !== currentId && !cachedGroup
+  const resolvedEntry = currentId ? resolvedGroups[currentId] : undefined
+  const isLoading = Boolean(currentId) && resolvedEntry === undefined
+  const resolvedGroup = resolvedEntry && resolvedEntry !== 'unknown' ? resolvedEntry : null
+  const unknownId = resolvedEntry === 'unknown' ? currentId : null
 
   React.useEffect(() => {
+    if (!currentId || resolvedEntry !== undefined) return
     let cancelled = false
-    if (!currentId) {
-      setLookupState(null)
-      return
-    }
-    const cached = knownGroups[currentId]
-    if (cached) {
-      setLookupState({ id: currentId, status: 'found', group: cached })
-      return
-    }
     lookupGroup(currentId).then((group) => {
       if (cancelled) return
-      if (group) {
-        setKnownGroups((prev) => (prev[currentId] === group ? prev : { ...prev, [currentId]: group }))
-        setLookupState({ id: currentId, status: 'found', group })
-      } else {
-        setLookupState({ id: currentId, status: 'unknown' })
-      }
+      setResolvedGroups((prev) => {
+        const nextEntry: ResolvedGroupEntry = group ?? 'unknown'
+        if (prev[currentId] === nextEntry) return prev
+        return { ...prev, [currentId]: nextEntry }
+      })
     })
     return () => {
       cancelled = true
     }
-  }, [currentId, knownGroups])
+  }, [currentId, resolvedEntry])
 
   const loadSuggestions = React.useCallback(async (query?: string): Promise<ComboboxOption[]> => {
     const items = await loadGroupItems(query, '20')
@@ -143,16 +132,22 @@ export function GroupPickerField({
       discovered[option.value] = item
       options.push(option)
     }
-    if (Object.keys(discovered).length > 0) {
-      setKnownGroups((prev) => ({ ...prev, ...discovered }))
+    const discoveredEntries = Object.entries(discovered)
+    if (discoveredEntries.length > 0) {
+      setResolvedGroups((prev) => {
+        let changed = false
+        for (const [id, group] of discoveredEntries) {
+          const existing = prev[id]
+          if (existing === undefined || existing === 'unknown') {
+            changed = true
+            break
+          }
+        }
+        return changed ? { ...prev, ...discovered } : prev
+      })
     }
     return options
   }, [t])
-
-  const unknownId =
-    currentId && lookupState?.id === currentId && lookupState.status === 'unknown'
-      ? currentId
-      : null
 
   const unknownGroupLabel = t(
     'customer_groups.widgets.groupPicker.unknownGroupLabel',
@@ -161,10 +156,6 @@ export function GroupPickerField({
 
   const seedOptions = React.useMemo<ComboboxOption[] | undefined>(() => {
     if (!currentId || isLoading) return undefined
-    const resolvedGroup =
-      lookupState?.id === currentId && lookupState.status === 'found'
-        ? lookupState.group
-        : cachedGroup
     if (resolvedGroup) {
       const mapped = mapGroup(resolvedGroup, t)
       if (mapped) return [mapped]
@@ -173,7 +164,7 @@ export function GroupPickerField({
       return [{ value: unknownId, label: unknownGroupLabel }]
     }
     return undefined
-  }, [cachedGroup, currentId, isLoading, lookupState, t, unknownGroupLabel, unknownId])
+  }, [currentId, isLoading, resolvedGroup, t, unknownGroupLabel, unknownId])
 
   return (
     <div className="space-y-2" data-crud-field-id="customerGroupId" role="group" aria-labelledby={labelId}>

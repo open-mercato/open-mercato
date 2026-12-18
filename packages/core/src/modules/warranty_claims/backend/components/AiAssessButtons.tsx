@@ -3,6 +3,7 @@
 import * as React from 'react'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AiIcon } from '@open-mercato/ui/ai/AiIcon'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
@@ -270,7 +271,9 @@ export function AiAssessButtons({
   const [lineAttachments, setLineAttachments] = React.useState<AiAssessAttachmentItem[]>([])
   const [fetchedClaimAttachments, setFetchedClaimAttachments] = React.useState<AiAssessAttachmentItem[]>([])
   const [selectedAttachmentId, setSelectedAttachmentId] = React.useState<string | null>(null)
-  const [loadingAttachments, setLoadingAttachments] = React.useState(false)
+  const [loadingAttachments, setLoadingAttachments] = React.useState(
+    () => canManage && canViewAttachments !== false,
+  )
   const [loadingKind, setLoadingKind] = React.useState<AiAssessKind | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [unavailable, setUnavailable] = React.useState(false)
@@ -324,6 +327,10 @@ export function AiAssessButtons({
       })
       .catch((err) => {
         if (cancelled) return
+        reportTelemetryError(err, {
+          module: 'warranty_claims',
+          code: 'warranty_claims.ai_assess_attachments_load_failed',
+        })
         const message = err instanceof Error && err.message
           ? err.message
           : t('warranty_claims.ai.assess.attachmentsError', 'Failed to load line attachments.')
