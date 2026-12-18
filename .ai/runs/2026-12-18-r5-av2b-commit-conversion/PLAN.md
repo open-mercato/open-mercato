@@ -23,8 +23,8 @@
 | 2 | 2.1 | availability: availability.commit with recovery and the terminal stock_lost status | inline | done | b4b2269e8c |
 | 2 | 2.2 | wms: real-Postgres standalone conversion racing the order reserve | dispatch:capable | done | e452a5d82e |
 | 2 | 2.3 | availability: real-Postgres commit suites (restored concurrency cases, commit.integration) | dispatch:capable | done | 79d9bd2206 |
-| 2 | 2.4 | availability: real-Postgres confirmed-first conversion suite | dispatch:capable | done | — |
-| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | todo | — |
+| 2 | 2.4 | availability: real-Postgres confirmed-first conversion suite | dispatch:capable | done | d1102a942a |
+| 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | — |
 
 Steps 1.1–2.1 and 2.5 carry one design (lock order, conversion, CAS state machine, deferral) that an executor would have to re-derive, so they run inline. The three real-Postgres steps are self-contained test ports with a complete brief, so they go to executors one at a time (sequential, never in parallel with a gate).
 
