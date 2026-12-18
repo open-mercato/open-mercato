@@ -9,6 +9,7 @@ import {
   fetchBalanceAvailable,
   fetchBalanceOnHand,
   fetchCycleCountOnHand,
+  hasStagingLocations,
   loadAssigneeOptions,
   loadInventoryProfileForVariant,
   loadLocationOptions,
@@ -16,6 +17,7 @@ import {
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
   resolveAssigneeLabel,
+  resolveCatalogVariantLabel,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
@@ -109,6 +111,33 @@ describe('optional assignee directory lookups', () => {
 
     await expect(loadAssigneeOptions()).resolves.toEqual({ canListUsers: false, options: [] })
     await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+  })
+})
+
+describe('resolveCatalogVariantLabel', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('uses the WMS label endpoint and silences global forbidden feedback', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: { error: 'Forbidden' },
+      cacheStatus: null,
+    })
+
+    await expect(resolveCatalogVariantLabel('variant-1')).rejects.toMatchObject({ name: 'ForbiddenError' })
+    expect(mockApiCall).toHaveBeenCalledWith(
+      expect.stringContaining('/api/wms/catalog-variant-labels?'),
+      expect.objectContaining({ headers: { 'x-om-forbidden-redirect': '0' } }),
+    )
+  })
+
+  it('returns the SKU when the variant is readable', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ id: 'variant-1', sku: 'SKU-1', name: 'Variant' }]))
+    await expect(resolveCatalogVariantLabel('variant-1')).resolves.toBe('SKU-1')
   })
 })
 
@@ -638,5 +667,51 @@ describe('loadLocationOptions and loadStagingLocationOptions inactive handling (
       { value: 'stg-1', label: 'STG-1' },
       { value: 'dock-1', label: 'DOCK-1' },
     ])
+  })
+})
+
+describe('hasStagingLocations', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  function respondWithLocations(byType: Record<string, unknown[]>) {
+    mockApiCall.mockImplementation(async (url: string) => {
+      const type = new URLSearchParams(String(url).split('?')[1]).get('type') ?? ''
+      return { ok: true, result: { items: byType[type] ?? [], total: 0, totalPages: 0 } } as any
+    })
+  }
+
+  it('returns false when the warehouse has neither Staging nor Dock locations', async () => {
+    respondWithLocations({})
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(false)
+
+    const requestedTypes = mockApiCall.mock.calls
+      .map(([url]) => new URLSearchParams(String(url).split('?')[1]))
+      .map((params) => `${params.get('type')}:${params.get('warehouseId')}:${params.get('pageSize')}:${params.get('isActive')}`)
+      .sort()
+    expect(requestedTypes).toEqual(['dock:wh-1:1:true', 'staging:wh-1:1:true'])
+  })
+
+  it('returns true when only a Dock location exists', async () => {
+    respondWithLocations({ dock: [{ id: 'loc-dock', code: 'DOCK-01' }] })
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(true)
+  })
+
+  it('returns false when the only Staging or Dock locations are inactive', async () => {
+    respondWithLocations({
+      staging: [{ id: 'loc-staging', code: 'STG-01', is_active: false }],
+      dock: [{ id: 'loc-dock', code: 'DOCK-01', isActive: false }],
+    })
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(false)
+  })
+
+  it('rejects instead of reporting no locations when the lookup fails', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, result: null } as any)
+
+    await expect(hasStagingLocations('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
   })
 })
