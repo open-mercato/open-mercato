@@ -1369,6 +1369,14 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-18 (Release 5 re-landing step CG4 implemented, #13134)
+
+- CG4 implemented: the Credit tab (`customer_groups.injection.credit-panel`) on `detail:customers.person:tabs` and `detail:customers.company:tabs`, gated by `customer_groups.credit.view`; create and edit need `credit.manage`, adjust needs `credit.adjust` (D-R5-7). Limit and hold edits run `customer_groups.credit_account.update` with the CrudForm optimistic lock (D-R5-CG6). Amounts are typed as exact decimals (decimal comma accepted, never rounded; more than two fraction digits refused) and sent as `MoneyInput` (RL-13). The adjust dialog sends an `idempotencyKey`.
+- §7.3 states: `available < 0` and prepaid (`available > credit_limit`, D-R5-CG3) warnings, the D-R5-2 statement that payments are not settled automatically (panel text and adjust help text; owner decision RL-44 — a user documentation page is follow-up #13144), company-first handling on person pages, and a no-access state.
+- Optional dependency (owner decision RL-48, option b): `customer_groups` declares `customers` in `optionalRequires` with the capability label `customer_groups.optionalRequires.customers`; the person page's link to the company page renders only while the `customers` module is enabled, otherwise the notice text stays without the link. No module-coupling baseline entry.
+- §9: the ledger rows carry the additive `orderId`; release entries written by the order lifecycle show their order and a translated reason.
+- §13: the UI paths are covered by TC-CGRP-037. Not built (D-R5-CG4): the banner and the create-form pre-fill.
+
 ### 2026-12-17 (Release 5 re-landing step CG3b implemented, #12952)
 
 - CG3b implemented: the command `customer_groups.credit.adjust` and `POST …/credit-accounts/:id/adjust` (§9). The body is `{ amount: MoneyInput, note, idempotencyKey? }`. The amount is signed, in the account's currency and at its precision; otherwise the route answers `400 invalid_amount`. The command writes through `customerCreditServiceFactory` on its transactional `em` (`atomicWrite`, `atomicReplay`). The entry, the audit log and the undo's inverse entry therefore commit together, and `credit.adjusted` is emitted after the commit.
