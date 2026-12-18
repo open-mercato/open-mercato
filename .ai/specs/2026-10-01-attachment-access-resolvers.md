@@ -195,6 +195,8 @@ The generic attachment surfaces apply a parent authorization gate in addition to
 
 The authorization regression coverage includes asymmetric customer and sales feature grants for view and manage, record-specific cache isolation, and the Sync Excel upload and attachment file/delete flow in `TC-ATT-017`. The latter verifies grant, revocation, exact bytes and rejection when the upload record belongs to a different organization.
 
+### Historical Sync Excel upload protection (#8763)
+
 The data migration persists `sync_excel.upload-attachments` on partitions that serve a historical `sync_excel:upload` primary owner or assignment. It preserves current and malformed requirements, accepts both legacy object and array assignments, and skips unrelated scopes. A missing resolver denies the protected rows through the existing requirement check, including when Sync Excel is disabled at upgrade time. A bridge that keeps serving those rows without owner authorization would preserve the gap. A core-team maintainer still needs to acknowledge the historical-access change. [Client and operator migration](../../upgrade-notes/unreleased/2026-12-17-sync-excel-attachment-protection.md) · [Source feedback](https://github.com/open-mercato/open-mercato/pull/9879#pullrequestreview-6310949789).
 
 ### Customers adoption
