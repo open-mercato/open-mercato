@@ -358,7 +358,7 @@ The STABLE legacy activity API returns HTTP 403 for updates or deletes of visibl
 
 Legacy creates and type changes accept built-in non-task activity types and custom activity types configured in the record's organization or inherited from an ancestor. Task types and unconfigured types return HTTP 400 so the legacy activity grant covers only valid legacy activity types. An ordinary edit can retain a bridged historical activity's existing type. Clients should use the canonical interaction API for canonical writes and task types, and configure legitimate custom activity types before using them on the legacy route. Operators should audit integrations, effective permissions by organization, and historical canonical writes before rollout. See the [client and operator upgrade instructions](../../../upgrade-notes/unreleased/2026-12-11-legacy-activity-authorization.md).
 
-The emergency security exception for deprecation steps 1–3 requires named human maintainer approval on [PR #10205](https://github.com/open-mercato/open-mercato/pull/10205).
+The emergency security exception for deprecation steps 1–3 requires a named core-team maintainer's personal approval before the replacement PR can merge. [Original review](https://github.com/open-mercato/open-mercato/pull/10205#pullrequestreview-6342109555)
 
 ### Migration plan
 1. Create `customer_interactions`.
@@ -682,4 +682,4 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Verdict**: Approved
 
 ### 2026-12-11
-- Preserved legacy activity client/operator migration guidance in the unreleased fragment layout after merging current main; the named waiver remains pending.
+- Preserved legacy activity client and operator migration guidance in the unreleased fragment layout. The named waiver remains pending.

@@ -12,4 +12,4 @@ Allowing callers with only `customers.activities.manage` to update or delete can
 
 Use the canonical interactions API with `customers.interactions.manage` for canonical writes and tasks. Review organization grants and historical writes as described in the [client and operator migration](../unreleased/2026-12-11-legacy-activity-authorization.md).
 
-Named core-team waiver of steps 1–3 is pending on [PR #10205](https://github.com/open-mercato/open-mercato/pull/10205).
+A named core-team maintainer's waiver of steps 1–3 is pending. Record the maintainer's name and link to their approval on the replacement PR before merging. [Original review](https://github.com/open-mercato/open-mercato/pull/10205#pullrequestreview-6342109555)
