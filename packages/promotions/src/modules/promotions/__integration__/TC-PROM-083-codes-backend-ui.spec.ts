@@ -13,6 +13,21 @@ function crudTextField(page: Page, fieldId: string) {
   return page.locator(`[data-crud-field-id="${fieldId}"]`).locator('input, textarea').first();
 }
 
+async function gotoCodesAndSearch(page: Page, term: string): Promise<void> {
+  const initialList = page.waitForResponse(
+    (response) =>
+      response.url().includes('/api/promotions/codes')
+      && response.request().method() === 'GET'
+      && response.ok(),
+  );
+  await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
+  await initialList;
+  const searchInput = page.getByPlaceholder('Search promotional codes...');
+  await expect(searchInput).toBeVisible();
+  await searchInput.fill(term);
+  await expect(searchInput).toHaveValue(term);
+}
+
 /**
  * TC-PROM-083: the codes backend pages (`/backend/codes`, `/backend/codes/create`,
  * `/backend/codes/[id]`, Release 4 PLAN.md Step 6.6) through a real browser session —
@@ -63,8 +78,7 @@ test.describe('TC-PROM-083: codes backend pages', () => {
       expect(staticCodeId, 'detail page URL must carry the new code id').toBeTruthy();
 
       // --- It shows up in the list, searchable by name -----------------------
-      await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
-      await page.getByPlaceholder('Search promotional codes...').fill(staticName);
+      await gotoCodesAndSearch(page, staticName);
       await expect(page.getByRole('link', { name: staticName })).toBeVisible();
       await expect(page).toHaveURL((url) => url.pathname === '/backend/codes' && url.searchParams.get('search') === staticName);
 
@@ -171,8 +185,7 @@ test.describe('TC-PROM-083: codes backend pages', () => {
       await page.keyboard.press('Escape');
 
       // --- Delete the static code from the list row action -------------------
-      await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
-      await page.getByPlaceholder('Search promotional codes...').fill(renamedStaticName);
+      await gotoCodesAndSearch(page, renamedStaticName);
       const staticRow = page.getByRole('row', { name: renamedStaticName });
       await expect(staticRow).toBeVisible();
       await staticRow.getByRole('button', { name: 'Open actions' }).click();
