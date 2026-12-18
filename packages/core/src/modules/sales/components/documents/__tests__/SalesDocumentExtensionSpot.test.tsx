@@ -42,6 +42,8 @@ const document: Document = {
   updatedAt: '2026-10-22T10:00:00.000Z',
 }
 
+const surfaces = ['stage-bar', 'closure', 'header-actions'] as const
+
 const retryLastMutation = jest.fn<Promise<boolean>, []>().mockResolvedValue(true)
 
 function contextFor(kind: 'order' | 'quote', record = document): Context {
@@ -65,7 +67,7 @@ function registerWidgets(features = ['approvals.view']) {
   const table: ModuleInjectionTable = {}
 
   for (const kind of ['order', 'quote'] as const) {
-    for (const surface of ['stage-bar', 'closure'] as const) {
+    for (const surface of surfaces) {
       const spotId = `detail:sales.${kind}:${surface}`
       const widgetId = `test.${kind}.${surface}`
       function Widget(props: WidgetProps) {
@@ -109,8 +111,9 @@ function Regions({ kind, record = document, onDataChange = jest.fn() }: {
   const context = contextFor(kind, record)
   return (
     <>
-      <SalesDocumentExtensionSpot surface="stage-bar" context={context} data={record} onDataChange={onDataChange} />
-      <SalesDocumentExtensionSpot surface="closure" context={context} data={record} onDataChange={onDataChange} />
+      {surfaces.map((surface) => (
+        <SalesDocumentExtensionSpot key={surface} surface={surface} context={context} data={record} onDataChange={onDataChange} />
+      ))}
     </>
   )
 }
@@ -136,7 +139,7 @@ describe.each(['order', 'quote'] as const)('sales %s extension regions', (kind) 
     const onDataChange = jest.fn()
     const { findByTestId, queryByTestId } = render(<Regions kind={kind} onDataChange={onDataChange} />)
 
-    for (const surface of ['stage-bar', 'closure']) {
+    for (const surface of surfaces) {
       const spotId = `detail:sales.${kind}:${surface}`
       await findByTestId(spotId)
       expect(received.get(spotId)?.data).toBe(document)
@@ -146,7 +149,7 @@ describe.each(['order', 'quote'] as const)('sales %s extension regions', (kind) 
       const otherKind = kind === 'order' ? 'quote' : 'order'
       expect(queryByTestId(`detail:sales.${otherKind}:${surface}`)).toBeNull()
     }
-    expect(onLoad).toHaveBeenCalledTimes(2)
+    expect(onLoad).toHaveBeenCalledTimes(surfaces.length)
 
     const stage = await findByTestId(`detail:sales.${kind}:stage-bar`)
     fireEvent.click(stage.querySelectorAll('button')[1])
@@ -168,7 +171,7 @@ describe.each(['order', 'quote'] as const)('sales %s extension regions', (kind) 
     await waitFor(() => expect(received.get(spotId)?.data).toBe(updated))
     expect(stage.querySelectorAll('button')[0]).toHaveTextContent('1')
     expect(stage).toHaveTextContent('Updated')
-    expect(onLoad).toHaveBeenCalledTimes(2)
+    expect(onLoad).toHaveBeenCalledTimes(surfaces.length)
   })
 
   it('renders no container or placeholder without registered widgets', async () => {
@@ -189,7 +192,8 @@ describe.each(['order', 'quote'] as const)('sales %s extension regions', (kind) 
     rerender(<Regions kind={kind} />)
     await findByTestId(`detail:sales.${kind}:stage-bar`)
     await findByTestId(`detail:sales.${kind}:closure`)
-    expect(onLoad).toHaveBeenCalledTimes(2)
+    await findByTestId(`detail:sales.${kind}:header-actions`)
+    expect(onLoad).toHaveBeenCalledTimes(surfaces.length)
   })
 
   it('waits for backend authorization before rendering or firing onLoad', async () => {
@@ -204,6 +208,7 @@ describe.each(['order', 'quote'] as const)('sales %s extension regions', (kind) 
     rerender(<Regions kind={kind} />)
     await findByTestId(`detail:sales.${kind}:stage-bar`)
     await findByTestId(`detail:sales.${kind}:closure`)
-    expect(onLoad).toHaveBeenCalledTimes(2)
+    await findByTestId(`detail:sales.${kind}:header-actions`)
+    expect(onLoad).toHaveBeenCalledTimes(surfaces.length)
   })
 })

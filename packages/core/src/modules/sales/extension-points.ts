@@ -44,6 +44,19 @@ export const extensionPoints = defineModuleExtensionPoints({
       scopeContract: 'organizationId and tenantId from the loaded, server-scoped document; widget writes must enforce their own authorization',
       runtimeContract: 'Rendered below document details for closure extensions; no native closure dialog or mutation lifecycle is added',
     }),
+    documentHeaderActions: injectionExtensionHost({
+      family: 'detail',
+      pattern: 'detail:sales.{kind}:header-actions',
+      parameters: {
+        kind: { source: 'SalesDocumentExtensionContext.kind', pattern: '^(order|quote)$' },
+      },
+      supported: ['render-widget'],
+      source: ['components/documents/SalesDocumentExtensionSpot.tsx', 'backend/sales/documents/[id]/page.tsx'],
+      contextContract: 'SalesDocumentExtensionContext: kind, documentId, record, formId, resourceKind, resourceId, retryLastMutation, organizationId, tenantId',
+      dataContract: 'Current sales order or quote record; onDataChange updates the in-page record only',
+      scopeContract: 'organizationId and tenantId from the loaded, server-scoped document; widget writes must enforce their own authorization',
+      runtimeContract: 'Rendered in the document header action row before the built-in utility actions; no native action or mutation lifecycle is added',
+    }),
     documentDetail: injectionExtensionHost({
       family: 'detail',
       pattern: 'sales.document.detail.{kind}:{surface}',

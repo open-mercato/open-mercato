@@ -17,8 +17,10 @@ description: All widget injection spots available in the Sales module.
 | `detail:sales.quote:stage-bar` | Section | Quote extension region immediately below the document header |
 | `detail:sales.order:closure` | Section | Order closure extension region below document details |
 | `detail:sales.quote:closure` | Section | Quote closure extension region below document details |
+| `detail:sales.order:header-actions` | Section | Order actions in the document header, before the built-in utility actions |
+| `detail:sales.quote:header-actions` | Section | Quote actions in the document header, before the built-in utility actions |
 
-The stage-bar and closure regions mount render widgets through `InjectionSpot`. Without matching widgets, they render no placeholder or container. They provide extension regions rather than a built-in stage workflow or closure dialog.
+The stage-bar, closure and header-actions regions mount render widgets through `InjectionSpot`. Without matching widgets, they render no placeholder or container. They provide extension regions rather than a built-in stage workflow or closure dialog. Header-actions widgets render inline in the header action row, next to the message and version history buttons, so keep them to compact buttons or menus.
 
 Widgets receive the current document as `data` and this context, exported as `SalesDocumentExtensionContext` from `@open-mercato/core/modules/sales/components/documents/SalesDocumentExtensionSpot`:
 
