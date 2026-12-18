@@ -684,7 +684,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     companyName={companyDisplayName}
                     companyOrganizationId={data.company.organizationId ?? null}
                     canManage={canEditCompany}
-                    hierarchyRefreshKey={hierarchyRefreshKey}
+                    hierarchyRefreshKey={companyRefreshKey}
                     onOpenHierarchy={() => handleTabChange('hierarchy')}
                     onActionChange={setSectionAction}
                     onTotalChange={setRelationshipsCount}
