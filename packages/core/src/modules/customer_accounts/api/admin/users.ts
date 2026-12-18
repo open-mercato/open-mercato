@@ -23,6 +23,7 @@ import {
   findEntityIdsBySearchTokens,
   type SearchTokenDatabase,
 } from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveCustomerUserVersion } from '@open-mercato/core/modules/customer_accounts/lib/customerUserVersion'
 
 const EMAIL_LIKE_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -232,7 +233,7 @@ export async function GET(req: Request) {
       organizationId,
       organizationName: organizationId ? organizationNameById.get(organizationId) ?? null : null,
       createdAt: user.createdAt,
-      updatedAt: user.updatedAt || null,
+      updatedAt: resolveCustomerUserVersion(user),
       roles: rolesByUserId.get(user.id) ?? [],
     }
   })
