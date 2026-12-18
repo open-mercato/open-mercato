@@ -143,4 +143,27 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
       expect.objectContaining({ module: 'wms', code: 'wms.catalog_inventory_profile_sync_failed' }),
     )
   })
+
+  it.each([
+    { interceptor: productInterceptor, entityId: E.catalog.catalog_product, target: 'product' },
+    { interceptor: variantInterceptor, entityId: E.catalog.catalog_product_variant, target: 'variant' },
+  ])('reports nothing when the $target profile sync succeeds', async ({ interceptor, entityId, target }) => {
+    syncCatalogInventoryProfileMock.mockResolvedValueOnce(undefined)
+    mockReportError.mockClear()
+    mockLoggerError.mockClear()
+    const { context } = contextWithFeatures(true)
+    const request = requestWithIntent(entityId)
+    const before = await interceptor.before!(request, context)
+    const response: InterceptorResponse = { statusCode: 200, body: { id: 'catalog-record-2' }, headers: {} }
+
+    await expect(
+      interceptor.after!(request, response, { ...context, metadata: before.metadata }),
+    ).resolves.toEqual({})
+
+    expect(syncCatalogInventoryProfileMock).toHaveBeenCalledWith(
+      expect.objectContaining({ target, recordId: 'catalog-record-2' }),
+    )
+    expect(mockLoggerError).not.toHaveBeenCalled()
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
 })

@@ -10,7 +10,7 @@ import {
 import { assertCommandFeatures } from '../commands/featureGuard'
 import { buildCatalogInventoryProfileCommandContext, syncCatalogInventoryProfile } from '../lib/catalogInventoryProfileSync'
 
-const logger = createLogger('wms')
+const logger = createLogger('wms').child({ component: 'catalog-profile-sync' })
 
 function resolveRecordId(
   requestBody: Record<string, unknown> | undefined,

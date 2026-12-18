@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   encodeCatalogInventoryProfileIntent,
   WMS_CATALOG_PROFILE_HEADER,
@@ -33,6 +33,7 @@ test('TC-WMS-CATALOG-PROFILE-003: a failed WMS profile sync keeps the committed 
     }),
   }
   const createdProductIds = new Set<string>()
+  const createdProfileIds = new Set<string>()
 
   try {
     const response = await apiRequest(request, 'POST', '/api/catalog/products', {
@@ -52,7 +53,8 @@ test('TC-WMS-CATALOG-PROFILE-003: a failed WMS profile sync keeps the committed 
       { token },
     )
     expect(profilesResponse.status()).toBe(200)
-    const profiles = (await readJsonSafe<{ items: unknown[] }>(profilesResponse))?.items ?? []
+    const profiles = (await readJsonSafe<{ items: Array<{ id: string }> }>(profilesResponse))?.items ?? []
+    for (const profile of profiles) createdProfileIds.add(profile.id)
 
     expect({
       status: response.status(),
@@ -68,6 +70,9 @@ test('TC-WMS-CATALOG-PROFILE-003: a failed WMS profile sync keeps the committed 
       profileCount: 0,
     })
   } finally {
+    for (const profileId of createdProfileIds) {
+      await deleteGeneralEntityIfExists(request, token, '/api/wms/inventory-profiles', profileId)
+    }
     for (const productId of createdProductIds) {
       await deleteCatalogProductIfExists(request, token, productId)
     }
