@@ -31,7 +31,7 @@ import {
   resolveCiphertextGuard,
   resolveEncryptedFieldsForTokenPolicy,
 } from './search-tokens'
-import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
+import { attachAggregateSearchField, filterIndexDocumentForStorage, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
@@ -469,12 +469,13 @@ async function upsertIndexRowProjection(
     return { doc: null, existed, wasDeleted, created: false, revived: false }
   }
 
+  const storedDoc = sql`${JSON.stringify(filterIndexDocumentForStorage(doc))}::jsonb`
   const payload = {
     entity_type: args.entityType,
     entity_id: String(args.recordId),
     organization_id: args.organizationId ?? null,
     tenant_id: args.tenantId ?? null,
-    doc: sql`${JSON.stringify(doc)}::jsonb`,
+    doc: storedDoc,
     index_version: 1,
     updated_at: sql`now()`,
     deleted_at: null,
@@ -489,7 +490,7 @@ async function upsertIndexRowProjection(
         .columns(['entity_type', 'entity_id', 'organization_id_coalesced'])
         .doUpdateSet({
           tenant_id: args.tenantId ?? null,
-          doc: sql`${JSON.stringify(doc)}::jsonb`,
+          doc: storedDoc,
           index_version: 1,
           updated_at: sql`now()`,
           deleted_at: null,
