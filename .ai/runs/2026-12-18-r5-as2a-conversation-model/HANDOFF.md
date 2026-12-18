@@ -1,23 +1,23 @@
 # Handoff — 2026-12-18-r5-as2a-conversation-model
 
-**Last updated:** 2026-12-18T13:35:00Z
+**Last updated:** 2026-12-18T13:48:52Z
 **Branch:** feat/r5-as2a-conversation-model
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13130 (draft)
+**Current phase/step:** Phase 3 Step 3.3
+**Last commit:** 60ced3e0d3 — feat(assisted_selling): open-thread command and request validators
 
 ## What just happened
-- Run started; prerequisites (AS1, CA10a, shared helpers) confirmed on `origin/main` `9dfad48fdc`.
+- Steps 1.1–3.2 landed: spec rev 6.6, four entities + migration A + snapshot, privacy class + handler + DI, encryption maps + backfill migration B, helpers, open-thread command and validators. Checkpoint 1 green.
 
 ## Next concrete action
-- Step 1.1: amend the assisted-selling spec (rev 6.6).
+- Step 3.3: `api/threads/route.ts` (GET/POST), i18n keys `errors.list_failed` / `errors.unexpected` in five locales + compat copies, route tests.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: skipped (no UI in this step)
+- Dev runtime runnable: unknown (not probed yet)
+- Browser / UI checks: skipped (no UI)
 - Database/migration state: clean; never `yarn db:migrate` against the shared database
 
 ## Worktree
