@@ -23,3 +23,7 @@
 - Checkpoint 2: TC-CGRP-037 4/4 on the ephemeral environment after two harness fixes (GDPR notice at 390 px, mobile Details/Activity switch); TC-CGRP-018/033/035/036 green.
 - Decision: the adjust POST keeps `apiCallOrThrow` with a justified `om-ds/require-loading-state` disable (CrudForm owns the pending state), following `forms/ui/public/PublicFormRunnerPage.tsx`.
 - Follow-up docs issue #13144 (RL-44).
+
+## 2026-12-18T18:31:02Z — resume end
+- Final gate recorded; om-auto-review-pr --autofix: 5 Low findings fixed in 0106e64147; TC-CGRP-037 re-run 4/4.
+- PR flipped to ready, labels set, status complete. https://github.com/open-mercato/open-mercato/pull/13134

@@ -32,3 +32,7 @@
 ## Integration
 
 - TC-CGRP-037 4/4 pass on an ephemeral environment; TC-CGRP-018, 033, 035, 036 pass (checkpoint-2-checks.md). The full suite was not run locally: a full ephemeral run takes hours on this machine and the change is confined to the customer_groups credit panel, the ledger route's additive `orderId`, and the module's `optionalRequires`; CI's ephemeral integration job runs the full suite.
+
+## After the review fixes (0106e64147)
+
+customer-groups jest 855 passed; customer-groups typecheck, eslint on the panel, `lint:ds`, `check:module-coupling --fail` and `i18n:check-usage` pass; TC-CGRP-037 4/4 on a fresh ephemeral environment (9.3 min).
