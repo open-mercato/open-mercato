@@ -12,6 +12,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { JsonValue } from '@open-mercato/shared/lib/json'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   InventoryBalance,
   PutawayTask,
@@ -227,6 +228,24 @@ async function withLockedPutawayTask<T>(
     })
     return fn(task, trx)
   })
+}
+
+async function assertPutawayAssigneeExists(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  assignedTo: string,
+  scope: Scope,
+): Promise<void> {
+  const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.toLowerCase() : null
+  if (actorUserId && actorUserId === assignedTo.toLowerCase()) return
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: assignedTo, tenantId: scope.tenantId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!user) throw new CrudHttpError(400, { error: 'putaway_assignee_not_found' })
 }
 
 async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, scope: Scope) {
@@ -900,6 +919,7 @@ const assignPutawayTaskCommand: CommandHandler<PutawayTaskAssignInput, { taskId:
     const scope = resolveScope(ctx, input)
     const task = await withLockedPutawayTask(em, ctx, input.id, scope, async (locked, trx) => {
       assertPutawayAssignable(locked.status)
+      await assertPutawayAssigneeExists(trx, ctx, input.assignedTo, scope)
       locked.assignedTo = input.assignedTo
       await trx.flush()
       return locked

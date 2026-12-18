@@ -82,6 +82,7 @@ describe('flashMutationError', () => {
     ['invalid_qc_transition', 'wms.errors.invalidQcTransition'],
     ['location_capacity_exceeded', 'wms.errors.codes.locationCapacityExceeded'],
     ['putaway_lot_mismatch', 'wms.errors.codes.putawayLotMismatch'],
+    ['putaway_assignee_not_found', 'wms.errors.codes.putawayAssigneeNotFound'],
     ['putaway_quantity_exceeds_task', 'wms.errors.codes.putawayQuantityExceedsTask'],
     ['invalid_putaway_quantity', 'wms.errors.codes.invalidPutawayQuantity'],
     ['invalid_putaway_state', 'wms.errors.invalidPutawayState'],
