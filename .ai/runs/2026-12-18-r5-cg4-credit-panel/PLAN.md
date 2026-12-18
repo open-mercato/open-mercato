@@ -21,6 +21,7 @@
 | 1 | 1.4 | Credit panel create, edit and adjust dialogs | inline | done | 0ee788b61c |
 | 2 | 2.1 | TC-CGRP-037 credit panel UI spec | inline | done | 4633beda26 |
 | 2 | 2.2 | Spec changelog entry | inline | done | 56c2856c3f |
+| 2 | 2.2-review-fix | Review fixes: stale accounts answer, adjust server errors, gated order link, test cleanup | inline | done | (this commit) |
 
 ## Goal
 

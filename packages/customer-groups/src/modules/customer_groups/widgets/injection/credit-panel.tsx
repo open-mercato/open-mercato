@@ -227,23 +227,30 @@ export function CreditPanelWidget({ context }: InjectionWidgetComponentProps<unk
   const canManage = chromeReady && hasFeature(chromePayload?.grantedFeatures, CREDIT_MANAGE_FEATURE)
   const canAdjust = chromeReady && hasFeature(chromePayload?.grantedFeatures, CREDIT_ADJUST_FEATURE)
 
+  const latestRequest = React.useRef(0)
+
   const loadAccounts = React.useCallback(async () => {
     if (!customerId) return
+    const requestId = latestRequest.current + 1
+    latestRequest.current = requestId
+    const settle = (next: AccountsState) => {
+      if (latestRequest.current === requestId) setState(next)
+    }
     try {
       const res = await apiCall<{ items?: unknown[] }>(
         `${CREDIT_ACCOUNTS_API_PATH}?customerId=${encodeURIComponent(customerId)}&pageSize=${CREDIT_ACCOUNTS_PAGE_SIZE}`,
       )
       if (res.status === 403) {
-        setState({ status: 'forbidden' })
+        settle({ status: 'forbidden' })
         return
       }
       if (!res.ok || !res.result) {
-        setState({ status: 'error' })
+        settle({ status: 'error' })
         return
       }
-      setState({ status: 'ready', accounts: mapCreditAccountRows(res.result.items) })
+      settle({ status: 'ready', accounts: mapCreditAccountRows(res.result.items) })
     } catch {
-      setState({ status: 'error' })
+      settle({ status: 'error' })
     }
   }, [customerId])
 

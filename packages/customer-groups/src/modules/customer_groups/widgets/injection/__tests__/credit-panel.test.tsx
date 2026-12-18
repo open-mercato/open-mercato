@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall, apiCallOrThrow, readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -251,6 +251,37 @@ describe('CreditPanelWidget states', () => {
   })
 })
 
+describe('CreditPanelWidget stale responses', () => {
+  it('ignores a late accounts answer for the previous customer', async () => {
+    const otherCompanyId = '77777777-7777-4777-8777-777777777777'
+    const otherAccountId = '88888888-8888-4888-8888-888888888888'
+    let releaseFirst: (value: unknown) => void = () => undefined
+    apiCallMock.mockImplementation(async (input: unknown) => {
+      const url = String(input)
+      if (url.includes(`customerId=${COMPANY_ID}`)) {
+        await new Promise((resolve) => {
+          releaseFirst = resolve
+        })
+        return { ok: true, status: 200, result: { items: [accountRow()] }, response: {} as Response } as never
+      }
+      return {
+        ok: true,
+        status: 200,
+        result: { items: [{ ...accountRow(), id: otherAccountId, customer_id: otherCompanyId }] },
+        response: {} as Response,
+      } as never
+    })
+    const view = renderPanel()
+    view.rerender(<CreditPanelWidget context={{ resourceKind: 'customers.company', resourceId: otherCompanyId }} />)
+    expect(await screen.findByTestId(`credit-account-${otherAccountId}`)).toBeInTheDocument()
+    await act(async () => {
+      releaseFirst(undefined)
+    })
+    expect(screen.queryByTestId(`credit-account-${ACCOUNT_ID}`)).toBeNull()
+    expect(screen.getByTestId(`credit-account-${otherAccountId}`)).toBeInTheDocument()
+  })
+})
+
 describe('CreditPanelWidget on a person page', () => {
   it('links a person with a company to the company page', async () => {
     mockApi({ accounts: { ok: true, status: 200, result: { items: [] } } })
@@ -323,6 +354,8 @@ describe('CreditPanelWidget ledger', () => {
   }
 
   it('labels types, sources and release reasons and links the order', async () => {
+    enabledModules.current = ['customers', 'sales']
+    grantedFeatures.current = ['customer_groups.credit.view', 'sales.orders.view']
     mockApi({
       ledger: () => ({
         ok: true,
@@ -353,6 +386,32 @@ describe('CreditPanelWidget ledger', () => {
     expect(within(adjust).getByText('Staff')).toBeInTheDocument()
     expect(within(adjust).getByText('Goodwill')).toBeInTheDocument()
     expect(within(adjust).queryByRole('link', { name: 'View order' })).toBeNull()
+  })
+
+  it.each([
+    ['the viewer lacks sales.orders.view', ['customers', 'sales'], ['customer_groups.credit.view']],
+    ['the sales module is disabled', ['customers'], ['customer_groups.credit.view', 'sales.orders.view']],
+  ])('keeps the order reference without a link when %s', async (_label, modules, features) => {
+    enabledModules.current = modules
+    grantedFeatures.current = features
+    mockApi({
+      ledger: () => ({
+        ok: true,
+        status: 200,
+        result: {
+          items: [ledgerEntry({ id: 'release-1', entryType: 'release', sourceType: 'checkout', note: 'order_cancelled', orderId: ORDER_ID })],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+          totalPages: 1,
+        },
+      }),
+    })
+    renderPanel()
+    await openLedger()
+    const release = await screen.findByTestId('ledger-row-release-1')
+    expect(within(release).getByText('Order cancelled')).toBeInTheDocument()
+    expect(within(release).queryByRole('link', { name: 'View order' })).toBeNull()
   })
 
   it('requests the next ledger page with pageSize 20', async () => {
@@ -641,6 +700,15 @@ describe('CreditPanelWidget adjust dialog', () => {
     fillAdjust('150', 'Goodwill')
     fireEvent.click(post)
     expect((await screen.findAllByText('The amount is not valid for this account.')).length).toBeGreaterThan(0)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('shows a server refusal such as no_account as a form error and keeps the dialog open', async () => {
+    apiCallOrThrowMock.mockRejectedValue(serverError('The credit account is no longer live.', { code: 'no_account', status: 422 }))
+    const post = await openAdjust()
+    fillAdjust('150', 'Goodwill')
+    fireEvent.click(post)
+    expect((await screen.findAllByText('The credit account is no longer live.')).length).toBeGreaterThan(0)
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 

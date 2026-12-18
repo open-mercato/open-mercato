@@ -234,6 +234,10 @@ test.describe('TC-CGRP-037: credit panel on customer pages', () => {
       expect(overflows, 'a long unbroken hold reason must not cause sideways scroll at 390 px').toBe(false);
       await attachScreenshot(page, testInfo, 'company-on-hold-390');
     } finally {
+      if (companyId) {
+        const { items: leftovers } = await listCreditAccounts(request, adminToken, `customerId=${companyId}`).catch(() => ({ items: [] }));
+        accountIds.push(...leftovers.map((account) => account.id));
+      }
       await deleteCreditAccountsInDb(accountIds);
       await deleteEntityIfExists(request, adminToken, COMPANIES_PATH, companyId);
       for (const currencyId of currencyIds) {

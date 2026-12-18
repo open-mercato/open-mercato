@@ -32,7 +32,6 @@ type RouteContext = { params: Promise<{ id: string }> | { id: string } }
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 
-// A release row carries no order id of its own; the order is the one of the reservation it releases.
 export function resolveLedgerEntryOrderId(
   entry: CustomerCreditLedgerEntry,
   relatedReserveOrderIds?: ReadonlyMap<string, string | null>,

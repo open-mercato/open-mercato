@@ -318,8 +318,8 @@ export function AdjustCreditDialog({
           idempotency.current = { key: mintIdempotencyKey(), signature: null }
           throw createCrudFormError(server.message ?? t('customer_groups.errors.idempotency_key_mismatch', 'This idempotency key was already used for a different request.'))
         }
-        if (server.status === 400 && !server.code && server.message) {
-          throw createCrudFormError(server.message, { note: server.message })
+        if (server.message && server.status !== null && server.status >= 400 && server.status < 500) {
+          throw createCrudFormError(server.message)
         }
         throw createCrudFormError(t('customer_groups.errors.creditAdjustFailed', 'Failed to post the credit adjustment.'))
       }

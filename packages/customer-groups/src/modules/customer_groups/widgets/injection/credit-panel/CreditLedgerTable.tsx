@@ -4,6 +4,9 @@ import * as React from 'react'
 import Link from 'next/link'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
@@ -90,9 +93,14 @@ function formatMoney(money: CreditMoney, locale: string | undefined): string {
   return formatCurrency(money.amount, money.currencyCode, locale) ?? money.amount
 }
 
+const SALES_ORDERS_VIEW_FEATURE = 'sales.orders.view'
+
 export function CreditLedgerTable({ accountId }: { accountId: string }) {
   const t = useT()
   const locale = useLocale()
+  const salesEnabled = useModuleEnabled('sales') === true
+  const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
+  const canOpenOrders = salesEnabled && chromeReady && hasFeature(chromePayload?.grantedFeatures, SALES_ORDERS_VIEW_FEATURE)
   const [page, setPage] = React.useState(1)
   const [ledger, setLedger] = React.useState<LedgerPage>({ items: [], total: 0, totalPages: 1 })
   const [isLoading, setIsLoading] = React.useState(true)
@@ -184,7 +192,7 @@ export function CreditLedgerTable({ accountId }: { accountId: string }) {
           return (
             <div className="flex min-w-0 flex-col gap-1">
               {note ? <span className="break-words text-foreground">{note}</span> : null}
-              {row.original.orderId ? (
+              {canOpenOrders && row.original.orderId ? (
                 <Link
                   href={`/backend/sales/orders/${encodeURIComponent(row.original.orderId)}`}
                   className="text-xs font-medium text-primary underline-offset-4 hover:underline"
@@ -197,7 +205,7 @@ export function CreditLedgerTable({ accountId }: { accountId: string }) {
         },
       },
     ],
-    [locale, t],
+    [canOpenOrders, locale, t],
   )
 
   return (
