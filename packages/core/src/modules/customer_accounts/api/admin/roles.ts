@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -135,7 +136,7 @@ export async function POST(req: Request) {
     slug: role.slug,
     tenantId,
     organizationId,
-  }).catch(() => undefined)
+  }, organizationEventScope({ tenantId, organizationId })).catch(() => undefined)
 
   return NextResponse.json({
     ok: true,
@@ -148,6 +149,7 @@ export async function POST(req: Request) {
       isSystem: role.isSystem,
       customerAssignable: role.customerAssignable,
       createdAt: role.createdAt,
+      updatedAt: role.updatedAt ?? role.createdAt,
     },
   }, { status: 201 })
 }
@@ -173,6 +175,7 @@ const roleResponseSchema = z.object({
   isSystem: z.boolean(),
   customerAssignable: z.boolean(),
   createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime().nullable(),
 })
 
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })

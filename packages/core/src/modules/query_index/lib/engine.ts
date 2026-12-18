@@ -19,6 +19,7 @@ import { type Kysely, sql, type RawBuilder, type ExpressionBuilder } from 'kysel
 import type { EventBus } from '@open-mercato/events'
 import { beginCoverageRead, readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
 import { markCoverageReadHint } from './coverage-refresh-hint'
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
@@ -1804,6 +1805,15 @@ export class HybridQueryEngine implements QueryEngine {
       const applySort = (q: AnyBuilder): AnyBuilder => {
         let next = q
         if (requiresPlaintextSort) return next
+        if (Array.isArray(opts.preferredIdOrder) && opts.preferredIdOrder.length > 0) {
+          next = next.leftJoin(
+            sql`unnest(${sql.val(opts.preferredIdOrder)}::text[]) WITH ORDINALITY AS _om_id_order(_id, _pos)` as any,
+            (join: any) => join.on(sql`_om_id_order._id = (${sql.ref(qualify('id'))})::text`),
+          )
+          next = next.orderBy(sql`_om_id_order._pos asc nulls last`)
+          next = next.orderBy(qualify('id'), SortDir.Asc)
+          return next
+        }
         for (const s of resolvedSorts) {
           const fieldName = String(s.field)
           if (fieldName.startsWith('cf:')) {
@@ -1990,12 +2000,12 @@ export class HybridQueryEngine implements QueryEngine {
           .slice((page - 1) * pageSize, page * pageSize)
           .map((row) => row.id)
 
-        if (sortTruncated && cap !== null && counted) {
+        if (sortTruncated && cap !== null) {
           encryptedSortRowCapWarning = {
             entity,
             sortFields: resolvedSorts.map((s) => String(s.field)),
             maxRows: cap,
-            totalMatched: counted.total,
+            totalMatched: counted?.total ?? candidateRowsRaw.length,
           }
         }
 
@@ -3651,6 +3661,7 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   private async indexAnyRows(entity: string): Promise<boolean> {
+    if (isQueryIndexEntityExcluded(entity)) return false
     const db = this.getDb() as any
     const coverage = await db
       .selectFrom('entity_index_coverage')
@@ -3731,6 +3742,7 @@ export class HybridQueryEngine implements QueryEngine {
     organizationIdOverride?: string | null
   ) {
     if (!this.isAutoReindexEnabled()) return
+    if (isQueryIndexEntityExcluded(entity)) return
     const bus = this.resolveEventBus()
     if (!bus) return
     const payload = {

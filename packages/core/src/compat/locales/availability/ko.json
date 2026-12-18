@@ -1,6 +1,9 @@
 {
   "availability.audit.create": "재고 가용성 정책 생성",
   "availability.audit.delete": "재고 가용성 정책 삭제",
+  "availability.audit.reservations.commit": "체크아웃 재고 예약을 주문으로 확정",
+  "availability.audit.reservations.release": "체크아웃 재고 예약 해제",
+  "availability.audit.reservations.reserve": "체크아웃 재고 예약",
   "availability.audit.update": "재고 가용성 정책 수정",
   "availability.check.action.run": "확인 실행",
   "availability.check.action.running": "실행 중…",
@@ -32,6 +35,10 @@
   "availability.errors.unauthorized": "권한이 없습니다",
   "availability.errors.variantNotFound": "해당 옵션이 없습니다",
   "availability.nav.group": "가용성",
+  "availability.notifications.stockLostAfterPayment.body": "주문이 재고를 확보하기 전에 예약된 재고를 잃었습니다. 더 이상 사용할 수 없는 품목: {sellableCount}개. 주문을 열어 처리 방법을 결정하세요.",
+  "availability.notifications.stockLostAfterPayment.title": "주문 재고를 확보하지 못했습니다",
+  "availability.optionalRequires.notifications": "주문이 확정 전에 예약 재고를 잃었을 때의 알림",
+  "availability.optionalRequires.sales": "재고 손실 알림에서 해당 주문으로 연결되는 링크",
   "availability.policies.create.title": "가용성 정책 생성",
   "availability.policies.edit.notFound": "가용성 정책을 찾을 수 없습니다",
   "availability.policies.edit.readOnly": "이 정책은 보기 전용입니다. 변경할 권한이 없습니다.",
@@ -91,10 +98,12 @@
   "availability.policies.list.success.deleted": "가용성 정책이 삭제되었습니다",
   "availability.policies.list.title": "가용성 정책",
   "availability.policies.nav.title": "가용성 정책",
+  "availability.reservations.errors.duplicateLine": "각 상품과 옵션은 한 번만 포함할 수 있습니다. 중복된 항목은 하나의 수량으로 합쳐 주세요.",
   "availability.states.backorder": "이월 주문",
   "availability.states.in_stock": "재고 있음",
   "availability.states.low_stock": "재고 부족",
   "availability.states.not_tracked": "추적 안 함",
   "availability.states.out_of_stock": "품절",
-  "availability.states.preorder": "예약 주문"
+  "availability.states.preorder": "예약 주문",
+  "notifications.categories.availability": "재고 가용성"
 }

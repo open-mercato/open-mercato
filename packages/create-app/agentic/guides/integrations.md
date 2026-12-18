@@ -13,7 +13,7 @@ Build business integration providers with host contracts for sync, webhooks, que
 | Commerce/ERP sync | `DataSyncAdapter`, mappings/presets, external IDs, cursors, reconciliation, progress. |
 | Generic webhook | Standard signing/verification, replay protection, delivery queue/log/status, scoped configuration. |
 | File import/export | Streaming parser/writer, format adapter, progress, cleanup, row errors, formula neutralization. |
-| Storage/media | Provider adapter, scoped object keys, signed access, metadata, cleanup and lifecycle. |
+| Storage/media | Resolve `storageProviderService` (`@open-mercato/shared/lib/storage/storage-service`) from DI (`forDefault`, `forProvider`, `forPartition`) for tenant-scoped uploads, `visibility: 'public'` verified `publicUrl`, `downloadUrl`, and `getSignedUrl`; use `attachmentService.createScoped` only when Attachment Library, image resizing, or OCR is needed. Register providers in `src/providers/storage.ts`. |
 
 ## Package and Activation
 

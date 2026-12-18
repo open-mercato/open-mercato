@@ -66,6 +66,7 @@ test.describe('TC-PROM-083: codes backend pages', () => {
       await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
       await page.getByPlaceholder('Search promotional codes...').fill(staticName);
       await expect(page.getByRole('link', { name: staticName })).toBeVisible();
+      await expect(page).toHaveURL((url) => url.pathname === '/backend/codes' && url.searchParams.get('search') === staticName);
 
       // --- Edit it from the detail page ---------------------------------------
       await page.getByRole('link', { name: staticName }).click();

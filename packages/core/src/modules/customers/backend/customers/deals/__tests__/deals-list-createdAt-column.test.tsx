@@ -1,0 +1,190 @@
+/**
+ * @jest-environment jsdom
+ *
+ * Regression coverage for the Deals list "Created" column:
+ * `created_at` is stored and returned by the API, and `sortFieldMap.createdAt`
+ * already maps it to `created_at` server-side. This test exercises the list
+ * page's own wiring — the column header, the `created_at` -> `createdAt`
+ * mapping in `mapDeal()`, and the click-to-sort affordance.
+ */
+
+import * as React from 'react'
+import { screen, fireEvent, waitFor } from '@testing-library/react'
+import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import en from '../../../../i18n/en.json'
+import CustomersDealsPage from '../page'
+
+let searchParams = new URLSearchParams('')
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => '/backend/customers/deals',
+  useRouter: () => ({ push: jest.fn(), back: jest.fn(), replace: jest.fn() }),
+  useSearchParams: () => searchParams,
+}))
+
+jest.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: (opts: { count: number }) => {
+    const size = 48
+    const items = Array.from({ length: opts.count }, (_, index) => ({
+      index,
+      key: index,
+      start: index * size,
+      end: (index + 1) * size,
+      size,
+    }))
+    return {
+      getVirtualItems: () => items,
+      getTotalSize: () => opts.count * size,
+    }
+  },
+}))
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => {
+  const apiCallMock = jest.fn<Promise<{ ok: boolean; status: number; result: unknown; response: unknown; cacheStatus: unknown }>, unknown[]>(async () => ({
+    ok: true,
+    status: 200,
+    result: { items: [] },
+    response: {},
+    cacheStatus: null,
+  }))
+  return {
+    apiCall: apiCallMock,
+    apiCallOrThrow: jest.fn(async (...args: unknown[]) => apiCallMock(...args)),
+    readApiResultOrThrow: jest.fn(async (...args: unknown[]) => {
+      const call = await apiCallMock(...args)
+      return call.result
+    }),
+    withScopedApiRequestHeaders: (_headers: unknown, run: () => unknown) => run(),
+  }
+})
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: async ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
+}))
+
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn(() => false) }))
+
+jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
+  useCustomFieldDefs: () => ({ data: [] }),
+  useCustomFieldDefinitionsPayload: () => ({ data: { items: [], fieldsets: [] } }),
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
+  useInjectionDataWidgets: () => ({ widgets: [], isLoading: false, error: null }),
+}))
+
+jest.mock('../../../../components/DealsKpiStrip', () => ({
+  DealsKpiStrip: () => null,
+}))
+
+jest.mock('../../../../components/detail/hooks/useCustomerDictionary', () => ({
+  ensureCustomerDictionary: jest.fn(async () => ({ map: {} })),
+  invalidateCustomerDictionary: jest.fn(async () => {}),
+}))
+
+jest.mock('../../../../components/detail/assignableStaff', () => ({
+  fetchAssignableStaffMembers: jest.fn(async () => []),
+  mapAssignableStaffToFilterOptions: jest.fn(() => []),
+  ensureCurrentUserFilterOption: jest.fn((options: unknown[]) => options),
+}))
+
+const dict = en as Record<string, string>
+
+const DEAL_ID = '11111111-1111-4111-8111-111111111111'
+const CREATED_AT = '2026-01-05T10:00:00.000Z'
+const UPDATED_AT = '2026-02-10T10:00:00.000Z'
+const EXPECTED_CLOSE_AT = '2026-03-20T10:00:00.000Z'
+
+function mockDealsRoutes() {
+  ;(apiCall as jest.Mock).mockImplementation(async (input: unknown) => {
+    const url = typeof input === 'string' ? input : String(input)
+    if (url.startsWith('/api/customers/deals?') || url === '/api/customers/deals') {
+      return {
+        ok: true,
+        status: 200,
+        result: {
+          items: [
+            {
+              id: DEAL_ID,
+              title: 'Acme renewal',
+              status: 'open',
+              created_at: CREATED_AT,
+              updated_at: UPDATED_AT,
+              expected_close_at: EXPECTED_CLOSE_AT,
+            },
+          ],
+          total: 1,
+          totalPages: 1,
+        },
+        response: {},
+        cacheStatus: null,
+      }
+    }
+    if (url.startsWith('/api/perspectives/')) {
+      return { ok: false, status: 404, result: null, response: {}, cacheStatus: null }
+    }
+    return { ok: true, status: 200, result: { items: [] }, response: {}, cacheStatus: null }
+  })
+}
+
+function findCreatedHeaderButton() {
+  return screen.getByRole('button', { name: /^created$/i })
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  searchParams = new URLSearchParams('')
+  mockDealsRoutes()
+})
+
+describe('Deals list — the Created column', () => {
+  it('renders the localized header and the formatted creation date', async () => {
+    renderWithProviders(<CustomersDealsPage />, { dict })
+
+    await screen.findByText('Acme renewal')
+
+    expect(findCreatedHeaderButton()).toBeInTheDocument()
+
+    const expectedCreatedLabel = new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(CREATED_AT))
+    const cell = screen.getByText(expectedCreatedLabel)
+    expect(cell.closest('td')).toBeTruthy()
+  })
+
+  it('formats the creation date using the active UI locale', async () => {
+    renderWithProviders(<CustomersDealsPage />, { locale: 'pl', dict })
+
+    await screen.findByText('Acme renewal')
+
+    const expectedPlLabel = new Intl.DateTimeFormat('pl', { dateStyle: 'medium' }).format(new Date(CREATED_AT))
+    const cell = screen.getByText(expectedPlLabel)
+    expect(cell.closest('td')).toBeTruthy()
+  })
+
+  it('is wired into sorting: clicking the header re-fetches the list sorted by createdAt', async () => {
+    renderWithProviders(<CustomersDealsPage />, { dict })
+
+    await screen.findByText('Acme renewal')
+    const callsBefore = (apiCall as jest.Mock).mock.calls.length
+
+    fireEvent.click(findCreatedHeaderButton())
+
+    await waitFor(() => {
+      expect((apiCall as jest.Mock).mock.calls.length).toBeGreaterThan(callsBefore)
+    })
+
+    const sortedCall = (apiCall as jest.Mock).mock.calls
+      .map(([url]) => String(url))
+      .reverse()
+      .find((url) => url.startsWith('/api/customers/deals?'))
+    expect(sortedCall).toBeTruthy()
+
+    const params = new URLSearchParams(sortedCall!.split('?')[1])
+    expect(params.get('sort')).toBe('createdAt')
+    expect(params.get('order')).toBe('asc')
+  })
+})

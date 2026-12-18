@@ -305,6 +305,8 @@ function ReplyModeFields({ compose }: ComposeProps) {
 }
 
 function MessageAttachments({ compose }: ComposeProps) {
+  if (!compose.showAttachmentSection) return null
+
   return (
     <AttachmentsSection
       entityId={compose.attachmentEntityId}

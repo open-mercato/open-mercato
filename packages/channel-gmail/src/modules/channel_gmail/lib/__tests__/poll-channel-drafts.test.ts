@@ -50,11 +50,15 @@ it('persists draft-only poll progress, then ingests only delivered mail on the n
   type TestEntityManager = {
     findOne: typeof findOne
     fork: () => TestEntityManager
+    execute: (sql: string) => Promise<unknown[]>
     transactional: (work: (transaction: TestEntityManager) => Promise<unknown>) => Promise<unknown>
   }
   const em: TestEntityManager = {
     findOne,
     fork: () => em,
+    execute: jest.fn(async (sql: string) => (
+      sql.includes('inbound_sources_updated_at') ? [{ inbound_sources_updated_at: null, is_active: true }] : []
+    )),
     transactional: jest.fn(async (work: (transaction: TestEntityManager) => Promise<unknown>) => {
       const result = await work(em)
       saved = structuredClone(managed)

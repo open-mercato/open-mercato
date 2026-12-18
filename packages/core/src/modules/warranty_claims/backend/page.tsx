@@ -25,9 +25,10 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { emitProgressUpdate } from '@open-mercato/shared/lib/frontend/progressEvents'
+import { runClientBulkOperation } from '@open-mercato/ui/backend/utils/clientBulkOperation'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDateTime, formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { Plus } from 'lucide-react'
 import {
   fetchAssignableStaffMembersPage,
@@ -310,99 +311,24 @@ type BulkProgressLabels = {
   name: string
 }
 
-function createClientProgressJobId(jobType: string): string {
-  const cryptoRef =
-    typeof globalThis !== 'undefined'
-      ? (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
-      : undefined
-  if (cryptoRef && typeof cryptoRef.randomUUID === 'function') {
-    return `client:${cryptoRef.randomUUID()}`
-  }
-  return `client:${jobType}:${Date.now()}:${Math.random().toString(36).slice(2)}`
-}
-
-function calculateBulkProgressPercent(processed: number, total: number): number {
-  if (total <= 0) return 100
-  return Math.max(0, Math.min(100, Math.round((processed / total) * 100)))
-}
-
-function calculateBulkEtaSeconds(startedAtMs: number, processed: number, total: number): number | null {
-  if (processed <= 0 || processed >= total) return null
-  const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAtMs) / 1000))
-  return Math.ceil((elapsedSeconds / processed) * (total - processed))
-}
-
 async function runBulkClaimActionWithProgress(
   rows: ClaimRow[],
   progress: BulkProgressLabels,
   execute: (claim: ClaimRow) => Promise<unknown>,
   fallbackErrorMessage: string,
 ): Promise<{ succeeded: number; failures: BulkFailure[] }> {
-  let succeeded = 0
-  const failures: BulkFailure[] = []
-  const progressJobId = rows.length > 0 ? createClientProgressJobId(progress.jobType) : null
-  const startedAtMs = Date.now()
-  const startedAt = new Date(startedAtMs).toISOString()
-  if (progressJobId) {
-    emitProgressUpdate({
-      jobId: progressJobId,
-      jobType: progress.jobType,
-      name: progress.name,
-      description: null,
-      meta: null,
-      status: 'running',
-      progressPercent: 0,
-      processedCount: 0,
-      totalCount: rows.length,
-      etaSeconds: null,
-      cancellable: false,
-      startedAt,
-    })
+  const outcome = await runClientBulkOperation(
+    rows,
+    async (claim) => {
+      const error = await execute(claim)
+      if (error) throw error instanceof Error ? error : new Error(fallbackErrorMessage)
+    },
+    { kind: 'update', fallbackErrorMessage, progress: { jobType: progress.jobType, name: progress.name } },
+  )
+  return {
+    succeeded: outcome.succeeded.length,
+    failures: outcome.failures.map((failure) => ({ message: failure.message })),
   }
-  for (const claim of rows) {
-    const error = await execute(claim)
-    if (error) failures.push({ message: error instanceof Error ? error.message : fallbackErrorMessage })
-    else succeeded += 1
-    if (progressJobId) {
-      const processed = succeeded + failures.length
-      emitProgressUpdate({
-        jobId: progressJobId,
-        jobType: progress.jobType,
-        name: progress.name,
-        description: null,
-        meta: null,
-        status: 'running',
-        progressPercent: calculateBulkProgressPercent(processed, rows.length),
-        processedCount: processed,
-        totalCount: rows.length,
-        etaSeconds: calculateBulkEtaSeconds(startedAtMs, processed, rows.length),
-        cancellable: false,
-        startedAt,
-      })
-    }
-  }
-  if (progressJobId) {
-    emitProgressUpdate({
-      jobId: progressJobId,
-      jobType: progress.jobType,
-      name: progress.name,
-      description: null,
-      meta: { succeededCount: succeeded, failedCount: failures.length },
-      status: failures.length === rows.length && rows.length > 0 ? 'failed' : 'completed',
-      progressPercent: 100,
-      processedCount: rows.length,
-      totalCount: rows.length,
-      etaSeconds: 0,
-      cancellable: false,
-      startedAt,
-      finishedAt: new Date().toISOString(),
-      errorMessage:
-        failures.length === rows.length && failures[0]?.message
-          ? failures[0].message
-          : null,
-    })
-  }
-  return { succeeded, failures }
 }
 
 export default function WarrantyClaimsPage() {
@@ -1078,7 +1004,7 @@ export default function WarrantyClaimsPage() {
         header: t('warranty_claims.list.column.updatedAt'),
         meta: { maxWidth: '96px' },
         cell: ({ row }) => (
-          <span className="text-sm text-muted-foreground" title={formatDateTime(row.original.updatedAt) ?? undefined}>
+          <span className="text-sm text-muted-foreground" title={formatDisplayDateTime(row.original.updatedAt) ?? undefined}>
             {formatRelativeTime(row.original.updatedAt, { locale }) ?? t('warranty_claims.common.noValue')}
           </span>
         ),

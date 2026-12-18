@@ -2,6 +2,8 @@ import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { MESSAGE_COMPOSER_UPLOAD_PREFIX } from '@open-mercato/shared/modules/messages/compose-payload'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChromePolicy } from '../BackendChromeProvider'
 import { flash } from '../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { buildOptimisticLockHeader } from '../utils/optimisticLock'
@@ -89,6 +91,7 @@ export type UseMessageComposeResult = {
   isComposePublicVisibility: boolean
   attachmentEntityId: string
   attachmentRecordId: string
+  showAttachmentSection: boolean
   recipientIds: string[]
   setRecipientIds: React.Dispatch<React.SetStateAction<string[]>>
   messageType: string
@@ -157,6 +160,7 @@ export function useMessageCompose({
   onCancel,
 }: UseMessageComposeParams): UseMessageComposeResult {
   const t = useT()
+  const chromePolicy = useBackendChromePolicy()
   const variant = variantProp
   const isOpen = inline ? true : Boolean(open)
   const recipientSuggestionsCacheRef = React.useRef<TagsInputOption[] | null>(null)
@@ -238,6 +242,18 @@ export function useMessageCompose({
 
   const attachmentEntityId = variant === 'compose' && messageId ? 'messages:message' : 'attachments:library'
   const attachmentRecordId = variant === 'compose' && messageId ? messageId : temporaryAttachmentRecordId
+  const replyAttachmentAccessDenied = variant === 'reply'
+    && chromePolicy.features !== undefined
+    && !hasFeature(chromePolicy.features, 'attachments.view')
+  const showAttachmentSection = variant !== 'reply'
+    || (chromePolicy.state !== 'pending' && !replyAttachmentAccessDenied)
+  const exposedReplyAttachmentRecordRef = React.useRef<string | null>(null)
+
+  React.useLayoutEffect(() => {
+    if (isOpen && variant === 'reply' && showAttachmentSection) {
+      exposedReplyAttachmentRecordRef.current = attachmentRecordId
+    }
+  }, [attachmentRecordId, isOpen, showAttachmentSection, variant])
 
   const loadAttachmentIds = React.useCallback(async (): Promise<string[]> => {
     const collectedIds = new Set<string>()
@@ -408,10 +424,10 @@ export function useMessageCompose({
   }, [isOpen, messageId, t, variant])
 
   React.useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen || !showAttachmentSection) return
     if (variant !== 'compose' && variant !== 'reply') return
     void loadAttachmentIds().catch(() => null)
-  }, [isOpen, loadAttachmentIds, variant])
+  }, [isOpen, loadAttachmentIds, showAttachmentSection, variant])
 
   React.useEffect(() => {
     if (variant !== 'compose') return
@@ -676,7 +692,11 @@ export function useMessageCompose({
 
     try {
       let nextAttachmentIds = attachmentIds
-      if (operation.requiresAttachmentRefresh) {
+      const replyWithoutAttachmentAccess = variant === 'reply'
+        && !showAttachmentSection
+        && attachmentIds.length === 0
+        && exposedReplyAttachmentRecordRef.current !== attachmentRecordId
+      if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess) {
         try {
           nextAttachmentIds = await loadAttachmentIds()
         } catch (error) {
@@ -771,6 +791,7 @@ export function useMessageCompose({
     return true
   }, [
     attachmentIds,
+    attachmentRecordId,
     composeDraftOperation,
     composeSendOperation,
     expectedUpdatedAt,
@@ -782,6 +803,7 @@ export function useMessageCompose({
     onSuccess,
     replyOperation,
     sendDraftOperation,
+    showAttachmentSection,
     submitting,
     t,
     updateDraftOperation,
@@ -853,6 +875,7 @@ export function useMessageCompose({
     isComposePublicVisibility,
     attachmentEntityId,
     attachmentRecordId,
+    showAttachmentSection,
     recipientIds,
     setRecipientIds,
     messageType,

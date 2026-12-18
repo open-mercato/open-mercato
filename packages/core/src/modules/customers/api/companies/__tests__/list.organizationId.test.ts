@@ -20,12 +20,12 @@ const ctx: CrudCtx = {
 
 describe('company list organization filter', () => {
   it('accepts only an organization UUID', () => {
-    expect(list.schema.parse({ organizationId: organizationId.toUpperCase() })).toMatchObject({ organizationId: organizationId.toUpperCase() })
-    expect(list.schema.safeParse({ organizationId: 'invalid' }).success).toBe(false)
+    expect(list.schema.parse({ exactOrganizationId: organizationId.toUpperCase() })).toMatchObject({ exactOrganizationId: organizationId.toUpperCase() })
+    expect(list.schema.safeParse({ exactOrganizationId: 'invalid' }).success).toBe(false)
   })
 
   it('narrows the list to one organization inside the caller scope', async () => {
-    const filters = await list.buildFilters!(list.schema.parse({ organizationId }), ctx)
+    const filters = await list.buildFilters!(list.schema.parse({ exactOrganizationId: organizationId }), ctx)
     expect(filters).toEqual({ kind: { $eq: 'company' }, organization_id: { $eq: organizationId } })
   })
 

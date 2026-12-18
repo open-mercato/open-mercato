@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'customers.people',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller reviews CRM records against active relationships, outstanding obligations and the documented CRM retention period.',
+      },
       subjectKinds: ['customers:person'],
       tables: [
         'customer_entities',
@@ -33,6 +37,7 @@ export const privacy: PrivacyModuleDeclaration = {
   ],
   exemptTables: {
     customer_companies: { reason: 'Company entities; not a natural person' },
+    customer_company_identifiers: { reason: 'Identifiers belong to the company profile and are retained independently of linked people' },
     customer_company_billing: { reason: 'Company billing settings; no personal data' },
     customer_company_link_types: { reason: 'Company relationship type configuration; no personal data' },
     customer_company_links: { reason: 'Company-to-company relationship links; not a natural person' },

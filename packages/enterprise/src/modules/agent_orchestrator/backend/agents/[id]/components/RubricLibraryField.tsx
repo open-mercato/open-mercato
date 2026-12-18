@@ -5,6 +5,7 @@ import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inp
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 // TYPE-ONLY imports — erased at compile time, so the rubric library stays server-side.
 import type { JudgeRubric } from '../../../../lib/eval/judgeRubric'
 import type { RubricDescriptor } from '../../../../lib/eval/rubrics'
@@ -190,21 +191,26 @@ function readRubricList(value: unknown): RubricDescriptor[] {
  * target changes, so two agents sharing a key each preview their own rubric.
  */
 export function useRubricLibrary(agentId: string | null): RubricDescriptor[] {
-  const [library, setLibrary] = React.useState<{ agentId: string | null; rubrics: RubricDescriptor[] }>({ agentId: null, rubrics: [] })
+  const scopeVersion = useOrganizationScopeVersion()
+  const [library, setLibrary] = React.useState<{ agentId: string | null; scopeVersion: number; rubrics: RubricDescriptor[] }>({
+    agentId: null,
+    scopeVersion,
+    rubrics: [],
+  })
   React.useEffect(() => {
     let cancelled = false
     const query = agentId ? `?agentDefinitionId=${encodeURIComponent(agentId)}` : ''
     void apiCall<{ rubrics?: unknown }>(`/api/agent_orchestrator/eval-scorers${query}`, undefined, {
       fallback: { rubrics: [] },
     }).then((call) => {
-      if (cancelled || !call.ok) return
-      setLibrary({ agentId, rubrics: readRubricList(call.result?.rubrics) })
+      if (cancelled) return
+      setLibrary({ agentId, scopeVersion, rubrics: call.ok ? readRubricList(call.result?.rubrics) : [] })
     })
     return () => {
       cancelled = true
     }
-  }, [agentId])
-  return library.agentId === agentId ? library.rubrics : []
+  }, [agentId, scopeVersion])
+  return library.agentId === agentId && library.scopeVersion === scopeVersion ? library.rubrics : []
 }
 
 /**

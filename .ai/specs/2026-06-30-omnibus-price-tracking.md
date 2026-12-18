@@ -256,7 +256,7 @@ Order and quote lines capture six immutable values at creation. Each reference p
 }
 ```
 
-**Zod validation (PATCH):** UUIDs for `presentedPriceKindId`/`defaultPresentedPriceKindId`; `lookbackDays` integer [1,365]; `minimizationAxis` defaults `'gross'`; `enabledCountryCodes` valid alpha-2 (`'EU'` rejected); `channels[*].countryCode` valid alpha-2 if present; `noChannelMode` defaults `'best_effort'`; `progressiveMaxGapDays` defaults `7`. **Conditional requirement:** when `enabled = true`, a presented price kind MUST be resolvable for every in-scope EU channel — i.e. `defaultPresentedPriceKindId` is set, or each such channel sets its own `presentedPriceKindId`; the PATCH rejects (400) an `enabled:true` config that leaves any in-scope channel without one. History is captured for **all** price kinds; the presented-kind config controls only which kind is *queried* for the reference.
+**Zod validation (PATCH):** UUIDs for `presentedPriceKindId`/`defaultPresentedPriceKindId`; `lookbackDays` integer [1,365]; `minimizationAxis` defaults `'gross'`; `enabledCountryCodes` valid alpha-2 (`'EU'` rejected); `channels[*].countryCode` valid alpha-2 if present; `noChannelMode` defaults `'best_effort'`; `progressiveMaxGapDays` defaults `7`. **Conditional requirement:** when `enabled = true`, a presented price kind MUST be resolvable for every in-scope EU channel — i.e. `defaultPresentedPriceKindId` is set, or each such channel sets its own `presentedPriceKindId`; the PATCH rejects (400) an `enabled:true` config that leaves any in-scope channel without one. History is captured for **all** price kinds; storefront and sales snapshot consumers retain channel/global configured presented-kind precedence. Only the price-editor preview supplies an ephemeral scoped configuration through the existing batch API to select the requested row kind, preserving channel lookback, country and axis settings without changing stored configuration. Every history path and cache key uses the resolved kind.
 
 > **Encryption:** history columns are commercial pricing data, not PII/GDPR-relevant → no `encryption.ts` entry required. Reads still route through `findWithDecryption` so the feature stays correct if the catalog entity later adopts encrypted fields. No new PII introduced.
 
@@ -621,6 +621,7 @@ All changes are **additive-only** → no deprecation protocol required (per `BAC
 
 ### Integration tests (shipped)
 - `TC-CAT-OMNI-001` … `TC-CAT-OMNI-004` — history capture, EU reference price, config/ACL/isolation, settings panel (Phases 1–3).
+- `TC-CAT-OMNI-002` also provisions an isolated tenant with persisted Sale 20→10 and Regular 50→30 histories, configures Sale, and alternates real preview requests to assert references 20/50 and cache isolation. Product-list requests for either kind retain the configured Sale reference.
 - `TC-CAT-OMNI-005` — member-state derogations: product `omnibus_exempt` / `first_listed_at` through the products API, perishable `exempt` and `last_price`, new-arrival reduced window, invalid rule rejected (C5–C7).
 - `TC-SALES-045` — order-line snapshot captured on order create and on line upsert, unchanged after a line edit with Omnibus disabled, absent on a line added while disabled (C14, EC-24).
 
@@ -766,6 +767,8 @@ None blocking. Open **as-built verification** items (spec is compliant; implemen
 **Ready for PR (as a specification).** All MUST rules are Compliant or justified N/A; internal consistency checks pass. The listed as-built verification items are implementation follow-ups, not spec defects.
 
 ## Changelog
+
+- **2026-12-16** — #12691: price-editor `omnibus-preview` now passes an ephemeral preview config scoped to the requested price kind through `resolveOmnibusBlocks`, preserving channel lookback/country/axis settings and cache isolation while storefront and sales snapshot consumers retain channel/global configured presented-kind precedence. Two-kind service, route, and `TC-CAT-OMNI-002` regressions cover Sale 20→10 and Regular 50→30 isolation. Public signatures and response shapes remain unchanged.
 
 - **2026-06-30** — Implementation-grade specification authored from the feature on `feat/omnibus-rebased` (port of `strzesniewski/feat/omnibus` onto current `develop`) per `om-spec-writing`. Adds Regulatory Background (Art. 6a / 6(1)(ea) + derogations), Worked Examples, exhaustive Edge Cases, full API request/response/error examples, algorithm pseudocode, Compliance Gap Analysis, Monitoring & Alerting, and the C1–C16 compliance suite. Supersedes the intent of the legacy `SPEC-033-2026-02-18-omnibus-price-tracking.md`; final relationship decided at merge.
 - **2026-10-08** — Known Gap added: window candidates ignore `starts_at`/`ends_at` (scheduled prices in effect inside the window can be missed). `GET /api/catalog/config/omnibus` accepts `catalog.settings.view` **or** `catalog.settings.manage`, so a settings manager can always read what they edit.

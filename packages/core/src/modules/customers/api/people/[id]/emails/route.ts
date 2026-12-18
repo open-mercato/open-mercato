@@ -14,6 +14,7 @@ import { resolveAuthActorId } from '../../../../lib/interactionRequestContext'
 import { CustomerEntity } from '../../../../data/entities'
 import { listGrantsForViewerOnPerson, listSharedChannelIds } from '../../../../lib/conversationShares'
 import { isMessageOnPersonEmailHistory } from '../../../../lib/personEmailThreads'
+import { CRM_OUTREACH_POLICY_ID } from '../../../../lib/outreachSuppression'
 import type { SendAsUserService } from '@open-mercato/core/modules/communication_channels/lib/send-as-user'
 
 export const metadata = {
@@ -123,41 +124,47 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   // email this caller could see on this Person's Emails tab — the same feature,
   // anchor and visibility rule as `GET .../email-threads`, including conversation
   // shares and shared team mailboxes. Anything else answers like an unknown id.
-  if (body.parentMessageId) {
-    const viewerUserId = auth.isApiKey ? null : auth.sub ?? null
-    const shareScope = { tenantId: auth.tenantId as string, organizationId }
-    const canViewPeople = await callerHasFeature(container, userId, 'customers.people.view', shareScope)
-    const [sharedConversations, sharedChannelIds] = canViewPeople
-      ? await Promise.all([
-          listGrantsForViewerOnPerson(em, shareScope, viewerUserId, personId),
-          listSharedChannelIds(em, shareScope, viewerUserId),
-        ])
-      : [[], []]
-    const parentVisible =
-      canViewPeople &&
-      (await isMessageOnPersonEmailHistory(em, {
-        personId,
-        tenantId: auth.tenantId as string,
-        organizationId,
-        viewerUserId,
-        userFeatures: undefined,
-        sharedConversations,
-        sharedChannelIds,
-        messageId: body.parentMessageId,
-      }))
-    if (!parentVisible) {
-      const { translate } = await resolveTranslations()
-      return NextResponse.json(
-        {
-          error: translate(
-            'customers.email.errors.parentMessageNotFound',
-            'The email you are replying to was not found',
-          ),
-        },
-        { status: 404 },
-      )
+  const validateParent = async (parentMessageId: string | undefined): Promise<Response | null> => {
+    if (parentMessageId) {
+      const viewerUserId = auth.isApiKey ? null : auth.sub ?? null
+      const shareScope = { tenantId: auth.tenantId as string, organizationId }
+      const canViewPeople = await callerHasFeature(container, userId, 'customers.people.view', shareScope)
+      const [sharedConversations, sharedChannelIds] = canViewPeople
+        ? await Promise.all([
+            listGrantsForViewerOnPerson(em, shareScope, viewerUserId, personId),
+            listSharedChannelIds(em, shareScope, viewerUserId),
+          ])
+        : [[], []]
+      const parentVisible =
+        canViewPeople &&
+        (await isMessageOnPersonEmailHistory(em, {
+          personId,
+          tenantId: auth.tenantId as string,
+          organizationId,
+          viewerUserId,
+          userFeatures: undefined,
+          sharedConversations,
+          sharedChannelIds,
+          messageId: parentMessageId,
+        }))
+      if (!parentVisible) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          {
+            error: translate(
+              'customers.email.errors.parentMessageNotFound',
+              'The email you are replying to was not found',
+            ),
+          },
+          { status: 404 },
+        )
+      }
     }
+    return null
   }
+  const parentError = await validateParent(body.parentMessageId)
+  if (parentError) return parentError
+  const originalParentMessageId = body.parentMessageId
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -167,11 +174,23 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       resourceKind: 'customers.person',
       resourceId: personId,
       operation: 'custom',
+      mutationPayload: body,
     },
     legacyOperation: 'custom',
   })
   if (!guardResult.ok) {
     return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const guarded = composeSchema.safeParse(guardResult.modifiedPayload)
+    if (!guarded.success) {
+      return NextResponse.json({ error: guarded.error.message }, { status: 422 })
+    }
+    body = guarded.data
+  }
+  if (body.parentMessageId !== originalParentMessageId) {
+    const rewrittenParentError = await validateParent(body.parentMessageId)
+    if (rewrittenParentError) return rewrittenParentError
   }
 
   // 2. Call the hub's send-as-user facade in-process (resolved via DI) so the
@@ -200,11 +219,25 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         crmVisibility: body.visibility,
         crmPersonId: personId,
       },
+      requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: {
+        version: 1,
+        channel: 'email',
+        personId,
+      },
     },
   )
 
   if (!sendResult.ok) {
-    return NextResponse.json({ error: sendResult.error }, { status: sendResult.status, headers: sendResult.headers })
+    return NextResponse.json(
+      {
+        error: sendResult.error,
+        ...(sendResult.code ? { code: sendResult.code } : {}),
+        ...(sendResult.reasonCode ? { reasonCode: sendResult.reasonCode } : {}),
+        ...(sendResult.recipients ? { recipients: sendResult.recipients } : {}),
+      },
+      { status: sendResult.status, headers: sendResult.headers },
+    )
   }
 
   await guardResult.runAfterSuccess()
@@ -231,7 +264,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing customers.email.compose feature or mutation guard rejection' },
         { status: 404, description: 'Person or channel not found, or the reply parent is not an email the caller can see on this Person' },
-        { status: 409, description: 'Channel not connected' },
+        { status: 409, description: 'Channel not connected or CRM outreach suppressed (do_not_contact / do_not_email)' },
         { status: 422, description: 'Invalid request body' },
         { status: 500, description: 'Send failed' },
       ],

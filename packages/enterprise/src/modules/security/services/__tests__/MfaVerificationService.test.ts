@@ -85,6 +85,7 @@ function createServiceContext(
     methodId?: string | null
     providerChallenge?: Record<string, unknown> | null
     verifiedAt?: Date | null
+    signInAttemptId?: string
   }> = []
 
   const execute = jest.fn(async (sql: string, params: unknown[]) => {
@@ -163,6 +164,11 @@ function createServiceContext(
             (item.principalType ?? 'user') === query.principalType &&
             item.isActive === query.isActive &&
             item.deletedAt === query.deletedAt,
+        ) ?? null
+      }
+      if ('signInAttemptId' in query) {
+        return challenges.find((item) =>
+          item.signInAttemptId === query.signInAttemptId && item.tenantId === query.tenantId && item.userId === query.userId,
         ) ?? null
       }
       if ('id' in query && !('type' in query)) {
@@ -567,6 +573,89 @@ describe('MfaVerificationService', () => {
     expect(provider.verify).not.toHaveBeenCalled()
     expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
     expect(challenges[0]).toEqual(challengeBefore)
+  })
+
+  test('rejects a challenge mapped to a different pending session', async () => {
+    const { service, challenges, provider } = createServiceContext()
+    const created = await service.createChallenge('user-1')
+    Object.assign(challenges[0], { signInAttemptId: 'other-session' })
+
+    await expect(service.verifyChallenge(
+      created.challengeId,
+      'totp',
+      { code: '123456' },
+      undefined,
+      { userId: 'user-1', tenantId: 'tenant-1', sessionId: 'session-1' },
+    )).rejects.toMatchObject({ statusCode: 404 })
+    expect(provider.verify).not.toHaveBeenCalled()
+  })
+
+  test('preserves valid MFA and requests reconciliation after an audit-only write failure', async () => {
+    const { service, em, challenges } = createServiceContext()
+    const created = await service.createChallenge('user-1')
+    Object.assign(challenges[0], { signInAttemptId: 'session-1' })
+    em.execute
+      .mockResolvedValueOnce([{ locked: true }])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('receipt temporarily unavailable'))
+
+    await expect(service.verifyChallenge(
+      created.challengeId,
+      'totp',
+      { code: '123456' },
+      undefined,
+      { userId: 'user-1', tenantId: 'tenant-1', sessionId: 'session-1' },
+    )).resolves.toBe(true)
+    expect(challenges[0].verifiedAt).toBeInstanceOf(Date)
+    expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
+      'security.mfa.verified',
+      { userId: 'user-1', principalType: 'user', challengeId: created.challengeId, methodType: 'totp' },
+      { tenantId: 'tenant-1', persistent: true },
+    )
+  })
+
+  test('preserves recovery verification for the exact session when its receipt write fails', async () => {
+    const { service, em, challenges } = createServiceContext()
+    const first = await service.createChallenge('user-1')
+    await service.createChallenge('user-1')
+    challenges[0].signInAttemptId = 'session-1'
+    challenges[1].signInAttemptId = 'session-2'
+    em.execute
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('receipt temporarily unavailable'))
+
+    await expect(service.verifyRecoveryCode('user-1', 'recovery-code', {
+      tenantId: 'tenant-1', sessionId: 'session-1',
+    })).resolves.toBe(true)
+
+    expect(challenges[0].verifiedAt).toBeInstanceOf(Date)
+    expect(challenges[1].verifiedAt).toBeNull()
+    expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
+      'security.mfa.verified',
+      { userId: 'user-1', principalType: 'user', challengeId: first.challengeId, methodType: 'recovery' },
+      { tenantId: 'tenant-1', persistent: true },
+    )
+  })
+
+  test('preserves recovery verification and queues reconciliation when audit challenge lookup transaction fails', async () => {
+    const { service, em } = createServiceContext()
+    em.transactional.mockRejectedValueOnce(new Error('challenge transaction commit failed'))
+
+    await expect(service.verifyRecoveryCode('user-1', 'recovery-code', {
+      tenantId: 'tenant-1', sessionId: 'session-1',
+    })).resolves.toBe(true)
+
+    expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
+      'security.mfa.verified',
+      expect.objectContaining({
+        userId: 'user-1',
+        principalType: 'user',
+        signInAttemptId: 'session-1',
+        methodType: 'recovery',
+        verifiedAt: expect.any(String),
+      }),
+      { tenantId: 'tenant-1', persistent: true },
+    )
   })
 
   test('verifyChallenge locks the scoped challenge row before accepting verification', async () => {

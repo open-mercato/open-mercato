@@ -5,6 +5,7 @@
 import {
   coalesceLastOperations,
   dismissOperation,
+  getLastOperation,
   markUndoSuccess,
   pushOperation,
   clearAllOperations,
@@ -140,6 +141,82 @@ describe('markUndoSuccess — bulk-aware', () => {
     markUndoSuccess('tk-solo')
     const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
     expect(state.stack).toHaveLength(0)
+  })
+})
+
+describe('banner dismissal includes earlier operations (#8865)', () => {
+  beforeEach(() => {
+    clearAllOperations()
+  })
+
+  it('does not expose older operations after dismissing the latest entry', () => {
+    pushOperation(makeMeta('older', 'older-token'))
+    pushOperation(makeMeta('latest', 'latest-token'))
+
+    dismissOperation('latest-token', { includeEarlier: true })
+
+    expect(getLastOperation()).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toEqual({ stack: [], undone: [] })
+  })
+
+  it('preserves a newer operation when an earlier banner timer fires', () => {
+    pushOperation(makeMeta('older', 'older-token'))
+    pushOperation(makeMeta('displayed', 'displayed-token'))
+    pushOperation(makeMeta('newer', 'newer-token'))
+
+    dismissOperation('displayed-token', { includeEarlier: true })
+
+    expect(getLastOperation()?.id).toBe('newer')
+    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toMatchObject({
+      stack: [{ id: 'newer' }],
+      undone: [],
+    })
+  })
+
+  it('preserves a newer bulk entry when an earlier member timer fires', () => {
+    pushOperation(makeMeta('displayed', 'displayed-token'))
+    pushOperation(makeMeta('newer', 'newer-token'))
+    coalesceLastOperations(2)
+    const batch = getLastOperation()
+
+    dismissOperation('displayed-token', { includeEarlier: true })
+
+    expect(getLastOperation()).toEqual(batch)
+    expect(getLastOperation()?.bulkUndoTokens).toEqual(['displayed-token', 'newer-token'])
+  })
+
+  it('leaves history unchanged when the displayed operation has already been removed', () => {
+    pushOperation(makeMeta('retained', 'retained-token'))
+
+    dismissOperation('missing-token', { includeEarlier: true })
+
+    expect(getLastOperation()?.id).toBe('retained')
+  })
+
+  it('dismisses a coalesced batch and prior history without adding redo candidates', () => {
+    pushOperation(makeMeta('older', 'older-token'))
+    pushOperation(makeMeta('first', 'first-token'))
+    pushOperation(makeMeta('second', 'second-token'))
+    coalesceLastOperations(2)
+    const batchToken = getLastOperation()!.undoToken
+
+    dismissOperation(batchToken, { includeEarlier: true })
+
+    expect(getLastOperation()).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toEqual({ stack: [], undone: [] })
+  })
+
+  it('retains existing redo history', () => {
+    pushOperation(makeMeta('undone', 'undone-token'))
+    pushOperation(makeMeta('latest', 'latest-token'))
+    markUndoSuccess('undone-token')
+
+    dismissOperation('latest-token', { includeEarlier: true })
+
+    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toMatchObject({
+      stack: [],
+      undone: [{ id: 'undone' }],
+    })
   })
 })
 

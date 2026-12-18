@@ -1,6 +1,9 @@
 {
   "availability.audit.create": "Verfügbarkeitsrichtlinie erstellen",
   "availability.audit.delete": "Verfügbarkeitsrichtlinie löschen",
+  "availability.audit.reservations.commit": "Bestandsreservierung des Checkouts in die Bestellung übernehmen",
+  "availability.audit.reservations.release": "Bestandsreservierung des Checkouts freigeben",
+  "availability.audit.reservations.reserve": "Bestand für den Checkout reservieren",
   "availability.audit.update": "Verfügbarkeitsrichtlinie aktualisieren",
   "availability.check.action.run": "Prüfung ausführen",
   "availability.check.action.running": "Wird ausgeführt…",
@@ -32,6 +35,10 @@
   "availability.errors.unauthorized": "Nicht autorisiert",
   "availability.errors.variantNotFound": "Variante nicht gefunden",
   "availability.nav.group": "Verfügbarkeit",
+  "availability.notifications.stockLostAfterPayment.body": "Eine Bestellung hat ihren reservierten Bestand verloren, bevor sie ihn übernehmen konnte: {sellableCount} Position(en) sind nicht mehr verfügbar. Öffnen Sie die Bestellung, um über die Erfüllung zu entscheiden.",
+  "availability.notifications.stockLostAfterPayment.title": "Bestand für die Bestellung konnte nicht gehalten werden",
+  "availability.optionalRequires.notifications": "Warnungen, wenn eine Bestellung ihren reservierten Bestand vor der Übernahme verliert",
+  "availability.optionalRequires.sales": "Links von Warnungen zu verlorenem Bestand auf die betroffene Bestellung",
   "availability.policies.create.title": "Verfügbarkeitsrichtlinie erstellen",
   "availability.policies.edit.notFound": "Verfügbarkeitsrichtlinie nicht gefunden",
   "availability.policies.edit.readOnly": "Diese Richtlinie ist schreibgeschützt. Sie haben keine Berechtigung, sie zu ändern.",
@@ -91,10 +98,12 @@
   "availability.policies.list.success.deleted": "Verfügbarkeitsrichtlinie gelöscht",
   "availability.policies.list.title": "Verfügbarkeitsrichtlinien",
   "availability.policies.nav.title": "Verfügbarkeitsrichtlinien",
+  "availability.reservations.errors.duplicateLine": "Jedes Produkt und jede Variante darf nur einmal vorkommen. Fassen Sie doppelte Positionen zu einer Menge zusammen.",
   "availability.states.backorder": "Nachbestellung",
   "availability.states.in_stock": "Auf Lager",
   "availability.states.low_stock": "Geringer Bestand",
   "availability.states.not_tracked": "Nicht erfasst",
   "availability.states.out_of_stock": "Nicht vorrätig",
-  "availability.states.preorder": "Vorbestellung"
+  "availability.states.preorder": "Vorbestellung",
+  "notifications.categories.availability": "Verfügbarkeit"
 }

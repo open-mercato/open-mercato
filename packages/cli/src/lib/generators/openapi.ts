@@ -605,7 +605,7 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
       absWorkingDir: rootDir,
       format: 'esm',
       platform: 'node',
-      target: 'node18',
+      target: 'node24',
       outfile: bundlePath,
       write: true,
       ...(tsconfigPath ? { tsconfig: tsconfigPath } : {}),

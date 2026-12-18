@@ -26,7 +26,29 @@ describe('resolveLowStockVariantIds', () => {
     expect(sql).toContain('profile.catalog_variant_id is null and profile.catalog_product_id = v.product_id')
     expect(sql).toContain('order by (profile.catalog_variant_id is null) asc')
     expect(sql).toContain('availability.available <= coalesce(p.reorder_point, 0)')
-    expect(params).toEqual([organizationId, tenantId, organizationId, tenantId, organizationId, tenantId])
+    expect(params).toEqual([
+      'staging',
+      'dock',
+      organizationId,
+      tenantId,
+      organizationId,
+      tenantId,
+      organizationId,
+      tenantId,
+    ])
+  })
+
+  it('counts staging and dock stock as zero available, matching the low-stock badge', async () => {
+    const { em, execute } = makeEm()
+
+    await resolveLowStockVariantIds(em, { organizationId, tenantId }, 'belowReorder')
+
+    const [sql, params] = execute.mock.calls[0] as [string, unknown[]]
+    expect(sql).toContain('left join wms_warehouse_locations l')
+    expect(sql).toContain('l.organization_id = b.organization_id')
+    expect(sql).toContain('l.tenant_id = b.tenant_id')
+    expect(sql).toContain('when l.type in (?, ?) then 0')
+    expect(params.slice(0, 2)).toEqual(['staging', 'dock'])
   })
 
   it('binds the warehouse filter before the variant and profile scope parameters', async () => {
@@ -43,6 +65,8 @@ describe('resolveLowStockVariantIds', () => {
     expect(sql).toContain('and b.warehouse_id = ?')
     expect(sql).toContain('availability.available <= coalesce(p.safety_stock, 0)')
     expect(params).toEqual([
+      'staging',
+      'dock',
       organizationId,
       tenantId,
       warehouseId,

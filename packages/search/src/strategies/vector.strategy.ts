@@ -131,10 +131,34 @@ export class VectorSearchStrategy implements SearchStrategy {
       }
     }
 
-    const results = await this.vectorDriver.query({
+    const rawResults = await this.vectorDriver.query({
       vector: embedding,
       limit: options.limit ?? this.defaultLimit,
       filter,
+    })
+
+    // Host-side identity verification: never trust an external vector store blindly.
+    // Drop hits with missing identity, mismatched tenantId (when echoed), disallowed
+    // entityId, or non-null organizationId outside the requested organization scope.
+    const allowedEntityTypes = Array.isArray(options.entityTypes) && options.entityTypes.length > 0
+      ? new Set(options.entityTypes)
+      : null
+    const allowedOrganizationIds = organizationIds ? new Set(organizationIds) : null
+    const results = rawResults.filter((hit) => {
+      if (!hit || typeof hit.entityId !== 'string' || !hit.entityId.trim()) return false
+      if (typeof hit.recordId !== 'string' || !hit.recordId.trim()) return false
+      const hitTenantId = (hit as { tenantId?: unknown }).tenantId
+      if (typeof hitTenantId === 'string' && hitTenantId !== options.tenantId) return false
+      if (allowedEntityTypes && !allowedEntityTypes.has(hit.entityId)) return false
+      if (
+        allowedOrganizationIds
+        && hit.organizationId !== null
+        && hit.organizationId !== undefined
+        && !allowedOrganizationIds.has(hit.organizationId)
+      ) {
+        return false
+      }
+      return true
     })
 
     return Promise.all(results.map(async (hit) => {

@@ -203,7 +203,7 @@ export function createCompanyLinkAdapter(
       params.set('excludeLinkedPersonId', options.excludeLinkedPersonId)
     }
     if (options.organizationId) {
-      params.set('organizationId', options.organizationId)
+      params.set('exactOrganizationId', options.organizationId)
     }
     if (filterId && filterId !== 'all') {
       params.set('industry', filterId)

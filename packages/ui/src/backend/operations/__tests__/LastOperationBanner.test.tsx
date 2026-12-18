@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { LastOperationBanner } from '../LastOperationBanner'
 import { apiCall } from '../../utils/apiCall'
@@ -88,6 +88,17 @@ describe('LastOperationBanner', () => {
     jest.mocked(useBackendChrome).mockReturnValue({ ...chrome, payload: { ...chrome.payload!, grantedFeatures: [feature] } })
     renderWithProviders(<LastOperationBanner />, { dict })
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+  })
+
+  it('announces the available undo action as a polite status (#8874)', () => {
+    renderWithProviders(<LastOperationBanner />, { dict })
+
+    const status = screen.getByRole('status')
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(status).toHaveAttribute('aria-atomic', 'true')
+    expect(status).toHaveTextContent('Last operation')
+    expect(status).toHaveTextContent('Created user')
+    expect(status).toHaveTextContent('Undo')
   })
 
   it('waits for permissions to be ready', () => {
@@ -191,6 +202,37 @@ describe('LastOperationBanner', () => {
     expect(markUndoSuccess).toHaveBeenCalledWith(['tk-3'])
   })
 
+  it.each([false, true])('preserves newer work before stale timer cleanup, coalesced=%s', (coalesced) => {
+    const store = jest.requireActual<typeof import('../store')>('../store')
+    jest.mocked(useLastOperation).mockImplementation(store.useLastOperation)
+    jest.mocked(dismissOperation).mockImplementation(store.dismissOperation)
+    jest.useFakeTimers()
+    store.clearAllOperations()
+    const entry = { ...mockOperation, resourceKind: null, resourceId: null, executedAt: new Date().toISOString() }
+    store.pushOperation({ ...entry, id: 'displayed', undoToken: 'displayed-token' })
+    const view = renderWithProviders(<LastOperationBanner />, { dict })
+
+    try {
+      act(() => { jest.advanceTimersByTime(9_999) })
+      act(() => {
+        store.pushOperation({ ...entry, id: 'newer', undoToken: 'newer-token' })
+        if (coalesced) store.coalesceLastOperations(2)
+        jest.advanceTimersByTime(1)
+      })
+
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+      if (coalesced) {
+        expect(store.getLastOperation()?.bulkUndoTokens).toEqual(['displayed-token', 'newer-token'])
+      } else {
+        expect(store.getLastOperation()?.undoToken).toBe('newer-token')
+      }
+    } finally {
+      view.unmount()
+      store.clearAllOperations()
+      jest.useRealTimers()
+    }
+  })
+
   it('auto-dismisses the banner after the configured timeout when no undo is in flight', () => {
     jest.useFakeTimers()
     try {
@@ -200,8 +242,34 @@ describe('LastOperationBanner', () => {
       expect(dismissOperation).not.toHaveBeenCalled()
       jest.advanceTimersByTime(1)
       expect(dismissOperation).toHaveBeenCalledTimes(1)
-      expect(dismissOperation).toHaveBeenCalledWith('token-123')
+      expect(dismissOperation).toHaveBeenCalledWith('token-123', { includeEarlier: true })
     } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('does not offer older operations after the real banner timeout (#8865)', () => {
+    const store = jest.requireActual<typeof import('../store')>('../store')
+    jest.mocked(useLastOperation).mockImplementation(store.useLastOperation)
+    jest.mocked(dismissOperation).mockImplementation(store.dismissOperation)
+    jest.useFakeTimers()
+    store.clearAllOperations()
+    const entry = { ...mockOperation, resourceKind: null, resourceId: null, executedAt: new Date().toISOString() }
+    store.pushOperation({ ...entry, id: 'older', undoToken: 'older-token' })
+    store.pushOperation({ ...entry, id: 'latest', undoToken: 'latest-token' })
+    const view = renderWithProviders(<LastOperationBanner />, { dict })
+
+    try {
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+      act(() => { jest.advanceTimersByTime(10_000) })
+      expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+      expect(store.getLastOperation()).toBeNull()
+      act(() => { jest.advanceTimersByTime(30_000) })
+      expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+      expect(apiCall).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+      store.clearAllOperations()
       jest.useRealTimers()
     }
   })
@@ -262,7 +330,7 @@ describe('LastOperationBanner', () => {
       expect(dismissOperation).not.toHaveBeenCalled()
       jest.advanceTimersByTime(1)
       expect(dismissOperation).toHaveBeenCalledTimes(1)
-      expect(dismissOperation).toHaveBeenCalledWith('token-456')
+      expect(dismissOperation).toHaveBeenCalledWith('token-456', { includeEarlier: true })
     } finally {
       jest.useRealTimers()
     }

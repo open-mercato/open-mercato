@@ -1,13 +1,20 @@
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 
-// Replaces the free-text `customerGroupId` input on the catalog price editor.
-// The sales tax-rate form is intentionally not targeted: `TaxRatesSettings`
-// renders its `CrudForm` without an `entityId`, so a
-// `crud-form:sales.sales_tax_rate:fields` entry would never resolve.
+// Replaces the free-text `customerGroupId` input on the catalog price editor
+// and the sales tax-rate form.
 export const injectionTable: ModuleInjectionTable = {
   'crud-form:catalog.catalog_product_price:fields': [
     {
       widgetId: 'customer_groups.injection.group-picker-field',
+      priority: 100,
+    },
+  ],
+  // Issue #6414: the sales tax-rate form now passes `entityId="sales.sales_tax_rate"`,
+  // so this spot resolves and the picker replaces the free-text `customerGroupId`
+  // input the same way it does on the catalog price editor.
+  'crud-form:sales.sales_tax_rate:fields': [
+    {
+      widgetId: 'customer_groups.injection.sales-tax-rate-group-picker-field',
       priority: 100,
     },
   ],

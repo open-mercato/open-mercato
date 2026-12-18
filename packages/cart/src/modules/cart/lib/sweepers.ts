@@ -2,8 +2,10 @@ import type { FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { Cart, CartMergeLog } from '../data/entities'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { Cart, CartLine, CartMergeLog, CartPromotionApplication } from '../data/entities'
 import { emitCartEvent } from '../events'
+import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from './lineMutationLock'
 import { DAY_MS, PURGE_RETENTION_DAYS, resolveCartInactivityWindowMs } from './sweepConfig'
 
 const logger = createLogger('cart')
@@ -19,7 +21,159 @@ const MAX_PAGES_PER_TICK = 1000
 export type CartSweepScope = { tenantId: string }
 export type CartSweepResult = { transitioned: number }
 
-type CartLifecycleEventId = 'cart.cart.abandoned' | 'cart.cart.expired' | 'cart.cart.purged'
+type CartCodeReservationScope = { tenantId: string; organizationId: string }
+
+/** The slice of promotions' `promotionCodeService` the cart sweeps and merge call; duck-typed, no promotions import. */
+export type CartCodeServiceLike = {
+  releaseCode(em: EntityManager, codeId: string, cartId: string, scope: CartCodeReservationScope): Promise<void>
+}
+
+export type CartSweepOptions = {
+  /** Releases each transitioned basket's code reservations by `cartId`. Without it the sweep releases nothing. */
+  codeService?: CartCodeServiceLike | null
+}
+
+const CODE_RELEASE_FAILED = 'cart.code_reservation_release_failed'
+
+function reportCodeReleaseFailure(label: string, error: unknown, context: Record<string, unknown>): void {
+  logger.warn(`${label} failed to release code reservations`, {
+    ...context,
+    error: error instanceof Error ? error.message : error,
+  })
+  reportTelemetryError(error, { module: 'cart', code: CODE_RELEASE_FAILED })
+}
+
+async function loadCodeIdsByCartId(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId?: string },
+  cartIds: string[],
+): Promise<Map<string, string[]>> {
+  if (cartIds.length === 0) return new Map()
+  const codeIdsByCartId = new Map<string, Set<string>>()
+  const applications = (await findWithDecryption(
+    em,
+    CartPromotionApplication,
+    {
+      cartId: { $in: cartIds },
+      tenantId: scope.tenantId,
+      ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
+    },
+    { fields: ['id', 'cartId', 'codeId'] },
+    scope,
+  )) as CartPromotionApplication[]
+  for (const application of applications) {
+    if (!application.codeId) continue
+    const codeIds = codeIdsByCartId.get(application.cartId) ?? new Set<string>()
+    codeIds.add(application.codeId)
+    codeIdsByCartId.set(application.cartId, codeIds)
+  }
+  return new Map(Array.from(codeIdsByCartId, ([cartId, codeIds]) => [cartId, Array.from(codeIds)]))
+}
+
+async function releaseCodeIds(
+  em: EntityManager,
+  codeService: CartCodeServiceLike,
+  cart: Cart,
+  codeIds: string[],
+  label: string,
+): Promise<void> {
+  for (const codeId of codeIds) {
+    try {
+      await codeService.releaseCode(em, codeId, cart.id, { tenantId: cart.tenantId, organizationId: cart.organizationId })
+    } catch (error) {
+      reportCodeReleaseFailure(label, error, { cartId: cart.id, codeId })
+    }
+  }
+}
+
+/**
+ * Releases every distinct code reservation a cart still holds (its `CartPromotionApplication.codeId`s), by
+ * `cartId` and with the cart's own tenant and organization (spec §6, §12). Runs after the cart's transition
+ * committed and never throws: a failure is logged and reported, and promotions' own reservation TTL sweep
+ * (`promotions/services/code-reservation-sweeper.ts`) is the safety net for a release that never ran.
+ */
+export async function releaseCartCodeReservations(
+  em: EntityManager,
+  codeService: CartCodeServiceLike,
+  cart: Cart,
+  label: string,
+): Promise<void> {
+  let codeIds: string[]
+  try {
+    const codeIdsByCartId = await loadCodeIdsByCartId(em, { tenantId: cart.tenantId, organizationId: cart.organizationId }, [cart.id])
+    codeIds = codeIdsByCartId.get(cart.id) ?? []
+  } catch (error) {
+    reportCodeReleaseFailure(label, error, { cartId: cart.id })
+    return
+  }
+  await releaseCodeIds(em, codeService, cart, codeIds, label)
+}
+
+async function loadPageCodeIds(
+  em: EntityManager,
+  codeService: CartCodeServiceLike | null,
+  scope: CartSweepScope,
+  cartIds: string[],
+  label: string,
+): Promise<Map<string, string[]>> {
+  if (!codeService || cartIds.length === 0) return new Map()
+  try {
+    return await loadCodeIdsByCartId(em, { tenantId: scope.tenantId }, cartIds)
+  } catch (error) {
+    reportCodeReleaseFailure(label, error, { cartIds })
+    return new Map()
+  }
+}
+
+/**
+ * Live line count per cart, in one query. Best effort, because the page already transitioned: a failed read
+ * is logged and reported and answers `null`, so the page's events still fire with `lineCount: null`.
+ */
+async function countLinesByCartId(
+  em: EntityManager,
+  scope: CartSweepScope,
+  cartIds: string[],
+): Promise<Map<string, number> | null> {
+  const lineCountByCartId = new Map<string, number>()
+  if (cartIds.length === 0) return lineCountByCartId
+  try {
+    const lines = (await findWithDecryption(
+      em,
+      CartLine,
+      { cartId: { $in: cartIds }, tenantId: scope.tenantId, deletedAt: null },
+      { fields: ['id', 'cartId'] },
+      { tenantId: scope.tenantId },
+    )) as CartLine[]
+    for (const line of lines) lineCountByCartId.set(line.cartId, (lineCountByCartId.get(line.cartId) ?? 0) + 1)
+    return lineCountByCartId
+  } catch (error) {
+    logger.warn('cart:mark-abandoned failed to count the lines of a swept page', {
+      cartIds,
+      error: error instanceof Error ? error.message : error,
+    })
+    reportTelemetryError(error, { module: 'cart', code: 'cart.abandoned_line_count_failed' })
+    return null
+  }
+}
+
+function buildAbandonedPayload(cart: Cart, lineCount: number | null): Record<string, unknown> {
+  return {
+    cartId: cart.id,
+    tenantId: cart.tenantId,
+    organizationId: cart.organizationId,
+    storeId: cart.storeId ?? null,
+    channel: cart.channel,
+    customerId: cart.customerId ?? null,
+    customerUserId: cart.customerUserId ?? null,
+    hasEmail: Boolean(cart.email),
+    currencyCode: cart.currencyCode,
+    grandTotalGrossAmount: cart.grandTotalGrossAmount ?? null,
+    lineCount,
+    lastActivityAt: cart.lastActivityAt.toISOString(),
+  }
+}
+
+type CartLifecycleEventId = 'cart.cart.abandoned' | 'cart.cart.expired' | 'cart.cart.purged' | 'cart.lock.timed_out'
 
 // Best-effort, same reasoning as every other background sweep in this codebase (e.g.
 // warranty_claims' `logClaimSweepError`): the DB transition already committed by the time this
@@ -53,12 +207,19 @@ async function emitCartLifecycleEvent(
  * No cursor needed: each page's `nativeUpdate` flips every selected row's `status` away from
  * `'active'`, so the identical next `find` call naturally excludes them and returns the next
  * batch — there is nothing left for a page to re-select.
+ *
+ * Per transitioned basket, after the transition: its code reservations are released by `cartId` when
+ * `options.codeService` is set (§12, K11), then `cart.cart.abandoned` carries the K9 payload (§11): ids
+ * and counts only, `hasEmail` instead of the address. The line count and the code ids cost one query
+ * each per page.
  */
 export async function sweepAbandonedCarts(
   em: EntityManager,
   scope: CartSweepScope,
   now: Date = new Date(),
+  options: CartSweepOptions = {},
 ): Promise<CartSweepResult> {
+  const codeService = options.codeService ?? null
   const cutoff = new Date(now.getTime() - resolveCartInactivityWindowMs())
   let transitioned = 0
 
@@ -94,10 +255,14 @@ export async function sweepAbandonedCarts(
       {},
       { tenantId: scope.tenantId },
     )
+    const transitionedIds = transitionedCarts.map((cart) => cart.id)
+    const lineCountByCartId = await countLinesByCartId(em, scope, transitionedIds)
+    const codeIdsByCartId = await loadPageCodeIds(em, codeService, scope, transitionedIds, 'cart:mark-abandoned')
     for (const cart of transitionedCarts) {
+      if (codeService) await releaseCodeIds(em, codeService, cart, codeIdsByCartId.get(cart.id) ?? [], 'cart:mark-abandoned')
       await emitCartLifecycleEvent(
         'cart.cart.abandoned',
-        { cartId: cart.id },
+        buildAbandonedPayload(cart, lineCountByCartId ? lineCountByCartId.get(cart.id) ?? 0 : null),
         { tenantId: cart.tenantId, organizationId: cart.organizationId },
         'cart:mark-abandoned',
       )
@@ -113,15 +278,16 @@ export async function sweepAbandonedCarts(
  * §12 `expire-carts` (hourly): `kind = 'basket' AND status IN ('active','abandoned','locked')
  * AND expiresAt < now()` → `status = 'expired'`, `resolvedAt = now()`.
  *
- * The spec's §12 prose also says this sweep "releases promotion code reservations" — skipped
- * here on purpose. Per-cart promotion code reservations do not exist in this worktree yet
- * (promotions-cart integration is Phase 7); flagged in NOTIFY.md rather than stubbed.
+ * With `options.codeService`, each expired basket's code reservations are released by `cartId` after the
+ * transition and before its event (§12, K11). The `cart.cart.expired` payload stays `{ cartId }`.
  */
 export async function sweepExpiredCarts(
   em: EntityManager,
   scope: CartSweepScope,
   now: Date = new Date(),
+  options: CartSweepOptions = {},
 ): Promise<CartSweepResult> {
+  const codeService = options.codeService ?? null
   let transitioned = 0
 
   for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
@@ -162,7 +328,15 @@ export async function sweepExpiredCarts(
       {},
       { tenantId: scope.tenantId },
     )
+    const codeIdsByCartId = await loadPageCodeIds(
+      em,
+      codeService,
+      scope,
+      transitionedCarts.map((cart) => cart.id),
+      'cart:expire',
+    )
     for (const cart of transitionedCarts) {
+      if (codeService) await releaseCodeIds(em, codeService, cart, codeIdsByCartId.get(cart.id) ?? [], 'cart:expire')
       await emitCartLifecycleEvent(
         'cart.cart.expired',
         { cartId: cart.id },
@@ -179,14 +353,14 @@ export async function sweepExpiredCarts(
 
 /**
  * §12 `release-stale-locks` (every 5 min): `status = 'locked' AND lockExpiresAt < now()` →
- * `status = 'active'`, clearing `lockedAt`/`lockExpiresAt`/`checkoutSessionId` — §9's
- * `locked → active` row: "a lock timeout ... clearing locked_at/lock_expires_at". No `kind`
- * filter: a proposal is never locked, so it never matches regardless. No event: `events.ts`
- * declares none for this transition and neither does the spec's §11 event table.
+ * `status = 'active'`, clearing every lock column. No `kind` filter: a proposal is never
+ * locked, so it never matches regardless.
  *
- * TODO(Step 7.5): once `cartService.unlock` / command `cart.unlock` ships, this sweep should
- * delegate to it per row instead of transitioning the row directly, so a timeout-driven unlock
- * gets the same command side effects (audit log, events) a caller-initiated unlock gets.
+ * Rev 10.1 (D-R5-CA11): each cart is released under its cart lock (§8.1) after re-reading
+ * `lock_expires_at`, so a sweep and an extend serialize: an extend that wins moves the expiry
+ * and the sweep skips the row. A cart whose lock is busy is skipped without waiting; the next
+ * tick retries it. `cart.lock.timed_out` is emitted once per released cart, after its commit. A
+ * cart that fails is logged and reported, and the sweep moves on to the next one.
  */
 export async function releaseStaleCartLocks(
   em: EntityManager,
@@ -194,30 +368,95 @@ export async function releaseStaleCartLocks(
   now: Date = new Date(),
 ): Promise<CartSweepResult> {
   let transitioned = 0
+  let failed = 0
+  let cursor: string | null = null
 
   for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
-    const candidates = await findWithDecryption(
+    const candidates: Cart[] = await findWithDecryption(
       em,
       Cart,
-      { tenantId: scope.tenantId, status: 'locked' as const, lockExpiresAt: { $lt: now } },
+      {
+        tenantId: scope.tenantId,
+        status: 'locked' as const,
+        lockExpiresAt: { $lt: now },
+        ...(cursor ? { id: { $gt: cursor } } : {}),
+      },
       { limit: SWEEP_PAGE_SIZE, orderBy: { id: 'ASC' } },
       { tenantId: scope.tenantId },
     )
     if (!candidates.length) break
 
-    const ids = candidates.map((cart) => cart.id)
-    const affected = await em.nativeUpdate(
-      Cart,
-      { id: { $in: ids }, tenantId: scope.tenantId, status: 'locked' },
-      { status: 'active', lockedAt: null, lockExpiresAt: null, checkoutSessionId: null, updatedAt: now },
-    )
-    if (affected === 0) break
+    for (const cart of candidates) {
+      try {
+        if (await releaseStaleCartLock(em, cart, now)) transitioned += 1
+      } catch (error) {
+        failed += 1
+        logger.error('cart:release-stale-locks could not release a cart lock', { cartId: cart.id, err: error })
+        reportTelemetryError(error, { module: 'cart', code: 'cart.release_stale_lock_failed' })
+      }
+    }
 
-    transitioned += affected
+    cursor = candidates[candidates.length - 1].id
     if (candidates.length < SWEEP_PAGE_SIZE) break
   }
 
+  if (failed > 0 && transitioned === 0) {
+    throw new Error(`[internal] cart:release-stale-locks failed for every one of ${failed} stale cart lock(s)`)
+  }
   return { transitioned }
+}
+
+async function releaseStaleCartLock(em: EntityManager, cart: Cart, now: Date): Promise<boolean> {
+  let releasedSessionId: string | null | undefined
+  try {
+    await withCartLineMutationLock(
+      em,
+      cart.id,
+      [
+        async () => {
+          if (!(await em.refresh(cart))) return
+          if (cart.status !== 'locked' || !cart.lockExpiresAt || cart.lockExpiresAt >= now) return
+          const checkoutSessionId = cart.checkoutSessionId ?? null
+          const affected = await em.nativeUpdate(
+            Cart,
+            {
+              id: cart.id,
+              tenantId: cart.tenantId,
+              organizationId: cart.organizationId,
+              status: 'locked',
+              checkoutSessionId,
+              checkoutAttempt: cart.checkoutAttempt ?? null,
+              lockExpiresAt: { $lt: now },
+            },
+            {
+              status: 'active',
+              lockedAt: null,
+              lockExpiresAt: null,
+              checkoutSessionId: null,
+              checkoutAttempt: null,
+              lockPurpose: null,
+              updatedAt: now,
+            },
+          )
+          if (affected > 0) releasedSessionId = checkoutSessionId
+        },
+      ],
+      'cart.release-stale-locks',
+      0,
+    )
+  } catch (error) {
+    if (isCartLineMutationLockTimeoutError(error)) return false
+    throw error
+  }
+  if (releasedSessionId === undefined) return false
+
+  await emitCartLifecycleEvent(
+    'cart.lock.timed_out',
+    { cartId: cart.id, tenantId: cart.tenantId, organizationId: cart.organizationId, checkoutSessionId: releasedSessionId },
+    { tenantId: cart.tenantId, organizationId: cart.organizationId },
+    'cart:release-stale-locks',
+  )
+  return true
 }
 
 type PurgeCursor = { resolvedAt: Date; id: string } | null

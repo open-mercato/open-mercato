@@ -11,6 +11,8 @@ jest.mock('../../events', () => ({
 import { MikroORM, Reference } from '@mikro-orm/postgresql'
 import * as catalogEntities from '@open-mercato/core/modules/catalog/data/entities'
 import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
+import { DefaultCatalogBuyerPricingService } from '@open-mercato/core/modules/catalog/services/catalogBuyerPricingService'
+import { DefaultCatalogPricingService } from '@open-mercato/core/modules/catalog/services/catalogPricingService'
 import { Cart, CartLine } from '../../data/entities'
 import { emitCartEvent as mockedEmitCartEvent } from '../../events'
 
@@ -68,6 +70,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import type {
   CartLinesAddInput,
   CartLinesAddOutcome,
@@ -220,6 +223,7 @@ function makeCtx(opts: {
   catalogScopedProductService?: unknown
   promotionsService?: unknown
   commandBus?: unknown
+  systemActor?: boolean
 }): CommandRuntimeContext {
   return {
     container: {
@@ -267,6 +271,7 @@ function makeCtx(opts: {
     organizationScope: null,
     organizationIds: null,
     request: undefined as any,
+    ...(opts.systemActor !== undefined ? { systemActor: opts.systemActor } : {}),
   }
 }
 
@@ -358,6 +363,59 @@ describe('cart.lines.add', () => {
     await handler.execute({ ...input, quantity: '999999999999.9999' }, makeCtx({ em: makeEm() }))
     await expect(handler.execute({ ...input, quantity: '0.0001' }, makeCtx({ em: makeEm() })))
       .resolves.toMatchObject({ status: 'merged', line: { quantity: '999999999999.9999' }, warnings: ['quantity_capped'] })
+  })
+
+  it.each([
+    { taxRate: '-100', unitPriceNet: '10', unitPriceGross: null },
+    { taxRate: '-100', unitPriceNet: null, unitPriceGross: '12' },
+    { taxRate: '-150', unitPriceNet: '10', unitPriceGross: null },
+    { taxRate: '-150', unitPriceNet: null, unitPriceGross: '12' },
+  ])('rejects a negative-tax catalog price without writing a line: %j', async (price) => {
+    seededPriceRows = [{
+      ...seededPriceRows[0],
+      ...price,
+      currencyCode: 'USD',
+      kind: 'regular',
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      updatedAt: new Date('2024-01-01T00:00:00Z'),
+    }]
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const em = makeEm()
+    const catalogBuyerPricingService = new DefaultCatalogBuyerPricingService(new DefaultCatalogPricingService(null))
+
+    const result = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 1, addedByActorType: 'rep' },
+      makeCtx({ em, catalogBuyerPricingService }),
+    )
+
+    expect(result).toEqual({ status: 'rejected', reason: 'product_not_priceable' })
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it('rejects an overflowing catalog price without writing a line', async () => {
+    seededPriceRows = [{
+      ...seededPriceRows[0],
+      unitPriceNet: '9'.repeat(300),
+      unitPriceGross: null,
+      taxRate: '23',
+      currencyCode: 'USD',
+      kind: 'regular',
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      updatedAt: new Date('2024-01-01T00:00:00Z'),
+    }]
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const em = makeEm()
+    const catalogBuyerPricingService = new DefaultCatalogBuyerPricingService(new DefaultCatalogPricingService(null))
+
+    const result = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 1, addedByActorType: 'rep' },
+      makeCtx({ em, catalogBuyerPricingService }),
+    )
+
+    expect(result).toEqual({ status: 'rejected', reason: 'product_not_priceable' })
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
   })
 
   it('creates a new line with a correct price snapshot', async () => {
@@ -601,6 +659,383 @@ describe('cart.lines.add', () => {
     expect(result.status).toBe('added')
     expect(loadScopedProducts).not.toHaveBeenCalled()
     expect(emitCartEventMock.mock.calls.some(([eventId]) => eventId === 'cart.line.visibility_rejected')).toBe(false)
+  })
+})
+
+describe('unitPriceOverride — D-R5-19 (slice CA2b, D-CA2b-1)', () => {
+  beforeEach(() => {
+    resetFixtures()
+    seededCarts = [makeCartFixture({ channel: 'pay_link' })]
+  })
+
+  function usd(amount: string) {
+    return restoreMoney({ amount, currencyCode: 'USD', currencyDecimalPlaces: 2 })
+  }
+
+  function makeCalculation() {
+    return {
+      calculateLine: jest.fn(async ({ line }: any) => makeLineTotalsFixture(line.quantity)),
+      calculateDocumentTotals: jest.fn(async ({ lines, adjustments }: any) => makeDocumentTotalsFixture(lines, adjustments)),
+    }
+  }
+
+  function systemCtx(em: unknown, opts: { resolveLinePrice?: jest.Mock; salesCalculationService?: unknown; systemActor?: boolean } = {}) {
+    return makeCtx({
+      em,
+      catalogBuyerPricingService: { resolveLinePrice: opts.resolveLinePrice ?? jest.fn(async () => makeResolvedLinePrice()) },
+      salesCalculationService: opts.salesCalculationService ?? makeCalculation(),
+      systemActor: opts.systemActor ?? true,
+    })
+  }
+
+  const addInput = (overrides: Partial<CartLinesAddInput> = {}): CartLinesAddInput => ({
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    cartId: CART_ID,
+    productId: 'product-1',
+    quantity: 2,
+    addedByActorType: 'system',
+    ...overrides,
+  })
+
+  function seedOverrideLine(overrides: Row = {}): Row {
+    const line = {
+      id: 'line-override',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      cartId: CART_ID,
+      lineNumber: 1,
+      productId: 'product-1',
+      variantId: null,
+      sku: 'WIDGET-1',
+      name: 'Widget',
+      optionValues: null,
+      quantity: '2',
+      unitPriceNet: '19.99',
+      unitPriceGross: null,
+      taxRate: '20',
+      priceKindId: null,
+      priceRowId: null,
+      priceTierMinQuantity: null,
+      unitPriceOverride: { amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'net',
+      pricedAt: new Date('2026-01-01T00:00:00.000Z'),
+      lineTotals: makeLineTotalsFixture(2),
+      discountTotalNet: null,
+      promotionId: null,
+      origin: 'customer',
+      flagState: null,
+      configuration: null,
+      addedByActorType: 'system',
+      addedByActorId: null,
+      metadata: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      deletedAt: null,
+      ...overrides,
+    }
+    seededCartLines.push(line)
+    return line
+  }
+
+  it('prices a new line from the override as an exact decimal, with the catalog tax rate and no price row', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const calculation = makeCalculation()
+
+    const result = await handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      systemCtx(makeEm(), { salesCalculationService: calculation }),
+    )
+
+    expect(result.status).toBe('added')
+    const stored = seededCartLines[0]
+    expect(stored.unitPriceOverride).toMatchObject({ amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 })
+    expect(stored.unitPriceOverrideBasis).toBe('net')
+    expect(stored.unitPriceNet).toBe('19.99')
+    expect(stored.unitPriceGross).toBe('23.99')
+    expect(stored.taxRate).toBe('20')
+    expect(stored.priceRowId).toBeNull()
+    expect(stored.priceKindId).toBeNull()
+    expect(stored.priceTierMinQuantity).toBeNull()
+    expect(calculation.calculateLine).toHaveBeenCalledWith(expect.objectContaining({
+      line: expect.objectContaining({
+        unitPriceNet: null,
+        unitPriceGross: null,
+        unitPriceNetExact: '19.99',
+        unitPriceGrossExact: null,
+        taxRate: 20,
+      }),
+    }))
+    if (result.status !== 'added') throw new Error('expected added')
+    expect(result.line).not.toHaveProperty('unitPriceOverride')
+  })
+
+  it('adds a line for a product with no catalog price, on the gross basis, at the product tax rate', async () => {
+    seededPriceRows = []
+    seededProducts = [makeProductFixture({ taxRate: '8.0000' })]
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const calculation = makeCalculation()
+    const resolveLinePrice = jest.fn(async () => makeResolvedLinePrice({ priceRow: null, taxRatePercent: null, currentTier: null }))
+
+    const result = await handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('49.50'), basis: 'gross' } }),
+      systemCtx(makeEm(), { resolveLinePrice, salesCalculationService: calculation }),
+    )
+
+    expect(result.status).toBe('added')
+    expect(seededCartLines[0].unitPriceGross).toBe('49.5')
+    expect(seededCartLines[0].unitPriceNet).toBe('45.83')
+    expect(seededCartLines[0].taxRate).toBe('8.0000')
+    expect(calculation.calculateLine).toHaveBeenCalledWith(expect.objectContaining({
+      line: expect.objectContaining({ unitPriceGrossExact: '49.5', unitPriceNetExact: null, taxRate: 8 }),
+    }))
+  })
+
+  it('refuses a system context scoped to another tenant or organization than the cart with 403', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const resolveLinePrice = jest.fn()
+    const scopedTo = (tenantId: string, organizationId: string): CommandRuntimeContext => ({
+      ...systemCtx(makeEm(), { resolveLinePrice }),
+      selectedOrganizationId: organizationId,
+      organizationIds: [organizationId],
+      organizationScope: { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId },
+    })
+
+    await expect(handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      scopedTo('other-tenant', ORG_ID),
+    )).rejects.toMatchObject({ status: 403 })
+    await expect(handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      scopedTo(TENANT_ID, 'other-org'),
+    )).rejects.toMatchObject({ status: 403 })
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
+
+    const result = await handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      { ...scopedTo(TENANT_ID, ORG_ID), container: systemCtx(makeEm()).container },
+    )
+    expect(result.status).toBe('added')
+  })
+
+  it("prefers the variant's own tax rate over the product's when no row carries one", async () => {
+    seededProducts = [makeProductFixture({ taxRate: '8' })]
+    seededVariants = [{ id: 'variant-1', product: 'product-1', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, isActive: true, name: 'Blue', sku: 'WIDGET-1-B', taxRate: '5' }]
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const resolveLinePrice = jest.fn(async () => makeResolvedLinePrice({ taxRatePercent: null }))
+
+    const result = await handler.execute(
+      addInput({ variantId: 'variant-1', unitPriceOverride: { amount: usd('10.00'), basis: 'net' } }),
+      systemCtx(makeEm(), { resolveLinePrice }),
+    )
+
+    expect(result.status).toBe('added')
+    expect(seededCartLines[0].taxRate).toBe('5')
+  })
+
+  it('refuses a caller that is not a system actor with 403 before any pricing work', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const em = makeEm()
+    const resolveLinePrice = jest.fn()
+
+    await expect(handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      systemCtx(em, { resolveLinePrice, systemActor: false }),
+    )).rejects.toMatchObject({ status: 403 })
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it('refuses a system actor override on a cart that is not pay_link (R22)', async () => {
+    seededCarts = [makeCartFixture({ channel: 'pos' })]
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+
+    await expect(handler.execute(
+      addInput({ unitPriceOverride: { amount: usd('19.99'), basis: 'net' } }),
+      systemCtx(makeEm()),
+    )).rejects.toMatchObject({ status: 403 })
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it('refuses a Money in another currency than the cart with 400', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const eur = restoreMoney({ amount: '19.99', currencyCode: 'EUR', currencyDecimalPlaces: 2 })
+
+    const error = await handler.execute(addInput({ unitPriceOverride: { amount: eur, basis: 'net' } }), systemCtx(makeEm())).catch((err) => err)
+
+    expect(isCrudHttpError(error)).toBe(true)
+    expect(error.status).toBe(400)
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it('refuses a negative amount and an unknown basis with 400', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+
+    await expect(handler.execute(addInput({ unitPriceOverride: { amount: usd('-1.00'), basis: 'net' } }), systemCtx(makeEm())))
+      .rejects.toMatchObject({ status: 400 })
+    await expect(handler.execute(addInput({ unitPriceOverride: { amount: usd('1.00'), basis: 'list' as 'net' } }), systemCtx(makeEm())))
+      .rejects.toMatchObject({ status: 400 })
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it('a merge that sets a new override is undone back to the plain catalog line', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    await handler.execute(addInput({ quantity: 2 }), systemCtx(makeEm()))
+    expect(seededCartLines[0].unitPriceOverride).toBeUndefined()
+
+    const ctx = systemCtx(makeEm())
+    const merged = await handler.execute(addInput({ quantity: 1, unitPriceOverride: { amount: usd('7.25'), basis: 'net' } }), ctx)
+
+    expect(merged.status).toBe('merged')
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '7.25' })
+    expect(seededCartLines[0].unitPriceNet).toBe('7.25')
+    expect(seededCartLines[0].quantity).toBe('3')
+
+    const logEntry = await handler.buildLog!({ input: {} as any, result: merged, ctx, snapshots: {} })
+    expect((logEntry as any).payload.undo.beforeUnitPriceOverride).toBeNull()
+    await handler.undo!({
+      input: {} as any,
+      ctx,
+      logEntry: { ...(logEntry as any), commandPayload: (logEntry as any).payload } as unknown as CommandUndoLogEntry,
+    })
+
+    expect(seededCartLines[0].quantity).toBe('2')
+    expect(seededCartLines[0].unitPriceNet).toBe('10')
+    expect(seededCartLines[0].priceRowId).toBe('price-row-1')
+    expect(seededCartLines[0].unitPriceOverride).toBeNull()
+    expect(seededCartLines[0].unitPriceOverrideBasis).toBeNull()
+  })
+
+  it('a merge that replaces a different override is undone back to the previous override', async () => {
+    seedOverrideLine()
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const ctx = systemCtx(makeEm())
+
+    const merged = await handler.execute(addInput({ quantity: 1, unitPriceOverride: { amount: usd('30.00'), basis: 'gross' } }), ctx)
+
+    expect(merged.status).toBe('merged')
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '30' })
+    expect(seededCartLines[0].unitPriceOverrideBasis).toBe('gross')
+    expect(seededCartLines[0].unitPriceGross).toBe('30')
+    expect(seededCartLines[0].unitPriceNet).toBe('25')
+
+    const logEntry = await handler.buildLog!({ input: {} as any, result: merged, ctx, snapshots: {} })
+    expect((logEntry as any).payload.undo.beforeUnitPriceOverride).toEqual({
+      amount: '19.99',
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 2,
+      basis: 'net',
+    })
+    await handler.undo!({
+      input: {} as any,
+      ctx,
+      logEntry: { ...(logEntry as any), commandPayload: (logEntry as any).payload } as unknown as CommandUndoLogEntry,
+    })
+
+    expect(seededCartLines[0].quantity).toBe('2')
+    expect(seededCartLines[0].unitPriceNet).toBe('19.99')
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 })
+    expect(seededCartLines[0].unitPriceOverrideBasis).toBe('net')
+  })
+
+  it('a plain add that merges into an override line keeps the override', async () => {
+    seedOverrideLine()
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const resolveLinePrice = jest.fn(async () => makeResolvedLinePrice())
+
+    const result = await handler.execute(addInput({ quantity: 1 }), systemCtx(makeEm(), { resolveLinePrice }))
+
+    expect(result.status).toBe('merged')
+    expect(seededCartLines[0].quantity).toBe('3')
+    expect(seededCartLines[0].unitPriceNet).toBe('19.99')
+    expect(seededCartLines[0].priceRowId).toBeNull()
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '19.99' })
+  })
+
+  it('cart.lines.update on an override line recomputes totals from the override and never re-resolves the catalog', async () => {
+    seededPriceRows = []
+    seedOverrideLine()
+    const handler = getHandler<CartLinesUpdateInput, CartLinesUpdateOutcome>('cart.lines.update')
+    const resolveLinePrice = jest.fn()
+    const calculation = makeCalculation()
+
+    const result = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lineId: 'line-override', quantity: 4 },
+      systemCtx(makeEm(), { resolveLinePrice, salesCalculationService: calculation, systemActor: false }),
+    )
+
+    expect(result.status).toBe('updated')
+    if (result.status !== 'updated') throw new Error('expected updated')
+    expect(result.priceChanges).toEqual([])
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+    expect(seededCartLines[0].quantity).toBe('4')
+    expect(seededCartLines[0].unitPriceNet).toBe('19.99')
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '19.99' })
+    expect(calculation.calculateLine).toHaveBeenCalledWith(expect.objectContaining({
+      line: expect.objectContaining({ quantity: 4, unitPriceNetExact: '19.99', taxRate: 20 }),
+    }))
+  })
+
+  it('cart.lines.remove undo restores the line with its override', async () => {
+    seedOverrideLine()
+    const handler = getHandler<CartLinesRemoveInput, CartLinesRemoveResult>('cart.lines.remove')
+    const ctx = systemCtx(makeEm())
+
+    const result = await handler.execute({ tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lineId: 'line-override' }, ctx)
+    expect(seededCartLines[0].deletedAt).not.toBeNull()
+    const logEntry = await handler.buildLog!({ input: {} as any, result, ctx, snapshots: {} })
+    await handler.undo!({
+      input: {} as any,
+      ctx,
+      logEntry: { ...(logEntry as any), commandPayload: (logEntry as any).payload } as unknown as CommandUndoLogEntry,
+    })
+
+    expect(seededCartLines[0].deletedAt).toBeNull()
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '19.99' })
+    expect(seededCartLines[0].unitPriceOverrideBasis).toBe('net')
+  })
+
+  it('cart.lines.bulkAdd refuses an entry carrying unitPriceOverride with 400 and writes nothing', async () => {
+    const handler = getHandler<CartLinesBulkAddInput, CartLinesBulkAddResult>('cart.lines.bulkAdd')
+    const em = makeEm()
+    const resolveLinePrice = jest.fn()
+
+    const error = await handler.execute(
+      {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        cartId: CART_ID,
+        lines: [
+          { productId: 'product-1', quantity: 1 },
+          { productId: 'product-1', quantity: 1, unitPriceOverride: { amount: usd('1.00'), basis: 'net' } } as unknown as CartLinesBulkAddInput['lines'][number],
+        ],
+        addedByActorType: 'system',
+      },
+      systemCtx(em, { resolveLinePrice }),
+    ).catch((err) => err)
+
+    expect(isCrudHttpError(error)).toBe(true)
+    expect(error.status).toBe(400)
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
+  })
+
+  it('cart.lines.bulkAdd merging into an override line keeps the override', async () => {
+    seedOverrideLine()
+    const handler = getHandler<CartLinesBulkAddInput, CartLinesBulkAddResult>('cart.lines.bulkAdd')
+
+    const result = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lines: [{ productId: 'product-1', quantity: 3 }], addedByActorType: 'system' },
+      systemCtx(makeEm()),
+    )
+
+    expect(result.results[0].status).toBe('merged')
+    expect(seededCartLines[0].quantity).toBe('5')
+    expect(seededCartLines[0].unitPriceNet).toBe('19.99')
+    expect(seededCartLines[0].priceRowId).toBeNull()
+    expect(seededCartLines[0].unitPriceOverride).toMatchObject({ amount: '19.99' })
   })
 })
 

@@ -588,6 +588,114 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
     expect(body.pipelineStageProbabilitiesEnabled).toBe(false)
     expect(body.pipelineStages).toHaveLength(3)
   })
+
+  it.each([
+    {
+      label: 'resolves a distinct active creator via deletedAt: null query',
+      ownerUserId: 'owner-1',
+      createdByUserId: 'creator-1',
+      users: {
+        'owner-1': { id: 'owner-1', name: 'Owner User', email: 'owner@example.com', deletedAt: null },
+        'creator-1': { id: 'creator-1', name: '  Creator User  ', email: 'creator@example.com', deletedAt: null },
+      },
+      expectedCreatedByName: 'Creator User',
+      expectedCreatorLookupCount: 1,
+    },
+    {
+      label: 'reuses owner lookup when createdByUserId matches ownerUserId',
+      ownerUserId: 'owner-1',
+      createdByUserId: 'owner-1',
+      users: {
+        'owner-1': { id: 'owner-1', name: 'Owner Creator', email: 'owner@example.com', deletedAt: null },
+      },
+      expectedCreatedByName: 'Owner Creator',
+      expectedCreatorLookupCount: 0,
+    },
+    {
+      label: 'does not fall back to email when owner === creator has empty name',
+      ownerUserId: 'owner-1',
+      createdByUserId: 'owner-1',
+      users: {
+        'owner-1': { id: 'owner-1', name: null, email: 'owner-only@example.com', deletedAt: null },
+      },
+      expectedCreatedByName: null,
+      expectedCreatorLookupCount: 0,
+    },
+    {
+      label: 'returns null when owner === creator is soft-deleted',
+      ownerUserId: 'owner-1',
+      createdByUserId: 'owner-1',
+      users: {
+        'owner-1': { id: 'owner-1', name: 'Deleted Owner', email: 'deleted@example.com', deletedAt: new Date('2026-04-11T00:00:00.000Z') },
+      },
+      expectedCreatedByName: null,
+      expectedCreatorLookupCount: 0,
+    },
+    {
+      label: 'returns null when distinct creator is soft-deleted',
+      ownerUserId: 'owner-1',
+      createdByUserId: 'creator-deleted',
+      users: {
+        'owner-1': { id: 'owner-1', name: 'Owner User', email: 'owner@example.com', deletedAt: null },
+        'creator-deleted': { id: 'creator-deleted', name: 'Deleted Creator', email: 'deleted@example.com', deletedAt: new Date('2026-04-11T00:00:00.000Z') },
+      },
+      expectedCreatedByName: null,
+      expectedCreatorLookupCount: 1,
+    },
+  ])('deal.createdByName: $label', async ({
+    ownerUserId,
+    createdByUserId,
+    users,
+    expectedCreatedByName,
+    expectedCreatorLookupCount,
+  }) => {
+    const dealId = '550e8400-e29b-41d4-a716-446655440000'
+    const createdAt = new Date('2026-04-10T08:00:00.000Z')
+    const creatorLookups: Array<Record<string, unknown>> = []
+
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }, where: Record<string, unknown>) => {
+      if (entity?.name === 'CustomerDeal') {
+        return {
+          id: dealId,
+          organizationId: 'org-1',
+          tenantId: 'tenant-1',
+          title: 'Creator Test Deal',
+          ownerUserId,
+          createdByUserId,
+          createdAt,
+          updatedAt: createdAt,
+          deletedAt: null,
+        }
+      }
+      if (entity?.name === 'User') {
+        if ('deletedAt' in where) {
+          creatorLookups.push(where)
+        }
+        const match = users[String(where.id) as keyof typeof users]
+        if (!match) return null
+        if (where.deletedAt === null && match.deletedAt != null) return null
+        return match
+      }
+      return null
+    })
+    mockFindWithDecryption.mockResolvedValue([])
+    mockLoadCustomFieldValues.mockResolvedValue({})
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/deals/${dealId}`),
+      { params: { id: dealId } },
+    )
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.deal.createdByUserId).toBe(createdByUserId)
+    expect(body.deal.createdByName).toBe(expectedCreatedByName)
+    expect(creatorLookups).toHaveLength(expectedCreatorLookupCount)
+    if (expectedCreatorLookupCount === 1) {
+      expect(creatorLookups[0]).toEqual({ id: createdByUserId, tenantId: 'tenant-1', deletedAt: null })
+    }
+  })
 })
 
 describe('GET /api/customers/deals/[id]?include=stages action-log fallback read scope', () => {

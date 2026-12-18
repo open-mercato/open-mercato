@@ -8,6 +8,10 @@ import { TagsInput } from '../TagsInput'
 const escapeSuggestions = [{ value: 'user-admin', label: 'admin@acme.com' }]
 
 describe('TagsInput', () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   it('does not add the typed query when selecting a suggestion', () => {
     function Harness() {
       const [value, setValue] = React.useState<string[]>([])
@@ -42,6 +46,137 @@ describe('TagsInput', () => {
 
     expect(screen.getByTestId('value')).toHaveTextContent('["catalog.product.deleted"]')
     expect(screen.queryByText('prod')).not.toBeInTheDocument()
+  })
+
+  it('keeps a picked async suggestion label after the suggestion list refreshes', async () => {
+    jest.useFakeTimers()
+
+    const firstPageRoles = Array.from({ length: 20 }, (_, index) => ({
+      value: `role-${index}`,
+      label: `Role ${index}`,
+    }))
+    const searchResults = [{ value: 'role-uuid-1', label: 'Warehouse Supervisor' }, ...firstPageRoles]
+    const loadSuggestions = jest.fn().mockImplementation((query?: string) => {
+      const queryTrimmed = query?.trim() ?? ''
+      return Promise.resolve(queryTrimmed ? searchResults : firstPageRoles)
+    })
+
+    function Harness() {
+      const [value, setValue] = React.useState<string[]>([])
+
+      return (
+        <div>
+          <TagsInput value={value} onChange={setValue} loadSuggestions={loadSuggestions} />
+          <output data-testid="value">{JSON.stringify(value)}</output>
+        </div>
+      )
+    }
+
+    renderWithProviders(<Harness />)
+
+    const input = screen.getByRole('textbox')
+    await act(async () => {
+      fireEvent.focus(input)
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'ware' } })
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Warehouse Supervisor/ }))
+
+    expect(screen.getByTestId('value')).toHaveTextContent('["role-uuid-1"]')
+    expect(screen.getByText('Warehouse Supervisor')).toBeInTheDocument()
+
+    // Picking cleared the query, so the debounced load refreshes back to the
+    // first page, which no longer contains the picked role.
+    await act(async () => {
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(screen.getByText('Warehouse Supervisor')).toBeInTheDocument()
+    expect(screen.queryByText('role-uuid-1')).not.toBeInTheDocument()
+
+    jest.useRealTimers()
+  })
+
+  it('drops an unselected async option from the suggestions once a later refresh no longer returns it', async () => {
+    jest.useFakeTimers()
+
+    const firstResults = [
+      { value: 'role-uuid-1', label: 'Warehouse Supervisor' },
+      { value: 'role-uuid-2', label: 'Warehouse Manager' },
+    ]
+    const laterResults = [{ value: 'role-uuid-3', label: 'Warehouse Clerk' }]
+    const loadSuggestions = jest.fn()
+      .mockResolvedValueOnce(firstResults)
+      .mockResolvedValue(laterResults)
+
+    function Harness() {
+      const [value, setValue] = React.useState<string[]>([])
+
+      return (
+        <div>
+          <TagsInput value={value} onChange={setValue} loadSuggestions={loadSuggestions} />
+          <output data-testid="value">{JSON.stringify(value)}</output>
+        </div>
+      )
+    }
+
+    renderWithProviders(<Harness />)
+
+    const input = screen.getByRole('textbox')
+    await act(async () => {
+      fireEvent.focus(input)
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'ware' } })
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(screen.getByRole('button', { name: /Warehouse Supervisor/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Warehouse Manager/ })).toBeInTheDocument()
+
+    // Picking the manager clears the query, so the debounced refresh returns
+    // neither the picked option nor the unselected Warehouse Supervisor.
+    fireEvent.click(screen.getByRole('button', { name: /Warehouse Manager/ }))
+
+    expect(screen.getByTestId('value')).toHaveTextContent('["role-uuid-2"]')
+    expect(screen.getByText('Warehouse Manager')).toBeInTheDocument()
+
+    await act(async () => {
+      jest.advanceTimersByTime(300)
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // The unselected option from the previous query must not linger in the
+    // suggestions, while the picked option keeps its label.
+    expect(screen.getByRole('button', { name: 'Warehouse Clerk' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Warehouse Supervisor' })).not.toBeInTheDocument()
+    expect(screen.getByText('Warehouse Manager')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Warehouse Manager' })).not.toBeInTheDocument()
+
+    jest.useRealTimers()
   })
 
   it('preserves rapid consecutive inserts before the parent rerenders', () => {

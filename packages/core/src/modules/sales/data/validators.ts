@@ -105,6 +105,21 @@ export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponse
 export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
 export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
 
+export const buyerPriceQuerySchema = z.object({
+  kind: z.enum(['order', 'quote']),
+  customerId: uuid(),
+  channelId: uuid().optional(),
+  currencyCode,
+  productId: uuid(),
+  variantId: uuid().optional(),
+  quantity: z.coerce.number().positive().max(1_000_000_000),
+})
+export type BuyerPriceQuery = z.infer<typeof buyerPriceQuerySchema>
+export const buyerPriceResponseSchema = z.object({
+  price: z.object({ priceId: z.string().uuid(), priceMode: z.enum(['net', 'gross']) }).nullable(),
+})
+export type BuyerPriceResponse = z.infer<typeof buyerPriceResponseSchema>
+
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
   quoteNumberFormat: numberFormatSchema,
@@ -314,6 +329,7 @@ export const taxRateUpdateSchema = z
     id: uuid(),
   })
   .merge(taxRateCreateSchema.partial())
+  .extend({ customerGroupId: taxRateCreateSchema.shape.customerGroupId.nullable() })
 
 const statusDictionaryEntryCreateSchema = z.object({
   value: createDictionaryEntrySchema.shape.value,
@@ -814,9 +830,20 @@ export const primaryAddressCustomFields = {
   copyShippingAddressCustomValues: z.boolean().optional(),
 }
 
+const documentCreationKey = z.string().trim().min(1).max(191)
+
+const documentCreationKeyInput = documentCreationKey
+  .nullish()
+  .describe('Opt-in idempotency key, unique per tenant and organization and reserved for life. A replay answers the existing document id with duplicate: true; a key whose document was removed or retired answers 409 document_creation_key_retired; a key used for the other document kind answers 409 document_creation_key_conflict. Omitted or null: no key.')
+
 export const orderCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
+  suppressStaffNotification: z
+    .boolean()
+    .optional()
+    .describe('When true and the order is not created as confirmed, the sales.order.created staff notification is sent at the first confirmation instead of at create.'),
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   customerEntityId: uuid().optional(),
@@ -865,19 +892,20 @@ export const orderCreateSchema = scoped.extend({
   ...orderPaymentLedgerShape,
 })
 
+// A document's creation key and the staff-notification deferral are set once, at create.
 export const orderUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(orderCreateSchema.partial())
+  .merge(orderCreateSchema.omit({ creationKey: true, suppressStaffNotification: true }).partial())
 
 export const quoteCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),
   quoteNumber: z.string().trim().min(1).max(191).optional(),
+  creationKey: documentCreationKeyInput,
   // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
-  // columns. Checkout's idempotent quote creation (request_quote) sets
-  // externalReference to 'checkout:' + sessionId + ':' + attempt and
-  // customerReference to the buyer's PO number.
+  // columns. Both are plain references (checkout writes its documentRef and the
+  // buyer's PO number); idempotency is the creationKey, never externalReference.
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   statusEntryId: uuid().optional(),
@@ -921,7 +949,14 @@ export const quoteUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(quoteCreateSchema.partial())
+  .merge(quoteCreateSchema.omit({ creationKey: true }).partial())
+
+export const documentCreationKeyRetireSchema = z.object({
+  tenantId: uuid(),
+  organizationId: uuid(),
+  creationKey: documentCreationKey,
+  documentKind: z.enum(['order', 'quote']),
+})
 
 const documentKind = z.enum(['order', 'quote'])
 
@@ -1232,6 +1267,7 @@ export const paymentCreateSchema = scoped.extend({
   orderId: uuid().optional(),
   paymentMethodId: uuid().optional(),
   paymentReference: z.string().trim().max(191).optional(),
+  operationKey: z.string().trim().min(1).max(191).nullish(),
   statusEntryId: uuid().optional(),
   documentStatusEntryId: uuid().optional(),
   lineStatusEntryId: uuid().optional(),
@@ -1261,11 +1297,12 @@ export const paymentCreateSchema = scoped.extend({
     .optional(),
 })
 
+// A payment's operation key is set once, at create, and never changes.
 export const paymentUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(paymentCreateSchema.partial())
+  .merge(paymentCreateSchema.omit({ operationKey: true }).partial())
 
 export const noteCreateSchema = scoped.extend({
   contextType: z.enum(['order', 'quote', 'invoice', 'credit_memo']),
@@ -1344,6 +1381,7 @@ export type OrderAdjustmentCreateInput = z.infer<typeof orderAdjustmentCreateSch
 export type OrderAdjustmentUpdateInput = z.infer<typeof orderAdjustmentUpdateSchema>
 export type QuoteCreateInput = z.infer<typeof quoteCreateSchema>
 export type QuoteUpdateInput = z.infer<typeof quoteUpdateSchema>
+export type DocumentCreationKeyRetireInput = z.infer<typeof documentCreationKeyRetireSchema>
 export type QuoteLineCreateInput = z.infer<typeof quoteLineCreateSchema>
 export type QuoteLineUpdateInput = z.infer<typeof quoteLineUpdateSchema>
 export type QuoteAdjustmentCreateInput = z.infer<typeof quoteAdjustmentCreateSchema>

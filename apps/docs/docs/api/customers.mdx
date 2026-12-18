@@ -19,7 +19,7 @@ export TENANT_ID="<tenant uuid in scope>"
 ## Shared conventions
 
 - Pass `X-Api-Key: $API_KEY` on every request. JSON responses are returned unless stated otherwise.
-- Mutation payloads must include `organizationId` and `tenantId`. With an API key, you must supply both values explicitly.
+- Mutation payloads must include `organizationId` and `tenantId`. With an API key, supply both explicitly. [Company identifier endpoints](#company-identifiers) derive their scope from the request and reject both fields.
 - Features map to RBAC feature flags declared in `packages/core/src/modules/customers/acl.ts`. Calls fail with `403` when the caller lacks the feature.
 - Custom fields can be written by adding either `cf_<slug>` top-level keys or a `customFields` object (e.g. `{ "customFields": { "language": "en" } }`). Both map to the same runtime handler.
 - Every mutation automatically schedules a reindex with the Query Index module so search surfaces stay consistent.
@@ -121,17 +121,43 @@ Body follows `companyCreateSchema`:
 - Optional profile fields: `legalName`, `brandName`, `domain`, `websiteUrl`, `industry`, `sizeBucket`, `annualRevenue`.
 - Custom fields allowed via `cf_` keys or `customFields` object.
 
-Response: `{ "entityId": "<uuid>", "companyId": "<uuid>" }`.
+Supply an optional `taxId` or up to 32 `identifiers` in the same transaction. Each draft has `category`, `type`, `country` and `value` as described below. An invalid or duplicate draft rolls back the company. An explicit VAT ID takes precedence over the first eligible tax draft.
+
+The response contains the company entity `id` and profile `companyId`. Use the entity `id` as `companyEntityId` for identifiers.
 
 ### Update company — `PUT /customers/companies`
 
 **Feature:** `customers.companies.manage`  
-Provide `id`, `organizationId`, `tenantId`, and the fields you need to modify.
+Provide `id`, `organizationId`, `tenantId`, and the fields you need to modify. Omitting `taxId` leaves the primary identifier intact. A different `taxId` writes an unqualified `generic_tax` entry, and `null` clears the primary. A company update rejects the `identifiers` collection. Edit each row separately.
 
 ### Delete company — `DELETE /customers/companies?id=<uuid>`
 
 **Feature:** `customers.companies.manage`  
-Accepts id in the query string or JSON body. Performs a soft delete.
+Accepts the company entity ID in the query string or JSON body. The command removes the company, profile and its active and deleted identifiers together. Undo restores the original rows and their IDs.
+
+### Company identifiers
+
+Use `customers.companies.view` to read and `customers.companies.manage` to write. The duplicate preview requires both. The organization, company, profile and identifier must all be accessible. Read and preview responses are private and uncached.
+
+Omit `tenantId` and `organizationId` from identifier requests, including duplicate previews and calls made with an API key. The server verifies the owning company within the authenticated tenant and organization scope. A preview for a new company uses the selected organization. When creating the company itself, supply both scope fields on the company and omit them from each entry in `identifiers`.
+
+| Method and path | Request and result |
+| --- | --- |
+| `GET /customers/company-identifiers` | Query by `companyEntityId` or a single identifier `id`. If both are supplied the owner must match. Returns paged `items`, default 20 and maximum 100 per page. |
+| `POST /customers/company-identifiers` | Send `companyEntityId` with the four draft fields. Returns `201` with `id` and `updatedAt`. |
+| `PUT /customers/company-identifiers` | Send the identifier `id` and at least one changed draft field. Returns `ok` and `updatedAt`. |
+| `DELETE /customers/company-identifiers?id=<uuid>` | Soft-deletes the specified identifier. Returns `ok`. |
+| `POST /customers/company-identifiers/duplicates` | Send the draft in the body. Include `companyEntityId` to exclude the owner. For a new company, select one organization and omit the ID. Returns `matches` with up to 20 accessible company IDs (`companyEntityId`) and names (`displayName`), plus `truncated`. |
+
+This draft can be sent to the preview endpoint or included in a company creation request.
+
+```json
+{ "category": "registration", "type": "de_hrb", "country": "DE", "value": "HRB 0042" }
+```
+
+`category` is `tax` or `registration`. Supply a lower-case type code of up to 64 characters, an ISO alpha-2 country code and a non-blank value of up to 128 characters. Legacy tax entries may have a null country. Reading the example returns `rawValue` of `HRB 0042`, `value` of `HRB0042` and `normalizationVersion` of `1`. The first eligible tax value of at most 64 normalized characters fills an empty `profile.taxId`. Clients cannot set `isPrimary`, `verifiedAt` or `verificationSource`. Editing the identifier clears verification.
+
+For updates and deletes send the **identifier's** last `updatedAt` in `x-om-ext-optimistic-lock-expected-updated-at`. Reload on `409 optimistic_lock_conflict`. A same-company duplicate returns `409 company_identifier_duplicate`. A match on another company is advisory. If `truncated` is true, the result may omit matches. Invalid request shapes return `400` and type-specific validation failures return `422`. Missing or inaccessible records return `404`. Refresh the company after a primary change to get its new version.
 
 ## Deals
 

@@ -17,6 +17,17 @@ function isStartVisible(target: HTMLElement): boolean {
 }
 
 function scrollToStart(target: HTMLElement) {
+  const dialog = target.closest('[data-dialog-content]')
+  const container = target.closest<HTMLElement>('[data-error-scroll-container]')
+  if (container && dialog?.contains(container)) {
+    const containerTop = container.getBoundingClientRect().top + container.clientTop
+    const scrollMargin = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0
+    container.scrollTo({
+      top: container.scrollTop + target.getBoundingClientRect().top - containerTop - scrollMargin,
+      behavior: 'instant',
+    })
+    return
+  }
   target.scrollIntoView?.({ behavior: 'instant', block: 'start', inline: 'nearest' })
 }
 

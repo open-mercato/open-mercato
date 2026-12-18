@@ -7,6 +7,7 @@
 // (already covered by `rule-evaluators.test.ts`/`effect-resolvers.test.ts`).
 
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { evaluatePromotions } from '../evaluation-engine'
 import { PromotionsServiceImpl, type PromotionsServiceContainer } from '../promotions-service'
 import type { BuyerContext, EvaluateInput, EvaluationInput, NormalizedPromotion, PromotionsService } from '../types'
@@ -83,6 +84,24 @@ function categoryMatchingPromotion(overrides: Partial<NormalizedPromotion> & { c
       children: [],
     },
     ...rest,
+  })
+}
+
+function deliveryPromotion(): NormalizedPromotion {
+  return promotion({
+    id: 'promo-delivery',
+    rootGroup: {
+      operator: 'and',
+      rules: [{ type: 'delivery_method', config: { deliveryMethodCode: 'standard' } }],
+      benefits: [
+        {
+          type: 'delivery_discount',
+          appliesTo: 'order',
+          config: { deliveryMethodCode: 'standard', discountType: 'percentage', value: '50', labels: { en: 'Free delivery' } },
+        },
+      ],
+      children: [],
+    },
   })
 }
 
@@ -220,6 +239,37 @@ describe('PromotionsServiceImpl.evaluate', () => {
 
     const result = await service.evaluate(evaluateInput({ codes: [] }))
 
+    expect(result.appliedPromotions).toEqual([])
+  })
+
+  it('threads deliveryMethodCode and a Money deliveryCost through to a delivery_method rule and delivery_discount benefit', async () => {
+    const service = new PromotionsServiceImpl(fakeContainer({ promotionCacheService: fakeCacheService([deliveryPromotion()]) }))
+    const deliveryCost = restoreMoney({ amount: '10.00', currencyCode: 'USD', currencyDecimalPlaces: 2 })
+
+    const result = await service.evaluate(evaluateInput({ deliveryMethodCode: 'standard', deliveryCost }))
+
+    expect(evaluatePromotionsMock.mock.calls.at(-1)?.[1]).toMatchObject({ deliveryMethodCode: 'standard', deliveryCost })
+    expect(result.appliedPromotions).toHaveLength(1)
+    expect(result.appliedPromotions[0].effects).toEqual([
+      {
+        type: 'DELIVERY_DISCOUNT',
+        appliesTo: 'order',
+        currency: 'USD',
+        label: { en: 'Free delivery' },
+        deliveryMethodCode: 'standard',
+        amountNet: '-5.00',
+        amountGross: '-5.00',
+        basis: 'gross',
+      },
+    ])
+  })
+
+  it('a delivery_method rule never matches when the caller omits delivery context (cart stage)', async () => {
+    const service = new PromotionsServiceImpl(fakeContainer({ promotionCacheService: fakeCacheService([deliveryPromotion()]) }))
+
+    const result = await service.evaluate(evaluateInput())
+
+    expect(evaluatePromotionsMock.mock.calls.at(-1)?.[1]).not.toHaveProperty('deliveryCost')
     expect(result.appliedPromotions).toEqual([])
   })
 

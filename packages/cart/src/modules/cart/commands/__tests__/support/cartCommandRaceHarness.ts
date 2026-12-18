@@ -20,7 +20,8 @@
  * - `promotionsService`: a deterministic evaluator. `reserveCode`, `extendReservation` and
  *   `releaseCode` write and delete real `CodeReservation` rows on their own connection, as
  *   the promotions module does; `evaluate` grants one `ADD_FREE_ITEM` gift for every seeded
- *   gift code in its `codes` input. The rule-tree engine has its own tables and cache, and no
+ *   gift code in its `codes` input, and one `CART_DISCOUNT` of the seeded percentage of the
+ *   items' net and gross subtotals, rounded half up to cents, for every seeded order code. The rule-tree engine has its own tables and cache, and no
  *   cart lock depends on how it reaches its result: what the cart writes is decided by the
  *   `codes` the cart reads under its lock, which the stub records per call.
  * - `dataEngine`: a sink. It only receives CRUD/index side effects, which run after commit.
@@ -43,7 +44,10 @@
  * attempt that was refused and is backing off.
  *
  * CA6 and CA9a extend this harness with their own commands and peer services (approval,
- * proposals, merge); keep it cart-only until they do.
+ * proposals, merge); keep it cart-only until they do. CA2b adds optional per-context
+ * registrations (`storeContextService`, `rbacService`, `actionLogService`; CA5 adds
+ * `promotionCodeService`) and a trusted
+ * `system` context built by `buildTrustedCommandContext`, for the `cart.create` trusted path.
  *
  * Database: `OM_CART_PG_URL` names a throwaway database explicitly; otherwise, under
  * `OM_PG_INTEGRATION=1` (the `test:pg-integration` CI job), each suite starts its own
@@ -58,8 +62,10 @@ import {
   CommandBus,
   type CommandExecuteResult,
   type CommandExecutionOptions,
+  type CommandLogMetadata,
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
+import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   CatalogOffer,
@@ -175,6 +181,8 @@ export type RecordedEvaluation = { codeIds: string[] }
 
 type SeededGiftCode = { codeId: string; promotionId: string; giftProductId: string; scope: TenantScope }
 
+type SeededOrderCode = { codeId: string; promotionId: string; percent: number; scope: TenantScope }
+
 type PromotionsStub = Pick<PromotionsService, 'evaluate' | 'reserveCode' | 'releaseCode' | 'extendReservation'>
 
 const CODE_RESERVATION_TTL_MS = 30 * 60 * 1000
@@ -255,19 +263,80 @@ export type SeededGiftPromotion = {
   giftProductId: string
 }
 
+export type SeededOrderPromotion = {
+  promotionId: string
+  codeId: string
+  codeString: string
+}
+
+function percentOfItems(items: EvaluateInput['items'], key: 'unitPriceNet' | 'unitPriceGross', percent: number): string {
+  const base = items.reduce((sum, item) => sum + Number(item.quantity) * Number(item[key]), 0)
+  const cents = Math.round((base * percent) / 100 * 100 + Number.EPSILON)
+  return (-cents / 100).toFixed(2)
+}
+
+/** Optional per-context DI registrations; an omitted service stays unregistered. */
+export type HarnessContextServices = {
+  storeContextService?: unknown
+  rbacService?: unknown
+  actionLogService?: unknown
+  promotionCodeService?: unknown
+}
+
+export type TrustedHarnessContext = { ctx: CommandRuntimeContext; metadata: CommandLogMetadata }
+
+/** One audit entry the command bus handed to `actionLogService.log`. */
+export type RecordedActionLog = Record<string, unknown>
+
+/** An `actionLogService` that records what the command bus logs and claims nothing. */
+export function createRecordingActionLogService(): { service: unknown; entries: RecordedActionLog[] } {
+  const entries: RecordedActionLog[] = []
+  const service = {
+    async log(input: RecordedActionLog) {
+      const entry = { id: randomUUID(), ...input }
+      entries.push(entry)
+      return entry
+    },
+    async findByUndoToken() {
+      return null
+    },
+    async findByOperationId() {
+      return null
+    },
+    async claimForUndo() {
+      return false
+    },
+    async releaseUndoClaim() {
+      return false
+    },
+    async markUndone() {
+      return null
+    },
+    async claimForRedo() {
+      return false
+    },
+  }
+  return { service, entries }
+}
+
 export type CartRaceHarness = {
   orm: MikroORM
   checkpoints: CheckpointRegistry
   /** Every `evaluate` call the promotions stub answered, in call order. */
   evaluations: RecordedEvaluation[]
   newTenant(): TenantScope
-  requestContext(scope: TenantScope): CommandRuntimeContext
+  requestContext(scope: TenantScope, services?: HarnessContextServices): CommandRuntimeContext
+  /** A request-less `system` context (`buildTrustedCommandContext`) and its audit metadata. */
+  systemContext(scope: TenantScope, reason: string, services?: HarnessContextServices): TrustedHarnessContext
   run<TInput, TResult>(commandId: string, input: TInput, scope: TenantScope): Promise<TResult>
+  runInContext<TInput, TResult>(commandId: string, input: TInput, ctx: CommandRuntimeContext, metadata?: CommandLogMetadata): Promise<TResult>
   seedPricedProduct(scope: TenantScope): Promise<SeededProduct>
   /** A cart with one customer line per product, quantity 1, priced at the base tier. */
   seedBasketCart(scope: TenantScope, products: SeededProduct[]): Promise<SeededCart>
   /** A code-gated promotion whose benefit is one free unit of `giftProduct`. */
   seedGiftCodePromotion(scope: TenantScope, giftProduct: SeededProduct): Promise<SeededGiftPromotion>
+  /** A code-gated promotion whose benefit is `percent` % off the whole cart (`CART_DISCOUNT`). */
+  seedOrderPercentCodePromotion(scope: TenantScope, percent: number): Promise<SeededOrderPromotion>
   readCart(cartId: string): Promise<Cart>
   readActiveLines(cartId: string): Promise<CartLine[]>
   countApplications(cartId: string): Promise<number>
@@ -344,12 +413,14 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
   const salesCalculation = new DefaultSalesCalculationService(null)
   const giftCodesByString = new Map<string, SeededGiftCode>()
   const giftCodesById = new Map<string, SeededGiftCode>()
+  const orderCodesByString = new Map<string, SeededOrderCode>()
+  const orderCodesById = new Map<string, SeededOrderCode>()
   const evaluations: RecordedEvaluation[] = []
 
   const promotions: PromotionsStub = {
     async reserveCode(input: ReserveCodeInput): Promise<CodeReservationResult> {
       await checkpoints.pass('promotions.reserveCode')
-      const seeded = giftCodesByString.get(input.codeString)
+      const seeded = giftCodesByString.get(input.codeString) ?? orderCodesByString.get(input.codeString)
       if (!seeded) throw new Error('[internal] code_invalid')
       const em = orm.em.fork()
       const expiresAt = new Date(Date.now() + CODE_RESERVATION_TTL_MS)
@@ -383,7 +454,25 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
       const codeIds = (input.codes ?? []).map((code) => code.id)
       evaluations.push({ codeIds })
       await checkpoints.pass('promotions.evaluate')
-      const appliedPromotions = codeIds
+      const orderDiscounts = codeIds
+        .map((codeId) => orderCodesById.get(codeId))
+        .filter((seeded): seeded is SeededOrderCode => !!seeded)
+        .map((seeded) => ({
+          promotionId: seeded.promotionId,
+          promotionName: 'Order discount',
+          effects: [
+            {
+              type: 'CART_DISCOUNT' as const,
+              appliesTo: 'order' as const,
+              currency: input.currency,
+              label: { en: `${seeded.percent}% off` },
+              amountNet: percentOfItems(input.items, 'unitPriceNet', seeded.percent),
+              amountGross: percentOfItems(input.items, 'unitPriceGross', seeded.percent),
+              basis: 'net' as const,
+            },
+          ],
+        }))
+      const gifts = codeIds
         .map((codeId) => giftCodesById.get(codeId))
         .filter((seeded): seeded is SeededGiftCode => !!seeded)
         .map((seeded) => ({
@@ -403,11 +492,11 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
             },
           ],
         }))
-      return { appliedPromotions }
+      return { appliedPromotions: [...gifts, ...orderDiscounts] }
     },
   }
 
-  function buildRequestContainer(): AwilixContainer {
+  function buildRequestContainer(services: HarnessContextServices = {}): AwilixContainer {
     const container = createContainer()
     container.register({
       em: asValue(orm.em.fork()),
@@ -418,12 +507,16 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
       salesCalculationService: asValue(salesCalculation),
       promotionsService: asValue(promotions),
     })
+    if (services.storeContextService !== undefined) container.register({ storeContextService: asValue(services.storeContextService) })
+    if (services.rbacService !== undefined) container.register({ rbacService: asValue(services.rbacService) })
+    if (services.actionLogService !== undefined) container.register({ actionLogService: asValue(services.actionLogService) })
+    if (services.promotionCodeService !== undefined) container.register({ promotionCodeService: asValue(services.promotionCodeService) })
     return container
   }
 
-  function requestContext(scope: TenantScope): CommandRuntimeContext {
+  function requestContext(scope: TenantScope, services?: HarnessContextServices): CommandRuntimeContext {
     return {
-      container: buildRequestContainer(),
+      container: buildRequestContainer(services),
       auth: { sub: 'cart-race-harness', tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
@@ -431,11 +524,25 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     }
   }
 
+  function systemContext(scope: TenantScope, reason: string, services?: HarnessContextServices): TrustedHarnessContext {
+    const trusted = buildTrustedCommandContext({ ...scope, actorType: 'system', reason })
+    return { ctx: { ...trusted.ctx, container: buildRequestContainer(services) }, metadata: trusted.auditMetadata }
+  }
+
   const inFlightCalls = new Set<Promise<void>>()
 
   function run<TInput, TResult>(commandId: string, input: TInput, scope: TenantScope): Promise<TResult> {
+    return runInContext<TInput, TResult>(commandId, input, requestContext(scope))
+  }
+
+  function runInContext<TInput, TResult>(
+    commandId: string,
+    input: TInput,
+    ctx: CommandRuntimeContext,
+    metadata?: CommandLogMetadata,
+  ): Promise<TResult> {
     const execution = commandBus
-      .execute<TInput, TResult>(commandId, { input, ctx: requestContext(scope) })
+      .execute<TInput, TResult>(commandId, { input, ctx, ...(metadata ? { metadata } : {}) })
       .then(({ result }) => result)
     const settled = execution.then(
       () => undefined,
@@ -602,6 +709,26 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     return { promotionId: promotion.id, codeId: code.id, codeString, giftProductId: giftProduct.productId }
   }
 
+  async function seedOrderPercentCodePromotion(scope: TenantScope, percent: number): Promise<SeededOrderPromotion> {
+    const em = orm.em.fork()
+    const codeString = `ORDER-${randomUUID().slice(0, 8).toUpperCase()}`
+    const promotion = em.create(promotionEntities.Promotion, { ...scope, name: `Order ${codeString}`, order: 0, active: true })
+    const code = em.create(promotionEntities.Code, { ...scope, name: codeString, type: 'static', code: codeString, usage: 'unlimited' })
+    em.persist([promotion, code])
+    await em.flush()
+    const group = em.create(promotionEntities.RuleGroup, { ...scope, promotionId: promotion.id, operator: 'and' })
+    em.persist(group)
+    await em.flush()
+    em.persist(
+      em.create(promotionEntities.Rule, { ...scope, promotionId: promotion.id, ruleGroupId: group.id, ruleType: 'code', config: { codeId: code.id } }),
+    )
+    await em.flush()
+    const seeded: SeededOrderCode = { codeId: code.id, promotionId: promotion.id, percent, scope }
+    orderCodesByString.set(codeString, seeded)
+    orderCodesById.set(code.id, seeded)
+    return { promotionId: promotion.id, codeId: code.id, codeString }
+  }
+
   async function readCart(cartId: string): Promise<Cart> {
     return orm.em.fork().findOneOrFail(Cart, { id: cartId })
   }
@@ -670,10 +797,13 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     evaluations,
     newTenant: () => ({ tenantId: randomUUID(), organizationId: randomUUID() }),
     requestContext,
+    systemContext,
     run,
+    runInContext,
     seedPricedProduct,
     seedBasketCart,
     seedGiftCodePromotion,
+    seedOrderPercentCodePromotion,
     readCart,
     readActiveLines,
     countApplications,

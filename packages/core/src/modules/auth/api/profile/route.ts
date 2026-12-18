@@ -10,11 +10,14 @@ import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryptio
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
+import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -26,6 +29,8 @@ const profileResponseSchema = z.object({
   email: z.string().email(),
   name: z.string().nullable().optional(),
   roles: z.array(z.string()),
+  timezone: z.string().nullable().optional(),
+  updatedAt: z.string().nullable().optional(),
 })
 
 const passwordSchema = buildPasswordSchema()
@@ -34,11 +39,12 @@ const updateSchemaBase = z.object({
   email: z.string().email().optional(),
   currentPassword: z.string().min(1).optional(),
   password: passwordSchema.optional(),
+  timezone: userTimeZoneSchema,
 })
 
 function buildUpdateSchema(translate: (key: string, fallback: string) => string) {
   return updateSchemaBase.superRefine((data, ctx) => {
-    if (!data.email && !data.password) {
+    if (!data.email && !data.password && data.timezone === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: translate(
@@ -66,6 +72,8 @@ const updateSchema = buildUpdateSchema((_key, fallback) => fallback)
 const profileUpdateResponseSchema = z.object({
   ok: z.literal(true),
   email: z.string().email(),
+  timezone: z.string().nullable().optional(),
+  updatedAt: z.string().nullable().optional(),
 })
 
 export const metadata = {
@@ -116,6 +124,8 @@ export async function GET(req: Request) {
       email: String(user.email),
       name: displayName.length > 0 ? displayName : null,
       roles: auth.roles ?? [],
+      timezone: user.timezone ?? null,
+      updatedAt: user.updatedAt instanceof Date ? user.updatedAt.toISOString() : null,
     })
   } catch (err) {
     if (isEncryptionUnavailableError(err)) throw err
@@ -140,7 +150,8 @@ export async function PUT(req: Request) {
       return NextResponse.json(
         {
           error: translate('auth.profile.form.errors.invalid', 'Invalid profile update.'),
-          issues: parsed.error.issues,
+          // Shared schemas (the time zone one) report i18n keys; translate them like the inline ones.
+          issues: parsed.error.issues.map((issue) => ({ ...issue, message: translate(issue.message, issue.message) })),
         },
         { status: 400 },
       )
@@ -160,10 +171,17 @@ export async function PUT(req: Request) {
     if (!user) {
       return NextResponse.json({ error: translate('auth.users.form.errors.notFound', 'User not found') }, { status: 404 })
     }
+    await enforceCommandOptimisticLockWithGuards(container, {
+      resourceKind: 'auth.user',
+      resourceId: auth.sub,
+      current: user.updatedAt,
+      request: req,
+    })
     const emailChanged = parsed.data.email !== undefined && parsed.data.email !== user.email
     const ctx: CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof } =
       buildCommandContext(container, auth, req)
-    if (parsed.data.password || emailChanged) {
+    const credentialsChanged = Boolean(parsed.data.password || emailChanged)
+    if (credentialsChanged) {
       if (!user.passwordHash) {
         return NextResponse.json(
           {
@@ -198,8 +216,12 @@ export async function PUT(req: Request) {
         )
       }
       ctx[PROFILE_PASSWORD_PROOF] = { userId: auth.sub, passwordHash: user.passwordHash }
-    } else {
-      return NextResponse.json({ ok: true, email: user.email })
+    } else if (parsed.data.timezone === undefined) {
+      return NextResponse.json({
+        ok: true,
+        email: String(user.email),
+        updatedAt: user.updatedAt instanceof Date ? user.updatedAt.toISOString() : null,
+      })
     }
     const previousIdentity = {
       id: String(user.id),
@@ -208,21 +230,33 @@ export async function PUT(req: Request) {
       organizationId: user.organizationId ? String(user.organizationId) : null,
     }
     const commandBus = (container.resolve('commandBus') as CommandBus)
-    const { result } = await commandBus.execute<{ id: string; email?: string; password?: string }, User>(
+    const { result } = await commandBus.execute<{ id: string; email?: string; password?: string; timezone?: string | null }, User>(
       'auth.users.update',
       {
         input: {
           id: auth.sub,
           email: emailChanged ? parsed.data.email : undefined,
           password: parsed.data.password,
+          ...(parsed.data.timezone !== undefined ? { timezone: parsed.data.timezone } : {}),
         },
         ctx,
       },
     )
+    await decryptEntitiesWithFallbackScope(result, {
+      em,
+      tenantId: actorTenantId ?? null,
+      organizationId: actorOrganizationId ?? null,
+    })
+    const res = NextResponse.json({
+      ok: true,
+      email: String(result.email),
+      ...(parsed.data.timezone !== undefined ? { timezone: result.timezone ?? null } : {}),
+      updatedAt: result.updatedAt instanceof Date ? result.updatedAt.toISOString() : null,
+    })
+    if (!credentialsChanged) return res
     if (emailChanged) {
       await notifyPreviousEmailAddress(em, previousIdentity, translate)
     }
-    const res = NextResponse.json({ ok: true, email: String(result.email) })
     for (const cookie of ['auth_token', 'session_token']) {
       res.cookies.set(cookie, '', {
         httpOnly: true,
@@ -277,7 +311,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Get current profile',
-      description: 'Returns the email address, display name, and roles for the signed-in user. The display name is null when unset.',
+      description: 'Returns the email address, display name, roles and personal time zone for the signed-in user. The display name and time zone are null when unset.',
       responses: [
         { status: 200, description: 'Profile payload', schema: profileResponseSchema },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
@@ -287,7 +321,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Update current profile',
-      description: 'Updates the sign-in email address or password after verification of the current password. A credential change ends existing sessions and an email change notifies the previous address. Accounts without a local password manage these changes through their identity provider or administrator (403).',
+      description: 'Updates the personal time zone, sign-in email address or password. A null time zone returns to the organization default. Credential changes require verification of the current password and end existing sessions. An email change notifies the previous address. Accounts without a local password manage credentials through their identity provider or administrator (403). Send the updatedAt from GET as the optimistic-lock header to reject an update over a newer change (409).',
       requestBody: {
         contentType: 'application/json',
         schema: updateSchema,
@@ -297,6 +331,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Interactive session required', schema: z.object({ error: z.string() }) },
+        { status: 404, description: 'User not found', schema: z.object({ error: z.string() }) },
+        { status: 409, description: 'The profile changed since it was loaded (optimistic lock conflict)', schema: z.object({ error: z.string() }) },
       ],
     },
   },

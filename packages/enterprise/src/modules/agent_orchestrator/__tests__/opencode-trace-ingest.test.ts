@@ -57,27 +57,38 @@ const { resultSchema } = compileOutcome({
   schema: {
     type: 'object',
     additionalProperties: false,
-    required: ['actions', 'confidence', 'rationale'],
+    required: ['options', 'rationale'],
     properties: {
-      actions: {
+      options: {
         type: 'array',
         minItems: 1,
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['type', 'payload'],
+          required: ['actions', 'confidence'],
           properties: {
-            type: { const: 'set_stage' },
-            payload: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['stage'],
-              properties: { stage: { type: 'string', minLength: 1 } },
+            actions: {
+              type: 'array',
+              minItems: 1,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['type', 'payload'],
+                properties: {
+                  type: { const: 'set_stage' },
+                  payload: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['stage'],
+                    properties: { stage: { type: 'string', minLength: 1 } },
+                  },
+                },
+              },
             },
+            confidence: { type: 'number', minimum: 0, maximum: 1 },
           },
         },
       },
-      confidence: { type: 'number', minimum: 0, maximum: 1 },
       rationale: { type: 'string', minLength: 1 },
     },
   },
@@ -135,6 +146,12 @@ function findIngestInput(bus: { executed: RecordedCommand[] }): IngestCommandInp
     | undefined
 }
 
+function findCreateRunInput(bus: { executed: RecordedCommand[] }): Record<string, unknown> | undefined {
+  return bus.executed.find((call) => call.id === 'agent_orchestrator.runs.create')?.input as
+    | Record<string, unknown>
+    | undefined
+}
+
 function makeHarness(options: { capturePolicy?: unknown } = {}) {
   const executed: RecordedCommand[] = []
   const commandBus = {
@@ -164,8 +181,7 @@ function makeHarness(options: { capturePolicy?: unknown } = {}) {
 const validOutcome = {
   kind: 'proposal',
   proposal: {
-    actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }],
-    confidence: 0.9,
+    options: [{ actions: [{ type: 'set_stage', payload: { stage: 'resolved' } }], confidence: 0.9 }],
     rationale: 'Known issue with a documented fix.',
   },
 }
@@ -225,6 +241,8 @@ function makeFakeClient(opts: { container: { resolve: (name: string) => unknown 
 
 describe('OpenCodeAgentRunner — trace ingestion (#3628)', () => {
   const runCtx = { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' }
+  const API_KEY_ID = '018f6f2a-0000-4000-8000-0000000000dd'
+  const KEY_OWNER_ID = '018f6f2a-0000-4000-8000-0000000000bb'
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -453,9 +471,12 @@ describe('OpenCodeAgentRunner — trace ingestion (#3628)', () => {
     expect(attributes['om.runtime']).toBe('opencode')
     expect(attributes['om.agent.id']).toBe(FILE_AGENT_ID)
     expect(attributes['om.model.declared']).toBe('gpt-5-mini')
-    expect(attributes).not.toHaveProperty('om.model.resolved')
-    expect(attributes).not.toHaveProperty('om.provider')
-    expect(attributes['om.invoker']).toEqual({ kind: 'user', userId: 'user-1', apiKeyId: null, ownerUserId: null })
+    expect(attributes).not.toHaveProperty(['om.model.resolved'])
+    expect(attributes).not.toHaveProperty(['om.provider'])
+    expect(attributes).not.toHaveProperty(['om.invoker'])
+    expect(attributes).not.toHaveProperty(['om.agent.definition_hash'])
+    expect(findCreateRunInput(commandBus)).toMatchObject({ invokerKind: 'user' })
+    expect(findCreateRunInput(commandBus)?.definitionHash).toMatch(/^sha256:[0-9a-f]{64}$/)
   })
 
   it('records the deployment default capture in the manifest when the tenant saved no policy', async () => {
@@ -471,8 +492,8 @@ describe('OpenCodeAgentRunner — trace ingestion (#3628)', () => {
 
     const spans = findIngestInput(commandBus)!.payload.spans
     const manifest = spans.find((candidate) => candidate.name === RUN_MANIFEST_SPAN_NAME)
+    expect(findCreateRunInput(commandBus)?.captureLevel).toBe('metadata')
     expect((manifest?.attributes as Record<string, unknown>)['om.capture']).toEqual({
-      level: 'metadata',
       source: 'deployment',
       retentionDays: 30,
       redactPii: false,
@@ -492,15 +513,15 @@ describe('OpenCodeAgentRunner — trace ingestion (#3628)', () => {
 
     const spans = findIngestInput(commandBus)!.payload.spans
     const manifest = spans.find((candidate) => candidate.name === RUN_MANIFEST_SPAN_NAME)
+    expect(findCreateRunInput(commandBus)?.captureLevel).toBe('off')
     expect((manifest?.attributes as Record<string, unknown>)['om.capture']).toEqual({
-      level: 'off',
       source: 'tenant',
       retentionDays: 7,
       redactPii: false,
     })
   })
 
-  it('records the invoker, entry point and correlation id from the run context in the manifest', async () => {
+  it('stamps the invoker, entry point and correlation id from the run context on the run, not the manifest', async () => {
     const entry = registerExampleFileAgent()
     const { commandBus, container } = makeHarness()
     const runner = new OpenCodeAgentRunner({
@@ -511,18 +532,27 @@ describe('OpenCodeAgentRunner — trace ingestion (#3628)', () => {
 
     await runner.run(entry, { subject: 'manifest' }, {
       ...runCtx,
-      invoker: { kind: 'api_key', apiKeyId: 'key-1', ownerUserId: 'user-1' },
+      invoker: { kind: 'api_key', apiKeyId: API_KEY_ID, ownerUserId: KEY_OWNER_ID },
       entryPoint: 'run_api',
+      channel: 'chat',
       correlationId: 'corr-1',
     })
 
+    expect(findCreateRunInput(commandBus)).toMatchObject({
+      invokerKind: 'api_key',
+      invokerUserId: null,
+      invokerApiKeyId: API_KEY_ID,
+      invokerOwnerUserId: KEY_OWNER_ID,
+      entryPoint: 'run_api',
+      channel: null,
+      correlationId: 'corr-1',
+    })
     const spans = findIngestInput(commandBus)!.payload.spans
     const manifest = spans.find((candidate) => candidate.name === RUN_MANIFEST_SPAN_NAME)
     const attributes = manifest?.attributes as Record<string, unknown>
-    expect(attributes['om.invoker']).toEqual({ kind: 'api_key', userId: null, apiKeyId: 'key-1', ownerUserId: 'user-1' })
-    expect(attributes['om.entry_point']).toBe('run_api')
-    expect(attributes).not.toHaveProperty('om.channel')
-    expect(attributes['om.correlation_id']).toBe('corr-1')
+    for (const key of ['om.invoker', 'om.entry_point', 'om.channel', 'om.correlation_id', 'om.principal']) {
+      expect(attributes).not.toHaveProperty([key])
+    }
   })
 
   it('writes no run.manifest span when trace capture is off', async () => {

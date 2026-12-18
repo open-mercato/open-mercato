@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import { registerPaymentGatewaysRetentionSchedule } from './lib/retention'
 import { PAYMENT_SESSION_INITIALIZATION_PRUNE_QUEUE } from './lib/session-idempotency'
 
 type ScheduleTransactionOptions = {
@@ -75,6 +76,7 @@ export const setup: ModuleSetupConfig = {
 
   async seedDefaults({ container, tenantId, organizationId }) {
     await ensureSessionInitializationPruneSchedule(container, { tenantId, organizationId })
+    await registerPaymentGatewaysRetentionSchedule(container)
   },
 
   async onOrganizationCreated({ container, tenantId, organizationId }) {

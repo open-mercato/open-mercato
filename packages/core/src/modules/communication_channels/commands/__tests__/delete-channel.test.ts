@@ -84,6 +84,17 @@ describe('deleteChannelCommand behaviour', () => {
     expect(await deleteChannelCommand.execute(validInput, ctx)).toMatchObject({ status: 'not_owner' })
   })
 
+  it('rejects stale deletes before unregistering the push watch', async () => {
+    const { ctx, em } = makeCtxWithChannel({
+      id: validInput.channelId, userId: validInput.userId, updatedAt: new Date('2026-12-16T12:00:00Z'),
+    })
+    await expect(deleteChannelCommand.execute({
+      ...validInput, expectedUpdatedAt: '2026-12-15T12:00:00Z',
+    }, ctx)).rejects.toMatchObject({ status: 409 })
+    expect(pushUnregisterMock).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('soft-deletes the channel, clears isPrimary, and returns an undo snapshot', async () => {
     const channel = {
       id: validInput.channelId,

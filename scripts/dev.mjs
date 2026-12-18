@@ -272,6 +272,7 @@ let mcpChildPort = null
 const watchScopeArgs = parseWatchScopeArgs(args)
 const setupMode = !isMonorepo && args.includes('--setup')
 const reinstall = setupMode && args.includes('--reinstall')
+const reinstallArgs = args.includes('--yes') ? ['--reinstall', '--yes'] : ['--reinstall']
 const standaloneLocalRegistryRefresh = !isMonorepo && shouldRefreshStandaloneRegistryPackages()
 const splashMode = greenfield ? 'greenfield' : setupMode ? 'setup' : 'dev'
 const standaloneStageTotal = setupMode ? 5 : 4
@@ -1794,7 +1795,7 @@ const INIT_DEV_AUTOSTART_ENV = {
 }
 
 async function runRawYarnCommand(commandArgs, options = {}) {
-  await guardDatabaseMutation(commandArgs, options.env)
+  await guardDatabaseMutation(commandArgs, options.env, { fillKey: !commandArgs.includes('--reinstall') })
   const child = spawnCommand(yarnCommand, commandArgs, {
     label: commandArgs.join(' '),
     logFile: getDevRunnerLog(),
@@ -2164,7 +2165,7 @@ async function runStage(label, commandArgs, options = {}) {
 
 async function runPassthroughStage(label, commandArgs, options = {}) {
   if (startupAborted) return
-  await guardDatabaseMutation(commandArgs, options.env)
+  await guardDatabaseMutation(commandArgs, options.env, { fillKey: !commandArgs.includes('--reinstall') })
   const startedAt = Date.now()
   const stageOrder = {
     'build:packages': 1,
@@ -2191,7 +2192,7 @@ async function runPassthroughStage(label, commandArgs, options = {}) {
     activity: `${label} started`,
   })
 
-  if (verbose) {
+  if (verbose || commandArgs.includes('--reinstall')) {
     const child = spawnCommand(yarnCommand, commandArgs, {
       label,
       logFile: getDevRunnerLog(),
@@ -2888,7 +2889,7 @@ async function runGreenfieldDev() {
   await runStage('🧱 Greenfield build packages', ['build:packages'], { stageCurrent: 1, stageTotal: 5 })
   await runStage('🧬 Greenfield generate artifacts', ['generate'], { stageCurrent: 2, stageTotal: 5 })
   await runStage('🧱 Greenfield rebuild packages', ['build:packages'], { stageCurrent: 3, stageTotal: 5 })
-  await runPassthroughStage('🔨 Greenfield initialize', ['initialize', '--', '--reinstall'], { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true })
+  await runPassthroughStage('🔨 Greenfield initialize', ['initialize', '--', ...reinstallArgs], { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true })
   adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
@@ -2900,7 +2901,7 @@ async function runClassicGreenfieldDev() {
   await runRawYarnCommand(['build:packages'])
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['build:packages'])
-  await runRawYarnCommand(['initialize', '--', '--reinstall'], { env: INIT_DEV_AUTOSTART_ENV })
+  await runRawYarnCommand(['initialize', '--', ...reinstallArgs], { env: INIT_DEV_AUTOSTART_ENV })
   adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
@@ -2918,10 +2919,12 @@ async function runStandaloneSetup() {
   }
   await runPassthroughStage('📦 Installing dependencies', ['install'], { stageCurrent: 1, stageTotal: 5 })
   await runPassthroughStage('🧬 Generating app artifacts', ['generate'], { stageCurrent: 2, stageTotal: 5 })
-  await runPassthroughStage('💾 Applying database migrations', ['db:migrate'], { stageCurrent: 3, stageTotal: 5 })
+  if (!reinstall) {
+    await runPassthroughStage('💾 Applying database migrations', ['db:migrate'], { stageCurrent: 3, stageTotal: 5 })
+  }
   await runPassthroughStage(
     '🔨 Initializing Open Mercato',
-    reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'],
+    reinstall ? ['initialize', ...reinstallArgs] : ['initialize', '--skip-if-initialized'],
     { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true },
   )
   adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
@@ -2943,8 +2946,8 @@ async function runClassicStandaloneSetup() {
   }
   await runRawYarnCommand(['install'])
   await runRawYarnCommand(['generate'])
-  await runRawYarnCommand(['db:migrate'])
-  await runRawYarnCommand(reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'], { env: INIT_DEV_AUTOSTART_ENV })
+  if (!reinstall) await runRawYarnCommand(['db:migrate'])
+  await runRawYarnCommand(reinstall ? ['initialize', ...reinstallArgs] : ['initialize', '--skip-if-initialized'], { env: INIT_DEV_AUTOSTART_ENV })
   adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev()
 }

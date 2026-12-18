@@ -5,7 +5,11 @@ import { z } from 'zod'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { isSessionBoundApiKey } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
-import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
+import {
+  SELECTED_ORGANIZATION_COOKIE,
+  SELECTED_TENANT_COOKIE,
+  isAllOrganizationsSelection,
+} from '@open-mercato/core/modules/directory/constants'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
@@ -18,7 +22,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import {
   parseEffectiveOrganizationHeader,
   type EffectiveOrganizationResolution,
@@ -154,7 +160,26 @@ export async function invalidateOrganizationScopeCacheForTenant(
 // selectedId/tenant overrides on one request stay independent. There is no
 // staleness risk: the memo lives only for the lifetime of one request and is
 // dropped with the request object by the GC.
-const orgScopeRequestMemo = new WeakMap<object, Map<string, Promise<OrganizationScope>>>()
+const ORG_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/orgScopeRequestMemo')
+const FEATURE_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/featureScopeRequestMemo')
+
+function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
+  const store = globalThis as Record<symbol, WeakMap<object, V> | undefined>
+  let map = store[symbol]
+  if (!map) {
+    map = new WeakMap<object, V>()
+    store[symbol] = map
+  }
+  return map
+}
+
+// Keep per-request WeakMaps on globalThis via Symbol.for so bindings written by
+// one bundled Next.js/Turbopack server chunk (e.g. DI `organizationScopeService`)
+// are visible to `resolveOrganizationScopeForRequest` in another chunk (e.g.
+// CRUD route handlers).
+const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
+  ORG_SCOPE_REQUEST_MEMO_SYMBOL,
+)
 
 type BoundFeatureScope = {
   userId: string
@@ -164,7 +189,9 @@ type BoundFeatureScope = {
   outsideScope?: boolean
 }
 
-const featureScopeRequestMemo = new WeakMap<object, BoundFeatureScope>()
+const featureScopeRequestMemo = getGlobalRequestWeakMap<BoundFeatureScope>(
+  FEATURE_SCOPE_REQUEST_MEMO_SYMBOL,
+)
 
 function getRequestScopeMemo(request: unknown): Map<string, Promise<OrganizationScope>> | null {
   if (!request || (typeof request !== 'object' && typeof request !== 'function')) return null
@@ -208,8 +235,8 @@ function isMalformedOrganizationSelection(selection: string | null): boolean {
 export function getSelectedOrganizationFromRequest(req: Request | { cookies?: { get: (name: string) => { value: string } | undefined }; headers?: { get(name: string): string | null } }): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_org')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -221,8 +248,8 @@ export function getSelectedTenantFromRequest(
 ): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_tenant')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_TENANT_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -430,6 +457,18 @@ export async function resolveOrganizationScope({
   }
 }
 
+function resolveOptionalScopeDependency<T>(container: AwilixContainer, name: string): T | null {
+  const hasRegistration = (container as { hasRegistration?: (key: string) => boolean }).hasRegistration
+  if (typeof hasRegistration === 'function') {
+    return tryResolve<T>(container, name) ?? null
+  }
+  try {
+    return (container.resolve(name, { allowUnregistered: true }) as T | null | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function resolveOrganizationScopeForRequest({
   container,
   auth,
@@ -452,10 +491,8 @@ export async function resolveOrganizationScopeForRequest({
     if (boundFeatureScope) return boundFeatureScope.scope
   }
 
-  let em: EntityManager | null = null
-  let rbac: RbacService | null = null
-  try { em = container.resolve<EntityManager>('em') } catch { em = null }
-  try { rbac = container.resolve<RbacService>('rbacService') } catch { rbac = null }
+  const em = resolveOptionalScopeDependency<EntityManager>(container, 'em')
+  const rbac = resolveOptionalScopeDependency<RbacService>(container, 'rbacService')
   const normalizeString = (value: unknown): string | null => {
     if (typeof value === 'string' && value.trim().length > 0) return value.trim()
     return null
@@ -537,7 +574,7 @@ export async function resolveOrganizationScopeForRequest({
     if (memoized) return memoized
   }
 
-  const resolveScope = async (): Promise<OrganizationScope> => {
+  const resolveScope = (): Promise<OrganizationScope> => runOnPrimary(async (): Promise<OrganizationScope> => {
     let crossRequestCache = cache
     if (crossRequestCache && userId?.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
@@ -572,7 +609,7 @@ export async function resolveOrganizationScopeForRequest({
     }
 
     return baseScope
-  }
+  })
 
   if (requestMemo && cacheKey) {
     const pending = resolveScope()
@@ -722,24 +759,26 @@ export async function resolveFeatureScopedOrganizationIds({
   /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
   legacyFeatureSets?: readonly (readonly string[])[]
 }): Promise<string[] | null> {
-  const restrictedAccess = []
-  for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
-    const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
-    if (access.unrestricted) return null
-    restrictedAccess.push(access)
-  }
-  const organizations = await em.find(Organization, {
-    tenant: tenantId,
-    deletedAt: null,
-    ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
-  }, { fields: ['id', 'ancestorIds'] })
-  const candidates = organizations.map((organization) => ({
-    id: String(organization.id),
-    ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-  }))
-  const candidateIds = new Set(candidates.map(({ id }) => id))
-  const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
-  return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
+  return runOnPrimary(async () => {
+    const restrictedAccess = []
+    for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
+      const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
+      if (access.unrestricted) return null
+      restrictedAccess.push(access)
+    }
+    const organizations = await em.find(Organization, {
+      tenant: tenantId,
+      deletedAt: null,
+      ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
+    }, { fields: ['id', 'ancestorIds'] })
+    const candidates = organizations.map((organization) => ({
+      id: String(organization.id),
+      ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+    }))
+    const candidateIds = new Set(candidates.map(({ id }) => id))
+    const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
+    return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
+  })
 }
 
 export async function resolveFeatureCheckContext({
@@ -873,7 +912,7 @@ export async function resolveAuthorizedOrganizationIdForRequest({
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
     const headers = 'method' in request && request.method === 'GET'
-      ? { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' }
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
       : undefined
     throw new CrudHttpError(422, {
       error: translate(

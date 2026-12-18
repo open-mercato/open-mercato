@@ -222,8 +222,16 @@ describe('runDocumentSectionSearchSync', () => {
       recordId: sectionId(1),
       tenantId: TENANT,
       organizationId: ORG,
+    }, {
+      tenantId: TENANT,
+      organizationId: ORG,
     })
-    expect(emitEvent).toHaveBeenNthCalledWith(2, 'query_index.upsert_one', expect.objectContaining({ recordId: sectionId(2) }))
+    expect(emitEvent).toHaveBeenNthCalledWith(
+      2,
+      'query_index.upsert_one',
+      expect.objectContaining({ recordId: sectionId(2) }),
+      { tenantId: TENANT, organizationId: ORG },
+    )
     expect(enqueue).toHaveBeenCalledWith({
       mode: 'index',
       tenantId: TENANT,
@@ -249,7 +257,11 @@ describe('runDocumentSectionSearchSync', () => {
     )
     expect(outcome).toEqual({ kind: 'synced', emitted: 1, continuation: false })
     expect(emitEvent).toHaveBeenCalledTimes(1)
-    expect(emitEvent).toHaveBeenCalledWith('query_index.delete_one', expect.objectContaining({ recordId: sectionId(5) }))
+    expect(emitEvent).toHaveBeenCalledWith(
+      'query_index.delete_one',
+      expect.objectContaining({ recordId: sectionId(5) }),
+      { tenantId: TENANT, organizationId: ORG },
+    )
     expect(enqueue).not.toHaveBeenCalled()
   })
 
@@ -301,7 +313,11 @@ describe('runDocumentSectionSearchSync', () => {
       deps,
     )
     expect(outcome).toEqual({ kind: 'synced', emitted: 1, continuation: false })
-    expect(emitEvent).toHaveBeenCalledWith('query_index.upsert_one', expect.objectContaining({ recordId: sectionId(2) }))
+    expect(emitEvent).toHaveBeenCalledWith(
+      'query_index.upsert_one',
+      expect.objectContaining({ recordId: sectionId(2) }),
+      { tenantId: TENANT, organizationId: ORG },
+    )
   })
 
   it('skips tenant-less scopes', async () => {
@@ -575,7 +591,11 @@ describe('document structure worker dispatch', () => {
       queued({ kind: 'section-search', mode: 'index', tenantId: TENANT, organizationId: ORG, extractionId: EXTRACTION_ID }),
       ctx,
     )
-    expect(emitEvent).toHaveBeenCalledWith('query_index.upsert_one', expect.objectContaining({ recordId: sectionId(1) }))
+    expect(emitEvent).toHaveBeenCalledWith(
+      'query_index.upsert_one',
+      expect.objectContaining({ recordId: sectionId(1) }),
+      { tenantId: TENANT, organizationId: ORG },
+    )
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
   })
 
@@ -594,7 +614,7 @@ describe('document structure worker dispatch', () => {
     expect(emitEvent).toHaveBeenCalledWith(
       'query_index.delete_one',
       expect.objectContaining({ recordId: sectionId(1), propagateSearchDeleteFailure: true }),
-      { rethrowHandlerErrors: true },
+      { tenantId: TENANT, organizationId: ORG, rethrowHandlerErrors: true },
     )
   })
 

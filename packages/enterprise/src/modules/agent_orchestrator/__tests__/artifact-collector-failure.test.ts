@@ -12,12 +12,9 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 import { collectArtifacts } from '../lib/runtime/artifactCollector'
-import {
-  ARTIFACT_CAPTURE_SPAN_NAME,
-  readArtifactCaptureFailure,
-  summarizeArtifactCaptureFailures,
-} from '../lib/trace/artifactCaptureStatus'
-import { AgentSpan } from '../data/entities'
+import { readRunArtifactCaptureFailure, summarizeArtifactCaptureFailures } from '../lib/trace/artifactCaptureStatus'
+import { AgentRun } from '../data/entities'
+import { isRuntimeAuditWriteActive } from '../lib/identity/agentWriteScope'
 import { createTestArtifactEncryption, passThroughArtifactEncryption } from './support/artifactEncryption'
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111'
@@ -25,27 +22,29 @@ const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const ORG_ID = '33333333-3333-4333-8333-333333333333'
 const SECRET_NAMES = ['salary-report-jane.csv', 'board-minutes.pdf']
 
-type CreatedSpan = Record<string, unknown>
+type RunRow = Record<string, unknown>
 
-function makeEm(existing: CreatedSpan[] = []) {
-  const created: CreatedSpan[] = []
+function makeEm(found: boolean = true) {
+  const run: RunRow = {
+    id: RUN_ID,
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    artifactCaptureFailedCount: 0,
+    artifactCaptureFailureReason: null,
+  }
+  const flushedUnderRuntimeAudit: boolean[] = []
   const em = {
     fork: () => em,
-    count: jest.fn(async (_entity: unknown, where: Record<string, unknown>) =>
-      [...existing, ...created].filter((row) =>
-        Object.entries(where).every(([key, value]) => row[key] === value),
-      ).length,
-    ),
-    create: jest.fn((entity: unknown, data: CreatedSpan) => {
-      expect(entity).toBe(AgentSpan)
-      return data
+    findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      expect(entity).toBe(AgentRun)
+      expect(where).toEqual({ id: RUN_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+      return found ? run : null
     }),
-    persist: jest.fn((row: CreatedSpan) => {
-      created.push(row)
+    flush: jest.fn(async () => {
+      flushedUnderRuntimeAudit.push(isRuntimeAuditWriteActive())
     }),
-    flush: jest.fn(async () => undefined),
   }
-  return { em, created }
+  return { em, run, flushedUnderRuntimeAudit }
 }
 
 function makeStorage() {
@@ -101,8 +100,8 @@ afterEach(async () => {
 })
 
 describe('collectArtifacts — not-stored files', () => {
-  it('reports encryption_unavailable, records count + reason on the run trace, and logs no file names', async () => {
-    const { em, created } = makeEm()
+  it('reports encryption_unavailable, records count + reason on the run row, and logs no file names', async () => {
+    const { em, run: runRow, flushedUnderRuntimeAudit } = makeEm()
 
     const { result, execute } = await run({
       em,
@@ -113,19 +112,13 @@ describe('collectArtifacts — not-stored files', () => {
     expect(result.capturedCount).toBe(0)
     expect(result.failure).toEqual({ count: 2, reason: 'encryption_unavailable' })
     expect(execute).not.toHaveBeenCalled()
-    expect(created).toHaveLength(1)
-    expect(created[0]).toMatchObject({
-      agentRunId: RUN_ID,
-      tenantId: TENANT_ID,
-      organizationId: ORG_ID,
-      name: ARTIFACT_CAPTURE_SPAN_NAME,
-      kind: 'system',
+    expect(runRow).toMatchObject({
+      artifactCaptureFailedCount: 2,
+      artifactCaptureFailureReason: 'encryption_unavailable',
     })
-    expect(readArtifactCaptureFailure(created[0] as { name: string; attributes: unknown })).toEqual({
-      count: 2,
-      reason: 'encryption_unavailable',
-    })
-    expect(JSON.stringify(created[0])).not.toMatch(/salary|board-minutes/)
+    expect(flushedUnderRuntimeAudit).toEqual([true])
+    expect(readRunArtifactCaptureFailure(runRow)).toEqual({ count: 2, reason: 'encryption_unavailable' })
+    expect(JSON.stringify(runRow)).not.toMatch(/salary|board-minutes/)
 
     expect(warn).toHaveBeenCalledWith('agent artifact capture did not store files', {
       runId: RUN_ID,
@@ -138,20 +131,17 @@ describe('collectArtifacts — not-stored files', () => {
   })
 
   it('reports storage_unavailable when storage is not configured', async () => {
-    const { em, created } = makeEm()
+    const { em, run: runRow } = makeEm()
     const encryption = createTestArtifactEncryption()
 
     const { result } = await run({ em, tenantEncryptionService: encryption.service })
 
     expect(result.failure).toEqual({ count: 2, reason: 'storage_unavailable' })
-    expect(readArtifactCaptureFailure(created[0] as { name: string; attributes: unknown })).toEqual({
-      count: 2,
-      reason: 'storage_unavailable',
-    })
+    expect(readRunArtifactCaptureFailure(runRow)).toEqual({ count: 2, reason: 'storage_unavailable' })
   })
 
   it('records nothing when every file is stored', async () => {
-    const { em, created } = makeEm()
+    const { em, run: runRow } = makeEm()
     const encryption = createTestArtifactEncryption()
 
     const { result, execute } = await run({
@@ -163,22 +153,21 @@ describe('collectArtifacts — not-stored files', () => {
     expect(result.failure).toBeNull()
     expect(result.capturedCount).toBe(2)
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(created).toHaveLength(0)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(readRunArtifactCaptureFailure(runRow)).toBeNull()
   })
 
-  it('does not write a second record for the same run', async () => {
-    const { em, created } = makeEm([
-      {
-        agentRunId: RUN_ID,
-        tenantId: TENANT_ID,
-        organizationId: ORG_ID,
-        externalSpanId: `${RUN_ID}:artifact.capture`,
-      },
-    ])
+  it('skips the record when the run is not in the caller scope', async () => {
+    const { em } = makeEm(false)
 
-    await run({ em, storageService: makeStorage(), tenantEncryptionService: passThroughArtifactEncryption })
+    const { result } = await run({
+      em,
+      storageService: makeStorage(),
+      tenantEncryptionService: passThroughArtifactEncryption,
+    })
 
-    expect(created).toHaveLength(0)
+    expect(result.failure).toEqual({ count: 2, reason: 'encryption_unavailable' })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('never throws when recording the failure fails', async () => {
@@ -204,11 +193,14 @@ describe('artifactCaptureStatus helpers', () => {
     expect(summarizeArtifactCaptureFailures([])).toBeNull()
   })
 
-  it('ignores spans with another name or malformed attributes', () => {
-    expect(readArtifactCaptureFailure({ name: 'run.manifest', attributes: {} })).toBeNull()
+  it('reads no failure from a zero count or an unknown reason', () => {
+    expect(readRunArtifactCaptureFailure({ artifactCaptureFailedCount: 0, artifactCaptureFailureReason: null })).toBeNull()
     expect(
-      readArtifactCaptureFailure({ name: ARTIFACT_CAPTURE_SPAN_NAME, attributes: { 'om.artifact_capture.reason': 'x' } }),
+      readRunArtifactCaptureFailure({ artifactCaptureFailedCount: 3, artifactCaptureFailureReason: 'x' }),
     ).toBeNull()
-    expect(readArtifactCaptureFailure(null)).toBeNull()
+    expect(readRunArtifactCaptureFailure(null)).toBeNull()
+    expect(
+      readRunArtifactCaptureFailure({ artifactCaptureFailedCount: 1, artifactCaptureFailureReason: 'storage_unavailable' }),
+    ).toEqual({ count: 1, reason: 'storage_unavailable' })
   })
 })

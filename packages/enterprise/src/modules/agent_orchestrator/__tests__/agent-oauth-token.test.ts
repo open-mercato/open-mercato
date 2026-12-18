@@ -185,6 +185,7 @@ describe('agent OAuth client-credentials token server (Wave 4 Phase 3)', () => {
     // on-behalf-of attribution from the signed claims.
     const verified = await verifyAgentToken(createContainer(em), result!.accessToken)
     expect(verified).not.toBeNull()
+    expect(verified!.agentPrincipalId).toBe(principal.id)
     expect(verified!.actorUserId).toBe(AGENT_USER_A)
     expect(verified!.onBehalfOfUserId).toBe(HUMAN)
     expect(verified!.scopes).toEqual(['deals:read', 'deals:propose'])

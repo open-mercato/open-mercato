@@ -1,6 +1,9 @@
 {
   "availability.audit.create": "Crear política de disponibilidad",
   "availability.audit.delete": "Eliminar política de disponibilidad",
+  "availability.audit.reservations.commit": "Confirmar la reserva de stock del checkout en el pedido",
+  "availability.audit.reservations.release": "Liberar la reserva de stock del checkout",
+  "availability.audit.reservations.reserve": "Reservar stock para el checkout",
   "availability.audit.update": "Actualizar política de disponibilidad",
   "availability.check.action.run": "Ejecutar comprobación",
   "availability.check.action.running": "Ejecutando…",
@@ -32,6 +35,10 @@
   "availability.errors.unauthorized": "No autorizado",
   "availability.errors.variantNotFound": "No existe la variante",
   "availability.nav.group": "Disponibilidad",
+  "availability.notifications.stockLostAfterPayment.body": "Un pedido perdió su stock reservado antes de poder retenerlo: {sellableCount} línea(s) ya no están disponibles. Abre el pedido para decidir cómo atenderlo.",
+  "availability.notifications.stockLostAfterPayment.title": "No se pudo retener el stock del pedido",
+  "availability.optionalRequires.notifications": "Alertas cuando un pedido pierde su stock reservado antes de confirmarse",
+  "availability.optionalRequires.sales": "Enlaces desde las alertas de stock perdido al pedido afectado",
   "availability.policies.create.title": "Crear política de disponibilidad",
   "availability.policies.edit.notFound": "Política de disponibilidad no encontrada",
   "availability.policies.edit.readOnly": "Esta política es de solo lectura. No tienes permiso para modificarla.",
@@ -91,10 +98,12 @@
   "availability.policies.list.success.deleted": "Política de disponibilidad eliminada",
   "availability.policies.list.title": "Políticas de disponibilidad",
   "availability.policies.nav.title": "Políticas de disponibilidad",
+  "availability.reservations.errors.duplicateLine": "Cada producto y variante solo puede aparecer una vez. Combina las líneas duplicadas en una sola cantidad.",
   "availability.states.backorder": "Pedido pendiente",
   "availability.states.in_stock": "En stock",
   "availability.states.low_stock": "Stock bajo",
   "availability.states.not_tracked": "Sin seguimiento",
   "availability.states.out_of_stock": "Agotado",
-  "availability.states.preorder": "Preventa"
+  "availability.states.preorder": "Preventa",
+  "notifications.categories.availability": "Disponibilidad"
 }

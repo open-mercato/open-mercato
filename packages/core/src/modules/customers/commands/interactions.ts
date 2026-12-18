@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -13,8 +14,9 @@ import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/dat
 import { LoadStrategy, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CustomerActivity, CustomerInteraction, CustomerEntity } from '../data/entities'
+import { CustomerActivity, CustomerDictionaryEntry, CustomerInteraction, CustomerEntity } from '../data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
   interactionCreateSchema,
@@ -30,6 +32,7 @@ import {
 import {
   buildCustomerCommandLookup,
   commandScopeWhere,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureSameScope,
   ensureTenantScope,
@@ -68,7 +71,8 @@ import { clearInapplicableCoreFields, findInapplicableCoreFields, omitHiddenCore
 import { calendarEventTypes, type CalendarEventTypeBehavior } from '../calendar-event-types'
 import { canonicalCalendarTimezone } from '../lib/calendar/timezone'
 import { findInteractionUserInScope, requireInteractionUsersInScope } from '../lib/interactionUsers'
-import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
+import { ACTIVITY_TYPE_DEFAULTS } from '../lib/dictionaryDefaults'
+import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE, isTaskInteractionType, LEGACY_ACTIVITY_WRITE } from '../lib/interactionCompatibility'
 
 const logger = createLogger('customers')
 
@@ -130,10 +134,13 @@ type InteractionSnapshot = {
     durationMinutes: number | null
     timezone?: string | null
     location: string | null
+    meetingUrl?: string | null
+    meetingProvider?: string | null
+    meetingDetails?: CustomerInteraction['meetingDetails']
     allDay: boolean | null
     recurrenceRule: string | null
     recurrenceEnd: Date | null
-    participants: Array<{ userId?: string; name?: string; email?: string; status?: string }> | null
+    participants: Array<{ userId?: string; name?: string; email?: string; status?: string; role?: string; rsvpStatus?: string }> | null
     reminderMinutes: number | null
     visibility: string | null
     linkedEntities: Array<{ id: string; type: string; label: string }> | null
@@ -203,16 +210,53 @@ async function ensureInteractionMutationAccess(
     personEntityId,
     channelId: interaction.channelId,
   }
-  if (!isEmailHiddenFrom(visibility)) return
   const scope = { tenantId: interaction.tenantId, organizationId: interaction.organizationId }
-  const sharedConversations = personEntityId
-    ? await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
-    : []
-  const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
-  if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
-    const { translate } = await resolveTranslations()
-    throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+  if (isEmailHiddenFrom(visibility)) {
+    const sharedConversations = personEntityId
+      ? await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
+      : []
+    const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
+    if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+    }
   }
+
+  if (LEGACY_ACTIVITY_WRITE in ctx && interaction.source !== CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE) {
+    const rbac = ctx.container.resolve<RbacService>('rbacService')
+    if (!ctx.auth?.sub || !await rbac.userHasAllFeatures(ctx.auth.sub, ['customers.interactions.manage'], scope)) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+    }
+  }
+}
+
+async function ensureLegacyActivityType(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  organizationIds: string[],
+  interactionType: string,
+): Promise<void> {
+  if (!(LEGACY_ACTIVITY_WRITE in ctx)) return
+  const normalizedValue = interactionType.trim().toLowerCase()
+  if (!isTaskInteractionType(normalizedValue)) {
+    if (ACTIVITY_TYPE_DEFAULTS.some(({ value }) => value === normalizedValue)) return
+    const configured = await findOneWithDecryption(
+      em,
+      CustomerDictionaryEntry,
+      {
+        tenantId: scope.tenantId,
+        organizationId: { $in: organizationIds },
+        kind: 'activity_type',
+        normalizedValue,
+      },
+      undefined,
+      scope,
+    )
+    if (configured) return
+  }
+  throw await activityTypeUnavailable()
 }
 
 async function ensureInteractionPrivacyChangeAccess(
@@ -333,6 +377,9 @@ async function loadInteractionSnapshot(
       durationMinutes: interaction.durationMinutes ?? null,
       timezone: interaction.timezone ?? null,
       location: interaction.location ?? null,
+      meetingUrl: interaction.meetingUrl ?? null,
+      meetingProvider: interaction.meetingProvider ?? null,
+      meetingDetails: interaction.meetingDetails ?? null,
       allDay: interaction.allDay ?? null,
       recurrenceRule: interaction.recurrenceRule ?? null,
       recurrenceEnd: interaction.recurrenceEnd ?? null,
@@ -404,8 +451,12 @@ async function resolveInteractionTypeBehavior(
     return { behavior: selected.behavior, organizationIds }
   }
   if (unchangedType) return { behavior: calendarEventTypes[0]!.behavior, organizationIds }
+  throw await activityTypeUnavailable()
+}
+
+async function activityTypeUnavailable(): Promise<CrudHttpError> {
   const { translate } = await resolveTranslations()
-  throw new CrudHttpError(400, {
+  return new CrudHttpError(400, {
     error: translate('customers.calendar.activityTypes.errors.unavailable', 'Activity type is unavailable'),
     code: 'activity_type_unavailable',
   })
@@ -450,7 +501,8 @@ function inapplicableFieldError(fields: string[], message: string): CrudHttpErro
 async function emitLifecycleEvent(
   ctx: CommandRuntimeContext,
   eventId: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  scope: { tenantId?: string | null; organizationId?: string | null },
 ): Promise<void> {
   let bus: { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> } | null = null
   try {
@@ -461,7 +513,7 @@ async function emitLifecycleEvent(
   }
   if (!bus) return
   await bus
-    .emitEvent(eventId, payload, { persistent: true })
+    .emitEvent(eventId, payload, { persistent: true, ...organizationEventScope(scope) })
     .catch((err) => {
       logger.warn('Event emit failed', { component: 'commands.interactions', eventId, err })
       return undefined
@@ -482,7 +534,7 @@ async function emitInteractionRevertedEvent(
     status: interaction.status,
     occurredAt: interaction.occurredAt?.toISOString() ?? null,
     ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-  })
+  }, interaction)
 }
 
 type InteractionIdentifiers = {
@@ -603,7 +655,7 @@ async function emitNextInteractionUpdatedEvent(
     nextInteractionId: projection.nextInteractionId,
     organizationId: identifiers.organizationId,
     tenantId: identifiers.tenantId,
-  })
+  }, identifiers)
 }
 
 // ─── Create ─────────────────────────────────────────────────────────
@@ -630,6 +682,9 @@ type InteractionGraphValues = {
   durationMinutes: number | null
   timezone: string | null
   location: string | null
+  meetingUrl: string | null
+  meetingProvider: string | null
+  meetingDetails: CustomerInteraction['meetingDetails']
   allDay: boolean | null
   recurrenceRule: string | null
   recurrenceEnd: Date | null
@@ -668,6 +723,9 @@ function buildInteractionGraph(em: EntityManager, values: InteractionGraphValues
     durationMinutes: values.durationMinutes,
     timezone: values.timezone ?? null,
     location: values.location,
+    meetingUrl: values.meetingUrl,
+    meetingProvider: values.meetingProvider,
+    meetingDetails: values.meetingDetails,
     allDay: values.allDay,
     recurrenceRule: values.recurrenceRule,
     recurrenceEnd: values.recurrenceEnd,
@@ -685,9 +743,12 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
   id: 'customers.interactions.create',
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(interactionCreateSchema, rawInput)
+    ensureTenantScope(ctx, parsed.tenantId)
+    ensureOrganizationScope(ctx, parsed.organizationId)
     const customValues = await mergeInteractionPhoneNumber(parsed.phoneNumber, custom)
 
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const defaultAuthor = normalizeAuthorUserId(parsed.authorUserId ?? null, ctx.auth)
     const { interaction, entityId, projection } = await runInTransaction(em, async (trx) => {
       const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
@@ -720,6 +781,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
         ctx, trx, scope.tenantId, scope.organizationId, parsed.interactionType, false, enforceSelectableType,
       )
+      await ensureLegacyActivityType(ctx, trx, scope, organizationIds, parsed.interactionType)
       const inapplicableCore = findInapplicableCoreFields(behavior, parsed)
       const customKeys = Object.keys(customValues).length
         ? await loadApplicableCustomFieldKeys(trx, scope.tenantId, organizationIds, behavior)
@@ -754,6 +816,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         durationMinutes: parsed.durationMinutes ?? null,
         timezone: canonicalCalendarTimezone(parsed.timezone) ?? null,
         location: parsed.location ?? null,
+        meetingUrl: parsed.meetingUrl ?? null,
+        meetingProvider: parsed.meetingProvider ?? null,
+        meetingDetails: parsed.meetingDetails ?? null,
         allDay: parsed.allDay ?? null,
         recurrenceRule: parsed.recurrenceRule ?? null,
         recurrenceEnd: parsed.recurrenceEnd ?? null,
@@ -763,6 +828,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         linkedEntities: parsed.linkedEntities ?? null,
         guestPermissions: parsed.guestPermissions ?? null,
       })
+      if (legacyActivity) interaction.updatedAt = legacyActivity.updatedAt
       trx.persist(interaction)
       await trx.flush()
 
@@ -881,6 +947,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           durationMinutes: after.interaction.durationMinutes,
           timezone: after.interaction.timezone ?? null,
           location: after.interaction.location,
+          meetingUrl: after.interaction.meetingUrl ?? null,
+          meetingProvider: after.interaction.meetingProvider ?? null,
+          meetingDetails: after.interaction.meetingDetails ?? null,
           allDay: after.interaction.allDay,
           recurrenceRule: after.interaction.recurrenceRule,
           recurrenceEnd: after.interaction.recurrenceEnd,
@@ -911,6 +980,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.durationMinutes = after.interaction.durationMinutes
         interaction.timezone = after.interaction.timezone ?? null
         interaction.location = after.interaction.location
+        interaction.meetingUrl = after.interaction.meetingUrl ?? null
+        interaction.meetingProvider = after.interaction.meetingProvider ?? null
+        interaction.meetingDetails = after.interaction.meetingDetails ?? null
         interaction.allDay = after.interaction.allDay
         interaction.recurrenceRule = after.interaction.recurrenceRule
         interaction.recurrenceEnd = after.interaction.recurrenceEnd
@@ -1010,6 +1082,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
         ctx, trx, interaction.tenantId, interaction.organizationId, nextType, !changingType, enforceSelectableType,
       )
+      if (changingType) await ensureLegacyActivityType(ctx, trx, interaction, organizationIds, nextType)
       const currentCoreValues = {
         durationMinutes: interaction.durationMinutes,
         timezone: interaction.timezone ?? null,
@@ -1017,6 +1090,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         recurrenceRule: interaction.recurrenceRule,
         recurrenceEnd: interaction.recurrenceEnd,
         location: interaction.location,
+        meetingUrl: interaction.meetingUrl ?? null,
+        meetingProvider: interaction.meetingProvider ?? null,
+        meetingDetails: interaction.meetingDetails ?? null,
         participants: interaction.participants,
         priority: interaction.priority,
         linkedEntities: interaction.linkedEntities,
@@ -1118,6 +1194,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       if (parsed.pinned !== undefined) interaction.pinned = parsed.pinned
       if (sameTypeFields.durationMinutes !== undefined) interaction.durationMinutes = sameTypeFields.durationMinutes as number | null
       if (sameTypeFields.location !== undefined) interaction.location = sameTypeFields.location as string | null
+      if (sameTypeFields.meetingUrl !== undefined) interaction.meetingUrl = sameTypeFields.meetingUrl as string | null
+      if (sameTypeFields.meetingProvider !== undefined) interaction.meetingProvider = sameTypeFields.meetingProvider as string | null
+      if (sameTypeFields.meetingDetails !== undefined) interaction.meetingDetails = sameTypeFields.meetingDetails as CustomerInteraction['meetingDetails']
       if (sameTypeFields.allDay !== undefined) interaction.allDay = sameTypeFields.allDay as boolean | null
       if (sameTypeFields.recurrenceRule !== undefined) interaction.recurrenceRule = sameTypeFields.recurrenceRule as string | null
       if (sameTypeFields.recurrenceEnd !== undefined) interaction.recurrenceEnd = sameTypeFields.recurrenceEnd as Date | null
@@ -1134,6 +1213,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         else if (field === 'recurrenceRule') interaction.recurrenceRule = null
         else if (field === 'recurrenceEnd') interaction.recurrenceEnd = null
         else if (field === 'location') interaction.location = null
+        else if (field === 'meetingUrl') interaction.meetingUrl = null
+        else if (field === 'meetingProvider') interaction.meetingProvider = null
+        else if (field === 'meetingDetails') interaction.meetingDetails = null
         else if (field === 'participants') interaction.participants = null
         else if (field === 'priority') interaction.priority = null
       }
@@ -1241,6 +1323,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
           durationMinutes: before.interaction.durationMinutes,
           timezone: before.interaction.timezone ?? null,
           location: before.interaction.location,
+          meetingUrl: before.interaction.meetingUrl ?? null,
+          meetingProvider: before.interaction.meetingProvider ?? null,
+          meetingDetails: before.interaction.meetingDetails ?? null,
           allDay: before.interaction.allDay,
           recurrenceRule: before.interaction.recurrenceRule,
           recurrenceEnd: before.interaction.recurrenceEnd,
@@ -1272,6 +1357,9 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
         interaction.durationMinutes = before.interaction.durationMinutes
         interaction.timezone = before.interaction.timezone ?? null
         interaction.location = before.interaction.location
+        interaction.meetingUrl = before.interaction.meetingUrl ?? null
+        interaction.meetingProvider = before.interaction.meetingProvider ?? null
+        interaction.meetingDetails = before.interaction.meetingDetails ?? null
         interaction.allDay = before.interaction.allDay
         interaction.recurrenceRule = before.interaction.recurrenceRule
         interaction.recurrenceEnd = before.interaction.recurrenceEnd
@@ -1393,7 +1481,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
       source: interaction.source ?? null,
       occurredAt: interaction.occurredAt?.toISOString() ?? null,
       ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-    })
+    }, identifiers)
     await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
 
     return { interactionId: interaction.id }
@@ -1529,7 +1617,7 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
       status: interaction.status,
       source: interaction.source ?? null,
       ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
-    })
+    }, identifiers)
     await emitNextInteractionUpdatedEvent(ctx, projection, identifiers)
 
     return { interactionId: interaction.id }
@@ -1716,6 +1804,9 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
             durationMinutes: before.interaction.durationMinutes,
             timezone: before.interaction.timezone ?? null,
             location: before.interaction.location,
+            meetingUrl: before.interaction.meetingUrl ?? null,
+            meetingProvider: before.interaction.meetingProvider ?? null,
+            meetingDetails: before.interaction.meetingDetails ?? null,
             allDay: before.interaction.allDay,
             recurrenceRule: before.interaction.recurrenceRule,
             recurrenceEnd: before.interaction.recurrenceEnd,
@@ -1748,6 +1839,9 @@ const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>;
           interaction.durationMinutes = before.interaction.durationMinutes
           interaction.timezone = before.interaction.timezone ?? null
           interaction.location = before.interaction.location
+          interaction.meetingUrl = before.interaction.meetingUrl ?? null
+          interaction.meetingProvider = before.interaction.meetingProvider ?? null
+          interaction.meetingDetails = before.interaction.meetingDetails ?? null
           interaction.allDay = before.interaction.allDay
           interaction.recurrenceRule = before.interaction.recurrenceRule
           interaction.recurrenceEnd = before.interaction.recurrenceEnd

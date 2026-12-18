@@ -66,6 +66,7 @@ type CompanyOverview = {
     description?: string | null
     ownerUserId?: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
@@ -824,6 +825,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
             company={company}
             profile={profile ?? null}
             createdByUserId={company.createdByUserId}
+            createdByName={company.createdByName}
             validators={validators}
             onDisplayNameSave={updateDisplayName}
             utilityActions={(

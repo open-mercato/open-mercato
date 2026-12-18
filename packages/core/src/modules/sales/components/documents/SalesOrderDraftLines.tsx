@@ -20,6 +20,8 @@ export type SalesOrderLineDraft = {
 
 type SalesOrderDraftLinesProps = {
   currencyCode: string | null | undefined
+  customerId?: string | null
+  channelId?: string | null
   organizationId: string | null
   tenantId: string | null
   lines: SalesOrderLineDraft[]
@@ -100,6 +102,8 @@ export function createSalesOrderLineDraft(
 
 export function SalesOrderDraftLines({
   currencyCode,
+  customerId,
+  channelId,
   organizationId,
   tenantId,
   lines,
@@ -212,6 +216,8 @@ export function SalesOrderDraftLines({
         }}
         kind="order"
         currencyCode={currencyCode}
+        customerId={customerId}
+        channelId={channelId}
         organizationId={organizationId}
         tenantId={tenantId}
         initialLine={editing?.record ?? null}

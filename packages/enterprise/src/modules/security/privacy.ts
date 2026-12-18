@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'security.mfa',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'MFA enrollment follows account security needs. The controller manages factor removal and retained MFA records.',
+      },
       subjectKinds: ['auth:user', 'customer_accounts:user'],
       tables: [
         'user_mfa_methods',
@@ -11,6 +15,10 @@ export const privacy: PrivacyModuleDeclaration = {
         'mfa_challenges',
         'mfa_verification_states',
         'sudo_sessions',
+        'security_sign_in_attempts',
+        'security_known_devices',
+        'security_sign_in_mfa_receipts',
+        'security_sign_in_notification_intents',
       ],
       handler: 'securityPrivacyHandler',
       eraseMode: 'delete',

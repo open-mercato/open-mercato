@@ -263,6 +263,42 @@ describe('bootstrap once-guard cache', () => {
     await expect(createRequestContainer()).rejects.toBe(driverError)
   })
 
+  it('rethrows a missing tenant encryption key refusal so production never stores plaintext', async () => {
+    const { TenantEncryptionKeyMissingError } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+    const refusal = new TenantEncryptionKeyMissingError()
+    bootstrapMock.mockImplementationOnce(async () => { throw refusal })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+
+    await expect(createRequestContainer()).rejects.toBe(refusal)
+  })
+
+  it('rethrows a missing tenant key refusal from an app DI override', async () => {
+    const { TenantEncryptionKeyMissingError } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+    const refusal = new TenantEncryptionKeyMissingError()
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    registerAppDiRegistrar(() => { throw refusal })
+
+    await expect(createRequestContainer()).rejects.toBe(refusal)
+  })
+
+  it('rethrows a rate-limit provider startup failure from the optional bootstrap instead of tolerating it', async () => {
+    const { RateLimitProviderError } = await import('@open-mercato/shared/lib/ratelimit/provider')
+    const providerError = new RateLimitProviderError('unavailable', 'Rate-limit provider "acme/redis" failed startup healthcheck')
+    bootstrapMock.mockImplementationOnce(async () => { throw providerError })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+
+    await expect(createRequestContainer()).rejects.toBe(providerError)
+  })
+
+  it('rethrows a rate-limit admission provider startup failure from the optional bootstrap instead of tolerating it', async () => {
+    const { RateLimitAdmissionProviderError } = await import('@open-mercato/shared/lib/ratelimit/admission')
+    const admissionError = new RateLimitAdmissionProviderError('not_registered', '[internal] Admission provider not registered')
+    bootstrapMock.mockImplementationOnce(async () => { throw admissionError })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+
+    await expect(createRequestContainer()).rejects.toBe(admissionError)
+  })
+
   it('still tolerates non-provider bootstrap failures in the optional bootstrap', async () => {
     bootstrapMock.mockImplementationOnce(async () => { throw new Error('unrelated bootstrap failure') })
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')

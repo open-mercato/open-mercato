@@ -7,29 +7,47 @@ function renderStyle() {
   return container.querySelector('style')!
 }
 
-describe('LoginBrandPanel', () => {
-  it('runs each drift once and holds its final frame within five seconds', () => {
-    const css = renderStyle().textContent
-    expect(css).not.toContain('infinite')
+function getBrandBackground(rules: CSSRuleList) {
+  const panelRule = Array.from(rules).find(
+    (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText === '.om-login-brand-panel',
+  )
+  return panelRule?.style.getPropertyValue('background') ?? ''
+}
 
-    const animations = Array.from(css.matchAll(/\banimation:\s*([^;}]+)/g), ([, value]) => value.trim())
-      .filter((value) => value !== 'none')
-    expect(animations).toHaveLength(2)
-    for (const animation of animations) {
-      const settings = animation.split(/\s+/)
-      expect(settings).toEqual(expect.arrayContaining(['1', 'forwards']))
-      const times = settings.filter((value) => /^\d*\.?\d+m?s$/.test(value))
-      expect(times).toHaveLength(1)
-      const [duration] = times
-      const seconds = parseFloat(duration) / (duration.endsWith('ms') ? 1000 : 1)
-      expect(seconds).toBeLessThanOrEqual(5)
-    }
+describe('LoginBrandPanel', () => {
+  it('renders a single static layered radial-gradient panel without blur filters or animations', () => {
+    const { container, getByTestId } = render(<LoginBrandPanel />)
+    const panel = getByTestId('login-brand-panel')
+    const style = container.querySelector('style')!
+    const css = style.textContent ?? ''
+
+    expect(panel.querySelectorAll('div')).toHaveLength(0)
+    expect(panel.className).not.toMatch(/\bblur-/)
+    expect(css).not.toMatch(/@keyframes\b/)
+    expect(css).not.toMatch(/\banimation\s*:/)
+    expect(css).not.toMatch(/\bfilter\s*:/)
+    expect(css).toContain('radial-gradient(')
+    expect(css).toContain('var(--brand-lime)')
+    expect(css).toContain('var(--brand-yellow)')
+    expect(css).toContain('var(--brand-violet)')
+    expect(css).toContain('var(--card)')
   })
 
-  it('disables both drifts when reduced motion is requested', () => {
-    expect(renderStyle().textContent).toMatch(
-      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.animate-brand-drift-a,\s*\.animate-brand-drift-b\s*\{\s*animation:\s*none;/,
+  it('keeps full-strength brand colors within the five-layer paint budget in both orientations', () => {
+    const rules = renderStyle().sheet!.cssRules
+    const portrait = Array.from(rules).find(
+      (rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.conditionText === '(orientation: portrait)',
     )
+
+    const landscapeBackground = getBrandBackground(rules)
+    const portraitBackground = portrait ? getBrandBackground(portrait.cssRules) : ''
+    expect(landscapeBackground).not.toBe(portraitBackground)
+    for (const background of [landscapeBackground, portraitBackground]) {
+      expect(background.match(/radial-gradient\(/g)).toHaveLength(5)
+      for (const token of ['--brand-lime', '--brand-yellow', '--brand-violet']) {
+        expect(background).toMatch(new RegExp(`var\\(${token}\\) [1-9]\\d?%, transparent\\)`))
+      }
+    }
   })
 
   it('scopes every autofill selector to the login page', () => {

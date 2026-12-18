@@ -1,9 +1,10 @@
 import { asValue } from 'awilix'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -13,6 +14,7 @@ import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { assertCartActiveUnderLock, assertCartNotLocked } from '../lib/lockGuard'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { assertCartBuyerIdentity } from '../lib/customerSession'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { emitCartEvent } from '../events'
@@ -39,13 +41,6 @@ type CartPromotionsScope = { tenantId: string; organizationId: string }
 const logger = createLogger('cart').child({ component: 'promotions' })
 
 function codeReservationUnavailableError(): CrudHttpError {
-  // §15a: `code_reservation_unavailable` / 409. Every `promotionsService.reserveCode()`
-  // failure collapses to this ONE cart-level code — never promotions' own
-  // `code_invalid`/`code_requires_identified_customer` vocabulary (`promotions/lib/
-  // code-service.ts`), which is an implementation detail of HOW the code became unusable,
-  // not something cart's public contract re-exposes. The spec names this mapping only for
-  // the budget/per-customer-limit case; this command applies it uniformly so there is one
-  // error surface for "this code did not work" — documented judgment call (Step 7.2).
   return new CrudHttpError(409, { error: '[internal] code_reservation_unavailable', code: 'code_reservation_unavailable' })
 }
 
@@ -63,7 +58,7 @@ async function loadMutableCart(
   em: EntityManager,
   scope: CartPromotionsScope,
   cartId: string,
-  options: { requireActive: boolean },
+  options: { requireActive: boolean; deferActivity: boolean },
 ): Promise<Cart> {
   const cart = await findOneWithDecryption(
     em,
@@ -74,8 +69,8 @@ async function loadMutableCart(
   )
   if (!cart) throw notFound('[internal] cart not found')
   assertCartNotLocked(cart)
-  await recordBasketMutationActivity(em, cart)
-  if (options.requireActive && cart.status !== 'active') {
+  if (!options.deferActivity) await recordBasketMutationActivity(em, cart)
+  if (options.requireActive && cart.status !== 'active' && !(options.deferActivity && cart.status === 'abandoned')) {
     throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
   }
   return cart
@@ -204,7 +199,7 @@ export type CartPromotionsApplyInput = {
   tenantId: string
   organizationId: string
   /** The route-edge-resolved buyer context, forwarded to the trigger-6 reprice phases for
-   * the gift-line assortment check (§6a.1b) — never read for anything else here. */
+   * the gift-line assortment check (§6a.1b) and in-lock buyer authorization (§8.4). */
   routeContext?: ResolvedCartRouteContext
   codeString: string
 }
@@ -216,7 +211,7 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     const scope: CartPromotionsScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true, deferActivity: Boolean(input.routeContext) })
 
     // Step 7.1's own convention (`commands/cart.ts`'s `cart.reprice`): register BEFORE
     // resolving `promotionsService`, since `reserveCode()`/`extendReservation()` resolve
@@ -234,7 +229,19 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
         cartId: cart.id,
         customerId: cart.customerId ?? null,
       })
-    } catch {
+    } catch (error) {
+      if (isCrudHttpError(error) && error.status === 422 && error.body.error === 'code_requires_identified_customer') {
+        const { translate } = await resolveTranslations()
+        const unavailable = codeReservationUnavailableError()
+        throw new CrudHttpError(unavailable.status, {
+          ...unavailable.body,
+          reason: 'code_requires_identified_customer',
+          message: translate(
+            'cart.errors.code_requires_identified_customer',
+            'This code requires an account linked to a customer. Sign in with a linked account or contact support to link your account.',
+          ),
+        })
+      }
       throw codeReservationUnavailableError()
     }
 
@@ -281,6 +288,10 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
           async () => {
             createdPromotionIds.length = 0
             await em.refresh(cart)
+            if (input.routeContext) {
+              assertCartBuyerIdentity(cart.customerUserId, input.routeContext.customerUserId)
+              await recordBasketMutationActivity(em, cart)
+            }
             assertCartActiveUnderLock(cart)
             // THE KEY DESIGN DECISION (full reasoning lives on `lib/promotionContext.ts`'s
             // sync loop): the placeholder row is persisted (and flushed at this phase's
@@ -384,7 +395,7 @@ const removePromotionCommand: CommandHandler<CartPromotionsRemoveInput, CartProm
     const scope: CartPromotionsScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
-    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true })
+    const cart = await loadMutableCart(em, scope, input.cartId, { requireActive: true, deferActivity: Boolean(input.routeContext) })
     // Resolved before the locked transaction, so it never needs a second pooled connection.
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
 
@@ -401,6 +412,10 @@ const removePromotionCommand: CommandHandler<CartPromotionsRemoveInput, CartProm
       [
         async () => {
           await em.refresh(cart)
+          if (input.routeContext) {
+            assertCartBuyerIdentity(cart.customerUserId, input.routeContext.customerUserId)
+            await recordBasketMutationActivity(em, cart)
+          }
           assertCartActiveUnderLock(cart)
           const applications = (await findWithDecryption(
             em,

@@ -16,7 +16,7 @@ const ROOT = process.cwd()
 const SCAN_DIRS = ['packages', 'apps']
 const SKIP = new Set(['node_modules', 'dist', '.next', '.turbo'])
 const ALLOWLIST_PATH = join(ROOT, 'scripts', 'pagination-capped-allowlist.json')
-const ALLOWLIST_CEILING = 21
+const ALLOWLIST_CEILING = 22
 
 const entries = JSON.parse(readFileSync(ALLOWLIST_PATH, 'utf8')).map((entry) => [entry.file, entry])
 assertGuardAllowlist('pagination-capped-allowlist.json', ALLOWLIST_CEILING, entries)

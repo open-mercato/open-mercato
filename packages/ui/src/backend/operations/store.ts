@@ -214,11 +214,15 @@ export function markUndoSuccess(undoTokens: string | string[]) {
   })
 }
 
-export function dismissOperation(undoTokens: string | string[]) {
+export function dismissOperation(undoTokens: string | string[], options: { includeEarlier?: boolean } = {}) {
   if (typeof window === 'undefined') return
   const tokenSet = new Set(Array.isArray(undoTokens) ? undoTokens : [undoTokens])
   if (tokenSet.size === 0) return
   updateState((prev) => {
+    if (options.includeEarlier) {
+      const boundary = prev.stack.findLastIndex((entry) => tokenSet.has(entry.undoToken))
+      return { stack: prev.stack.slice(boundary + 1), undone: prev.undone }
+    }
     const nextStack: OperationEntry[] = []
     for (const entry of prev.stack) {
       if (tokenSet.has(entry.undoToken)) continue

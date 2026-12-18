@@ -82,11 +82,19 @@ function createDraftMessage(overrides: Partial<Message> = {}) {
   } as Message
 }
 
-function createHarness(messageOverrides: Partial<Message> = {}, recipients: Array<Partial<MessageRecipient>> = []) {
+function createHarness(
+  messageOverrides: Partial<Message> = {},
+  recipients: Array<Partial<MessageRecipient>> = [],
+  options: {
+    userHasAllFeatures?: jest.Mock
+    resolveChannelThreadAccess?: jest.Mock
+  } = {},
+) {
   const draft = createDraftMessage(messageOverrides)
   const eventBus = {
     emitEvent: jest.fn(async () => {}),
   }
+  const userHasAllFeatures = options.userHasAllFeatures ?? jest.fn(async () => true)
   const emFork = {
     flush: jest.fn(async () => {}),
     find: jest.fn(async () => []),
@@ -102,8 +110,8 @@ function createHarness(messageOverrides: Partial<Message> = {}, recipients: Arra
     resolve: jest.fn((name: string) => {
       if (name === 'em') return { fork: () => emFork }
       if (name === 'eventBus') return eventBus
-      if (name === 'rbacService') return { userHasAllFeatures: async () => true }
-      if (name === 'communicationChannelsResolveChannelThreadAccess') return undefined
+      if (name === 'rbacService') return { userHasAllFeatures }
+      if (name === 'communicationChannelsResolveChannelThreadAccess') return options.resolveChannelThreadAccess
       throw new Error(`Unknown dependency: ${name}`)
     }),
   }
@@ -126,6 +134,7 @@ function createHarness(messageOverrides: Partial<Message> = {}, recipients: Arra
     draft,
     emFork,
     eventBus,
+    userHasAllFeatures,
     ctx,
   }
 }
@@ -148,6 +157,31 @@ describe('messages.messages.update_draft command send transition', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  it('keeps an older draft editable until its unavailable action link is replaced', async () => {
+    const action = { id: 'details', label: 'View details', href: 'https://example.test/details' }
+    const { command, draft, emFork, ctx } = createHarness(
+      { actionData: { actions: [action] } },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+    )
+
+    await expect(command.execute(updateInput(), ctx)).rejects.toMatchObject({ status: 409 })
+    expect(draft.isDraft).toBe(true)
+    expect(draft.actionData).toEqual({ actions: [action] })
+    expect(emFork.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+
+    const correctedAction = { ...action, href: '/backend/messages' }
+    await expect(command.execute(updateInput({ actionData: { actions: [correctedAction] } }), ctx))
+      .resolves.toEqual({ ok: true, id: messageId })
+    expect(draft.isDraft).toBe(false)
+    expect(draft.actionData).toEqual({ actions: [correctedAction] })
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.sent',
+      expect.objectContaining({ messageId }),
+      { persistent: true },
+    )
   })
 
   it('routes the saved content through the mailbox and marks the same draft sent', async () => {
@@ -375,6 +409,7 @@ describe('messages.messages.update_draft command send transition', () => {
       tenantId,
       organizationId,
       excludeIds: [keptAttachmentId],
+      keepCopiesOfExcludedIds: true,
     })
     expect(enqueueMessageAttachmentSectionCleanupMock).toHaveBeenCalledWith(deleted)
     expect(emFork.begin.mock.invocationCallOrder[0]).toBeLessThan(
@@ -395,5 +430,99 @@ describe('messages.messages.update_draft command send transition', () => {
     expect(deleteMessageAttachmentRowsMock).toHaveBeenCalledWith(emFork, expect.objectContaining({ excludeIds: [] }))
     expect(emFork.rollback).toHaveBeenCalledTimes(1)
     expect(enqueueMessageAttachmentSectionCleanupMock).not.toHaveBeenCalled()
+  })
+
+  it('denies sending an internal draft with sendViaEmail when caller lacks messages.email (#11494)', async () => {
+    const userHasAllFeatures = jest.fn(async () => false)
+    const { command, draft, emFork, ctx } = createHarness(
+      { visibility: 'internal', sendViaEmail: false },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+      { userHasAllFeatures },
+    )
+
+    await expect(
+      command.execute(updateInput({ sendViaEmail: true, externalEmail: 'external@example.com' }), ctx),
+    ).rejects.toThrow('Access denied')
+
+    expect(userHasAllFeatures).toHaveBeenCalledWith(senderUserId, ['messages.email'], {
+      tenantId,
+      organizationId,
+    })
+    expect(draft.isDraft).toBe(true)
+    expect(assertExternalEmailBudgetMock).not.toHaveBeenCalled()
+    expect(emFork.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('denies sending a saved internal draft with stored sendViaEmail=true when caller lacks messages.email (#11494)', async () => {
+    const userHasAllFeatures = jest.fn(async () => false)
+    const { command, draft, emFork, ctx } = createHarness(
+      { visibility: 'internal', sendViaEmail: true, externalEmail: 'external@example.com' },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+      { userHasAllFeatures },
+    )
+
+    await expect(command.execute(updateInput(), ctx)).rejects.toThrow('Access denied')
+
+    expect(userHasAllFeatures).toHaveBeenCalledWith(senderUserId, ['messages.email'], {
+      tenantId,
+      organizationId,
+    })
+    expect(draft.isDraft).toBe(true)
+    expect(emFork.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('allows sending an internal draft with sendViaEmail when caller holds messages.email without requiring channel thread access (#11494)', async () => {
+    const userHasAllFeatures = jest.fn(async (_userId: string, features: string[]) => features.includes('messages.email'))
+    const resolveChannelThreadAccess = jest.fn(async () => ({ canAccess: false }))
+    const { command, draft, ctx } = createHarness(
+      { visibility: 'internal', sendViaEmail: false },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+      { userHasAllFeatures, resolveChannelThreadAccess },
+    )
+
+    await expect(
+      command.execute(updateInput({ sendViaEmail: true, externalEmail: 'external@example.com' }), ctx),
+    ).resolves.toEqual({ ok: true, id: messageId })
+
+    expect(userHasAllFeatures).toHaveBeenCalledWith(senderUserId, ['messages.email'], {
+      tenantId,
+      organizationId,
+    })
+    expect(resolveChannelThreadAccess).not.toHaveBeenCalled()
+    expect(draft.isDraft).toBe(false)
+    expect(draft.sendViaEmail).toBe(true)
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.sent',
+      expect.objectContaining({
+        messageId,
+        sendViaEmail: true,
+        externalEmail: 'external@example.com',
+      }),
+      { persistent: true },
+    )
+  })
+
+  it('allows sending an internal draft without sendViaEmail when caller lacks messages.email (#11494)', async () => {
+    const userHasAllFeatures = jest.fn(async () => false)
+    const { command, draft, ctx } = createHarness(
+      { visibility: 'internal', sendViaEmail: false },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+      { userHasAllFeatures },
+    )
+
+    await expect(command.execute(updateInput(), ctx)).resolves.toEqual({ ok: true, id: messageId })
+
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(draft.isDraft).toBe(false)
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.sent',
+      expect.objectContaining({
+        messageId,
+        sendViaEmail: false,
+      }),
+      { persistent: true },
+    )
   })
 })

@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/guided-tours",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Guided tours module for Open Mercato: stable UI anchors, standalone in-app tours and an embedded tutorial host protocol",
   "type": "module",

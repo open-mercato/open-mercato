@@ -113,6 +113,8 @@ export const cartCreateInputSchema = z.object({
   customerId: clearableUuidSchema,
   customerUserId: clearableUuidSchema,
   email: clearableStringSchema(320),
+  /** Checked against the trusted context's tenant (cart spec §6a.4 step 1, N1); never a tenant source. */
+  tenantId: z.preprocess(emptyStringToNull, z.string().trim().min(1).nullable().optional()),
 })
 
 export type CartCreateInput = z.infer<typeof cartCreateInputSchema>
@@ -217,3 +219,53 @@ export type CartMergeRequest = z.infer<typeof cartMergeRequestSchema>
  * for the current (resolved) cart, not named by the caller. */
 export const cartMergeUndoRequestSchema = z.object({}).strict()
 export type CartMergeUndoRequest = z.infer<typeof cartMergeUndoRequestSchema>
+
+/** `cart.markConverted` `lineMap` (§9.1 "Conversion payload", K8, D-R5-26): one flat entry shape
+ * as the §9.1 signature types it. Which line id an entry carries, and that the map covers every
+ * live line once, is checked against the cart under its lock (`commands/lock.ts`). */
+export const cartMarkConvertedLineMapEntrySchema = z.object({
+  cartLineId: z.string().min(1),
+  salesOrderLineId: z.string().min(1).optional(),
+  salesQuoteLineId: z.string().min(1).optional(),
+})
+export type CartMarkConvertedLineMapEntry = z.infer<typeof cartMarkConvertedLineMapEntrySchema>
+
+export const cartMarkConvertedLineMapSchema = z.array(cartMarkConvertedLineMapEntrySchema)
+
+export const cartConversionDocumentIdSchema = z.string().uuid()
+
+// ---------------------------------------------------------------------------
+// Admin cart routes (§10.2): `GET /api/cart/carts` and `POST /api/cart/carts/:id/reprice`.
+// ---------------------------------------------------------------------------
+
+const isoDateTimeSchema = z.iso.datetime({ offset: true })
+
+/** `GET /api/cart/carts`. `proposedToCartId` is accepted only with `kind=proposal`. */
+export const cartAdminListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(50),
+    kind: cartKindSchema.default('basket'),
+    proposedToCartId: uuid().optional(),
+    status: cartStatusSchema.optional(),
+    channel: cartChannelSchema.optional(),
+    storeId: uuid().optional(),
+    customerId: uuid().optional(),
+    requiresApproval: z.enum(['true', 'false']).optional(),
+    lastActivityFrom: isoDateTimeSchema.optional(),
+    lastActivityTo: isoDateTimeSchema.optional(),
+    ids: z.string().optional(),
+    sortField: z.enum(['lastActivityAt', 'grandTotalGrossAmount']).optional(),
+    sortDir: z.enum(['asc', 'desc']).optional(),
+  })
+  .passthrough()
+  .superRefine((query, issues) => {
+    if (query.proposedToCartId && query.kind !== 'proposal') {
+      issues.addIssue({ code: 'custom', path: ['proposedToCartId'], message: 'proposedToCartId requires kind=proposal' })
+    }
+  })
+export type CartAdminListQuery = z.infer<typeof cartAdminListQuerySchema>
+
+/** `POST /api/cart/carts/:id/reprice` — no body fields; `.strict()` rejects any key. */
+export const cartAdminRepriceRequestSchema = z.object({}).strict()
+export type CartAdminRepriceRequest = z.infer<typeof cartAdminRepriceRequestSchema>

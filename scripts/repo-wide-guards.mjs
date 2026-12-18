@@ -49,6 +49,14 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
+        path: 'src/__tests__/api-server-error-responses.test.ts',
+        scans: 'every apps/* and packages/* api/ route — catch blocks returning 5xx responses built from raw exception messages (#11206)',
+      },
+      {
+        path: 'src/modules/catalog/__tests__/crud-review-fixes.test.ts',
+        scans: 'all package routes and commands for missing entity change marks on indexed CRUD mutations (#12554)',
+      },
+      {
         path: 'src/__tests__/legacy-mutation-guard-imports.test.ts',
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
@@ -176,6 +184,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/search-token-sql-boundary.test.ts',
         scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
       },
+      {
+        path: 'src/__tests__/gdpr-enterprise-inert.test.ts',
+        scans: 'OSS and Enterprise modules across packages/* and apps/* — Enterprise GDPR features stay inert when Enterprise modules are disabled (#11961)',
+      },
     ],
   },
   {
@@ -188,8 +200,16 @@ export const REPO_WIDE_GUARDS = [
         scans: 'starters/docker and packages/create-app/template full-app Compose defaults — production bootstrap credential safety (#7809)',
       },
       {
+        path: 'src/lib/__tests__/agentic-setup.privacy-parity.test.ts',
+        scans: 'packages/cli and packages/create-app agentic setup templates — privacy & data-exit guidance parity across generated agentic assets (#11961)',
+      },
+      {
         path: 'src/__tests__/documented-queue-subcommands.test.ts',
         scans: 'apps/docs/docs/**/*.mdx — documented queue subcommands resolve through the real CLI dispatcher (#8511)',
+      },
+      {
+        path: 'src/__tests__/mercato.test.ts',
+        scans: 'docker/scripts and packages/create-app/template/docker/scripts — actual initialization output preserves credential redaction, exit status and marker behavior through both first-run flows (#7822)',
       },
       {
         path: 'src/lib/generators/__tests__/attachment-access.test.ts',
@@ -267,6 +287,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages/ and apps/ — unescaped LIKE patterns in query builders',
       },
       {
+        path: 'src/lib/db/__tests__/pg-session-coverage.test.ts',
+        scans: 'every packages/*/src runtime tree — raw pg Pool/Client connections that skip getPgSessionConfig() and so keep the server default TimeZone instead of OM_DB_DEFAULT_TIMEZONE. The connections it guards live in cli, events, search and other packages rather than in shared, so the turbo filter never selects this workspace for the PRs that add them.',
+      },
+      {
         path: 'src/modules/__tests__/cli-registry-boundary.test.ts',
         scans: 'packages/ and apps/ — runtime files reading the CLI-only module registry',
       },
@@ -307,6 +331,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/search/__tests__/global-search-acl.test.ts',
         scans: 'every packages/core and packages/checkout module search.ts — searchable entities declare the view feature the global-search route filters on (#5163)',
       },
+      {
+        path: 'src/vector/provider/__tests__/standalone-and-bundle-boundary.test.ts',
+        scans: 'the root Dockerfile — builder and dev-build stages copy both vector-store provider package manifests before `yarn install --immutable`',
+      },
     ],
   },
   {
@@ -341,8 +369,49 @@ export const REPO_WIDE_GUARDS = [
         scans: 'apps/mercato and packages/create-app/template globals.css — z-index scale',
       },
       {
+        path: 'src/primitives/__tests__/spacing-roles.test.ts',
+        scans: 'apps/mercato and packages/create-app/template globals.css — spacing role tokens, compact density and the page grid; also packages/shared/src/lib/utils.ts, which must teach tailwind-merge the role names',
+      },
+      {
         path: 'src/backend/icons/__tests__/lucideRegistryGenerator.test.ts',
         scans: 'git-tracked files repo-wide — importers of the deep lucideRegistry.generated path',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/storefront-ui',
+    workspaceDir: 'packages/storefront-ui',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/guards/tokens.test.ts',
+        scans: 'apps/mercato globals.css — storefront tokens shared with the admin keep the admin values',
+      },
+      {
+        path: 'src/__tests__/guards/size-budget.test.ts',
+        scans: 'scripts/check-storefront-ui-budget.mjs — the 45 kB size budget and fixed dependency list',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/cart',
+    workspaceDir: 'packages/cart',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/cart/__tests__/session-binding-callers.test.ts',
+        scans: 'every packages/* and apps/* source file — `cartService.unlock`/`markConverted` calls and `cart.unlock`/`cart.markConverted` dispatches that omit `checkoutSessionId` (TC-CART-LOCK-03, #12389)',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/ai-assistant',
+    workspaceDir: 'packages/ai-assistant',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/ai_assistant/lib/__tests__/generated-registry-loader.test.ts',
+        scans: 'apps/mercato/src/modules/agent_examples/ai-tools.ts — verifies isolated per-module bundling and read-only tool registration against the real app-module fixture (#12973)',
       },
     ],
   },
@@ -371,6 +440,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
         scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
       },
+      {
+        path: 'src/modules/privacy/__tests__/tenant-purge-inventory.test.ts',
+        scans: 'packages/shared/src/lib/db/tableInventory.generated.ts — every database table in the shared inventory must be explicitly classified for whole-tenant purge (#11961)',
+      },
     ],
   },
   {
@@ -381,6 +454,17 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/packaging.unit.test.ts',
         scans: 'all six packages/enterprise-rate-limit-*/package.json, the stock rate-limit-provider-{memory,redis} manifests, and OSS/app/create-app template manifests — Enterprise rate-limit commercial packaging boundary and SDK isolation',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/enterprise-rate-limit-vercel-firewall',
+    workspaceDir: 'packages/enterprise-rate-limit-vercel-firewall',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/packaging.unit.test.ts',
+        scans: 'shared, core, CLI, Enterprise, app and template manifests — Vercel Firewall dependency isolation',
       },
     ],
   },
@@ -521,6 +605,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
     reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir (too slow for the ~10s static REPO_WIDE_GUARDS lane); explicitly triggered by CROSS_WORKSPACE_PACKED_TESTS in scripts/ci/run-related-unit-tests.mts whenever any of those three workspaces changes.',
+  },
+  {
+    path: 'packages/core/src/modules/entities/__tests__/cli-enc-key-003.integration.test.ts',
+    reason: 'Live PostgreSQL / testcontainers integration test gated behind OM_PG_INTEGRATION=1; bundles the local CLI entry point from repoRoot rather than auditing other packages statically.',
   },
 ]
 

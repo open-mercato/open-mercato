@@ -11,10 +11,44 @@ const mockEncrypt = jest.fn(async (_container: unknown, _tenant: string, options
 const mockInvalidate = jest.fn().mockResolvedValue(undefined)
 const mockResolveSettings = jest.fn()
 const mockGetAuth = jest.fn()
+const TENANT = '11111111-1111-4111-8111-111111111111'
+const ORG = '22222222-2222-4222-8222-222222222222'
+type ScopedMutation = { action: 'write'; value: unknown } | { action: 'noop' }
+const mockMutateScopedRecord = jest.fn(
+  async (
+    moduleId: string,
+    name: string,
+    scope: { tenantId?: string | null },
+    mutator: (current: { value: unknown; updatedAt: string } | null) => Promise<ScopedMutation>,
+  ) => {
+    const record = (await mockGetRecord(moduleId, name, scope)) as { value: unknown } | null
+    const before = record ? { value: record.value, updatedAt: '2026-12-01T00:00:00.000Z' } : null
+    const decision = await mutator(before)
+    if (decision.action === 'noop') return { before, after: before }
+    await mockSetValue(moduleId, name, decision.value, { tenantId: scope.tenantId })
+    return { before, after: { value: decision.value, updatedAt: '2026-12-16T00:00:00.000Z' } }
+  },
+)
+const mockResolveFeatureOrganizationAccess = jest.fn(async () => ({ unrestricted: true, filterOrganizationIds: () => [] as string[] }))
 const mockContainer = {
-  resolve: (name: string) => {
-    if (name === 'moduleConfigService') return { setValue: mockSetValue, getRecord: mockGetRecord }
+  resolve: (name: string): unknown => {
+    if (name === 'moduleConfigService') {
+      return {
+        setValue: mockSetValue,
+        getRecord: mockGetRecord,
+        getScopedRecordFresh: async () => null,
+        mutateScopedRecord: mockMutateScopedRecord,
+      }
+    }
     if (name === 'webResearchAdapterEntries') return adapters
+    if (name === 'rbacService') return { resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess }
+    if (name === 'commandBus') {
+      return {
+        execute: async (_id: string, options: { input: unknown; ctx: unknown }) => ({
+          result: await updateWebSearchSettingsCommand.execute(options.input as never, options.ctx as never),
+        }),
+      }
+    }
     throw new Error(`[internal] Unexpected service: ${name}`)
   },
 }
@@ -34,6 +68,10 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
 jest.mock('../../../../lib/webSearch/policy', () => ({
   ...jest.requireActual('../../../../lib/webSearch/policy'),
   resolveWebSearchSettings: (...args: unknown[]) => mockResolveSettings(...args),
+  resolveWebSearchSettingsFromStored: (...args: unknown[]) => mockResolveSettings(...args),
+}))
+jest.mock('../../../../lib/requestOrganization', () => ({
+  resolveRequestOrganizationId: async () => ORG,
 }))
 jest.mock('../../../../lib/webSearch/registry', () => ({
   buildWebSearchAdapter: (
@@ -46,12 +84,15 @@ jest.mock('../../../../lib/webSearch/healthCache', () => ({
 }))
 jest.mock('../../../../lib/webSearch/secretStorage', () => ({
   adapterSecretFields: () => ({}),
+  adapterOptionsCarrySecret: () => false,
+  runWithAdapterSecretWritePin: (_container: unknown, _tenantId: string, run: () => Promise<unknown>) => run(),
   canEncryptSecrets: async () => true,
   describeSecretsWithoutKey: () => 'refused',
   encryptAdapterSecrets: (...args: Parameters<typeof mockEncrypt>) => mockEncrypt(...args),
 }))
 
 import { PUT } from '../route'
+import { updateWebSearchSettingsCommand } from '../../../../commands/webSearch'
 import { buildSettingsPatch } from '../../../../backend/settings/web-search/settingsPatch'
 
 const adapters = ['tavily', 'firecrawl', 'exa'].map((id) => ({
@@ -93,7 +134,8 @@ function expectNoWrite() {
 beforeEach(() => {
   jest.clearAllMocks()
   mockGetRecord.mockResolvedValue(null)
-  mockGetAuth.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1' })
+  mockGetAuth.mockResolvedValue({ sub: 'user-1', tenantId: TENANT })
+  mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
   mockResolveSettings.mockResolvedValue({
     policy: {},
     guardrails: {},
@@ -138,8 +180,8 @@ describe('web-search credential destination binding', () => {
     expect(mockEncrypt.mock.calls[0][2]).toEqual({
       tavily: { ...original, timeoutMs: 1000 }, firecrawl: original, exa: original,
     })
-    expect(mockSetValue).toHaveBeenCalledWith('agent_orchestrator', 'web_search', expect.any(Object), { tenantId: 'tenant-1' })
-    expect(mockInvalidate).toHaveBeenCalledWith(mockContainer, 'tenant-1')
+    expect(mockSetValue).toHaveBeenCalledWith('agent_orchestrator', 'web_search', expect.any(Object), { tenantId: TENANT })
+    expect(mockInvalidate).toHaveBeenCalledWith(mockContainer, TENANT)
   })
 
   it('allows retargeting with fresh credentials', async () => {
@@ -212,7 +254,7 @@ describe('partial settings saves after another manager writes', () => {
     expect(mockSetValue).toHaveBeenCalledWith('agent_orchestrator', 'web_search', expect.objectContaining({
       concurrency: 4,
       minResults: 6,
-    }), { tenantId: 'tenant-1' })
+    }), { tenantId: TENANT })
     expect(mockEncrypt.mock.calls[0][2]).toEqual({ tavily: original, firecrawl: original, exa: original })
   })
 })

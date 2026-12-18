@@ -40,7 +40,7 @@ describe('createCompanyLinkAdapter organization scope', () => {
     await adapter.searchPage!('acme', 1)
     const url = new URL(mockReadApiResultOrThrow.mock.calls[0][0], 'http://localhost')
     expect(url.pathname).toBe('/api/customers/companies')
-    expect(url.searchParams.get('organizationId')).toBe(ORG_A)
+    expect(url.searchParams.get('exactOrganizationId')).toBe(ORG_A)
     expect(url.searchParams.get('search')).toBe('acme')
   })
 
@@ -48,7 +48,7 @@ describe('createCompanyLinkAdapter organization scope', () => {
     const adapter = createCompanyLinkAdapter({ ...baseOptions })
     const result = await adapter.searchPage!('', 1)
     const url = new URL(mockReadApiResultOrThrow.mock.calls[0][0], 'http://localhost')
-    expect(url.searchParams.has('organizationId')).toBe(false)
+    expect(url.searchParams.has('exactOrganizationId')).toBe(false)
     expect(result.items.map((item) => item.id)).toEqual(['company-1', 'company-2', 'company-3'])
   })
 })

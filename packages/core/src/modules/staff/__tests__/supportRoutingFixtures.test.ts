@@ -89,12 +89,13 @@ beforeEach(() => {
 it.each([
   ['renamed default', [{ ...seededProject, name: 'Renamed support desk' }]],
   ['missing default', []],
+  ['customer-linked default', [{ ...seededProject, customer_id: 'unrelated-customer' }]],
   ['duplicate names', [seededProject, { ...seededProject, id: 'duplicate-project' }]],
 ] satisfies Array<[string, Project[]]>)('owns its project despite %s and restores the original fallback before cleanup', async (_label, existingProjects) => {
   const routing = setupRouting(existingProjects)
   const cleanup = new Cleanup()
   try {
-    const project = await createCustomerFreeProject(request, admin, cleanup, 'nocustomer')
+    const project = await createCustomerFreeProject(request, admin, cleanup)
     expect(project.id).toBe(ownedProjectId)
     expect(routing.projects.get(project.id)).toEqual({
       id: ownedProjectId, name: project.name, project_type: 'internal', customer_id: null,
@@ -123,7 +124,7 @@ it('cleans up its project and temporary customer when clearing the customer fail
   const routing = setupRouting([], { failCustomerClear: true })
   const cleanup = new Cleanup()
   try {
-    await expect(createCustomerFreeProject(request, admin, cleanup, 'nocustomer')).rejects.toThrow()
+    await expect(createCustomerFreeProject(request, admin, cleanup)).rejects.toThrow()
   } finally {
     await cleanup.run()
   }
@@ -137,7 +138,7 @@ it('rejects a customer-free project whose normal creation did not seed task stat
   const routing = setupRouting([], { omitTaskStatuses: true })
   const cleanup = new Cleanup()
   try {
-    await expect(createCustomerFreeProject(request, admin, cleanup, 'nocustomer')).rejects.toThrow()
+    await expect(createCustomerFreeProject(request, admin, cleanup)).rejects.toThrow()
     expect(routing.projects.get(ownedProjectId)?.customer_id).toBeNull()
     expect(mockApiRequest.mock.calls.some(([, method, pathname]) =>
       method === 'GET' && pathname.startsWith('/api/staff/timesheets/task-statuses?'))).toBe(true)

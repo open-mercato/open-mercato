@@ -3148,6 +3148,8 @@ function isMainModule(): boolean {
 }
 
 export async function main(): Promise<void> {
+  const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+  assertEncryptionKeyPolicy()
   const [
     { Connection, Server },
     { bootstrapFromAppRoot },
@@ -3458,7 +3460,7 @@ export async function main(): Promise<void> {
       return
     }
     runningServer.hocuspocus.closeConnections(documentId)
-  })
+  }, { lane: 'private' })
 
   // Hocuspocus debounces onStoreDocument, so an unhandled SIGTERM/SIGINT
   // (docker stop, redeploy) would drop the last seconds of edits. destroy()

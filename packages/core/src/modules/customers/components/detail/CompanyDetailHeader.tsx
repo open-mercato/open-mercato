@@ -35,6 +35,7 @@ type CompanyDetailHeaderProps = {
   canEdit?: boolean
   actions?: React.ReactNode
   createdByUserId?: string | null
+  createdByName?: string | null
   onFocusField?: (fieldName: string) => void
   onDataReload?: () => void
 }
@@ -68,6 +69,7 @@ export function CompanyDetailHeader({
   canManageTags = canManageCompany && canEdit,
   actions,
   createdByUserId,
+  createdByName,
   onFocusField,
   onDataReload,
 }: CompanyDetailHeaderProps) {
@@ -152,7 +154,7 @@ export function CompanyDetailHeader({
           </div>
 
           <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-3">
-            <CreatedByFact createdByUserId={createdByUserId} />
+            <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} />
           </dl>
 
           {/* Status badges + temperature + renewal quarter + inline tags */}

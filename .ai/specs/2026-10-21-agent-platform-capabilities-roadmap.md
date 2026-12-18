@@ -116,9 +116,9 @@ AO migrations are squash-only: `packages/enterprise/src/modules/agent_orchestrat
 | `agent_runs.definition_hash`, `agent_runs.capture_level` | manifest `om.agent.definition_hash`, `om.capture` | observability |
 | `agent_runs.entry_point`, `agent_runs.correlation_id` | manifest `om.entry_point`, `om.correlation_id` | identity, MCP |
 | `agent_runs.raw_output_key` | check-row evidence `rawOutput.key`, manifest `om.integrity.raw_output_key` | integrity |
-| table `agent_trace_exports` (export ledger) | logs + `reportError` | OTel |
+| table `agent_trace_exports` (export ledger) | **delivered 2026-12-15** (stacked migration `Migration20261215120000`) | OTel |
 | table `agent_eval_set_snapshots` | `agent_eval_suite_runs.summary.__evalSet` | eval |
-| table `agent_trace_content_retention_cursors` | module config `trace_content_retention_cursor:<orgId>:<source>` | observability (C-4) |
+| table `agent_trace_content_retention_cursors` | **delivered 2026-12-15** (stacked migration `Migration20261215120000`) | observability (C-4) |
 
 ### 2. One agent-dispatch seam
 
@@ -338,3 +338,7 @@ The divergence is deliberate and stated in both specs: chat turns are short conv
   - Direct-mode MCP startup warning no longer claims `/tools/execute` runs mutations (`ab43d82e72`). F22: `adopt-squash.mjs` refuses the superseded target (`6aaaf9e32c`).
   - Docs and contract debt: OTel P3 written as its own OSS spec, [`2026-11-13-agent-otel-live-streaming.md`](2026-11-13-agent-otel-live-streaming.md) (`f77d055547`); AO `AGENTS.md` next-re-squash debt list, F16 (registry has 23 scorers), F13 (`next/IMPLEMENTATION-TRACE.md` now says guardrail moderation/PII is not built), `OM_EVAL_GIT_SHA` docs, and changelog lines for the chat citation shim, MCP audit coverage and eval Phase 1 (`3dd9642b36`); `UPGRADE_NOTES.md` section (`0551385f53`).
 - Still deferred: the next AO re-squash (ROAD-Q3; list in Shared decisions §1 and the AO `AGENTS.md`), including OTel P2.4 `agent_trace_exports` and `agent_eval_set_snapshots`; OTel P3 implementation; guardrail moderation/PII screening (Guardrails P2); recording tool call ids on native/OpenCode tool spans; the AI attachment bridge 64 K cap; section-search over-fetch (filtered pages can come back short); integration cases that need a real model or storage integration.
+
+### 2026-12-15
+
+- Delivered from the consolidated list through a normal stacked AO migration (`Migration20261215120000`): the `agent_trace_exports` OTel export ledger (OTel P2.4; export health is now read from it) and the `agent_trace_content_retention_cursors` table (retention cursors moved out of `module_configs`).

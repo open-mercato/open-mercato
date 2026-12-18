@@ -8,7 +8,14 @@ import { createAttachmentAccessContext } from './lib/access-runner'
 import { asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import {
+  STORAGE_PROVIDER_SERVICE_DI_KEY,
+  createStorageProviderService,
+  type StorageQuotaHooks,
+} from '@open-mercato/shared/lib/storage/storage-service'
+import type { StorageDriverInstance } from '@open-mercato/shared/lib/storage/storage-driver'
 import { StorageDriverFactory } from './lib/drivers/driverFactory'
+import type { StorageDriver } from './lib/drivers/types'
 import { DefaultAttachmentService } from './lib/attachment-service'
 import { createAttachmentsPrivacyHandler } from './lib/privacy'
 import { createAttachmentQuotaService, type AttachmentQuotaService } from './lib/quota-service'
@@ -109,6 +116,113 @@ export function register(container: AppContainer) {
     storageDriverFactory: asFunction(({ em }: { em: ConstructorParameters<typeof StorageDriverFactory>[0] }) =>
       new StorageDriverFactory(em),
     )
+      .scoped()
+      .proxy(),
+    [STORAGE_PROVIDER_SERVICE_DI_KEY]: asFunction(({
+      storageDriverFactory,
+      attachmentQuotaService,
+      attachmentQuotaRecoveryScheduler,
+    }: {
+      storageDriverFactory: StorageDriverFactory
+      attachmentQuotaService?: AttachmentQuotaService
+      attachmentQuotaRecoveryScheduler?: typeof scheduleAttachmentQuotaRecovery
+    }) => {
+      const reservationLeases = new Map<string, { leaseToken: string; reservedBytes: number }>()
+      const quota: StorageQuotaHooks | undefined = attachmentQuotaService
+        ? {
+            async reserve({ scope, bytes, providerKey, storagePath, partitionCode }) {
+              const handle = await attachmentQuotaService.reserve({
+                tenantId: scope.tenantId,
+                organizationId: scope.organizationId,
+                bytes,
+                source: 'storage_service',
+                storageDriver: providerKey,
+                storagePath,
+                partitionCode: partitionCode ?? null,
+              })
+              await attachmentQuotaService.beginStorage(handle.id, handle.leaseToken)
+              reservationLeases.set(handle.id, { leaseToken: handle.leaseToken, reservedBytes: bytes })
+              return { reservationId: handle.id }
+            },
+            async finalize({ reservationId, actualBytes }) {
+              const entry = reservationLeases.get(reservationId)
+              if (!entry) return
+              reservationLeases.delete(reservationId)
+              await attachmentQuotaService.markStored(reservationId, entry.leaseToken)
+              await attachmentQuotaService.completeStandalone(
+                reservationId,
+                entry.leaseToken,
+                actualBytes ?? entry.reservedBytes,
+              )
+            },
+            async release({ reservationId }) {
+              const entry = reservationLeases.get(reservationId)
+              reservationLeases.delete(reservationId)
+              await attachmentQuotaService.release(reservationId, entry?.leaseToken)
+            },
+            ...(attachmentQuotaRecoveryScheduler
+              ? {
+                  async scheduleRecovery({ reservationId, scope }) {
+                    await attachmentQuotaRecoveryScheduler(
+                      {
+                        reservationId,
+                        tenantId: scope.tenantId,
+                        organizationId: scope.organizationId,
+                      },
+                      5_000,
+                    )
+                  },
+                }
+              : {}),
+          }
+        : undefined
+
+      const wrapAsDriverInstance = (driver: StorageDriver): StorageDriverInstance => {
+        const maybeInstance = driver as Partial<StorageDriverInstance>
+        return {
+          key: driver.key,
+          providerId: maybeInstance.providerId ?? `open-mercato/${driver.key}`,
+          capabilities: maybeInstance.capabilities ?? {
+            streamingUpload: typeof driver.storeStream === 'function',
+            streamingDownload: typeof driver.readStream === 'function',
+            conditionalCreateOnly: true,
+            signedUrls: typeof maybeInstance.getSignedUrl === 'function',
+            listObjects: typeof maybeInstance.listObjects === 'function',
+            pendingUploadCleanup: typeof maybeInstance.deletePendingUpload === 'function',
+          },
+          prepareStoragePath: (payload) =>
+            typeof driver.prepareStoragePath === 'function'
+              ? driver.prepareStoragePath(payload)
+              : `org_${payload.orgId ?? 'shared'}/tenant_${payload.tenantId ?? 'shared'}/${Date.now()}_${payload.fileName}`,
+          store: (payload) => driver.store(payload),
+          ...(typeof driver.storeStream === 'function' ? { storeStream: (payload) => driver.storeStream!(payload) } : {}),
+          read: (pc, sp) => driver.read(pc, sp),
+          ...(typeof driver.readStream === 'function' ? { readStream: (pc, sp) => driver.readStream!(pc, sp) } : {}),
+          delete: (pc, sp) => driver.delete(pc, sp),
+          deleteStrict: (pc, sp) =>
+            typeof driver.deleteStrict === 'function' ? driver.deleteStrict(pc, sp) : driver.delete(pc, sp),
+          ...(typeof maybeInstance.deletePendingUpload === 'function'
+            ? { deletePendingUpload: (pc, sp) => maybeInstance.deletePendingUpload!(pc, sp) }
+            : {}),
+          toLocalPath: (pc, sp) => driver.toLocalPath(pc, sp),
+          ...(typeof maybeInstance.getSignedUrl === 'function'
+            ? { getSignedUrl: (input) => maybeInstance.getSignedUrl!(input) }
+            : {}),
+          ...(typeof maybeInstance.listObjects === 'function'
+            ? { listObjects: (input) => maybeInstance.listObjects!(input) }
+            : {}),
+          ...(typeof maybeInstance.probe === 'function' ? { probe: (signal) => maybeInstance.probe!(signal) } : {}),
+        }
+      }
+
+      return createStorageProviderService({
+        quota,
+        resolvePartitionDriver: async (partitionCode, scope) => {
+          const driver = await storageDriverFactory.resolveForPartition(partitionCode, scope)
+          return wrapAsDriverInstance(driver)
+        },
+      })
+    })
       .scoped()
       .proxy(),
     // The scoped upload service is handed over as a lazy resolver so module

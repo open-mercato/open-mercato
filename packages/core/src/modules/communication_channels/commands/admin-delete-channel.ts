@@ -15,6 +15,7 @@ import {
 } from '../lib/channel-restore'
 import { pushUnregister } from './push-unregister'
 import { emitCommunicationChannelsEvent } from '../events'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 const logger = createLogger('communication_channels')
 
@@ -127,8 +128,8 @@ const adminDeleteChannelCommand: CommandHandler<
     }
 
     const restoreRecord = await captureChannelRestoreRecord(em, channel)
-    channel.deletedAt = new Date()
     channel.isPrimary = false
+    bumpChannelLifecycleGeneration(channel, { deletedAt: new Date() })
     await em.flush()
 
     // Emit AFTER flush so subscribers observe the committed soft-delete. Same
@@ -170,7 +171,21 @@ const adminDeleteChannelCommand: CommandHandler<
     const snapshot = extractSnapshotFromLog(logEntry)
     if (!snapshot || !snapshot.tenantId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await restoreDeletedChannel(em, { ...snapshot, tenantId: snapshot.tenantId })
+    const restored = await restoreDeletedChannel(em, { ...snapshot, tenantId: snapshot.tenantId })
+    if (restored) {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.connected',
+        {
+          channelId: restored.id,
+          providerKey: restored.providerKey,
+          channelType: restored.channelType,
+          userId: restored.userId ?? null,
+          tenantId: restored.tenantId,
+          organizationId: restored.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    }
   },
 }
 

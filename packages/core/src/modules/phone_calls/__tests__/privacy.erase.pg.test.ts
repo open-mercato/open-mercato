@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM, ReflectMetadataProvider } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { PhoneCall, PhoneCallParticipant } from '../data/entities'
+import { PhoneCall, PhoneCallParticipant, PhoneCallTranscriptVersion } from '../data/entities'
 import { createPhoneCallsPrivacyHandler } from '../lib/privacy'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -28,7 +28,7 @@ describeWithPostgres('phone call subject hard deletion on PostgreSQL', () => {
       user: 'phone_calls_privacy_test',
       password: 'phone_calls_privacy_test',
       metadataProvider: ReflectMetadataProvider,
-      entities: [PhoneCall, PhoneCallParticipant],
+      entities: [PhoneCall, PhoneCallParticipant, PhoneCallTranscriptVersion],
     })
     await orm.schema.create()
   }, 120_000)
@@ -65,21 +65,33 @@ describeWithPostgres('phone call subject hard deletion on PostgreSQL', () => {
         email: 'other@example.invalid',
       })
     }
+    em.create(PhoneCallTranscriptVersion, {
+      ...scope,
+      phoneCallId: call.id,
+      version: 1,
+      providerKey: 'fixture',
+      segments: [],
+      text: 'transcript text',
+      segmentCount: 0,
+      contentHash: randomUUID(),
+    })
     await em.flush()
     return { request: { scope, subject, lookup: {} }, call }
   }
 
-  it('physically deletes a sole-subject call and its participants, and replays without effects', async () => {
+  it('physically deletes a sole-subject call, its participants and transcripts, and replays without effects', async () => {
     const { request, call } = await seed()
     const unrelated = await seed()
     const handler = createPhoneCallsPrivacyHandler(orm.em.fork())
     const preview = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
-    expect(preview.deleted).toBe(2)
+    expect(preview.deleted).toBe(3)
     expect(await orm.em.fork().count(PhoneCall, { id: call.id })).toBe(1)
     expect(await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })).toEqual(preview)
     const verification = orm.em.fork()
     expect(await verification.count(PhoneCall, { id: call.id })).toBe(0)
     expect(await verification.count(PhoneCallParticipant, { phoneCallId: call.id })).toBe(0)
+    expect(await verification.count(PhoneCallTranscriptVersion, { phoneCallId: call.id })).toBe(0)
+    expect(await verification.count(PhoneCallTranscriptVersion, { phoneCallId: unrelated.call.id })).toBe(1)
     expect(await verification.count(PhoneCall, { id: unrelated.call.id })).toBe(1)
     expect(await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' }))
       .toMatchObject({ deleted: 0, blockers: [] })
@@ -93,5 +105,6 @@ describeWithPostgres('phone call subject hard deletion on PostgreSQL', () => {
     expect(await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete', fallbackToAnonymize: true }))
       .toMatchObject({ deleted: 0, retained: [{ reason: 'other_party', requiresRootRef: request.subject }] })
     expect(await orm.em.fork().count(PhoneCallParticipant, { phoneCallId: call.id })).toBe(2)
+    expect(await orm.em.fork().count(PhoneCallTranscriptVersion, { phoneCallId: call.id })).toBe(1)
   })
 })

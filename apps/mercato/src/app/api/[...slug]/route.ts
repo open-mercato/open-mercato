@@ -24,7 +24,13 @@ import { runWithCacheTenant } from '@open-mercato/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY, RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  evaluateRateLimitAdmissionGuard,
+  prepareRateLimitAdmissionProvider,
+  readSelectedRateLimitAdmissionProviderId,
+} from '@open-mercato/shared/lib/ratelimit/admission'
 import { getGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { applicationLifecycleEvents, type ApplicationLifecycleEventId } from '@open-mercato/shared/lib/runtime/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -72,6 +78,8 @@ type MethodMetadata = {
   /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
   legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
+  /** Optional opt-in policy ID for regional rate-limit admission providers (e.g. Vercel Firewall). */
+  rateLimitAdmissionPolicy?: string
   /** Route-declared opt-out from module-resource-usage tracking (e.g. an endpoint that itself
    * reads/clears that telemetry, so tracking it would perturb the data it just reported). Set
    * `skipModuleResourceUsageTracking: true` in the route's `metadata` export for the method. */
@@ -181,6 +189,9 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
         keyPrefix: typeof rl.keyPrefix === 'string' ? rl.keyPrefix : undefined,
       }
     }
+  }
+  if (typeof source.rateLimitAdmissionPolicy === 'string' && source.rateLimitAdmissionPolicy.trim().length > 0) {
+    normalized.rateLimitAdmissionPolicy = source.rateLimitAdmissionPolicy.trim()
   }
   if (typeof source.skipModuleResourceUsageTracking === 'boolean') {
     normalized.skipModuleResourceUsageTracking = source.skipModuleResourceUsageTracking
@@ -569,68 +580,104 @@ async function dispatchRequest(
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
   const startedAt = Date.now()
-  const requestId = buildRequestId(req)
-  const { t } = await resolveTranslations()
-  const params = await paramsPromise
-  const pathname = '/' + (params.slug?.join('/') ?? '')
-  const receivedPayload = {
-    requestId,
-    method,
-    pathname,
-    receivedAt: new Date().toISOString(),
+  const routeContext: AdmittedRouteTelemetryContext = {
+    routePath: null,
+    admissionRejected: false,
+    skipDuration: false,
+    reported5xx: false,
   }
-  await emitLifecycleEvent(applicationLifecycleEvents.requestReceived, receivedPayload)
-  const admission = await admitRequest({
-    surface: 'api',
-    method,
-    pathname: req.nextUrl.pathname,
-    headers: req.headers,
-    cookies: { get: (name: string) => req.cookies.get(name)?.value },
-  })
-  if (!admission.admitted) {
-    await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
-      ...receivedPayload,
-      status: admission.response.status,
-      userId: null,
-      tenantId: null,
-      durationMs: Date.now() - startedAt,
-    })
-    getTelemetryRuntime()?.recordHttpDuration(method, ADMISSION_REJECTED_ROUTE_LABEL, admission.response.status, startedAt)
-    return admission.response
-  }
-  const routeContext: AdmittedRouteTelemetryContext = { routePath: null, reported5xx: false }
+  let releaseAdmission: (() => void) | null = null
+  let responseStatus: number | null = null
+  let threw = false
   try {
-    return await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt, routeContext)
+    const requestId = buildRequestId(req)
+    const { t } = await resolveTranslations()
+    const params = await paramsPromise
+    const pathname = '/' + (params.slug?.join('/') ?? '')
+    const receivedPayload = {
+      requestId,
+      method,
+      pathname,
+      receivedAt: new Date().toISOString(),
+    }
+    await emitLifecycleEvent(applicationLifecycleEvents.requestReceived, receivedPayload)
+    const admission = await admitRequest({
+      surface: 'api',
+      method,
+      pathname: req.nextUrl.pathname,
+      headers: req.headers,
+      cookies: { get: (name: string) => req.cookies.get(name)?.value },
+    })
+    if (!admission.admitted) {
+      routeContext.admissionRejected = true
+      await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
+        ...receivedPayload,
+        status: admission.response.status,
+        userId: null,
+        tenantId: null,
+        durationMs: Date.now() - startedAt,
+      })
+      responseStatus = admission.response.status
+      return admission.response
+    }
+    releaseAdmission = admission.release
+    const response = await routeAdmittedRequest(method, req, t, pathname, receivedPayload, startedAt, routeContext)
+    responseStatus = response.status
+    return response
   } catch (error) {
+    threw = true
     if (!routeContext.reported5xx) {
-      reportDispatcher5xx(method, routeContext.routePath ?? UNMATCHED_ROUTE_LABEL, startedAt, error)
+      reportDispatcher5xx(method, routeContext.routePath ?? UNMATCHED_ROUTE_LABEL, error)
     }
     throw error
   } finally {
-    admission.release()
+    try {
+      const durationRouteLabel = threw
+        ? (routeContext.routePath ?? UNMATCHED_ROUTE_LABEL)
+        : routeContext.admissionRejected
+          ? ADMISSION_REJECTED_ROUTE_LABEL
+          : routeContext.routePath !== null && !routeContext.skipDuration
+            ? routeContext.routePath
+            : null
+      const durationStatus = threw ? 500 : responseStatus
+      if (durationRouteLabel !== null && durationStatus !== null) {
+        try {
+          getTelemetryRuntime()?.recordHttpDuration(method, durationRouteLabel, durationStatus, startedAt)
+        } catch (telemetryError) {
+          // Do not call reportError here — recursing into a failing telemetry sink would compound the failure.
+          logger.warn('Failed to record HTTP request duration telemetry', {
+            method,
+            route: durationRouteLabel,
+            status: durationStatus,
+            err: telemetryError,
+          })
+        }
+      }
+    } finally {
+      releaseAdmission?.()
+    }
   }
 }
 
 type AdmittedRouteTelemetryContext = {
   routePath: string | null
+  admissionRejected: boolean
+  skipDuration: boolean
   reported5xx: boolean
 }
 
 function reportDispatcher5xx(
   method: HttpMethod,
   routePath: string,
-  startedAt: number,
   error: unknown,
 ): void {
-  const telemetry = getTelemetryRuntime()
-  telemetry?.reportError(error, {
+  getTelemetryRuntime()?.reportError(error, {
     attributes: {
       'http.request.method': method,
       'http.route': routePath,
       'http.response.status_code': 500,
     },
   })
-  telemetry?.recordHttpDuration(method, routePath, 500, startedAt)
 }
 
 type ReceivedPayload = {
@@ -651,6 +698,7 @@ async function routeAdmittedRequest(
 ): Promise<Response> {
   const match = findApiRouteManifestMatch(getApiRouteManifests(), method, pathname, req)
   if (!match) {
+    routeContext.skipDuration = true
     const response = NextResponse.json({ error: t('api.errors.notFound', 'Not Found') }, { status: 404 })
     await emitLifecycleEvent(applicationLifecycleEvents.requestNotFound, {
       ...receivedPayload,
@@ -665,6 +713,7 @@ async function routeAdmittedRequest(
     ? (loadedRouteModule.default ?? loadedRouteModule[method] ?? loadedRouteModule.handler)
     : loadedRouteModule[method]
   if (typeof rawHandler !== 'function') {
+    routeContext.skipDuration = true
     const response = NextResponse.json({ error: t('api.errors.notFound', 'Not Found') }, { status: 404 })
     await emitLifecycleEvent(applicationLifecycleEvents.requestNotFound, {
       ...receivedPayload,
@@ -683,7 +732,6 @@ async function routeAdmittedRequest(
         response.status === 429 ? applicationLifecycleEvents.requestRateLimited : applicationLifecycleEvents.requestCompleted,
         { ...receivedPayload, status: response.status, userId: null, tenantId: null, durationMs: Date.now() - startedAt },
       )
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
     }
   }
@@ -741,7 +789,6 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
-        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
         return response
       }
       const response = authResolution.status === 'invalid' && authError.status === 401
@@ -754,8 +801,64 @@ async function routeAdmittedRequest(
         tenantId: auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
+    }
+
+    // Opt-in regional rate-limit admission guard (e.g. Enterprise Vercel Firewall SDK).
+    // Deliberate ordering:
+    //   1. Runs AFTER verified authentication and checkAuthorization (401/403/409 do not burn quota).
+    //   2. Runs BEFORE existing store rate limits, interceptors, and handler execution so regional
+    //      admission sheds excess traffic or fails closed (503) before backend work.
+    //   3. Complementary to — never replaces — methodMetadata.rateLimit, handler login resets, or
+    //      handler-level requireShared store checks.
+    if (readRateLimitEnabled() && readSelectedRateLimitAdmissionProviderId()) {
+      try {
+        await prepareRateLimitAdmissionProvider()
+      } catch (admissionPrepareError) {
+        logger.error('Selected rate-limit admission provider failed to initialize', {
+          providerId: readSelectedRateLimitAdmissionProviderId(),
+        })
+        reportTelemetryError(
+          new Error('[internal] Selected rate-limit admission provider failed to initialize'),
+          { module: 'api', code: 'api.rate_limit_admission_init_failed' },
+        )
+        void admissionPrepareError
+        const unavailableResponse = NextResponse.json(
+          { error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+          { status: 503 },
+        )
+        await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
+          ...receivedPayload,
+          status: unavailableResponse.status,
+          userId: auth?.sub ?? null,
+          tenantId: auth?.tenantId ?? null,
+          durationMs: Date.now() - startedAt,
+        })
+        return unavailableResponse
+      }
+
+      const admissionOutcome = await evaluateRateLimitAdmissionGuard(req, {
+        auth,
+        method,
+        pathname,
+        policyId: methodMetadata?.rateLimitAdmissionPolicy,
+        translate: (key, fallback) => t(key, fallback),
+      })
+      if (admissionOutcome.action === 'reject') {
+        await emitLifecycleEvent(
+          admissionOutcome.response.status === 429
+            ? applicationLifecycleEvents.requestRateLimited
+            : applicationLifecycleEvents.requestCompleted,
+          {
+            ...receivedPayload,
+            status: admissionOutcome.response.status,
+            userId: auth?.sub ?? null,
+            tenantId: auth?.tenantId ?? null,
+            durationMs: Date.now() - startedAt,
+          },
+        )
+        return admissionOutcome.response
+      }
     }
 
     if (methodMetadata?.rateLimit) {
@@ -777,7 +880,6 @@ async function routeAdmittedRequest(
             tenantId: auth?.tenantId ?? null,
             durationMs: Date.now() - startedAt,
           })
-          getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, rateLimitError.status, startedAt)
           return rateLimitError
         }
       }
@@ -831,7 +933,6 @@ async function routeAdmittedRequest(
             tenantId: auth.tenantId ?? null,
             durationMs: Date.now() - startedAt,
           })
-          getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, admission.statusCode, startedAt)
           return NextResponse.json(admission.body, { status: admission.statusCode })
         }
       }
@@ -871,7 +972,6 @@ async function routeAdmittedRequest(
         tenantId: auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, finalResponse.status, startedAt)
       return finalResponse
     } catch (error) {
       // A CrudHttpError is a deliberate, typed HTTP outcome (403 from an org-scope
@@ -895,14 +995,13 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
-        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
         return response
       }
       // Unhandled throws become 500s (Next renders the error). This is the 5xx
-      // error funnel: record the exception (correlated to the active trace) and
-      // the request-duration metric, then re-throw unchanged.
+      // error funnel: record the exception (correlated to the active trace) here,
+      // while dispatchRequest records the duration metric in finally, then re-throw unchanged.
       routeContext.reported5xx = true
-      reportDispatcher5xx(method, match.route.path, startedAt, error)
+      reportDispatcher5xx(method, match.route.path, error)
       await emitLifecycleEvent(applicationLifecycleEvents.requestFailed, {
         ...receivedPayload,
         userId: auth?.sub ?? null,
@@ -923,7 +1022,6 @@ async function routeAdmittedRequest(
     )
   } catch (error) {
     if (isInvalidDatabaseExecutionContextError(error)) {
-      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, 403, startedAt)
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
     throw error

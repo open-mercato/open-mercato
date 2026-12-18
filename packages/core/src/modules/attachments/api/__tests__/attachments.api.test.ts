@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { registerAttachmentAccessResolvers } from '@open-mercato/core/modules/attachments/lib/access-registry'
+import type { AttachmentAccessResolver } from '@open-mercato/core/modules/attachments/lib/access-types'
+
 jest.mock('#generated/entities.ids.generated', () => ({
   E: {
     attachments: { attachment: 'attachments:attachment' },
@@ -77,17 +80,46 @@ const mockSalesOrder = class SalesOrder {}
 const mockUserHasAllFeatures = jest.fn()
 let mockDenyOrderRead = false
 
+let mockGrantedFeatures: string[] | null = null
+
+const mockRbacService = {
+  loadAcl: jest.fn(async () => ({
+    isSuperAdmin: Boolean((mockGetAuthFromRequest() as { isSuperAdmin?: boolean } | null)?.isSuperAdmin),
+    organizations: null,
+    features: mockGrantedFeatures ?? ['attachments.view', 'attachments.manage', 'example.todos.view', 'example.todos.manage'],
+  })),
+  getEffectiveFeatures: jest.fn(async () =>
+    mockGrantedFeatures ?? [
+      'attachments.view',
+      'attachments.manage',
+      'example.todos.view',
+      'example.todos.manage',
+    ],
+  ),
+  userHasAllFeatures: mockUserHasAllFeatures,
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (k: string) => {
       if (k === 'em') return mockEm
       if (k === 'dataEngine') return mockDataEngine
+      if (k === 'rbacService') return mockRbacService
       if (k === 'attachmentQuotaService') return mockAttachmentQuotaService
       if (k === 'attachmentQuotaRecoveryScheduler') return mockAttachmentQuotaRecoveryScheduler
       if (k === 'rateLimiterService') return mockRateLimiterService
-      if (k === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
       if (k === 'CustomerEntity') return mockCustomerEntity
       if (k === 'SalesOrder') return mockSalesOrder
+      if (k === 'attachmentParentFeature.customers') {
+        return async (_em: unknown, scope: { recordId: string }, action: 'view' | 'manage') => {
+          const rows = await mockEm.find(mockCustomerEntity, { id: { $in: [scope.recordId] } })
+          const match = (rows as Array<{ id?: string; kind?: string }>).find((r) => r.id === scope.recordId)
+          if (!match) return null
+          if (match.kind === 'person') return action === 'manage' ? 'customers.people.manage' : 'customers.people.view'
+          if (match.kind === 'company') return action === 'manage' ? 'customers.companies.manage' : 'customers.companies.view'
+          return null
+        }
+      }
       if (k === 'accessScopeQueryHook' && mockDenyOrderRead) {
         return {
           governs: (entityId: string) => entityId === 'sales:sales_order',
@@ -198,6 +230,7 @@ describe('attachments API', () => {
     mockAttachmentQuotaRecoveryScheduler.mockClear()
     mockRateLimiterService = null
     mockUserHasAllFeatures.mockReset()
+    mockGrantedFeatures = null
     mockDenyOrderRead = false
     mockRequestOcrProcessing.mockReset()
     mockRequestOcrProcessing.mockImplementation(async () => {})
@@ -223,6 +256,7 @@ describe('attachments API', () => {
       mockEm.find.mockResolvedValue([{ id: recordId, kind: owner.kind }])
       const { authorizeFeatures } = await import('@open-mercato/shared/security/featurePolicy')
       let grantedFeatures = ['attachments.manage', `${owner.feature}.view`]
+      mockGrantedFeatures = grantedFeatures
       mockUserHasAllFeatures.mockImplementation(async (_subject: string, required: string[]) =>
         authorizeFeatures(required, { grantedFeatures }),
       )
@@ -233,11 +267,13 @@ describe('attachments API', () => {
 
       expect((await upload(makeRequest())).status).toBe(403)
       grantedFeatures = ['attachments.manage']
+      mockGrantedFeatures = grantedFeatures
       expect((await upload(makeRequest())).status).toBe(403)
       expect(fsp.writeFile).not.toHaveBeenCalled()
       expect(mockEm.persist).not.toHaveBeenCalled()
 
       grantedFeatures = ['attachments.manage', `${owner.feature}.*`]
+      mockGrantedFeatures = grantedFeatures
       expect((await upload(makeRequest())).status).toBe(200)
       expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith('user-1', [`${owner.feature}.manage`], scope)
       expect(mockEm.find).toHaveBeenCalledWith(
@@ -289,11 +325,16 @@ describe('attachments API', () => {
 
     it('denies a malformed primary owner before looking up records or writing bytes', async () => {
       const { POST: upload } = await loadHandlers()
-      const response = await upload(new Request('http://x/api/attachments', {
+      const blankResponse = await upload(new Request('http://x/api/attachments', {
         method: 'POST',
         body: fdWith(new File(['fixture'], 'record.pdf'), { entityId: 'sales:sales_order', recordId: '  ' }),
       }))
-      expect(response.status).toBe(403)
+      expect(blankResponse.status).toBe(400)
+      const invalidUuidResponse = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File(['fixture'], 'record.pdf'), { entityId: 'sales:sales_order', recordId: 'not-a-uuid' }),
+      }))
+      expect(invalidUuidResponse.status).toBe(403)
       expect(mockEm.find).not.toHaveBeenCalled()
       expect(fsp.writeFile).not.toHaveBeenCalled()
     })
@@ -385,7 +426,10 @@ describe('attachments API', () => {
     const file = new File([new Uint8Array([1,2,3])], 'doc.pdf', { type: 'application/pdf' })
     const req = new Request('http://x/api/attachments', {
       method: 'POST',
-      body: fdWith(file, { customFields: JSON.stringify({ altText: 'Product spec' }) }) as any,
+      body: fdWith(file, {
+        customFields: JSON.stringify({ altText: 'Product spec' }),
+        __openMercatoUpload: JSON.stringify({ principalId: 'victim', tenantId: 'other', organizationId: 'other' }),
+      }) as any,
     })
     const res = await upload(req)
     expect(res.status).toBe(200)
@@ -394,6 +438,11 @@ describe('attachments API', () => {
     expect(j?.item?.customFields).toEqual({ altText: 'Product spec' })
     const payload = mockEm.create.mock.calls[mockEm.create.mock.calls.length - 1]?.[1]
     expect(payload?.storageMetadata?.assignments).toEqual([{ type: 'example:todo', id: 'r1' }])
+    expect(payload?.storageMetadata?.__openMercatoUpload).toEqual({
+      principalId: 'user-1',
+      tenantId: 't1',
+      organizationId: 'org',
+    })
     expect(mockDataEngine.setCustomFields).toHaveBeenCalledWith(
       expect.objectContaining({
         entityId: expect.any(String),
@@ -652,6 +701,10 @@ describe('attachments API', () => {
   })
 
   it('applies normalized tags and assignments from form payload', async () => {
+    const grantedFeatures = ['attachments.manage', 'example.todos.manage', 'catalog.products.manage']
+    mockRbacService.getEffectiveFeatures
+      .mockResolvedValueOnce(grantedFeatures)
+      .mockResolvedValueOnce(grantedFeatures)
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
     const fd = fdWith(file)
@@ -659,8 +712,8 @@ describe('attachments API', () => {
     fd.set(
       'assignments',
       JSON.stringify([
-        { type: 'catalog.products', id: 'prod-1', href: '/products/1', label: '' },
-        { type: 'catalog.products', id: 'prod-1', href: '/products/1', label: ' Spec Sheet ' },
+        { type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: '' },
+        { type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: ' Spec Sheet ' },
       ]),
     )
     const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
@@ -670,7 +723,7 @@ describe('attachments API', () => {
     expect(body.item.tags).toEqual(['primary'])
     expect(body.item.assignments).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: 'catalog.products', id: 'prod-1', href: '/products/1', label: 'Spec Sheet' }),
+        expect.objectContaining({ type: 'catalog:catalog_product', id: 'prod-1', href: '/products/1', label: 'Spec Sheet' }),
         expect.objectContaining({ type: 'example:todo', id: 'r1' }),
       ]),
     )
@@ -687,6 +740,64 @@ describe('attachments API', () => {
     expect(res.status).toBe(403)
     const payload = await res.json()
     expect(payload.error).toMatch(/public storage partitions/i)
+  })
+
+  it('rejects uploads that target the reserved data_exit partition before storing bytes', async () => {
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const req = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { partitionCode: 'data_exit' }) as any },
+    )
+    const res = await upload(req)
+    expect(res.status).toBe(400)
+    const payload = await res.json()
+    expect(payload.error).toMatch(/reserved for system use/i)
+  })
+
+  it('rejects uploads targeting the reserved formLogos partition via override or custom field configJson', async () => {
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+
+    const overrideReq = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { partitionCode: 'formLogos' }) as any },
+    )
+    const overrideRes = await upload(overrideReq)
+    expect(overrideRes.status).toBe(400)
+    expect((await overrideRes.json()).error).toMatch(/reserved for system use/i)
+
+    mockEm.findOne.mockImplementation(async (entity: any, where: any) => {
+      if (entity?.name === 'CustomFieldDef') {
+        return { configJson: { partitionCode: 'formLogos', acceptExtensions: ['pdf'] } }
+      }
+      if (entity?.name === 'AttachmentPartition' && where?.code === 'formLogos') {
+        return { id: 'p-form-logos', code: 'formLogos', title: 'Form logos', isPublic: true, storageDriver: 'local', requiresOcr: false }
+      }
+      return defaultFindOneImpl(entity, where)
+    })
+
+    const customFieldReq = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { fieldKey: 'logo_attachment' }) as any },
+    )
+    const customFieldRes = await upload(customFieldReq)
+    expect(customFieldRes.status).toBe(400)
+    expect((await customFieldRes.json()).error).toMatch(/reserved for system use/i)
+    expect(mockEm.findOne).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        key: 'logo_attachment',
+        deletedAt: null,
+        $and: [
+          { $or: [{ organizationId: defaultAuth().orgId }, { organizationId: null }] },
+          { $or: [{ tenantId: defaultAuth().tenantId }, { tenantId: null }] },
+        ],
+      }),
+      expect.objectContaining({
+        orderBy: { tenantId: 'DESC NULLS LAST', organizationId: 'DESC NULLS LAST', updatedAt: 'DESC' },
+      }),
+    )
   })
 
   it('lists attachments with sanitized metadata via GET', async () => {
@@ -834,6 +945,8 @@ describe('attachments API', () => {
       if (entity?.name === 'Attachment') {
         return {
           id: 'att-1',
+          entityId: 'attachments:library',
+          recordId: 'r1',
           tenantId: 't1',
           organizationId: 'org-owned-by-another-org',
           partitionCode: 'privateAttachments',
@@ -871,6 +984,8 @@ describe('attachments API', () => {
     })
     const storedAttachment = {
       id: 'att-1',
+      entityId: 'attachments:library',
+      recordId: 'r1',
       tenantId: 't1',
       organizationId: 'org',
       partitionCode: 'productsMedia',
@@ -1009,7 +1124,7 @@ describe('attachments API', () => {
     ])('retains metadata and bytes when deletion configuration is rejected with references $referenceIds', async ({ referenceIds }) => {
       mockEm.getKysely.mockReturnValue(buildUsageKysely(0, referenceIds))
       mockEm.findOne.mockImplementation(async (entity: { name?: string }) => entity.name === 'Attachment'
-        ? { id: 'protected', tenantId: 't1', organizationId: 'org', partitionCode: 'privateAttachments', storagePath: 'private/file' }
+        ? { id: 'protected', entityId: 'attachments:library', recordId: 'r1', tenantId: 't1', organizationId: 'org', partitionCode: 'privateAttachments', storagePath: 'private/file' }
         : { ...partitions[0], storageDriver: 'unregistered' })
       const { DELETE } = await loadHandlers()
       const response = await DELETE(new Request('http://x/api/attachments?id=protected', { method: 'DELETE' }))
@@ -1051,6 +1166,208 @@ describe('attachments API', () => {
       } finally {
         unregister()
       }
+    })
+  })
+
+  // Owning modules (e.g. `documents`) deny an attach to a protected owner the
+  // caller cannot edit by registering a resolver in their own
+  // `data/attachment-access.ts` (the #6726/#6829 owner-access framework).
+  // These tests exercise the generic upload route's side of that contract —
+  // running `action: 'create'` against the normalized owner and every
+  // assignment before any quota reservation or storage write — without
+  // importing `documents`, using a fixture resolver the same way
+  // `owner-access.mutations.test.ts` does (#8891). Nested inside the outer
+  // describe so the shared `beforeEach` (mock reset) applies here too.
+  describe('owner-access wiring for uploads (#8891)', () => {
+  afterEach(() => {
+    registerAttachmentAccessResolvers([])
+  })
+
+  it('blocks an upload to a protected owner before any quota reservation or storage write', async () => {
+    const denyResolver: AttachmentAccessResolver = {
+      id: 'test.deny-documents-owner',
+      targetPartition: '*',
+      targetEntity: 'documents:document',
+      actions: ['create'],
+      async resolve() {
+        return { ok: false, status: 403, reason: 'test_denied' }
+      },
+    }
+    registerAttachmentAccessResolvers([{ moduleId: 'test', resolvers: [denyResolver] }])
+
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const fd = fdWith(file)
+    fd.set('entityId', 'documents:document')
+    fd.set('recordId', 'doc-1')
+    const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
+    const res = await upload(req)
+
+    expect(res.status).toBe(403)
+    expect(mockEm.create).not.toHaveBeenCalled()
+    expect(fsp.writeFile).not.toHaveBeenCalled()
+  })
+
+  it('denies at the commit boundary when owner access is revoked after storage completes, and fully compensates (#8975)', async () => {
+    let calls = 0
+    const revokeMidFlightResolver: AttachmentAccessResolver = {
+      id: 'test.revoke-mid-flight',
+      targetPartition: '*',
+      targetEntity: 'documents:document',
+      actions: ['create'],
+      async resolve() {
+        calls += 1
+        // Approve the pre-storage check, then deny the commit-boundary recheck —
+        // simulating the owner's access being revoked/archived while storage/OCR
+        // was in flight (#8891 review finding).
+        if (calls === 1) return { ok: true }
+        return { ok: false, status: 404, reason: 'revoked_mid_flight' }
+      },
+    }
+    registerAttachmentAccessResolvers([{ moduleId: 'test', resolvers: [revokeMidFlightResolver] }])
+
+    mockAttachmentQuotaService = {
+      recoverExpired: jest.fn(async () => {}),
+      reserve: jest.fn(async () => ({
+        id: 'reservation-1',
+        leaseToken: 'lease-1',
+        expiresAt: new Date(Date.now() + 60_000),
+      })),
+      beginStorage: jest.fn(async () => {}),
+      markStored: jest.fn(async () => {}),
+      completeAttachment: jest.fn(async () => {}),
+      release: jest.fn(async () => {}),
+    }
+
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const fd = fdWith(file)
+    fd.set('entityId', 'documents:document')
+    fd.set('recordId', 'doc-1')
+    const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
+    const res = await upload(req)
+
+    expect(res.status).toBe(404)
+    expect(calls).toBe(2)
+    // Storage already ran under the (then-valid) pre-storage approval...
+    expect(fsp.writeFile).toHaveBeenCalled()
+    // ...but the commit-boundary recheck denied before the attachment row was flushed.
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockDataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    // Compensation: the stored object is removed and the quota reservation released,
+    // never completed.
+    expect(fsp.rm).toHaveBeenCalled()
+    expect(mockAttachmentQuotaService.completeAttachment).not.toHaveBeenCalled()
+    expect(mockAttachmentQuotaService.release).toHaveBeenCalledWith('reservation-1', 'lease-1')
+  })
+
+  it('does not authorize a create action against a resolver that opted out of it', async () => {
+    const readOnlyResolver: AttachmentAccessResolver = {
+      id: 'test.read-only-owner',
+      targetPartition: '*',
+      targetEntity: 'documents:document',
+      actions: ['read'],
+      resolve: jest.fn(async () => ({ ok: false as const, status: 403 as const, reason: 'test_denied' })),
+    }
+    registerAttachmentAccessResolvers([{ moduleId: 'test', resolvers: [readOnlyResolver] }])
+
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const fd = fdWith(file)
+    fd.set('entityId', 'documents:document')
+    fd.set('recordId', 'doc-1')
+    const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
+    const res = await upload(req)
+
+    // The read-only resolver is never consulted for 'create'. With no resolver
+    // owning the upload action, the owner falls back to the parent-entity
+    // policy (#11942), which fails closed for an unregistered owner type.
+    expect(readOnlyResolver.resolve).not.toHaveBeenCalled()
+    expect(res.status).toBe(403)
+    expect(fsp.writeFile).not.toHaveBeenCalled()
+  })
+
+  it('passes the normalized primary owner and merged assignments as targets to registered resolvers', async () => {
+    const seenTargets: unknown[] = []
+    const recordingResolver: AttachmentAccessResolver = {
+      id: 'test.record-targets',
+      targetPartition: '*',
+      targetEntity: 'catalog.products',
+      actions: ['create'],
+      async resolve(input) {
+        seenTargets.push(input.targets)
+        return { ok: true }
+      },
+    }
+    registerAttachmentAccessResolvers([{ moduleId: 'test', resolvers: [recordingResolver] }])
+
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const fd = fdWith(file)
+    fd.set('assignments', JSON.stringify([{ type: 'catalog.products', id: 'prod-1' }]))
+    const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
+    const res = await upload(req)
+
+    expect(res.status).toBe(200)
+    // Called twice: the pre-storage check, then the commit-boundary recheck
+    // (#8975) — both must see the identical normalized owner set.
+    expect(seenTargets).toHaveLength(2)
+    for (const targets of seenTargets) {
+      expect(targets).toEqual(
+        expect.arrayContaining([
+          { entityId: 'example:todo', recordId: 'r1', origin: 'primary' },
+          { entityId: 'catalog.products', recordId: 'prod-1', origin: 'assignment' },
+        ]),
+      )
+    }
+  })
+
+  it('still succeeds when every registered resolver approves the upload', async () => {
+    const approveResolver: AttachmentAccessResolver = {
+      id: 'test.approve',
+      targetPartition: '*',
+      targetEntity: 'documents:document',
+      actions: ['create'],
+      async resolve() {
+        return { ok: true }
+      },
+    }
+    registerAttachmentAccessResolvers([{ moduleId: 'test', resolvers: [approveResolver] }])
+
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const fd = fdWith(file)
+    fd.set('entityId', 'documents:document')
+    fd.set('recordId', 'doc-1')
+    const req = new Request('http://x/api/attachments', { method: 'POST', body: fd as any })
+    const res = await upload(req)
+    expect(res.status).toBe(200)
+  })
+  })
+
+  describe('GET parent-entity authorization (GHSA-w32x-583w-gx4c)', () => {
+    it('returns 403 when caller has attachments.view but lacks the parent module feature (sync_excel:upload)', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=sync_excel:upload&recordId=upload-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 when caller has attachments.view but lacks sales invoice permissions', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=sales:sales_invoice&recordId=inv-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 for unregistered entity types', async () => {
+      mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['attachments.view', 'attachments.manage'])
+      const { GET: list } = await loadHandlers()
+      const res = await list(new Request('http://x/api/attachments?entityId=unknown_mod:secret&recordId=rec-1'))
+      expect(res.status).toBe(403)
+      expect(mockEm.find).not.toHaveBeenCalled()
     })
   })
 

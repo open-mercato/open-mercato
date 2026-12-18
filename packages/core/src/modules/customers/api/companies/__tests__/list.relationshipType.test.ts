@@ -4,7 +4,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { zodToJsonSchema } from '@open-mercato/shared/lib/openapi'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { CustomerCompanyProfile, CustomerCompanyRelationshipType } from '../../../data/entities'
+import { CustomerEntity } from '../../../data/entities'
 import { rewriteCompanyRelationshipTypeFilterRules } from '../../../lib/companyRelationshipTypes'
 import { GET, openApi } from '../route'
 
@@ -46,6 +46,10 @@ const row = { id: companyId, organization_id: childOrgId, tenant_id: tenantId }
 const find = jest.mocked(findWithDecryption)
 const rewrite = jest.mocked(rewriteCompanyRelationshipTypeFilterRules)
 
+function assignments(...tokens: string[]) {
+  return { getItems: () => tokens.map((relationshipType) => ({ organizationId: childOrgId, relationshipType })) }
+}
+
 function getCompanies(params: Record<string, string>) {
   return GET(new Request(`http://localhost/api/customers/companies?${new URLSearchParams(params)}`))
 }
@@ -60,9 +64,7 @@ describe('company relationship types on lists and exports', () => {
 
   it.each(['list', 'csv', 'json', 'xml', 'markdown'])('rewrites the scoped filter before querying and hydrating the %s response', async (format) => {
     mockQuery.mockResolvedValueOnce({ items: [row], total: 1 })
-    find.mockResolvedValueOnce([]).mockResolvedValueOnce(['supplier', 'partner'].map((relationshipType) => ({
-      company: { id: companyId }, relationshipType,
-    })))
+    find.mockResolvedValueOnce([{ id: companyId, organizationId: childOrgId, companyRelationshipTypes: assignments('supplier', 'partner') }])
     const response = await getCompanies(format === 'list' ? filterParams : { ...filterParams, format })
     expect(response.status).toBe(200)
     expect(rewrite).toHaveBeenCalledWith(
@@ -107,10 +109,8 @@ describe('company relationship types on lists and exports', () => {
       mockQuery.mockResolvedValueOnce({ items: items.slice(0, 1000), total: items.length })
         .mockResolvedValueOnce({ items: items.slice(1000), total: items.length })
       const lastId = ids[1000]
-      find.mockResolvedValueOnce([{ entity: { id: ids[0] }, legalName: 'First company' }])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ company: { id: lastId }, relationshipType: 'reseller' }])
+      find.mockResolvedValueOnce([{ id: ids[0], organizationId: childOrgId, companyProfile: { organizationId: childOrgId, legalName: 'First company' }, companyRelationshipTypes: assignments() }])
+        .mockResolvedValueOnce([{ id: lastId, organizationId: childOrgId, companyRelationshipTypes: assignments('reseller') }])
 
       const response = await getCompanies({ format: 'json', exportScope: 'full' })
       expect(response.status).toBe(200)
@@ -121,9 +121,17 @@ describe('company relationship types on lists and exports', () => {
       expect(exported[1000]).toMatchObject({ Id: lastId, 'Relationship Type': ['reseller'] })
       const scope = { tenantId, ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}) }
       const batches = [ids.slice(0, 1000), [lastId]]
-      expect(find.mock.calls).toEqual(batches.flatMap((batch) => [
-        [mockEm, CustomerCompanyProfile, { ...scope, entity: { $in: batch } }, { populate: ['entity'] }, { tenantId }],
-        [mockEm, CustomerCompanyRelationshipType, { ...scope, company: { $in: batch } }, { fields: ['company', 'relationshipType'] }, { tenantId }],
+      expect(find.mock.calls).toEqual(batches.map((batch) => [
+        mockEm, CustomerEntity, { ...scope, id: { $in: batch }, kind: 'company', deletedAt: null }, {
+          fields: [
+            'id', 'tenantId', 'organizationId', 'companyProfile.*',
+            'companyRelationshipTypes.organizationId', 'companyRelationshipTypes.relationshipType',
+          ],
+          populate: ['companyProfile', 'companyRelationshipTypes'],
+          populateWhere: { companyProfile: scope, companyRelationshipTypes: scope },
+          strategy: 'joined',
+          disableIdentityMap: true,
+        }, { tenantId },
       ]))
     },
   )

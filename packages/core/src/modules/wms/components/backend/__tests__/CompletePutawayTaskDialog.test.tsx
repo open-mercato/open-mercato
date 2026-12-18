@@ -260,6 +260,45 @@ describe('CompletePutawayTaskDialog', () => {
     expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
   })
 
+  it('translates a server-side quantity rejection for a stale task view and marks the confirmed quantity field', async () => {
+    const { flash } = jest.requireMock('@open-mercato/ui/backend/FlashMessages') as { flash: jest.Mock }
+    const { raiseCrudError } = jest.requireMock('@open-mercato/ui/backend/utils/serverErrors') as {
+      raiseCrudError: jest.Mock
+    }
+    raiseCrudError.mockRejectedValueOnce(
+      Object.assign(new Error('putaway_quantity_exceeds_task'), {
+        status: 422,
+        error: 'putaway_quantity_exceeds_task',
+      }),
+    )
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 422,
+      result: { error: 'putaway_quantity_exceeds_task' },
+      response: new Response(null, { status: 422 }),
+    })
+    const expectedMessage = 'The confirmed quantity exceeds the open quantity of this putaway task.'
+
+    render(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        task={task}
+      />,
+    )
+
+    const quantityInput = screen.getByTestId('complete-putaway-qty')
+    fireEvent.change(quantityInput, { target: { value: '4' } })
+    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(expectedMessage, 'error'))
+    expect(flash).not.toHaveBeenCalledWith('putaway_quantity_exceeds_task', 'error')
+    expect(await screen.findByText(expectedMessage)).toBeTruthy()
+    expect(quantityInput).toHaveAttribute('aria-invalid', 'true')
+  })
+
   it('completes only when the scanned serial matches the selected task', async () => {
     mockApiCall.mockResolvedValue({
       ok: true,
@@ -361,5 +400,64 @@ describe('CompletePutawayTaskDialog', () => {
     await act(async () => { await capturedLoadSuggestions['Select destination location']!('R2') })
     expect(screen.getByRole('alert')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' })).toBeTruthy()
+  })
+
+  it('keeps the destination combobox mounted and its in-flight lookup alive when scope hydrates from null', async () => {
+    let resolveLookup: (options: Array<{ value: string; label: string }>) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveLookup = resolve
+    }))
+    const unhydratedAccess = {
+      ...access,
+      tenantId: null,
+      organizationId: null,
+      scopeReady: false,
+    }
+    const { rerender } = render(
+      <CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={unhydratedAccess} task={task} />,
+    )
+    const inputBefore = screen.getByPlaceholderText('Select destination location')
+    const loaderBefore = capturedLoadSuggestions['Select destination location']!
+    const pending = loaderBefore('BIN-1')
+
+    rerender(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+
+    expect(screen.getByPlaceholderText('Select destination location')).toBe(inputBefore)
+    expect(capturedLoadSuggestions['Select destination location']).toBe(loaderBefore)
+    let loaded: unknown
+    await act(async () => {
+      resolveLookup([{ value: 'loc-1', label: 'BIN-1' }])
+      loaded = await pending
+    })
+    expect(loaded).toEqual([{ value: 'loc-1', label: 'BIN-1' }])
+  })
+
+  it('remounts the destination combobox and drops stale lookups on an actual organization switch', async () => {
+    let resolveOldLookup: (options: Array<{ value: string; label: string }>) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveOldLookup = resolve
+    }))
+    const { rerender } = render(
+      <CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />,
+    )
+    const inputBefore = screen.getByPlaceholderText('Select destination location')
+    const pending = capturedLoadSuggestions['Select destination location']!('BIN-1')
+
+    rerender(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={{ ...access, organizationId: 'org-2' }}
+        task={task}
+      />,
+    )
+
+    expect(screen.getByPlaceholderText('Select destination location')).not.toBe(inputBefore)
+    let loaded: unknown
+    await act(async () => {
+      resolveOldLookup([{ value: 'loc-1', label: 'BIN-1' }])
+      loaded = await pending
+    })
+    expect(loaded).toEqual([])
   })
 })

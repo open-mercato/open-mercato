@@ -1509,6 +1509,27 @@
       "ruleOwner": "om-module-scaffold"
     },
     {
+      "capabilityId": "runtime.storage-providers",
+      "title": "DI-resolved storageProviderService with private/public object lifecycle",
+      "description": "Server-side route and interactive `/backend/storage-providers` page that resolve `storageProviderService` from Awilix DI — with zero imports from `attachments` internals or cloud SDKs — to inspect registered providers, probe health, store private and public objects, preview content, serve anonymous verified public links, and delete scoped objects with typed `StorageDriverError` mapping.",
+      "coverageKind": "example",
+      "referenceStatus": "canonical",
+      "readStatus": "readable",
+      "sourcePaths": [
+        "src/modules/example/api/storage-demo/route.ts",
+        "src/modules/example/backend/storage-providers/page.tsx",
+        "src/modules/example/backend/storage-providers/page.meta.ts"
+      ],
+      "integrationTestPaths": [
+        "src/modules/example/api/__tests__/storage-demo.route.test.ts",
+        "src/modules/example/__integration__/TC-EXAMPLE-STORAGE-001.spec.ts"
+      ],
+      "dependencyModules": [
+        "attachments"
+      ],
+      "ruleOwner": "om-module-scaffold"
+    },
+    {
       "capabilityId": "module.cli-command",
       "title": "Module CLI command and seeding helper",
       "description": "Module-owned CLI entrypoint that installs custom entities and seeds example Todos for a tenant/organization pair.",
@@ -2768,7 +2789,7 @@
   ],
   "designSystemInventoryPath": ".ai/harness/design-system-inventory.json",
   "designSystemGallery": {
-    "itemCount": 148,
+    "itemCount": 181,
     "familyIds": [
       "foundations",
       "icons",
@@ -2787,9 +2808,11 @@
       "notifications",
       "schedule",
       "messages",
+      "blocks",
+      "screens",
       "library"
     ],
-    "referenceCount": 28,
+    "referenceCount": 35,
     "rowsWithoutVisualCoverage": [
       "ui.frontend-page"
     ],
@@ -2803,7 +2826,7 @@
     "nodeComparisonCounts": {
       "match": 15,
       "mismatch": 8,
-      "not-comparable": 125
+      "not-comparable": 158
     },
     "designSkillAvailability": "unavailable",
     "publicationStatus": "not-evidenced",
@@ -2957,6 +2980,83 @@
       "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
     },
     {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "scaffolding/page"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/backend/Page.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "feedback/alert"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/alert.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "display/badge"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/badge.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "buttons/button"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/button.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "display/card"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/card.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "inputs/input"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/input.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
+      "capabilityId": "runtime.storage-providers",
+      "galleryCoverage": "direct",
+      "galleryItemIds": [
+        "feedback/spinner"
+      ],
+      "implementationSource": "node_modules/@open-mercato/ui/src/primitives/spinner.tsx",
+      "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
+      "provenanceHeadSha": "186af58044c7530885a889c41f53bb36a5093d82",
+      "baselineSha": "bf25803d7a8c85c8552db9e76c7cc4398d1768be"
+    },
+    {
       "capabilityId": "ui.page-shell",
       "galleryCoverage": "direct",
       "galleryItemIds": [
@@ -2980,25 +3080,9 @@
     },
     {
       "capabilityId": "ui.datatable",
-      "galleryCoverage": "composite-not-direct",
+      "galleryCoverage": "direct",
       "galleryItemIds": [
-        "buttons/button",
-        "buttons/icon-button",
-        "inputs/select",
-        "inputs/compact-select",
-        "inputs/checkbox",
-        "feedback/empty-state",
-        "feedback/spinner",
-        "overlays/dialog",
-        "overlays/popover",
-        "overlays/tooltip",
-        "navigation/pagination",
-        "display/table",
-        "filters/filter-bar",
-        "filters/advanced-filter-builder",
-        "filters/filtered-empty-results",
-        "filters/search-empty-results",
-        "banners/flash-messages"
+        "display/data-table"
       ],
       "implementationSource": "node_modules/@open-mercato/ui/src/backend/DataTable.tsx",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",
@@ -3030,25 +3114,9 @@
     },
     {
       "capabilityId": "ui.datatable-perspectives-filters",
-      "galleryCoverage": "composite-not-direct",
+      "galleryCoverage": "direct",
       "galleryItemIds": [
-        "buttons/button",
-        "buttons/icon-button",
-        "inputs/select",
-        "inputs/compact-select",
-        "inputs/checkbox",
-        "feedback/empty-state",
-        "feedback/spinner",
-        "overlays/dialog",
-        "overlays/popover",
-        "overlays/tooltip",
-        "navigation/pagination",
-        "display/table",
-        "filters/filter-bar",
-        "filters/advanced-filter-builder",
-        "filters/filtered-empty-results",
-        "filters/search-empty-results",
-        "banners/flash-messages"
+        "display/data-table"
       ],
       "implementationSource": "node_modules/@open-mercato/ui/src/backend/DataTable.tsx",
       "baselinePrUrl": "https://github.com/open-mercato/open-mercato/pull/4301",

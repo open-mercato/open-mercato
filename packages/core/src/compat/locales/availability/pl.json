@@ -1,6 +1,9 @@
 {
   "availability.audit.create": "Utwórz politykę dostępności",
   "availability.audit.delete": "Usuń politykę dostępności",
+  "availability.audit.reservations.commit": "Przekazanie rezerwacji zapasu do zamówienia",
+  "availability.audit.reservations.release": "Zwolnienie rezerwacji zapasu",
+  "availability.audit.reservations.reserve": "Rezerwacja zapasu dla zamówienia",
   "availability.audit.update": "Zaktualizuj politykę dostępności",
   "availability.check.action.run": "Uruchom sprawdzenie",
   "availability.check.action.running": "Trwa sprawdzanie…",
@@ -32,6 +35,10 @@
   "availability.errors.unauthorized": "Brak autoryzacji",
   "availability.errors.variantNotFound": "Nie znaleziono wariantu",
   "availability.nav.group": "Dostępność",
+  "availability.notifications.stockLostAfterPayment.body": "Zamówienie straciło zarezerwowany zapas, zanim zdążyło go przejąć: liczba niedostępnych pozycji: {sellableCount}. Otwórz zamówienie i zdecyduj, jak je zrealizować.",
+  "availability.notifications.stockLostAfterPayment.title": "Nie udało się utrzymać zapasu dla zamówienia",
+  "availability.optionalRequires.notifications": "Alerty, gdy zamówienie traci zarezerwowany zapas przed przekazaniem",
+  "availability.optionalRequires.sales": "Linki z alertów o utracie zapasu do zamówienia, którego dotyczą",
   "availability.policies.create.title": "Utwórz politykę dostępności",
   "availability.policies.edit.notFound": "Nie znaleziono polityki dostępności",
   "availability.policies.edit.readOnly": "Ta polityka jest tylko do odczytu. Nie masz uprawnień do jej zmiany.",
@@ -91,10 +98,12 @@
   "availability.policies.list.success.deleted": "Usunięto politykę dostępności",
   "availability.policies.list.title": "Polityki dostępności",
   "availability.policies.nav.title": "Polityki dostępności",
+  "availability.reservations.errors.duplicateLine": "Każdy produkt i wariant może wystąpić tylko raz. Połącz powtórzone pozycje w jedną ilość.",
   "availability.states.backorder": "Zamówienie oczekujące",
   "availability.states.in_stock": "Dostępny",
   "availability.states.low_stock": "Niski stan",
   "availability.states.not_tracked": "Nie śledzony",
   "availability.states.out_of_stock": "Niedostępny",
-  "availability.states.preorder": "Przedsprzedaż"
+  "availability.states.preorder": "Przedsprzedaż",
+  "notifications.categories.availability": "Dostępność"
 }

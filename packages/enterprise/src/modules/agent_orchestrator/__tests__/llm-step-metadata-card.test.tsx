@@ -70,7 +70,11 @@ const DEFAULTS_ATTRIBUTES = {
   [OM_LLM_ATTRIBUTES.captureFidelity]: 'reconstructed',
 }
 
-const LEGACY_ATTRIBUTES = { inputTokens: 10, outputTokens: 5, finishReason: 'stop' }
+const USAGE_ONLY_ATTRIBUTES = {
+  'gen_ai.usage.input_tokens': 10,
+  'gen_ai.usage.output_tokens': 5,
+  'gen_ai.response.finish_reasons': ['stop'],
+}
 
 describe('deriveLlmStepRows', () => {
   it('keeps only llm spans ordered by sequence and numbers the steps', () => {
@@ -118,8 +122,8 @@ describe('deriveLlmStepRows', () => {
     expect(row.costMicros).toBeNull()
   })
 
-  it('marks legacy spans as not recorded while keeping their tokens', () => {
-    const [row] = deriveLlmStepRows([span({ attributes: LEGACY_ATTRIBUTES })], null)
+  it('marks usage-only spans (capture off) as not recorded while keeping their tokens', () => {
+    const [row] = deriveLlmStepRows([span({ attributes: USAGE_ONLY_ATTRIBUTES })], null)
     expect(row.recorded).toBe(false)
     expect(row.usage).toEqual({ inputTokens: 10, outputTokens: 5 })
     expect(row.finishReasons).toEqual(['stop'])
@@ -172,14 +176,14 @@ describe('LlmStepMetadataCard', () => {
     expect(screen.queryByTestId('llm-step-metadata-card')).toBeNull()
   })
 
-  it('renders one row per llm span with parameters, defaults and legacy notes', () => {
+  it('renders one row per llm span with parameters, defaults and not-recorded notes', () => {
     renderWithProviders(
       <LlmStepMetadataCard
         runId={RUN_ID}
         spans={[
           span({ id: 'a', sequence: 0, attributes: RECORDED_ATTRIBUTES }),
           span({ id: 'b', sequence: 1, attributes: DEFAULTS_ATTRIBUTES }),
-          span({ id: 'c', sequence: 2, attributes: LEGACY_ATTRIBUTES }),
+          span({ id: 'c', sequence: 2, attributes: USAGE_ONLY_ATTRIBUTES }),
         ]}
         currency="USD"
       />,
@@ -195,9 +199,9 @@ describe('LlmStepMetadataCard', () => {
     const defaults = within(rows[1])
     expect(defaults.getByText('agent_orchestrator.trace.providerDefault')).not.toBeNull()
     expect(defaults.getByText('agent_orchestrator.trace.fidelity.reconstructed')).not.toBeNull()
-    const legacy = within(rows[2])
-    expect(legacy.getByText('agent_orchestrator.trace.notRecorded')).not.toBeNull()
-    expect(legacy.getByText('stop')).not.toBeNull()
+    const usageOnly = within(rows[2])
+    expect(usageOnly.getByText('agent_orchestrator.trace.notRecorded')).not.toBeNull()
+    expect(usageOnly.getByText('stop')).not.toBeNull()
   })
 
   it('notes the settings the model ignored, next to the parameters and next to provider defaults', () => {

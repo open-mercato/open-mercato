@@ -39,7 +39,7 @@ Choose strategies based on what users need:
 
 | Strategy | When to use | Backend required |
 |----------|-------------|------------------|
-| **Fulltext** | When users need fast, typo-tolerant search (names, descriptions, titles) | Meilisearch (`MEILISEARCH_HOST`) |
+| **Fulltext** | Fast, typo-tolerant search (names, descriptions, titles) | App-owned provider in `src/providers/fulltext.ts` (stock: `@open-mercato/fulltext-meilisearch`, `FULLTEXT_DRIVER` / `MEILISEARCH_HOST`) |
 | **Vector** | When users need semantic/meaning-based search ("find customers interested in automation") | Embedding provider (`OPENAI_API_KEY` or Ollama) |
 | **Tokens** | When you need baseline keyword search that always works, even without external services (compact keyed `HMAC-SHA256 → int8` `search_tokens` with declarative `tokenParentSource` 3-arm `UNION ALL`) | PostgreSQL (always available) |
 
@@ -498,8 +498,9 @@ await searchIndexer.reindexAll({ tenantId, purgeFirst: true })
 | `searchService` | `SearchService` | When you need to execute searches or directly index/delete records |
 | `searchIndexer` | `SearchIndexer` | When you need config-aware indexing with automatic presenter resolution |
 | `searchStrategies` | `SearchStrategy[]` | When you need to inspect or iterate over registered strategy instances |
-| `fulltextIndexQueue` | `Queue` | When you need to enqueue or monitor fulltext indexing jobs directly |
-| `vectorIndexQueue` | `Queue` | When you need to enqueue or monitor vector indexing jobs directly |
+| `activeFulltextProvider` | `ActiveFulltextProvider` | Active full-text provider definition, driver, selection source, and cached health probe |
+| `fulltextIndexQueue` | `Queue` | Enqueue or monitor fulltext indexing jobs |
+| `vectorIndexQueue` | `Queue` | Enqueue or monitor vector indexing jobs |
 
 ## REST API
 
@@ -553,8 +554,9 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 
 | Variable | When to configure | MUST rules |
 |----------|-------------------|------------|
-| `MEILISEARCH_HOST` | When enabling fulltext search | MUST be a valid URL to a running Meilisearch instance |
-| `MEILISEARCH_API_KEY` | When enabling fulltext search | MUST match the Meilisearch server's master or admin key |
+| `FULLTEXT_DRIVER` | Select registered full-text provider (`src/providers/fulltext.ts`) | Canonical `scope/name` ID (e.g. `open-mercato/meilisearch`; legacy alias `meilisearch`). Enterprise adapters also require `OM_ENABLE_ENTERPRISE_MODULES=true` + `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true` |
+| `MEILISEARCH_HOST` | Stock Meilisearch endpoint | Valid URL; activates stock driver when `FULLTEXT_DRIVER` is unset |
+| `MEILISEARCH_API_KEY` | Stock Meilisearch auth | Server master/admin key (optional in dev) |
 | `OPENAI_API_KEY` | When enabling vector search with OpenAI | MUST be a valid OpenAI API key with embeddings access |
 | `QUEUE_STRATEGY` | When choosing job processing mode | Set `local` for dev, `async` for production |
 | `REDIS_URL` | When using `QUEUE_STRATEGY=async` | MUST be a valid Redis connection URL |

@@ -45,6 +45,8 @@ const mockPartition = {
 
 const mockStorageRead = jest.fn(async () => ({ buffer: Buffer.from('data') }))
 const mockResolveForPartition = jest.fn(async () => ({ key: 'local', read: mockStorageRead }))
+const mockResolveForAttachmentRecord = jest.fn()
+let enableResolveForAttachmentRecord = false
 
 const mockLogger = { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn(), child: (): unknown => mockLogger }
 jest.mock('@open-mercato/shared/lib/logger', () => ({
@@ -75,8 +77,13 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/core/modules/attachments/lib/drivers', () => ({
   StorageDriverFactory: class {
-    resolveForPartition() {
-      return mockResolveForPartition()
+    resolveForPartition(...args: unknown[]) {
+      return mockResolveForPartition(...(args as []))
+    }
+    get resolveForAttachmentRecord() {
+      return enableResolveForAttachmentRecord
+        ? (...args: unknown[]) => mockResolveForAttachmentRecord(...args)
+        : undefined
     }
   },
 }))
@@ -92,6 +99,8 @@ describe('attachments file route', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    enableResolveForAttachmentRecord = false
+    mockResolveForAttachmentRecord.mockResolvedValue({ key: 'local', read: mockStorageRead })
     mockResolveAttachmentRequestScope.mockImplementation(
       async (_container: unknown, auth: AuthStub | null | undefined) => ({
         denied: false,
@@ -310,6 +319,66 @@ describe('attachments file route', () => {
 
       expect(response.status).toBe(404)
       expect(await response.json()).toMatchObject({ code: 'STORAGE_FILE_MISSING' })
+    })
+
+    it('treats StorageDriverError("object_not_found") as a 404 STORAGE_FILE_MISSING', async () => {
+      const { StorageDriverError } = await import('@open-mercato/shared/lib/storage/storage-driver')
+      const missing = new StorageDriverError('object_not_found', 'Object not found in provider')
+      mockStorageRead.mockRejectedValueOnce(missing)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Attachment file missing from storage',
+        expect.objectContaining({
+          attachmentId: 'att-1',
+          errorCode: 'object_not_found',
+        }),
+      )
+      expect(mockReportError).toHaveBeenCalledWith(
+        missing,
+        expect.objectContaining({ module: 'attachments', code: 'attachments.storage_file_missing' }),
+      )
+    })
+
+    it.each([
+      ['code', Object.assign(new Error('Blob does not exist'), { code: 'BlobNotFound' })],
+      ['details.errorCode', Object.assign(new Error('Blob does not exist'), { details: { errorCode: 'BlobNotFound' } })],
+    ])('treats Azure BlobNotFound (%s) as a 404 STORAGE_FILE_MISSING', async (_shape, error) => {
+      mockStorageRead.mockRejectedValueOnce(error)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Attachment file missing from storage',
+        expect.objectContaining({
+          attachmentId: 'att-1',
+          errorCode: 'BlobNotFound',
+        }),
+      )
+    })
+
+    it('routes reads through resolveForAttachmentRecord when available on the factory (partition switch)', async () => {
+      enableResolveForAttachmentRecord = true
+      const historicalLocalRead = jest.fn(async () => ({ buffer: Buffer.from('historical-local-data') }))
+      mockResolveForAttachmentRecord.mockResolvedValueOnce({ key: 'local', read: historicalLocalRead })
+      mockEm.findOne
+        .mockResolvedValueOnce({ ...mockAttachment, storageDriver: 'local' })
+        .mockResolvedValueOnce({ ...mockPartition, storageDriver: 'gcs' })
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('historical-local-data')
+      expect(mockResolveForAttachmentRecord).toHaveBeenCalledWith(
+        { partitionCode: 'privateAttachments', storageDriver: 'local' },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+      expect(mockResolveForPartition).not.toHaveBeenCalled()
     })
 
     it('returns 500 STORAGE_READ_FAILED, logs and reports any other read error', async () => {

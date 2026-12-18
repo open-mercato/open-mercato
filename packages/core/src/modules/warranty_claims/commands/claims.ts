@@ -6,7 +6,7 @@ import { registerCommand, type CommandBus, type CommandHandler, type CommandRunt
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -715,10 +715,19 @@ async function restoreSnapshot(em: EntityManager, before: ClaimSnapshot, after: 
   }
   for (const projected of projectedLines) {
     if (projected.deletedAt || !projected.changesNumber) continue
-    await assertUniqueClaimLineNumbers([
-      projected.lineNo,
-      ...projectedLines.filter((line) => !line.deletedAt && line.id !== projected.id && line.lineNo === projected.lineNo).map((line) => line.lineNo),
-    ])
+    try {
+      await assertUniqueClaimLineNumbers([
+        projected.lineNo,
+        ...projectedLines.filter((line) => !line.deletedAt && line.id !== projected.id && line.lineNo === projected.lineNo).map((line) => line.lineNo),
+      ])
+    } catch (error) {
+      if (!claim.deletedAt || !isCrudHttpError(error) || error.status !== 409 || error.body.code !== 'warranty_claims.errors.duplicateLineNo') throw error
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(error.status, {
+        ...error.body,
+        error: translate('warranty_claims.errors.duplicateLineNoRestore', 'This deleted claim contains duplicate line numbers. Ask an administrator to repair the saved line numbers, then retry undo.'),
+      })
+    }
   }
   restoreClaimDelta(claim, before, after)
   for (const line of lines) {
@@ -2151,10 +2160,13 @@ const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetRe
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const claim = await requireScopedClaim(em, input.id, scope)
-    await enforceWarrantyClaimOptimisticLock(ctx, claim, WARRANTY_CLAIM_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let claim = await requireScopedClaim(em, input.id, scope)
 
     await withAtomicFlush(em, [
+      async () => {
+        claim = await requireScopedClaim(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        await enforceWarrantyClaimOptimisticLock(ctx, claim, WARRANTY_CLAIM_RESOURCE_KIND, input.updatedAt ?? undefined)
+      },
       () => {
         if (input.labelUrl !== undefined) claim.returnLabelUrl = input.labelUrl
         if (input.trackingNumber !== undefined) claim.returnTrackingNumber = input.trackingNumber
