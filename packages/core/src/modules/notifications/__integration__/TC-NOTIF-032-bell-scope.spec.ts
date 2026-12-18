@@ -41,6 +41,7 @@ type NotificationState = Omit<FixtureNotification, 'title'> & {
 
 type BellScope = {
   openSession: (locale: 'en' | 'pl') => Promise<void>
+  switcherOrgId: string
   selectedOrgId: string | null
   visible: FixtureNotification[]
   hidden: FixtureNotification[]
@@ -71,7 +72,7 @@ const test = base.extend<{ selected: boolean; bellScope: BellScope }>({
       await setRoleAclFeatures(request, rootToken, {
         roleId: actor.roleId,
         features,
-        organizations: selected ? [parentOrgId, siblingOrgId] : [parentOrgId],
+        organizations: selected ? [parentOrgId, siblingOrgId] : [childOrgId],
       })
       recipientId = await createUserFixture(request, rootToken, {
         email: `qa-bell-other-${stamp}@example.invalid`,
@@ -119,12 +120,12 @@ const test = base.extend<{ selected: boolean; bellScope: BellScope }>({
         }
       }
 
-      const visible = [
-        await seedNotification('parent', parentOrgId),
-        await seedNotification('child', childOrgId),
-        await seedNotification('tenant-wide', null),
-      ]
+      const parent = await seedNotification('parent', parentOrgId)
+      const child = await seedNotification('child', childOrgId)
+      const tenantWide = await seedNotification('tenant-wide', null)
+      const visible = selected ? [parent, child, tenantWide] : [child, tenantWide]
       const hidden = [
+        ...(selected ? [] : [parent]),
         await seedNotification('sibling', siblingOrgId),
         await seedNotification('push-only', childOrgId, actor.userId, actor.tenantId, 'push'),
         await seedNotification('other recipient', childOrgId, recipientId),
@@ -136,6 +137,7 @@ const test = base.extend<{ selected: boolean; bellScope: BellScope }>({
           await actor.openSession(page, { locale })
           if (!selected) await page.context().clearCookies({ name: SELECTED_ORGANIZATION_COOKIE })
         },
+        switcherOrgId: selected ? parentOrgId : childOrgId,
         selectedOrgId: selected ? parentOrgId : null,
         visible,
         hidden,
@@ -204,6 +206,11 @@ for (const { locale, selected } of [
       const unreadLabel = messages['notifications.badge.unread'].replace('{count}', String(visible.length))
       const unreadBell = page.getByRole('button', { name: unreadLabel, exact: true })
       const zeroBell = page.getByRole('button', { name: messages['notifications.title'], exact: true })
+      if (!selected) {
+        await expect.poll(async () => (await page.context().cookies())
+          .find(({ name }) => name === SELECTED_ORGANIZATION_COOKIE)?.value).toBe(bellScope.switcherOrgId)
+        await page.context().clearCookies({ name: SELECTED_ORGANIZATION_COOKIE })
+      }
       await unreadBell.click()
       const panel = page.getByRole('dialog', { name: messages['notifications.title'], exact: true })
       const markAll = panel.getByRole('button', { name: messages['notifications.markAllRead'], exact: true })
@@ -215,18 +222,21 @@ for (const { locale, selected } of [
         status: 403,
         json: { error: 'Controlled mutation refusal' },
       }), { times: 1 })
-      const refused = page.waitForResponse((response) => isResponseFor(response, 'PUT', markAllPath))
-      await markAll.click()
-      expect((await refused).status()).toBe(403)
+      const [refused] = await Promise.all([
+        page.waitForResponse((response) => isResponseFor(response, 'PUT', markAllPath)),
+        markAll.click(),
+      ])
+      expect(refused.status()).toBe(403)
       await expect(panel.getByRole('alert')).toHaveText(messages['notifications.error.markAllRead'])
       await expect(markAll).toBeEnabled()
       expect(await bellScope.readState()).toEqual(before)
       await close.click()
       await unreadBell.click()
 
-      const retried = page.waitForResponse((response) => isResponseFor(response, 'PUT', markAllPath))
-      await markAll.click()
-      const response = await retried
+      const [response] = await Promise.all([
+        page.waitForResponse((result) => isResponseFor(result, 'PUT', markAllPath)),
+        markAll.click(),
+      ])
       expect(response.status()).toBe(200)
       const requestCookies = await response.request().headerValue('cookie')
       expect(parseScopeSelectionCookie(requestCookies, SELECTED_ORGANIZATION_COOKIE)).toBe(bellScope.selectedOrgId)
@@ -237,9 +247,10 @@ for (const { locale, selected } of [
       await expect(zeroBell).toBeVisible()
       await expect(unreadBell).toHaveCount(0)
 
-      const reloadedCount = page.waitForResponse((result) => isResponseFor(result, 'GET', unreadCountPath))
-      await page.reload({ waitUntil: 'domcontentloaded' })
-      const count = await reloadedCount
+      const [count] = await Promise.all([
+        page.waitForResponse((result) => isResponseFor(result, 'GET', unreadCountPath)),
+        page.reload({ waitUntil: 'domcontentloaded' }),
+      ])
       expect(count.status()).toBe(200)
       expect(await count.json()).toMatchObject({ unreadCount: 0 })
       await expect(zeroBell).toBeVisible()
