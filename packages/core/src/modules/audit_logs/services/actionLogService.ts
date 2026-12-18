@@ -1659,7 +1659,7 @@ export class ActionLogService {
       .select(['action_logs.id'])
       .where('action_logs.tenant_id', '=', scope.tenantId)
       .where('action_logs.created_at', '<', olderThan)
-      .where('action_logs.execution_state', '!=', 'undoing')
+      .where('action_logs.execution_state', 'not in', ['undoing', 'redoing'])
       .where(sql<boolean>`action_logs.command_id not like 'privacy.%'`)
       .where(sql<boolean>`action_logs.command_id not like 'data_exit.subject.%'`)
       .where(sql<boolean>`action_logs.command_id not like 'data_exit.subject_erasure.%'`)
@@ -1674,232 +1674,8 @@ export class ActionLogService {
       .limit(batchLimit + 1)
       .execute()
 
-<<<<<<< HEAD
     const done = rows.length <= batchLimit
     const targetIds = rows.slice(0, batchLimit).map((r) => r.id)
-=======
-      const deks = await loadReadDeks()
-      for (const dek of deks) {
-        const decrypted = decryptWithAesGcm(rawValue, dek.key, { requireValidUtf8: true })
-        if (decrypted !== null) return decrypted
-      }
-
-      if (deks.length === 0 && typeof this.tenantEncryptionService.decryptEntityPayload === 'function') {
-        const camelField = field === 'command_id' ? 'commandId' : 'resourceKind'
-        const decryptedPayload = await this.tenantEncryptionService.decryptEntityPayload(
-          'audit_logs:action_log',
-          {
-            tenantId: row.tenant_id ?? scope.tenantId,
-            organizationId: row.organization_id ?? null,
-            [field]: rawValue,
-            [camelField]: rawValue,
-          },
-          row.tenant_id ?? scope.tenantId,
-          row.organization_id ?? null,
-          { em: this.em },
-        )
-        const candidate = readString(decryptedPayload, camelField, field)
-        if (candidate && candidate !== rawValue && !isEncryptedActionLogEnvelope(candidate)) {
-          return candidate
-        }
-        return null
-      }
-
-      if (typeof this.tenantEncryptionService.assertSealedReadAllowed === 'function') {
-        this.tenantEncryptionService.assertSealedReadAllowed(scope.tenantId)
-      }
-      return null
-    }
-
-    const classifyRow = async (row: PruneCandidateRow): Promise<ActionLogPruneClassification> => {
-      if (row.tenant_id !== undefined && row.tenant_id !== scope.tenantId) {
-        return 'protected'
-      }
-
-      const rawResourceKind = typeof row.resource_kind === 'string' ? row.resource_kind.trim() : null
-      if (rawResourceKind) {
-        if (isProtectedActionLogResourceKind(rawResourceKind)) {
-          return 'protected'
-        }
-        if (isEncryptedActionLogEnvelope(rawResourceKind)) {
-          try {
-            const decryptedKind = await decryptClassificationField(row, 'resource_kind', rawResourceKind)
-            if (!decryptedKind || decryptedKind.trim().length === 0 || isEncryptedActionLogEnvelope(decryptedKind)) {
-              return 'unreadable'
-            }
-            if (isProtectedActionLogResourceKind(decryptedKind)) {
-              return 'protected'
-            }
-          } catch (err) {
-            if (isEncryptionUnavailableError(err)) throw err
-            if (!classificationErrorLogged) {
-              classificationErrorLogged = true
-              logger.warn('Failed to classify encrypted action log resource kind during retention pruning; retaining row', {
-                tenantId: scope.tenantId,
-                err,
-              })
-              reportTelemetryError(err, {
-                module: 'audit_logs',
-                code: 'audit_logs.prune_classification_failed',
-              })
-            }
-            return 'unreadable'
-          }
-        }
-      }
-
-      if (typeof row.command_id !== 'string' || row.command_id.trim().length === 0) {
-        return 'unreadable'
-      }
-
-      const rawCommandId = row.command_id.trim()
-      if (!isEncryptedActionLogEnvelope(rawCommandId)) {
-        return isProtectedActionLogCommandId(rawCommandId) ? 'protected' : 'prunable'
-      }
-
-      try {
-        const decryptedCommandId = await decryptClassificationField(row, 'command_id', rawCommandId)
-        if (
-          !decryptedCommandId
-          || decryptedCommandId.trim().length === 0
-          || isEncryptedActionLogEnvelope(decryptedCommandId)
-        ) {
-          return 'unreadable'
-        }
-        return isProtectedActionLogCommandId(decryptedCommandId) ? 'protected' : 'prunable'
-      } catch (err) {
-        if (isEncryptionUnavailableError(err)) throw err
-        if (!classificationErrorLogged) {
-          classificationErrorLogged = true
-          logger.warn('Failed to classify encrypted action log command during retention pruning; retaining row', {
-            tenantId: scope.tenantId,
-            err,
-          })
-          reportTelemetryError(err, {
-            module: 'audit_logs',
-            code: 'audit_logs.prune_classification_failed',
-          })
-        }
-        return 'unreadable'
-      }
-    }
-
-    const prunableIds: string[] = []
-    const seenRowIds = new Set<string>()
-    let cursor: PruneCursor | null = null
-    let hasMore = false
-
-    for (;;) {
-      let query = db
-        .selectFrom('action_logs')
-        .select([
-          'action_logs.id',
-          'action_logs.tenant_id',
-          'action_logs.organization_id',
-          'action_logs.command_id',
-          'action_logs.resource_kind',
-          'action_logs.created_at',
-          sql<string>`action_logs.created_at::text`.as('created_at_text'),
-        ])
-        .where('action_logs.tenant_id', '=', scope.tenantId)
-        .where('action_logs.created_at', '<', olderThan)
-        .where('action_logs.execution_state', 'not in', ['undoing', 'redoing'])
-        .where(sql<boolean>`action_logs.command_id not like 'privacy.%' escape '\\'`)
-        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject.%' escape '\\'`)
-        .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject\\_erasure.%' escape '\\'`)
-        .where(sql<boolean>`(
-          action_logs.resource_kind is null
-          or (
-            action_logs.resource_kind not like 'privacy.%' escape '\\'
-            and action_logs.resource_kind != 'data_exit.subject_export'
-            and action_logs.resource_kind != 'data_exit.subject_erasure'
-            and action_logs.resource_kind not like 'data\\_exit.subject.%' escape '\\'
-            and action_logs.resource_kind not like 'data\\_exit.subject\\_export.%' escape '\\'
-            and action_logs.resource_kind not like 'data\\_exit.subject\\_erasure.%' escape '\\'
-          )
-        )`)
-
-      if (scope.organizationId) {
-        query = query.where('action_logs.organization_id', '=', scope.organizationId)
-      }
-
-      if (cursor) {
-        const activeCursor = cursor
-        if (activeCursor.createdAtText) {
-          const cursorTs = sql<Date>`${activeCursor.createdAtText}::timestamptz`
-          query = query.where((eb) =>
-            eb.or([
-              eb('action_logs.created_at', '>', cursorTs),
-              eb.and([
-                eb('action_logs.created_at', '=', cursorTs),
-                eb('action_logs.id', '>', activeCursor.id),
-              ]),
-            ]),
-          )
-        } else if (activeCursor.createdAt) {
-          const cursorDate = activeCursor.createdAt
-          query = query.where((eb) =>
-            eb.or([
-              eb('action_logs.created_at', '>', cursorDate),
-              eb.and([
-                eb('action_logs.created_at', '=', cursorDate),
-                eb('action_logs.id', '>', activeCursor.id),
-              ]),
-            ]),
-          )
-        } else {
-          query = query.where('action_logs.id', '>', activeCursor.id)
-        }
-      }
-
-      const rows: PruneCandidateRow[] = await query
-        .orderBy('action_logs.created_at', 'asc')
-        .orderBy('action_logs.id', 'asc')
-        .limit(scanPageSize)
-        .execute()
-
-      if (rows.length === 0) break
-
-      for (const row of rows) {
-        if (seenRowIds.has(row.id)) continue
-        seenRowIds.add(row.id)
-        const classification = await classifyRow(row)
-        if (classification !== 'prunable') continue
-        prunableIds.push(row.id)
-        if (prunableIds.length > batchLimit) {
-          hasMore = true
-          break
-        }
-      }
-
-      if (hasMore || rows.length < scanPageSize) break
-
-      const lastRow = rows[rows.length - 1]
-      const nextCursor: PruneCursor = {
-        createdAtText: typeof lastRow.created_at_text === 'string' && lastRow.created_at_text.length > 0
-          ? lastRow.created_at_text
-          : null,
-        createdAt: lastRow.created_at instanceof Date
-          ? lastRow.created_at
-          : typeof lastRow.created_at === 'string' && lastRow.created_at.length > 0
-            ? new Date(lastRow.created_at)
-            : null,
-        id: lastRow.id,
-      }
-      if (
-        cursor
-        && nextCursor.id === cursor.id
-        && nextCursor.createdAtText === cursor.createdAtText
-        && nextCursor.createdAt?.getTime() === cursor.createdAt?.getTime()
-      ) {
-        break
-      }
-      cursor = nextCursor
-    }
-
-    const done = !hasMore
-    const targetIds = prunableIds.slice(0, batchLimit)
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
     if (opts.dryRun || targetIds.length === 0) {
       return { deleted: targetIds.length, anonymized: 0, done }
@@ -1909,11 +1685,8 @@ export class ActionLogService {
       .deleteFrom('action_logs')
       .where('id', 'in', targetIds)
       .where('tenant_id', '=', scope.tenantId)
-<<<<<<< HEAD
-      .executeTakeFirst()
-=======
       .where('execution_state', 'not in', ['undoing', 'redoing'])
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+      .executeTakeFirst()
 
     const numDeleted = Number(deleteResult?.numDeletedRows ?? targetIds.length)
     return {
