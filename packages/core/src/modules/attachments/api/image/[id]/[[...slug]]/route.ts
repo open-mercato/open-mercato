@@ -10,7 +10,7 @@ import { attachmentAccessErrorResponse } from '../../../../lib/access-errors'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { renderImageRendition } from '@open-mercato/core/modules/attachments/lib/imageRendition'
@@ -22,8 +22,23 @@ import { StorageDriverFactory } from '../../../../lib/drivers'
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isIP } from 'node:net'
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitErrorSchema,
+  rateLimitUnavailableResponse,
+  RATE_LIMIT_ERROR_FALLBACK,
+  RATE_LIMIT_ERROR_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 
 const logger = createLogger('attachments').child({ component: 'image' })
+const imageRateLimit = { keyPrefix: 'attachments:image', points: 120, duration: 60 }
+const anonymousImageRateLimit = { keyPrefix: 'attachments:image:anonymous', points: 600, duration: 60 }
 
 const MISSING_STORAGE_OBJECT_CODES = new Set([
   'ENOENT',
@@ -56,6 +71,31 @@ export const metadata = {
   GET: { requireAuth: false },
 }
 
+async function checkImageRequestBudget(
+  req: NextRequest,
+  auth: AuthContext,
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+) {
+  if (!readRateLimitEnabled()) return null
+  const rateLimiter = container.resolve<RateLimiterService>('rateLimiterService', { allowUnregistered: true })
+  const { t } = await resolveTranslations()
+  const unavailableMessage = t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+  if (!rateLimiter) return rateLimitUnavailableResponse(unavailableMessage)
+
+  const ip = getClientIp(req, rateLimiter.trustProxyDepth)
+  const principal = auth?.sub || auth?.userId
+  const clientKey = principal
+    ? `principal:${auth?.tenantId ?? ''}:${principal}`
+    : ip && isIP(ip) ? `ip:${ip}` : null
+  return checkRateLimit(
+    rateLimiter,
+    clientKey ? imageRateLimit : anonymousImageRateLimit,
+    clientKey ?? 'anonymous',
+    t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+    { failClosed: true, unavailableMessage },
+  )
+}
+
 async function readAttachmentImage(
   req: NextRequest,
   context: { params: Promise<{ id: string; slug?: string[] | undefined }> }
@@ -74,6 +114,9 @@ async function readAttachmentImage(
   const { width, height, cropType } = parsedQuery.data
 
   const container = await createRequestContainer()
+  const rejection = await checkImageRequestBudget(req, auth, container)
+  if (rejection) return rejection
+
   const em = container.resolve('em') as EntityManager
   const storageDriverFactory =
     (container.resolve('storageDriverFactory') as StorageDriverFactory | null) ?? new StorageDriverFactory(em)
@@ -171,12 +214,13 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
+        { status: 503, description: 'Attachment storage configuration rejected by policy or request budget unavailable', schema: attachmentErrorSchema },
         { status: 400, description: 'Invalid parameters, missing ID, or non-image attachment', schema: attachmentErrorSchema },
         { status: 401, description: 'Unauthorized - authentication required for private partitions', schema: attachmentErrorSchema },
         { status: 403, description: 'Forbidden - insufficient permissions', schema: attachmentErrorSchema },
         { status: 404, description: 'Image not found', schema: attachmentErrorSchema },
         { status: 422, description: 'Stored image cannot be decoded', schema: attachmentErrorSchema },
+        { status: 429, description: 'Image request budget exceeded', schema: rateLimitErrorSchema },
         { status: 500, description: 'Partition misconfigured or image rendering failed', schema: attachmentErrorSchema },
         { status: 504, description: 'Owner authorization timed out', schema: attachmentErrorSchema },
       ],
