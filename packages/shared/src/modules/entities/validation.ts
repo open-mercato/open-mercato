@@ -158,6 +158,10 @@ export type ValidateValuesOptions = {
   // writes persist dynamic/internal keys, so they leave this off and rely on the
   // always-on per-record key cap below as the unbounded-injection backstop.
   rejectUndeclaredKeys?: boolean
+  // When true, `values` is a patch over an existing record: a definition whose key is
+  // absent keeps its stored value, so its rules (notably `required`) are not evaluated.
+  // A key that is present but empty, including an explicit `undefined`, is still checked.
+  partial?: boolean
 }
 
 export function validateValuesAgainstDefs(
@@ -184,6 +188,7 @@ export function validateValuesAgainstDefs(
   for (const def of defs) {
     const cfg = def?.configJson || {}
     const rules: ValidationRule[] = Array.isArray(cfg.validation) ? cfg.validation : []
+    if (options.partial && !Object.hasOwn(values, def.key)) continue
     const value = values[def.key]
     const field = `cf_${def.key}`
     for (const rule of rules) {

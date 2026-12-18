@@ -495,11 +495,20 @@ export async function PUT(req: Request) {
     }
     const norm = normalizeValues(values)
 
-    // Validate against custom field definitions
+    // Normalize recordId: if blank/sentinel/non-uuid => create instead of update
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    const rid = String(recordId || '').trim()
+    const low = rid.toLowerCase()
+    const isSentinel = !rid || low === 'create' || low === 'new' || low === 'null' || low === 'undefined'
+    const isUuid = uuidRe.test(rid)
+    const createsRecord = isSentinel || !isUuid
+
+    // Validate against custom field definitions. An update merges into the stored record, so a
+    // required field may be omitted (it keeps its value) but not cleared; a create needs them all.
     let fieldErrors: Record<string, string> | undefined
     try {
       const { validateCustomFieldValuesServer } = await import('../lib/validation')
-      const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true })
+      const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true, partial: !createsRecord })
       if (!check.ok) fieldErrors = check.fieldErrors
     } catch { /* ignore if helper missing */ }
     if (fieldErrors) {
@@ -510,13 +519,7 @@ export async function PUT(req: Request) {
       }, { status: 400 })
     }
 
-    // Normalize recordId: if blank/sentinel/non-uuid => create instead of update
-    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-    const rid = String(recordId || '').trim()
-    const low = rid.toLowerCase()
-    const isSentinel = !rid || low === 'create' || low === 'new' || low === 'null' || low === 'undefined'
-    const isUuid = uuidRe.test(rid)
-    if (isSentinel || !isUuid) {
+    if (createsRecord) {
       const created = await de.createCustomEntityRecord({
         entityId,
         recordId: undefined,

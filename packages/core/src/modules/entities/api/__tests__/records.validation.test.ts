@@ -182,4 +182,45 @@ describe('Records API validation (custom fields)', () => {
     expect(response.status).toBe(500)
     expect(mockDataEngine.updateCustomEntityRecord).not.toHaveBeenCalled()
   })
+
+  describe('PUT with a required field (#12444)', () => {
+    const recordId = '123e4567-e89b-12d3-a456-426614174000'
+    const put = (body: Record<string, unknown>) => PUT(new Request('http://x/api/entities/records', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ entityId: 'example:todo', ...body }),
+    }))
+
+    beforeEach(() => {
+      mockEm.find.mockImplementation(async (entityClass: unknown) => {
+        if (entityClass !== CustomFieldDef) return []
+        return [
+          { key: 'name', kind: 'text', configJson: { validation: [ { rule: 'required', message: 'name required' } ] }, organizationId: null, tenantId: null },
+          { key: 'progress', kind: 'integer', configJson: {}, organizationId: null, tenantId: null },
+        ]
+      })
+    })
+
+    it('accepts a partial update that omits the required field', async () => {
+      const res = await put({ recordId, values: { progress: 50 } })
+      expect(res.status).toBe(200)
+      expect(mockDataEngine.updateCustomEntityRecord).toHaveBeenCalledWith(
+        expect.objectContaining({ recordId, values: { progress: 50 }, requireActive: true }),
+      )
+    })
+
+    it('rejects clearing the required field', async () => {
+      const res = await put({ recordId, values: { name: '', progress: 50 } })
+      expect(res.status).toBe(400)
+      expect((await res.json()).fields).toEqual({ cf_name: 'name required' })
+      expect(mockDataEngine.updateCustomEntityRecord).not.toHaveBeenCalled()
+    })
+
+    it('requires the field when the PUT creates a record', async () => {
+      const res = await put({ recordId: 'create', values: { progress: 50 } })
+      expect(res.status).toBe(400)
+      expect((await res.json()).fields).toEqual({ cf_name: 'name required' })
+      expect(mockDataEngine.createCustomEntityRecord).not.toHaveBeenCalled()
+    })
+  })
 })

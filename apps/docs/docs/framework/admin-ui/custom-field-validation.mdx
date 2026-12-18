@@ -32,6 +32,7 @@ UI behavior:
 
 Server behavior:
 - The Entities records API validates custom field values via shared logic before persisting, returning `{ error: 'Validation failed', fields: { cf_<key>: 'Message' } }` with `400` on errors.
+- An update (`PUT /api/entities/records` with an existing `recordId`, or `DataEngine.updateCustomEntityRecord`) merges `values` into the stored record. Only the fields in `values` are validated: a `required` field that is omitted keeps its stored value, and one that is sent empty is rejected.
 
 Shared helper:
-- `packages/shared/src/modules/entities/validation.ts` exports `validateValuesAgainstDefs(values, defs)` to evaluate rules.
+- `packages/shared/src/modules/entities/validation.ts` exports `validateValuesAgainstDefs(values, defs, options?)` to evaluate rules. Pass `{ partial: true }` when `values` is a patch over an existing record.
