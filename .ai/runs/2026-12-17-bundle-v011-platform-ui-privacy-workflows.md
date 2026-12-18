@@ -173,3 +173,9 @@ Validation runner: explicitly commissioned local Node24 scoped reproduction and 
 - Exact allowed delta from81f238: one test partialmock, this three-line JSON classification and this existing plan. All other tracked blobs unchanged, including real ALS/guards/RBAC/intake implementation, payment test12a118, all other privacy/GDPR and eight-feature content. All original author/coauthor history retained; no dependency/config/gov/production change. Raw logs/JSON, V8 actual-helper execution, compiler/source fences, exact patch and full tree/credit identity evidence are in root cockpit Assets `privacy-unit-inventory-evidence/`.
 - The bounded source verification is complete. The subsequent ordinary existingPR push, single outcome/body/current-head triage/rationale and actual run-specific candidate/label/atomic lease release are audited in root followup artifacts/public records; this pre-release commit is not itself proof of publication or released ownership. No long-running app/DB/browser resources started; bounded tests exited, own dependency links/cache removed before final claim release.
 - Overall PR remains in-progress/not merge-ready; first overall open item Phase6.4 and hostedCI, independent native approval/humanQA remain. No new native QA, eight-feature qualification, selfapproval, denied12984 retry, CSV12976 mutation, waiver or CI monitoring. Root owns subsequent exact-head CI/acceptance.
+
+#### Phase 11 — CRM shard follow-up
+
+- [x] Reproduce the mobile interception and narrow the People filter assertions to actual rows. Preserve pointer navigation, the child URL check, and stale unlink coverage.
+- [x] Verify both failing scenarios in headless Chromium against disposable PostgreSQL. TC-CRM-088 and HIER-UI-003 passed together without retries. The isolated TimeInput harness passed 14/14.
+- [ ] Confirm hosted CI on the follow-up commit and obtain independent review. Human QA remains outstanding.
