@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-auth-reset-unbounded-body",
+  "title": "Unbounded request-body parsing on unauthenticated password-reset endpoints",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/auth-reset-unbounded-body",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T21:50:23.691Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/auth/api/__tests__/reset-body-limit.test.ts",
+    "red": {
+      "state": "9e5b7aa8cf8f",
+      "code": 1,
+      "at": "2026-12-18T21:49:41.904Z"
+    }
+  }
+}
