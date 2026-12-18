@@ -17,7 +17,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Sweepers: K9 abandonment payload, batched page reads, code release before emit (`CartSweepOptions`) | inline | done | 93d0c7eb48 |
-| 1 | 1.2 | Workers: resolve `promotionCodeService` and pass it to both sweeps | inline | todo | — |
+| 1 | 1.2 | Workers: resolve `promotionCodeService` and pass it to both sweeps | inline | done | cbe8f9cdad |
 | 1 | 1.3 | Merge: release the absorbed cart's codes after commit; scope on `cart.cart.merged` / `.adopted` | inline | todo | — |
 | 2 | 2.1 | Real PostgreSQL: SWP-01, SWP-02 release, cross-tenant, PROM-04 end to end, SWP-05 cart half and merge release | inline | todo | — |
 | 2 | 2.2 | Upgrade fragment and spec changelog (rev 10.16) | inline | todo | — |
