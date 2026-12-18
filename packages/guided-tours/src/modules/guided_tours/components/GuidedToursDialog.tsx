@@ -51,9 +51,10 @@ type LoadState =
 export type GuidedToursDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onCloseAutoFocus?: React.ComponentProps<typeof DialogContent>['onCloseAutoFocus']
 }
 
-export default function GuidedToursDialog({ open, onOpenChange }: GuidedToursDialogProps) {
+export default function GuidedToursDialog({ open, onOpenChange, onCloseAutoFocus }: GuidedToursDialogProps) {
   const t = useT()
   const orgScopeVersion = useOrganizationScopeVersion()
   const [load, setLoad] = React.useState<LoadState>({ status: 'loading' })
@@ -152,7 +153,7 @@ export default function GuidedToursDialog({ open, onOpenChange }: GuidedToursDia
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent onKeyDown={handleKeyDown} data-testid="guided-tours-dialog">
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus} onKeyDown={handleKeyDown} data-testid="guided-tours-dialog">
         <DialogHeader>
           <DialogTitle>{t('guided_tours.title', 'Guided tours')}</DialogTitle>
           <DialogDescription>

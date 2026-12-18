@@ -323,7 +323,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   const savePerson = React.useCallback(
     async (patch: Record<string, unknown>, apply: (prev: PersonOverview) => PersonOverview) => {
       if (!data) return
-      const payload = { id: data.person.id, ...patch }
+      const payload = { ...patch, id: data.person.id, organizationId: data.person.organizationId }
       const result = await runMutationWithContext(
         () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader((data?.person as { updatedAt?: string } | undefined)?.updatedAt),
@@ -444,15 +444,17 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
         flash(t('ui.forms.flash.saveSuccess'), 'success')
         return
       }
+      let nextUpdatedAt: string | null = null
       try {
         const payload = {
           id: data.person.id,
+          organizationId: data.person.organizationId,
           customFields: customPayload,
         }
-        await runMutationWithContext(
+        const result = await runMutationWithContext(
           () => withScopedApiRequestHeaders(
             buildOptimisticLockHeader((data?.person as { updatedAt?: string } | undefined)?.updatedAt),
-            () => apiCallOrThrow(
+            () => apiCallOrThrow<{ ok?: boolean; updatedAt?: string | null }>(
               '/api/customers/people',
               {
                 method: 'PUT',
@@ -464,6 +466,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
           ),
           payload,
         )
+        nextUpdatedAt = result?.result?.updatedAt ?? null
       } catch (err) {
         if (extractOptimisticLockConflict(err) || extractRecordLockConflict(err)) throw err
         const { message: helperMessage, fieldErrors } = mapCrudServerErrorToFormErrors(err)
@@ -483,7 +486,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
       setData((prev) => {
         if (!prev) return prev
         const nextCustomFields = { ...prefixed }
-        return { ...prev, customFields: nextCustomFields }
+        return { ...prev, customFields: nextCustomFields, person: nextUpdatedAt ? { ...prev.person, updatedAt: nextUpdatedAt } : prev.person }
       })
         flash(t('ui.forms.flash.saveSuccess'), 'success')
       },
