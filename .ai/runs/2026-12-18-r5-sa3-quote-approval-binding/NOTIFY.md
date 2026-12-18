@@ -7,3 +7,8 @@
 - External skill URLs: none
 - Owner decisions: DEC-SA3-1 = B (total ceiling, `Fixes #9084`); DEC-SA3-2 = reference for now (cart withdraws, link fails closed), seam in CA7; recorded in PLAN.md only.
 - Prerequisites on origin/main `11061c44e4`: present (SA4c #13101 merged, so no rebase needed).
+
+## 2026-12-18T18:55:57Z — checkpoint 1
+- Steps 1.1 to 2.5 done. Sales unit suite 3133 passed; core tsc, i18n sync and lint on touched files green.
+- Fix found at the checkpoint (Step 2.5): the approval reader is resolved only for a quote with a requirement.
+- UI browser pass skipped: no dev runtime in this worktree; Playwright case c covers the page at the final gate.
