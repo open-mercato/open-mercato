@@ -516,6 +516,12 @@ Number allocation, explicit renumbering, and line undo validation serialize on t
 - Require `portal.orders.view` for portal order/order-line lookups and enforce atomic `PESSIMISTIC_WRITE` claim locking (`WarrantyClaim -> Attachment`) on evidence replacement (`PUT`) and deletion (`DELETE`) so evidence cannot be modified once review begins.
 - Hide unavailable viewer mutations, gate Replace/Delete controls by both `canManage` and editable lifecycle status, wrap narrow actions, restore refused-dialog focus, and refresh claim version after own comments.
 
+### 2026-11-27 — Portal tracker for rejected and cancelled claims (#9272)
+- The portal claim tracker ends at the outcome: a rejected claim stops at Decision with the rejection date, a cancelled claim stops where it was cancelled, and the steps that will not happen are no longer listed. A rejected claim keeps this view after staff close it.
+- The rejection banner shows the message, the reason and the staff note on separate lines. Pending items of a rejected or cancelled claim show that outcome instead of Pending.
+- When the timeline cannot identify the current closure, the portal shows a neutral Closed row after Claim received, a neutral banner and Closed on pending items. The tracker shows the specific outcome once the current closure appears in the timeline.
+- Presentation only, derived from the claim status and the customer-visible timeline: no API, status, or line-status change. Covered by `TC-WC-9272` and the tracker page unit tests.
+
 ### 2026-11-26 — Clear the resolution timestamp on reopen (#10705)
 
 - Claim responses return `resolvedAt: null` after a reopen until the claim is resolved again. Previously reopened claims keep their stored timestamps until a later transition updates them.

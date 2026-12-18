@@ -17,6 +17,7 @@ import {
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
   resolveAssigneeLabel,
+  resolveCatalogVariantLabel,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
@@ -110,6 +111,33 @@ describe('optional assignee directory lookups', () => {
 
     await expect(loadAssigneeOptions()).resolves.toEqual({ canListUsers: false, options: [] })
     await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+  })
+})
+
+describe('resolveCatalogVariantLabel', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('uses the WMS label endpoint and silences global forbidden feedback', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: { error: 'Forbidden' },
+      cacheStatus: null,
+    })
+
+    await expect(resolveCatalogVariantLabel('variant-1')).rejects.toMatchObject({ name: 'ForbiddenError' })
+    expect(mockApiCall).toHaveBeenCalledWith(
+      expect.stringContaining('/api/wms/catalog-variant-labels?'),
+      expect.objectContaining({ headers: { 'x-om-forbidden-redirect': '0' } }),
+    )
+  })
+
+  it('returns the SKU when the variant is readable', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ id: 'variant-1', sku: 'SKU-1', name: 'Variant' }]))
+    await expect(resolveCatalogVariantLabel('variant-1')).resolves.toBe('SKU-1')
   })
 })
 

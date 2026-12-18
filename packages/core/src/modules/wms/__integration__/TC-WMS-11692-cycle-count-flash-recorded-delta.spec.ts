@@ -150,7 +150,7 @@ test.describe('TC-WMS-11692: Cycle count success flash shows the recorded adjust
 
       await fillCombobox(page, 'Search variant or SKU', variantSku, {
         scope: cycleDialog,
-        suggestionsApiPath: '/api/catalog/variants',
+        suggestionsApiPath: '/api/wms/catalog-variant-labels',
       })
       await fillCombobox(page, 'Select location', locationCode, {
         scope: cycleDialog,
