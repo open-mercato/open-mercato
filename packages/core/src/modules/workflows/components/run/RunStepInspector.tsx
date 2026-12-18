@@ -7,6 +7,7 @@ import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { RunStatusBadge } from './RunStatusBadge'
 import { formatRunDuration } from '../../lib/run-duration'
+import { localizeStepErrorData } from '../../lib/workflow-failure-message'
 import type { RunStepInstanceInput } from '../../lib/run-execution'
 import { stepInstanceStatusToRunStatus } from '../../lib/run-execution'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
@@ -122,7 +123,7 @@ function ExecutionRecord({
         />
         {execution.errorData ? (
           <JsonDisplay
-            data={execution.errorData}
+            data={localizeStepErrorData(execution.errorData, t)}
             title={t('workflows.instances.run.inspector.error', 'Error')}
             className="border-status-error-border bg-status-error-bg"
             maxInitialDepth={1}
