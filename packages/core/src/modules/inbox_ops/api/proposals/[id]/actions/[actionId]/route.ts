@@ -10,7 +10,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
-import { normalizeContactTypeFields } from '../../../../../lib/contactValidation'
+import { normalizeContactActionPayload } from '../../../../../lib/contactValidation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -65,7 +65,7 @@ export async function PATCH(req: Request) {
         throw err
       }
 
-      let mergedPayload = normalizeContactTypeFields({
+      let mergedPayload = normalizeContactActionPayload(action.actionType, {
         ...action.payload as Record<string, unknown>,
         ...parsed.data.payload,
       })
@@ -99,7 +99,7 @@ export async function PATCH(req: Request) {
       if (guardResult.modifiedPayload) {
         const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
         if (!updated.success) return invalidPayloadResponse(updated.error)
-        mergedPayload = normalizeContactTypeFields({
+        mergedPayload = normalizeContactActionPayload(action.actionType, {
           ...action.payload as Record<string, unknown>,
           ...updated.data.payload,
         })
