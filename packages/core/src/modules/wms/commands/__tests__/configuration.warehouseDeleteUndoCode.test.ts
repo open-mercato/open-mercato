@@ -129,13 +129,13 @@ type DeleteWarehouseHandler = {
   }) => Promise<void>
 }
 
-function undoDelete(deleted: WarehouseRow, em: ReturnType<typeof createStore>) {
+function undoDelete(em: ReturnType<typeof createStore>) {
   const handler = commandRegistry.get('wms.warehouses.delete') as unknown as DeleteWarehouseHandler
   return handler.undo({
     input: {},
     logEntry: { commandPayload: { undo: { before: snapshotOf(buildWarehouse()) } } },
     ctx: createCtx(em),
-    undoToken: `undo-delete-${deleted.id}`,
+    undoToken: 'undo-delete',
   })
 }
 
@@ -149,7 +149,7 @@ describe('wms.warehouses.delete undo — code reused since the delete', () => {
     const reuser = buildWarehouse({ id: REUSER_ID, name: 'New main' })
     const em = createStore([deleted, reuser])
 
-    const failure = await undoDelete(deleted, em).catch((error: unknown) => error)
+    const failure = await undoDelete(em).catch((error: unknown) => error)
 
     expect(failure).toBeInstanceOf(CrudHttpError)
     expect((failure as CrudHttpError).status).toBe(409)
@@ -159,12 +159,25 @@ describe('wms.warehouses.delete undo — code reused since the delete', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('rejects the undo with 409 without recreating the warehouse when its row is gone and the code was taken', async () => {
+    const reuser = buildWarehouse({ id: REUSER_ID, name: 'New main' })
+    const em = createStore([reuser])
+
+    const failure = await undoDelete(em).catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(CrudHttpError)
+    expect((failure as CrudHttpError).status).toBe(409)
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
   it('restores the warehouse when its code is only used in another organization', async () => {
     const deleted = buildWarehouse({ deletedAt: new Date('2026-05-01T00:00:00.000Z') })
     const elsewhere = buildWarehouse({ id: REUSER_ID, organizationId: OTHER_ORG })
     const em = createStore([deleted, elsewhere])
 
-    await undoDelete(deleted, em)
+    await undoDelete(em)
 
     expect(deleted.deletedAt).toBeNull()
     expect(em.flush).toHaveBeenCalledTimes(1)

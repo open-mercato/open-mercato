@@ -87,7 +87,7 @@ test.describe('TC-WMS-11987: Undoing a warehouse delete after its code was reuse
       const warehouseId = await createWarehouse(name, code)
 
       await login(page, 'admin')
-      await page.goto(`/backend/wms/warehouses?search=${encodeURIComponent(name)}`)
+      await page.goto('/backend/wms/warehouses')
       const searchInput = page.getByPlaceholder('Search warehouses')
       await expect(searchInput).toBeVisible({ timeout: 15_000 })
       await searchInput.fill(name)
