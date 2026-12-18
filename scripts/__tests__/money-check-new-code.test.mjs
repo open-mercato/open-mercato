@@ -364,13 +364,15 @@ function runWithDiff(diffText, extraArgs = []) {
   return { code, stdout, stderr }
 }
 
-const FLAGGED_DIFF = addedFile(ENTITY, ["  @Property({ name: 'total_amount', type: ExactDecimalType, columnType: 'numeric' })"])
+const FLAGGED_PROPERTY = "  @Property({ name: 'total_amount', type: ExactDecimalType, columnType: 'numeric' })"
+const FLAGGED_DIFF = addedFile(ENTITY, [FLAGGED_PROPERTY])
 const CLEAN_DIFF = addedFile(ENTITY, ["  @Embedded(() => MoneyColumns, { prefix: 'price_' })"])
 
 test('run is advisory: exit 0 with findings and a remediation hint', () => {
-  const result = runWithDiff(FLAGGED_DIFF)
+  const entityPath = 'packages/core/src/modules/billing[fixture]/data/entities.ts'
+  const result = runWithDiff(addedFile(entityPath, [FLAGGED_PROPERTY]))
   assert.equal(result.code, 0, result.stderr)
-  assert.match(result.stdout, new RegExp(`${ENTITY.replace(/[.]/g, '\\.')}:10  numeric-money-column  @Property`))
+  assert.ok(result.stdout.includes(`\n  ${entityPath}:10  ${RULE_NUMERIC_MONEY_COLUMN}  @Property`), result.stdout)
   assert.match(result.stdout, /@open-mercato\/shared\/lib\/money/)
   assert.match(result.stdout, /MoneyColumns/)
   assert.match(result.stdout, /\.ai\/money-allowlist\.json/)
@@ -469,19 +471,20 @@ test('the default base reaches the default branch, catching findings from earlie
 })
 
 test('the default base prefers the remote default branch advertised by refs/remotes/origin/HEAD', () => {
+  const entityPath = 'src/modules/foo[fixture]/data/entities.ts'
   const repo = createTempRepo('feature')
   try {
     const baseline = repo.commitFile('README.md', 'baseline\n', 'baseline')
     repo.git('update-ref', 'refs/remotes/origin/trunk', baseline)
     repo.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
-    repo.commitFile(REPO_ENTITY, VIOLATING_ENTITY, 'add foo entity')
+    repo.commitFile(entityPath, VIOLATING_ENTITY, 'add foo entity')
     repo.git('branch', 'main')
     repo.commitFile('notes.txt', 'unrelated\n', 'unrelated change')
 
     const result = runInRepo(repo.dir)
     assert.equal(result.code, 0, result.stderr)
     assert.match(result.stdout, /^\[money-check-new-code\] Added lines in origin\/trunk\.\.\.HEAD \+ working tree \(default base from refs\/remotes\/origin\/HEAD\)\n/)
-    assert.match(result.stdout, new RegExp(`${REPO_ENTITY.replace(/[.]/g, '\\.')}:2  ${RULE_NUMERIC_MONEY_COLUMN}`))
+    assert.ok(result.stdout.includes(`\n  ${entityPath}:2  ${RULE_NUMERIC_MONEY_COLUMN}  `), result.stdout)
 
     const strict = runInRepo(repo.dir, ['--strict', '--json'])
     assert.equal(strict.code, 1)

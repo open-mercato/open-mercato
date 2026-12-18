@@ -1,5 +1,7 @@
 "use client"
 import * as React from 'react'
+import Link from 'next/link'
+import type { CaptureResult } from '@open-mercato/shared/modules/payment_gateways/types'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/payment_gateways/extension-points'
 import { useSearchParams } from 'next/navigation'
@@ -16,13 +18,16 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { LogList, type LogListEntry } from '@open-mercato/ui/backend/LogList'
 import { CreditCard, HandCoins, RefreshCw, Webhook } from 'lucide-react'
+import { MANUAL_RESULT_NOT_APPLIED_CODE } from '@open-mercato/core/modules/payment_gateways/lib/log-codes'
 
 type TransactionRow = {
   id: string
@@ -55,6 +60,14 @@ type TransactionLogEntry = {
   createdAt: string | null
 }
 
+type PaymentReconciliationOperation = {
+  operationId: string
+  action: string
+  settledStatus: string | null
+  resultStatus: string | null
+  updatedAt: string | null
+}
+
 type TransactionDetail = {
   transaction: {
     id: string
@@ -83,6 +96,7 @@ type TransactionDetail = {
     updatedAt: string | null
   }
   logs: TransactionLogEntry[]
+  reconciliationOperations?: PaymentReconciliationOperation[]
 }
 
 type TransactionsResponse = {
@@ -107,11 +121,9 @@ const STATUS_STYLES: Record<string, string> = {
   unknown: 'bg-purple-100 text-purple-800',
 }
 
-function formatDateTime(value: string | null | undefined): string {
+function formatDateTime(value: string | null | undefined, locale: string): string {
   if (!value) return '—'
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return value
-  return parsed.toLocaleString()
+  return formatDisplayDateTime(value, locale) ?? value
 }
 
 function formatAmount(value: string, currencyCode: string): string {
@@ -180,6 +192,7 @@ function DetailStat({ label, value }: { label: string; value: React.ReactNode })
 
 export default function PaymentTransactionsPage() {
   const t = useT()
+  const locale = useLocale()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<TransactionRow[]>([])
@@ -339,14 +352,16 @@ export default function PaymentTransactionsPage() {
   const handleCapturePayment = React.useCallback(async () => {
     if (!selectedId) return
     setIsCapturing(true)
+    let reconciliationRequired = false
     try {
       await runMutation({
         operation: async () => {
-          await apiCallOrThrow('/api/payment_gateways/capture', {
+          const completion = await apiCallOrThrow<CaptureResult>('/api/payment_gateways/capture', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ transactionId: selectedId }),
           })
+          reconciliationRequired = Boolean(completion.result?.reconciliation)
         },
         context: {
           entityType: 'payment_gateways:gateway_transaction',
@@ -358,7 +373,11 @@ export default function PaymentTransactionsPage() {
         loadRows(),
         loadDetail(selectedId),
       ])
-      flash(t('payment_gateways.transactions.success.capture', 'Payment captured'), 'success')
+      if (reconciliationRequired) {
+        flash(t('payment_gateways.reconciliation.actionRequired'), 'warning')
+      } else {
+        flash(t('payment_gateways.transactions.success.capture', 'Payment captured'), 'success')
+      }
     } catch (error) {
       const message = error instanceof Error && error.message
         ? error.message
@@ -462,9 +481,9 @@ export default function PaymentTransactionsPage() {
       accessorKey: 'updatedAt',
       enableSorting: true,
       header: t('payment_gateways.transactions.columns.updatedAt', 'Updated'),
-      cell: ({ row }) => formatDateTime(row.original.updatedAt),
+      cell: ({ row }) => formatDateTime(row.original.updatedAt, locale),
     },
-  ], [t])
+  ], [locale, t])
 
   const selectedSummary = React.useMemo(
     () => rows.find((row) => row.id === selectedId) ?? null,
@@ -482,6 +501,7 @@ export default function PaymentTransactionsPage() {
         description={t('payment_gateways.transactions.description', 'Track all payment-gateway transactions, inspect webhook activity, and review provider logs from one place.')}
       />
       <PageBody className="space-y-6">
+        <Link href="/backend/payment-gateways/reconciliations" className="text-sm underline">{t('payment_gateways.reconciliation.title')}</Link>
         <DataTable
           stickyActionsColumn
           title={t('payment_gateways.transactions.tableTitle', 'Transactions')}
@@ -560,6 +580,53 @@ export default function PaymentTransactionsPage() {
               {!isLoadingDetail && detailError ? <ErrorMessage label={detailError} /> : null}
               {!isLoadingDetail && !detailError && detail ? (
                 <>
+                  {detail.reconciliationOperations && detail.reconciliationOperations.length > 0 ? (
+                    <Alert status="warning" style="lighter" size="default" data-testid="reconciliation-alert">
+                      <AlertTitle>
+                        {t('payment_gateways.transactions.detail.reconciliation.title', 'Reconciliation required')}
+                      </AlertTitle>
+                      <AlertDescription className="space-y-2">
+                        <p>
+                          {t(
+                            'payment_gateways.transactions.detail.reconciliation.description',
+                            'A manual provider operation completed after this transaction moved to an incompatible status. Review the provider dashboard and reconcile the transaction.',
+                          )}
+                        </p>
+                        <ul className="list-disc space-y-1 pl-5">
+                          {detail.reconciliationOperations.map((operation) => {
+                            const actionLabel = operation.action === 'capture'
+                              ? t('payment_gateways.transactions.operationAction.capture', 'Capture')
+                              : operation.action === 'refund'
+                                ? t('payment_gateways.transactions.operationAction.refund', 'Refund')
+                                : operation.action === 'cancel'
+                                  ? t('payment_gateways.transactions.operationAction.cancel', 'Cancel')
+                                  : formatTypeLabel(operation.action)
+                            const resultStatusLabel = operation.resultStatus
+                              ? t(`payment_gateways.status.${operation.resultStatus}`, formatTypeLabel(operation.resultStatus))
+                              : noneLabel
+                            const settledStatusLabel = operation.settledStatus
+                              ? t(`payment_gateways.status.${operation.settledStatus}`, formatTypeLabel(operation.settledStatus))
+                              : noneLabel
+                            return (
+                              <li key={operation.operationId} className="break-all">
+                                {t(
+                                  'payment_gateways.transactions.detail.reconciliation.item',
+                                  'Operation {operationId} ({action}): provider returned {resultStatus} while transaction status was {settledStatus}',
+                                  {
+                                    operationId: operation.operationId,
+                                    action: actionLabel,
+                                    resultStatus: resultStatusLabel,
+                                    settledStatus: settledStatusLabel,
+                                  },
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+
                   <div className="grid gap-4 lg:grid-cols-4">
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.status', 'Status')}
@@ -595,10 +662,10 @@ export default function PaymentTransactionsPage() {
                             [t('payment_gateways.transactions.columns.gatewayPaymentId', 'Gateway payment ID'), detail.transaction.gatewayPaymentId ?? '—'],
                             [t('payment_gateways.transactions.columns.gatewayRefundId', 'Gateway refund ID'), detail.transaction.gatewayRefundId ?? '—'],
                             [t('payment_gateways.transactions.columns.redirectUrl', 'Redirect URL'), detail.transaction.redirectUrl ?? '—'],
-                            [t('payment_gateways.transactions.columns.createdAt', 'Created at'), formatDateTime(detail.transaction.createdAt)],
-                            [t('payment_gateways.transactions.columns.updatedAt', 'Updated at'), formatDateTime(detail.transaction.updatedAt)],
-                            [t('payment_gateways.transactions.columns.lastWebhookAt', 'Last webhook'), formatDateTime(detail.transaction.lastWebhookAt)],
-                            [t('payment_gateways.transactions.columns.lastPolledAt', 'Last poll'), formatDateTime(detail.transaction.lastPolledAt)],
+                            [t('payment_gateways.transactions.columns.createdAt', 'Created at'), formatDateTime(detail.transaction.createdAt, locale)],
+                            [t('payment_gateways.transactions.columns.updatedAt', 'Updated at'), formatDateTime(detail.transaction.updatedAt, locale)],
+                            [t('payment_gateways.transactions.columns.lastWebhookAt', 'Last webhook'), formatDateTime(detail.transaction.lastWebhookAt, locale)],
+                            [t('payment_gateways.transactions.columns.lastPolledAt', 'Last poll'), formatDateTime(detail.transaction.lastPolledAt, locale)],
                           ].map(([label, value]) => (
                             <div key={label} className="rounded-lg border bg-muted/30 px-4 py-3">
                               <dt className="text-overline font-medium uppercase tracking-wide text-muted-foreground">{label}</dt>
@@ -634,7 +701,7 @@ export default function PaymentTransactionsPage() {
                                       </Badge>
                                     </td>
                                     <td className="px-4 py-2">{entry.processed ? t('common.yes', 'Yes') : t('common.no', 'No')}</td>
-                                    <td className="px-4 py-2 text-muted-foreground">{formatDateTime(entry.receivedAt)}</td>
+                                    <td className="px-4 py-2 text-muted-foreground">{formatDateTime(entry.receivedAt, locale)}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -650,7 +717,7 @@ export default function PaymentTransactionsPage() {
                         <LogList
                           entries={detail.logs.map<LogListEntry>((log) => {
                             const metadataEntries = [
-                              [t('payment_gateways.transactions.log.time', 'Time'), formatDateTime(log.createdAt)],
+                              [t('payment_gateways.transactions.log.time', 'Time'), formatDateTime(log.createdAt, locale)],
                               [t('payment_gateways.transactions.log.level', 'Level'), t(`payment_gateways.transactions.level.${log.level}`, log.level)],
                               [t('payment_gateways.transactions.log.code', 'Code'), log.code ?? null],
                               [t('payment_gateways.transactions.log.runId', 'Run ID'), log.runId ?? null],
@@ -658,13 +725,16 @@ export default function PaymentTransactionsPage() {
                               [t('payment_gateways.transactions.log.entityId', 'Entity ID'), log.scopeEntityId ?? null],
                             ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0)
                             const { inlineEntries, nestedEntries } = splitLogPayload(log.payload)
+                            const localizedMessage = log.code === MANUAL_RESULT_NOT_APPLIED_CODE
+                              ? t('payment_gateways.transactions.log.manualResultNotApplied', 'Provider payment operation completed. Reconciliation required.')
+                              : log.message
 
                             return {
                               id: log.id,
-                              time: formatDateTime(log.createdAt),
+                              time: formatDateTime(log.createdAt, locale),
                               level: log.level,
                               levelLabel: t(`payment_gateways.transactions.level.${log.level}`, log.level),
-                              message: log.message,
+                              message: localizedMessage,
                               body: (
                                 <div className="space-y-4">
                                   {metadataEntries.length > 0 ? (

@@ -49,7 +49,11 @@ function makeCtx(map: ResolveMap) {
     findOne: jest.fn(async () =>
       map.threadAssignee ? { assignedUserId: map.threadAssignee } : null,
     ),
-    count: jest.fn(async () => {
+    count: jest.fn(async (_entity: unknown, _where: {
+      tenantId: string
+      organizationId: string | null
+      $or: Record<string, unknown>[]
+    }) => {
       if (map.countError) throw map.countError
       return map.alreadyHandled ? 1 : 0
     }),
@@ -66,7 +70,7 @@ function makeCtx(map: ResolveMap) {
     if (name === 'commandBus') return commandBus
     return {}
   })
-  return { ctx: { resolve }, commandBus, resolve, forked }
+  return { ctx: { resolve: <T,>(name: string) => resolve(name) as T }, commandBus, resolve, forked }
 }
 
 const basePayload = {
@@ -310,6 +314,26 @@ describe('channel_discord ai-auto-reply subscriber — routing', () => {
     expect(findOne).toHaveBeenCalledTimes(1)
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
+
+  it.each(['What are your opening hours?', 'I want a refund on my order'])(
+    'aborts before compose writes when another delivery wins the lock for %s',
+    async (body) => {
+      findOne.mockResolvedValueOnce(channelRow()).mockResolvedValueOnce(messageRow(body))
+      const { ctx, commandBus, forked } = makeCtx({ aiPresent: true, threadAssignee: 'agent-user-1' })
+      await handler(basePayload, ctx)
+
+      const [, args] = commandBus.execute.mock.calls[0]
+      const transaction = { execute: jest.fn(), count: jest.fn().mockResolvedValue(1) }
+      await expect(args.ctx.composeTransactionGuard(transaction)).rejects.toThrow('outcome already committed')
+      expect(transaction.execute).toHaveBeenCalledWith(
+        'select pg_advisory_xact_lock(hashtextextended(?, 0))',
+        ['channel_discord:auto-reply:t-1:o-1:m-1'],
+      )
+      expect(transaction.execute.mock.invocationCallOrder[1]).toBeLessThan(transaction.count.mock.invocationCallOrder[0])
+      expect(transaction.count.mock.calls[0]).toEqual(forked.count.mock.calls[0])
+      expect(args.ctx.persistMailboxDelivery).toBeUndefined()
+    },
+  )
 
   it('(retry) derives a stable idempotency key for the auto-send compose from the inbound message', async () => {
     const { ctx, commandBus } = makeCtx({ aiPresent: true })

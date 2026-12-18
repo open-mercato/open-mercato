@@ -5,6 +5,8 @@ import { hash } from 'bcryptjs'
 import {
   CustomerInvitationEmailConflictError,
   CustomerInvitationService,
+  CustomerInvitationOwnershipConflictError,
+  isCustomerInvitationOwnershipConflictError,
   isCustomerInvitationEmailConflictError,
 } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
 import {
@@ -196,6 +198,7 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
       ...scope,
       emailVerifiedAt: null,
       lastLoginAt: null,
+      sessionsRevokedAt: null,
       isActive: true,
       deletedAt: null,
     }, expect.objectContaining({ passwordHash: null, isActive: false, deletedAt: expect.any(Date) }))
@@ -246,13 +249,13 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
       nativeUpdate: jest.fn(async () => 1),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'nativeUpdate' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
@@ -315,6 +318,7 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
       organizationId,
       deletedAt: null,
     })
+    expect(roleFinds[0][2]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } })
     expect(mockEm.findOne).not.toHaveBeenCalledWith(CustomerRole, expect.anything())
 
     const linkCreates = (mockEm.create as jest.Mock).mock.calls.filter((call) => call[0] === CustomerUserRole)
@@ -447,13 +451,13 @@ describe('CustomerInvitationService.acceptInvitation — soft-deleted email reus
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
       nativeUpdate: jest.fn(async () => 1),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'nativeUpdate' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
@@ -569,12 +573,12 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(() => mockEm),
       flush: jest.fn(async () => undefined),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
@@ -691,11 +695,11 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
       organizationId,
       emailHash: 'email-hash',
       token: 'old-hashed-token',
-      customerEntityId: null,
+      customerEntityId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       personEntityId,
       roleIdsJson: ['old-role'],
       invitedByUserId: null,
-      invitedByCustomerUserId: null,
+      invitedByCustomerUserId: 'portal-user-original',
       displayName: 'Old Name',
       expiresAt: new Date(Date.now() + 60_000),
       acceptedAt: null,
@@ -719,6 +723,56 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
     expect(existing.customerEntityId).toBe('cccccccc-cccc-4ccc-8ccc-cccccccccccc')
     expect(result.rollbackState?.personEntityId).toBe(personEntityId)
     expect(result.rollbackState?.displayName).toBe('Old Name')
+  })
+
+  it.each([
+    { customerEntityId: 'foreign-company', invitedByUserId: null, invitedByCustomerUserId: 'other-portal-user' },
+    { customerEntityId: 'foreign-company', invitedByUserId: 'staff-user', invitedByCustomerUserId: null },
+    { customerEntityId: 'own-company', invitedByUserId: 'staff-user', invitedByCustomerUserId: null },
+    { customerEntityId: null, invitedByUserId: null, invitedByCustomerUserId: null },
+    { customerEntityId: 'own-company', invitedByUserId: null, invitedByCustomerUserId: null },
+    { customerEntityId: 'own-company', invitedByUserId: 'staff-user', invitedByCustomerUserId: 'other-portal-user' },
+  ])('rejects portal replacement outside its ownership: %j', async (ownership) => {
+    const existing = {
+      id: 'pending-invitation',
+      email: 'recipient@example.test',
+      ...ownership,
+      personEntityId: 'original-person',
+      token: 'original-token',
+      roleIdsJson: ['original-role'],
+      displayName: 'Original name',
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+      cancelledAt: null,
+      tenantId,
+      organizationId,
+    } as CustomerUserInvitation
+    const before = { ...existing, roleIdsJson: [...existing.roleIdsJson!] }
+    mockEm.findOne.mockResolvedValue(existing)
+
+    await expect(service.createInvitation(existing.email, { tenantId, organizationId }, {
+      customerEntityId: 'own-company',
+      invitedByCustomerUserId: 'portal-inviter',
+      roleIds,
+      displayName: 'Replacement name',
+    })).rejects.toBeInstanceOf(CustomerInvitationOwnershipConflictError)
+
+    expect(existing).toEqual(before)
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockEm.create).not.toHaveBeenCalled()
+    expect(mockEm.persist).not.toHaveBeenCalled()
+    expect(mockEm.findOne).toHaveBeenCalledWith(CustomerUserInvitation, expect.objectContaining({
+      tenantId, organizationId, acceptedAt: null, cancelledAt: null,
+    }), expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }))
+  })
+
+  it('recognizes ownership conflicts from a separately bundled service without matching unrelated errors', () => {
+    const marker = Symbol.for('@open-mercato/CustomerInvitationOwnershipConflictError')
+    expect(isCustomerInvitationOwnershipConflictError(new CustomerInvitationOwnershipConflictError())).toBe(true)
+    expect(isCustomerInvitationOwnershipConflictError({ [marker]: true })).toBe(true)
+    for (const error of [null, undefined, 'conflict', new Error('unknown'), { name: 'CustomerInvitationOwnershipConflictError' }]) {
+      expect(isCustomerInvitationOwnershipConflictError(error)).toBe(false)
+    }
   })
 
   it('inserts a new invitation row when no pending invitation exists', async () => {

@@ -17,7 +17,15 @@ export const queueDriver: DefaultQueueDriver<'async'> = {
 }
 
 export { createAsyncQueue, __resetPendingProbeBullMQCache }
-export { resolveBullMQConnection } from './strategy'
-export { ABANDONED_JOB_REASONS, ABANDONED_JOB_SWEEP_INTERVAL_MS, ABANDONED_JOB_DRAIN_TIMEOUT_MS, COMPLETED_RETENTION_COUNT } from './strategy'
+export { resolveBullMQConnection, discoverAsyncQueuesWithFailedJobs } from './strategy'
+export {
+  ABANDONED_JOB_REASONS,
+  ABANDONED_JOB_SWEEP_INTERVAL_MS,
+  ABANDONED_JOB_DRAIN_TIMEOUT_MS,
+  COMPLETED_RETENTION_COUNT,
+  DEFAULT_FAILED_JOB_RETENTION_HOURS,
+  FAILED_JOB_RETENTION_COUNT,
+  FAILED_JOB_SWEEP_INTERVAL_MS,
+} from './strategy'
 export { bullMQOptions, getBullMQPrefix } from './prefix'
 export { warnOnUnprefixedBacklog } from './strategy'

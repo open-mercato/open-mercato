@@ -3,7 +3,7 @@
 import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
-import { Asn, ReceivingLine } from '../../data/entities'
+import { Asn, ReceivingLine, WarehouseLocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -1755,6 +1755,56 @@ describe('wms.receiving-lines.update undo', () => {
         identifiers: { id: LINE_ID, organizationId: ORG, tenantId: TENANT },
       }),
     )
+  })
+
+  it('refuses to revive a deleted line whose unchanged staging location belongs to the old warehouse', async () => {
+    const em = createEm()
+    const ctx = createCtx(em)
+    const asn = draftAsn({ warehouse: { id: '99999999-9999-4999-8999-999999999999' } })
+    const stagingId = '66666666-6666-4666-8666-666666666666'
+    const line = {
+      id: LINE_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      asn: ASN_ID,
+      expectedQty: '10',
+      receivedQty: '0',
+      qcStatus: 'pending',
+      targetStagingLocationId: stagingId,
+      deletedAt: new Date('2026-08-03T00:00:00.000Z'),
+    }
+    const location = {
+      tenantId: TENANT,
+      organizationId: ORG,
+      warehouse: WH_ID,
+      type: 'staging',
+      isActive: true,
+    }
+    findOneWithDecryption.mockImplementation(async (_em, entity) => {
+      if (entity === ReceivingLine) return line
+      if (entity === Asn) return asn
+      if (entity === WarehouseLocation) return location
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.receiving-lines.update')
+    await expect(handler!.undo!({
+      logEntry: {
+        commandPayload: {
+          undo: { before: { ...line, asnId: ASN_ID, deletedAt: null } },
+        },
+      } as never,
+      ctx: ctx as never,
+    })).rejects.toMatchObject({ status: 422, body: { error: 'invalid_location' } })
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      WarehouseLocation,
+      { id: stagingId, tenantId: TENANT, organizationId: ORG, deletedAt: null },
+      undefined,
+      { tenantId: TENANT, organizationId: ORG },
+    )
+    expect(line.deletedAt).not.toBeNull()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('refuses undo when current line has receivedQty > 0', async () => {

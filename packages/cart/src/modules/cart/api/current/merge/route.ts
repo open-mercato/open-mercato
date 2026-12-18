@@ -149,10 +149,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Merge applied; the envelope carries the surviving cart, a rotated token, and mergeSummary (§10.1/§7.2)' }],
       errors: [
         { status: 400, description: 'Invalid request body, identical source and target, cart_merge_scope_mismatch (different store or currency), or cart_quantity_invalid for an unsupported computed quantity' },
-        { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or sourceToken does not resolve a different basket — an `abandoned` cart on either side is reactivated rather than rejected (§9)' },
-        { status: 409, description: 'Optimistic-lock conflict' },
+        { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4), sourceToken does not resolve a different basket, or sourceToken names an identified cart of another buyer (§8.4) — an `abandoned` cart on either side is reactivated rather than rejected (§9)' },
+        { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry)' },
         { status: 429, description: 'Rate limited' },
-        { status: 503, description: 'No store context resolvable for this request (§6a.1a), rate limiter unavailable, or cart_busy after 15 seconds waiting for the cart lock. The locked merge phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
+        { status: 503, description: 'No store context resolvable for this request (§6a.1a), rate limiter unavailable, or cart_busy after 15 seconds waiting for the cart lock. The locked merge phases did not run; earlier context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
     },
   },

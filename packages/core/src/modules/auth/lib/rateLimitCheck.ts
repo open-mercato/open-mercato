@@ -16,7 +16,32 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { resolveVerifiedRateLimitClientId } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+
+const logger = createLogger('auth')
+let warnedTrustProxyDepthZero = false
+
+function warnTrustProxyDepthZeroOnce(trustProxyDepth: number): void {
+  if (warnedTrustProxyDepthZero) return
+  if (process.env.NODE_ENV !== 'production') return
+  if (trustProxyDepth !== 0) return
+  warnedTrustProxyDepthZero = true
+  try {
+    logger.warn(
+      'RATE_LIMIT_TRUST_PROXY_DEPTH is 0 in production; forwarding headers are ignored and auth rate limiting runs in direct-mode fallback. Set RATE_LIMIT_TRUST_PROXY_DEPTH to your trusted reverse-proxy hop count if deployed behind a proxy.',
+      { code: 'auth.rate_limit_trust_proxy_depth_zero', trustProxyDepth },
+    )
+  } catch {
+    // Never let warning logs disrupt rate-limit checks.
+  }
+}
+
+/** @internal Reset the one-time trustProxyDepth=0 production warning flag in unit tests. */
+export function resetTrustProxyDepthWarning(): void {
+  warnedTrustProxyDepthZero = false
+}
 
 export interface CheckAuthRateLimitOptions {
   req: Request
@@ -25,6 +50,12 @@ export interface CheckAuthRateLimitOptions {
   ipCheck?: 'trusted-only' | 'untrusted-only'
   compoundConfig?: RateLimitConfig
   isolateByIdentifierWithoutTrustedIp?: boolean
+  /**
+   * When true and no trusted client IP is available, verify an HMAC-signed returning-client
+   * cookie bound to the hashed identifier so returning browsers get an isolated rate-limit
+   * bucket while anonymous callers remain strictly pre-auth limited on `global:<emailHash>`.
+   */
+  useSignedClientCookieWithoutTrustedIp?: boolean
   /** Raw identifier for compound key (e.g., email). Hashed internally before use. */
   compoundIdentifier?: string
 }
@@ -66,11 +97,19 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
       ))
     }
 
+    warnTrustProxyDepthZeroOnce(rateLimiterService.trustProxyDepth)
+
     const clientIp = getClientIp(options.req, rateLimiterService.trustProxyDepth)
     if (options.ipCheck === 'trusted-only' && !clientIp) {
       return { error: null, compoundKey: null }
     }
-    const clientKey = clientIp ?? RATE_LIMIT_FALLBACK_KEY
+    const emailHash = options.compoundConfig && options.compoundIdentifier
+      ? computeEmailHash(options.compoundIdentifier)
+      : null
+    const verifiedClientId = !clientIp && emailHash && options.useSignedClientCookieWithoutTrustedIp
+      ? resolveVerifiedRateLimitClientId(options.req, emailHash)
+      : null
+    const clientKey = clientIp ?? (verifiedClientId ? `client:${verifiedClientId}` : RATE_LIMIT_FALLBACK_KEY)
 
     const { translate } = await resolveTranslations()
     const errorMessage = translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
@@ -79,9 +118,7 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     const enforcementOptions: [] | [CheckRateLimitOptions] = failClosed ? [{ failClosed, unavailableMessage }] : []
     const ipConfig = failClosed ? { ...options.ipConfig, requireShared: true } : options.ipConfig
 
-    const compoundKey = options.compoundConfig && options.compoundIdentifier
-      ? `${clientKey}:${computeEmailHash(options.compoundIdentifier)}`
-      : null
+    const compoundKey = emailHash ? `${clientKey}:${emailHash}` : null
     const ipKey = !clientIp && options.isolateByIdentifierWithoutTrustedIp && compoundKey
       ? `identifier:${compoundKey}`
       : clientKey

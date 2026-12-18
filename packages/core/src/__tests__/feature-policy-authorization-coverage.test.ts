@@ -30,11 +30,7 @@ const sharedAuthorizationRunners = [
 
 const realmService = { reason: 'Persistence-aware realm authorization entrypoint.' }
 const grantComputation = { reason: 'Computes grantable or missing features from a proposed or resolved grant array.' }
-const workflowFollowUp = {
-  reason: 'Follow-up: evaluate authorizeFeatures for live decisions over resolved snapshots while preserving wildcard grants.',
-  issue: '#12238',
-}
-const LOW_LEVEL_MATCHER_CEILING = 17
+const LOW_LEVEL_MATCHER_CEILING = 13
 const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string }> = {
   'packages/core/src/modules/auth/services/rbacService.ts': realmService,
   'packages/core/src/modules/customer_accounts/services/customerRbacService.ts': realmService,
@@ -53,10 +49,6 @@ const lowLevelMatcherAllowlist: Record<string, { reason: string; issue?: string 
   'packages/enterprise/src/modules/agent_orchestrator/lib/identity/toolAclGrantIntersection.ts': {
     reason: 'Intersects resolved grants. Tool decisions stay in resolveEffectiveToolAcl.ts and authorizeFeatures.',
   },
-  'packages/core/src/modules/workflows/lib/task-visibility.ts': workflowFollowUp,
-  'packages/core/src/modules/workflows/lib/task-visibility-request.ts': workflowFollowUp,
-  'packages/core/src/modules/workflows/lib/work-inbox/provider.ts': workflowFollowUp,
-  'packages/core/src/modules/workflows/lib/activity-executor.ts': workflowFollowUp,
   'packages/enterprise/src/modules/access_scopes/lib/resolution.ts': {
     reason: 'Decides which loaded scope grant covers a feature. The live subject decision stays in enterpriseRbacService.ts.',
   },

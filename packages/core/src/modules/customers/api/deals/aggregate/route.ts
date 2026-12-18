@@ -25,11 +25,15 @@ import {
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
 import { buildQueryParams, readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
+import { deserializeAdvancedFilter, deserializeTree, flatToTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { compileTreeToWhere } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import type { DealStatusVocabulary } from '../../../lib/dealStatus'
+import { buildDealStatusSqlFilter } from '../../../lib/dealStatusFilters'
+import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { buildDealTimingSql } from '../../../lib/stuckDeals'
 import { prepareDealListFieldPolicy } from '../../../lib/dealListFieldPolicy'
-import { expandDealStatusAliases } from '../../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_MAX_VALUES, DEAL_TYPE_MAX_LENGTH, parseDealTypeFilterValues } from '../../../lib/dealTypeConstants'
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
@@ -78,9 +82,11 @@ function buildDealsAggregateCacheKey(params: {
   currencyScopeOrganizationId: string | null
   organizationIds: string[]
   query: AggregateQuery
+  vocabulary: DealStatusVocabulary
 }): string {
   const signature = {
     tenantId: params.tenantId,
+    vocabulary: params.vocabulary,
     currencyScopeOrganizationId: params.currencyScopeOrganizationId,
     organizationIds: normalizeStringSet(params.organizationIds),
     pipelineId: params.query.pipelineId ?? null,
@@ -209,6 +215,16 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
   return values.length ? values : null
 }
 
+function hasEffectiveAdvancedFilter(treeParams: Array<[string, unknown]>): boolean {
+  if (treeParams.length === 0) return false
+  const filterQuery = Object.fromEntries(treeParams)
+  const tree = deserializeTree(filterQuery)
+  if (tree) return compileTreeToWhere(tree) !== null
+  const flat = deserializeAdvancedFilter(filterQuery)
+  if (!flat) return false
+  return compileTreeToWhere(flatToTree(flat)) !== null
+}
+
 function restrictToIds(where: string[], values: Array<string | number | boolean | null>, ids: string[]) {
   if (ids.length === 0) {
     where.push('customer_deals.id = ?')
@@ -270,6 +286,7 @@ export async function GET(req: Request) {
   if (!effectiveTenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const { vocabulary } = await resolveDealStatusVocabulary(container, effectiveTenantId)
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   if (!(await canAggregateDealFields(recordAccess))) {
@@ -281,7 +298,7 @@ export async function GET(req: Request) {
   }
   const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
   const treeParams = Object.entries(buildQueryParams(params)).filter(([key]) => key.startsWith('filter['))
-  const useListFilters = treeParams.length > 0 || parsed.data.needsAttention === true
+  const useListFilters = hasEffectiveAdvancedFilter(treeParams) || parsed.data.needsAttention === true
   const aggregateCache = accessPredicate === null && !useListFilters && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)
     : null
@@ -291,6 +308,7 @@ export async function GET(req: Request) {
         currencyScopeOrganizationId: orgFilterIds[0] ?? null,
         organizationIds: orgFilterIds,
         query: parsed.data,
+        vocabulary,
       })
     : null
 
@@ -419,11 +437,9 @@ export async function GET(req: Request) {
       }
     }
     if (parsed.data.status && parsed.data.status.length) {
-      // Non-empty input always expands to a non-empty set, so this always narrows.
-      const expandedStatuses = expandDealStatusAliases(parsed.data.status)
-      const placeholders = expandedStatuses.map(() => '?').join(',')
-      where.push(`status IN (${placeholders})`)
-      values.push(...expandedStatuses)
+      const statusFilter = buildDealStatusSqlFilter(parsed.data.status, vocabulary)
+      where.push(statusFilter.clause)
+      values.push(...statusFilter.params)
     }
     if (dealTypes.tokens.length > 0) {
       const placeholders = dealTypes.tokens.map(() => '?').join(',')

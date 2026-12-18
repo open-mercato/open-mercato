@@ -194,10 +194,10 @@ describe('CompanyDetailHeader', () => {
     }))
   })
 
-  it('triggers deletion directly from the trash action', () => {
+  it('shows company write controls only when the viewer can manage the company', () => {
     const onDelete = jest.fn(async () => undefined)
 
-    renderWithProviders(
+    const header = (
       <CompanyDetailHeader
         data={{
           company: {
@@ -225,14 +225,24 @@ describe('CompanyDetailHeader', () => {
         tagsSectionControllerRef={{ current: null }}
         onSave={jest.fn()}
         onDelete={onDelete}
-        isDirty={false}
+        isDirty
         isSaving={false}
-      />,
+      />
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete company' }))
+    const { rerender } = renderWithProviders(header)
 
+    fireEvent.click(screen.getByRole('button', { name: 'Delete company' }))
     expect(onDelete).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Edit tags' })).toBeEnabled()
+
+    rerender(React.cloneElement(header, { canManageCompany: false }))
+
+    expect(screen.queryByRole('button', { name: 'Delete company' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit tags' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument()
   })
 
   it('disables delete and save when record access denies editing', () => {
@@ -272,5 +282,6 @@ describe('CompanyDetailHeader', () => {
 
     expect(screen.getByRole('button', { name: 'Delete company' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Edit tags' })).not.toBeInTheDocument()
   })
 })

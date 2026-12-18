@@ -347,6 +347,7 @@
   "documents.relatedRecords.actions.insertData": "Insert data",
   "documents.relatedRecords.actions.link": "Link record",
   "documents.relatedRecords.actions.unlink": "Unlink",
+  "documents.relatedRecords.confirmUnlink": "Unlink “{record}”?",
   "documents.relatedRecords.empty": "No related records yet.",
   "documents.relatedRecords.error.link": "Failed to link record.",
   "documents.relatedRecords.error.load": "Failed to load related records.",

@@ -43,6 +43,7 @@ import {
 } from './entityLabelAssignments'
 import { emitEntityChildDeleteEffects, loadEntityChildIndexEntries, removeEntityChildren, requireEntityCleanupAccess } from './entityChildren'
 import {
+  entityRoleDependencyIndexEntries,
   removeCustomerDeleteDependencies,
   restoreCustomerDeleteDependencies,
   type CustomerDeleteDependenciesSnapshot,
@@ -58,6 +59,7 @@ import {
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -181,7 +183,7 @@ type PersonEmailConversationShareSnapshot = {
   deletedAt: Date | null
 }
 
-type PersonSnapshot = {
+type PersonUpdateSnapshot = {
   entity: {
     id: string
     organizationId: string
@@ -213,14 +215,10 @@ type PersonSnapshot = {
     timezone: string | null
     linkedInUrl: string | null
     twitterUrl: string | null
+    doNotContact?: boolean
+    doNotEmail?: boolean
     companyEntityId: string | null
   }
-  companies: Array<{
-    linkId: string | null
-    companyId: string
-    displayName: string
-    isPrimary: boolean
-  }>
   companyEmploymentLinks?: Array<{
     id: string
     companyId: string
@@ -230,9 +228,18 @@ type PersonSnapshot = {
     updatedAt: string
   }>
   tagIds: string[]
+  custom?: Record<string, unknown>
+}
+
+type PersonSnapshot = PersonUpdateSnapshot & {
+  companies: Array<{
+    linkId: string | null
+    companyId: string
+    displayName: string
+    isPrimary: boolean
+  }>
   addresses: PersonAddressSnapshot[]
   comments: PersonCommentSnapshot[]
-  custom?: Record<string, unknown>
   deals: Array<{
     id: string
     dealId: string
@@ -244,6 +251,11 @@ type PersonSnapshot = {
   todos: PersonTodoSnapshot[]
   interactions: PersonInteractionSnapshot[]
   emailConversationShares?: PersonEmailConversationShareSnapshot[]
+}
+
+type PersonUpdateUndoPayload = {
+  before?: PersonUpdateSnapshot | null
+  after?: PersonUpdateSnapshot | null
 }
 
 type PersonUndoPayload = {
@@ -332,20 +344,13 @@ async function assertPersonHasNoBlockingDependents(
   }
 }
 
-function serializePersonSnapshot(
+function serializePersonUpdateSnapshot(
   entity: CustomerEntity,
   profile: CustomerPersonProfile,
   tagIds: string[],
-  addresses: CustomerAddress[],
-  comments: CustomerComment[],
-  deals: CustomerDealPersonLink[],
-  activities: CustomerActivity[],
-  todoLinks: CustomerTodoLink[],
-  interactions: Array<PersonInteractionSnapshot>,
   custom: Record<string, unknown>,
-  includeRestoreDetails = false,
-): PersonSnapshot {
-  const companies = summarizePersonCompanies(profile, [])
+  companyEmploymentLinks: PersonUpdateSnapshot['companyEmploymentLinks'],
+): PersonUpdateSnapshot {
   return {
     entity: {
       id: entity.id,
@@ -378,14 +383,34 @@ function serializePersonSnapshot(
       timezone: profile.timezone ?? null,
       linkedInUrl: profile.linkedInUrl ?? null,
       twitterUrl: profile.twitterUrl ?? null,
+      doNotContact: profile.doNotContact === true,
+      doNotEmail: profile.doNotEmail === true,
       companyEntityId: profile.company
         ? typeof profile.company === 'string'
           ? profile.company
           : profile.company.id
         : null,
     },
-    companies,
     tagIds,
+    custom,
+    companyEmploymentLinks,
+  }
+}
+
+function serializePersonSnapshot(
+  snapshot: PersonUpdateSnapshot,
+  companies: PersonSnapshot['companies'],
+  addresses: CustomerAddress[],
+  comments: CustomerComment[],
+  deals: CustomerDealPersonLink[],
+  activities: CustomerActivity[],
+  todoLinks: CustomerTodoLink[],
+  interactions: PersonInteractionSnapshot[],
+  includeRestoreDetails = false,
+): PersonSnapshot {
+  return {
+    ...snapshot,
+    companies,
     addresses: addresses.map((address) => ({
       id: address.id,
       name: address.name ?? null,
@@ -455,7 +480,6 @@ function serializePersonSnapshot(
       createdByUserId: todo.createdByUserId ?? null,
     })),
     interactions,
-    custom,
   }
 }
 
@@ -473,8 +497,20 @@ async function loadPersonSnapshot(
   em: EntityManager,
   entityId: string,
   ctx: CommandRuntimeContext,
-  options: { includeRestoreDetails?: boolean } = {},
-): Promise<PersonSnapshot | null> {
+  options: { updateOnly: true },
+): Promise<PersonUpdateSnapshot | null>
+async function loadPersonSnapshot(
+  em: EntityManager,
+  entityId: string,
+  ctx: CommandRuntimeContext,
+  options?: { includeRestoreDetails?: boolean },
+): Promise<PersonSnapshot | null>
+async function loadPersonSnapshot(
+  em: EntityManager,
+  entityId: string,
+  ctx: CommandRuntimeContext,
+  options: { includeRestoreDetails?: boolean; updateOnly?: boolean } = {},
+): Promise<PersonUpdateSnapshot | null> {
   const entity = await findScopedCustomerCommandTarget(
     em,
     CustomerEntity,
@@ -496,6 +532,29 @@ async function loadPersonSnapshot(
   if (!profile) return null
   const companyLinks = await loadPersonCompanyLinks(em, entity, { includeEnded: true })
   const tagIds = await loadEntityTagIds(em, entity)
+  const entityCustom = await loadCustomFieldSnapshot(em, {
+    entityId: CUSTOMER_ENTITY_ID,
+    recordId: entity.id,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+  })
+  const profileCustom = await loadCustomFieldSnapshot(em, {
+    entityId: PERSON_ENTITY_ID,
+    recordId: profile.id,
+    tenantId: entity.tenantId,
+    organizationId: entity.organizationId,
+  })
+  const routing = await resolvePersonCustomFieldRouting(em, entity.tenantId, entity.organizationId)
+  const custom: Record<string, unknown> = { ...entityCustom }
+  for (const [key, value] of Object.entries(profileCustom)) {
+    const target = routing.get(key)
+    if (target === CUSTOMER_ENTITY_ID && Object.prototype.hasOwnProperty.call(custom, key)) continue
+    custom[key] = value
+  }
+  const companyEmploymentLinks = capturePersonEmploymentLinks(companyLinks)
+  const snapshot = serializePersonUpdateSnapshot(entity, profile, tagIds, custom, companyEmploymentLinks)
+  if (options.updateOnly) return snapshot
+
   const addresses = await findWithDecryption(
     em,
     CustomerAddress,
@@ -535,25 +594,6 @@ async function loadPersonSnapshot(
     { orderBy: { createdAt: 'asc' } },
     scope,
   )
-  const entityCustom = await loadCustomFieldSnapshot(em, {
-    entityId: CUSTOMER_ENTITY_ID,
-    recordId: entity.id,
-    tenantId: entity.tenantId,
-    organizationId: entity.organizationId,
-  })
-  const profileCustom = await loadCustomFieldSnapshot(em, {
-    entityId: PERSON_ENTITY_ID,
-    recordId: profile.id,
-    tenantId: entity.tenantId,
-    organizationId: entity.organizationId,
-  })
-  const routing = await resolvePersonCustomFieldRouting(em, entity.tenantId, entity.organizationId)
-  const custom: Record<string, unknown> = { ...entityCustom }
-  for (const [key, value] of Object.entries(profileCustom)) {
-    const target = routing.get(key)
-    if (target === CUSTOMER_ENTITY_ID && Object.prototype.hasOwnProperty.call(custom, key)) continue
-    custom[key] = value
-  }
   const interactionSnapshots = await Promise.all(
     interactions.map(async (interaction) => ({
       id: interaction.id,
@@ -583,15 +623,21 @@ async function loadPersonSnapshot(
       }),
     })),
   )
-  const snapshot = serializePersonSnapshot(entity, profile, tagIds, addresses, comments, deals, activities, todoLinks, interactionSnapshots, custom, options.includeRestoreDetails)
-  return { ...snapshot, ...capturePersonCompanyAssignments(profile, companyLinks) }
+  const companies = summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks))
+  return serializePersonSnapshot(snapshot, companies, addresses, comments, deals, activities, todoLinks, interactionSnapshots, options.includeRestoreDetails)
 }
 
 function capturePersonCompanyAssignments(
   profile: CustomerPersonProfile,
   companyLinks: CustomerPersonCompanyLink[],
 ): Pick<PersonSnapshot, 'companies' | 'companyEmploymentLinks'> {
-  const companies = summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks))
+  return {
+    companies: summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks)),
+    companyEmploymentLinks: capturePersonEmploymentLinks(companyLinks),
+  }
+}
+
+function capturePersonEmploymentLinks(companyLinks: CustomerPersonCompanyLink[]): PersonUpdateSnapshot['companyEmploymentLinks'] {
   const employmentLinks = companyLinks.flatMap((link) => {
     if (!link.employmentEndedOn) return []
     return [{
@@ -603,7 +649,7 @@ function capturePersonCompanyAssignments(
       updatedAt: link.updatedAt.toISOString(),
     }]
   })
-  return { companies, companyEmploymentLinks: employmentLinks.length ? employmentLinks : undefined }
+  return employmentLinks.length ? employmentLinks : undefined
 }
 
 async function restoreEndedPersonCompanyLinks(
@@ -638,7 +684,7 @@ async function restoreEndedPersonCompanyLinks(
   }
 }
 
-function resolvePersonCompanyUpdate(before: PersonSnapshot, after: PersonSnapshot | null | undefined, input: unknown) {
+function resolvePersonCompanyUpdate(before: PersonUpdateSnapshot, after: PersonUpdateSnapshot | null | undefined, input: unknown) {
   const commandInput = input && typeof input === 'object' && '__redoInput' in input ? input.__redoInput : input
   const originalInput = commandInput && typeof commandInput === 'object' && 'id' in commandInput ? commandInput : undefined
   const requestedCompanyId = originalInput && 'companyEntityId' in originalInput ? originalInput.companyEntityId : undefined
@@ -784,6 +830,8 @@ type PersonGraphValues = {
   timezone: string | null
   linkedInUrl: string | null
   twitterUrl: string | null
+  doNotContact: boolean
+  doNotEmail: boolean
 }
 
 // Single source of truth for the person entity+profile row mapping, shared by
@@ -830,6 +878,8 @@ function buildPersonGraph(
     timezone: values.timezone,
     linkedInUrl: values.linkedInUrl,
     twitterUrl: values.twitterUrl,
+    doNotContact: values.doNotContact,
+    doNotEmail: values.doNotEmail,
     company: null,
   })
   em.persist(entity)
@@ -860,6 +910,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     const timezone = normalizeOptionalString(parsed.timezone)
     const linkedInUrl = normalizeOptionalString(parsed.linkedInUrl)
     const twitterUrl = normalizeOptionalString(parsed.twitterUrl)
+    const doNotContact = parsed.doNotContact ?? false
+    const doNotEmail = parsed.doNotEmail ?? false
     const displayNameInput = parsed.displayName?.trim() ?? ''
     const displayName = displayNameInput.length > 0
       ? displayNameInput
@@ -876,11 +928,14 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       throw new CrudHttpError(400, { error: 'Display name is required' })
     }
 
+    await ensureOrganizationBelongsToTenant(em, parsed)
+
     let entity!: CustomerEntity
     let profile!: CustomerPersonProfile
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
         const graph = buildPersonGraph(em, {
           organizationId: parsed.organizationId,
           tenantId: parsed.tenantId,
@@ -908,6 +963,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
           timezone,
           linkedInUrl,
           twitterUrl,
+          doNotContact,
+          doNotEmail,
         })
         entity = graph.entity
         profile = graph.profile
@@ -1085,6 +1142,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
             timezone: after.profile.timezone,
             linkedInUrl: after.profile.linkedInUrl,
             twitterUrl: after.profile.twitterUrl,
+            doNotContact: after.profile.doNotContact === true,
+            doNotEmail: after.profile.doNotEmail === true,
           })
           newEntity = graph.entity
           newProfile = graph.profile
@@ -1132,6 +1191,8 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
           profile.timezone = after.profile.timezone
           profile.linkedInUrl = after.profile.linkedInUrl
           profile.twitterUrl = after.profile.twitterUrl
+          profile.doNotContact = after.profile.doNotContact === true
+          profile.doNotEmail = after.profile.doNotEmail === true
         },
         () => syncLegacyPrimaryCompanyLink(em, survivingEntity, profile, after.profile.companyEntityId),
         () => syncEntityTags(em, survivingEntity, after.tagIds, { ignoreMissing: true }),
@@ -1170,7 +1231,7 @@ const updatePersonCommand = {
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(personUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const snapshot = await loadPersonSnapshot(em, parsed.id, ctx)
+    const snapshot = await loadPersonSnapshot(em, parsed.id, ctx, { updateOnly: true })
     return snapshot ? { before: snapshot } : {}
   },
   async execute(
@@ -1257,11 +1318,13 @@ const updatePersonCommand = {
         if (parsed.timezone !== undefined) profile.timezone = normalizeOptionalString(parsed.timezone)
         if (parsed.linkedInUrl !== undefined) profile.linkedInUrl = normalizeOptionalString(parsed.linkedInUrl)
         if (parsed.twitterUrl !== undefined) profile.twitterUrl = normalizeOptionalString(parsed.twitterUrl)
+        if (parsed.doNotContact !== undefined) profile.doNotContact = parsed.doNotContact
+        if (parsed.doNotEmail !== undefined) profile.doNotEmail = parsed.doNotEmail
 
         const profileFieldsUpdated = [
           parsed.firstName, parsed.lastName, parsed.preferredName, parsed.jobTitle,
           parsed.department, parsed.seniority, parsed.timezone, parsed.linkedInUrl,
-          parsed.twitterUrl, parsed.companyEntityId,
+          parsed.twitterUrl, parsed.doNotContact, parsed.doNotEmail, parsed.companyEntityId,
         ].some((v) => v !== undefined)
         if (shouldBumpOptimisticLockVersion(profileFieldsUpdated, custom, parsed.tags)) {
           record.updatedAt = new Date()
@@ -1339,13 +1402,13 @@ const updatePersonCommand = {
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadPersonSnapshot(em, result.entityId, ctx)
+    return await loadPersonSnapshot(em, result.entityId, ctx, { updateOnly: true })
   },
   buildLog: async ({ snapshots }) => {
     const { translate } = await resolveTranslations()
-    const before = snapshots.before as PersonSnapshot | undefined
+    const before = snapshots.before as PersonUpdateSnapshot | undefined
     if (!before) return null
-    const afterSnapshot = snapshots.after as PersonSnapshot | undefined
+    const afterSnapshot = snapshots.after as PersonUpdateSnapshot | undefined
     if (afterSnapshot && snapshotsEqual(before, afterSnapshot)) {
       return { skipLog: true }
     }
@@ -1361,12 +1424,12 @@ const updatePersonCommand = {
         undo: {
           before,
           after: afterSnapshot ?? null,
-        } satisfies PersonUndoPayload,
+        } satisfies PersonUpdateUndoPayload,
       },
     }
   },
   undo: async ({ input, logEntry, ctx }) => {
-    const payload = extractUndoPayload<PersonUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = extractUndoPayload<PersonUpdateUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const before = payload?.before
     if (!before) return
     const companyChange = resolvePersonCompanyUpdate(before, payload.after, input ?? logEntry.commandPayload)
@@ -1417,6 +1480,8 @@ const updatePersonCommand = {
             timezone: before.profile.timezone,
             linkedInUrl: before.profile.linkedInUrl,
             twitterUrl: before.profile.twitterUrl,
+            doNotContact: before.profile.doNotContact === true,
+            doNotEmail: before.profile.doNotEmail === true,
           })
           em.persist(newProfile)
         },
@@ -1444,6 +1509,9 @@ const updatePersonCommand = {
             }
           } else {
             await lockPersonRow(em, entity)
+          }
+          if (entity.anonymizedAt) {
+            throw conflict('customers.errors.person_anonymized')
           }
           entity.displayName = before.entity.displayName
           entity.description = before.entity.description
@@ -1479,6 +1547,8 @@ const updatePersonCommand = {
             profile.timezone = before.profile.timezone
             profile.linkedInUrl = before.profile.linkedInUrl
             profile.twitterUrl = before.profile.twitterUrl
+            profile.doNotContact = before.profile.doNotContact === true
+            profile.doNotEmail = before.profile.doNotEmail === true
             if (companyChange) await syncLegacyPrimaryCompanyLink(em, entity, profile, companyChange.beforeId)
           }
         },
@@ -1515,7 +1585,7 @@ const updatePersonCommand = {
     }
   },
   redo({ input, ctx, logEntry }): Promise<{ entityId: string }> {
-    const payload = extractUndoPayload<PersonUndoPayload>(logEntry)
+    const payload = extractUndoPayload<PersonUpdateUndoPayload>(logEntry)
     const before = payload?.before
     const companyChange = before ? resolvePersonCompanyUpdate(before, payload.after, input) : null
     const redoInput = before && !companyChange ? { ...input, companyEntityId: undefined } : input
@@ -1544,6 +1614,7 @@ const deletePersonCommand: CommandHandler<
     labelAssignments?: LabelAssignmentRestoreSnapshot[]
     dependencies?: CustomerDeleteDependenciesSnapshot
     companyAssignments?: PersonDeleteCompanyAssignments
+    anonymized?: boolean
   }
 > =
   {
@@ -1710,17 +1781,30 @@ const deletePersonCommand: CommandHandler<
       await emitQueryIndexDeleteEvents(ctx, [personEntityIndexEntry(record)])
       await emitQueryIndexDeleteEvents(ctx, indexDeletes)
       await emitQueryIndexDeleteEvents(ctx, labelAssignmentIndexEntries(record, labelAssignments))
+      await emitQueryIndexDeleteEvents(ctx, entityRoleDependencyIndexEntries(record, dependencies))
       await emitQueryIndexUpsertEvents(ctx, dealUpserts)
       return {
         entityId: record.id,
         labelAssignments,
         ...(companyAssignments ? { companyAssignments } : {}),
         ...(dependencies ? { dependencies } : {}),
+        ...(record.anonymizedAt ? { anonymized: true } : {}),
       }
     },
     buildLog: async ({ result, snapshots }) => {
       const prepared = snapshots.before as PersonSnapshot | undefined
       if (!prepared) return null
+      const { translate } = await resolveTranslations()
+      if (result?.anonymized) {
+        return {
+          replayable: false,
+          actionLabel: translate('customers.audit.people.delete', 'Delete person'),
+          resourceKind: 'customers.person',
+          resourceId: prepared.entity.id,
+          tenantId: prepared.entity.tenantId,
+          organizationId: prepared.entity.organizationId,
+        }
+      }
       const companyAssignments = result?.companyAssignments
       const before = companyAssignments ? {
         ...prepared,
@@ -1728,7 +1812,6 @@ const deletePersonCommand: CommandHandler<
         companyEmploymentLinks: companyAssignments.companyEmploymentLinks,
         profile: { ...prepared.profile, companyEntityId: companyAssignments.companyEntityId },
       } : prepared
-      const { translate } = await resolveTranslations()
       const snapshotBefore = { ...before }
       delete snapshotBefore.emailConversationShares
       return {
@@ -1797,6 +1880,9 @@ const deletePersonCommand: CommandHandler<
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           decryptionScope,
         )
+      if (entity?.anonymizedAt) {
+        throw conflict('customers.errors.person_anonymized')
+      }
       if (!entity) {
         entity = em.create(CustomerEntity, {
           id: before.entity.id,
@@ -1864,6 +1950,8 @@ const deletePersonCommand: CommandHandler<
           timezone: before.profile.timezone,
           linkedInUrl: before.profile.linkedInUrl,
           twitterUrl: before.profile.twitterUrl,
+          doNotContact: before.profile.doNotContact === true,
+          doNotEmail: before.profile.doNotEmail === true,
         })
       } else {
         profile.firstName = before.profile.firstName
@@ -1875,6 +1963,8 @@ const deletePersonCommand: CommandHandler<
         profile.timezone = before.profile.timezone
         profile.linkedInUrl = before.profile.linkedInUrl
         profile.twitterUrl = before.profile.twitterUrl
+        profile.doNotContact = before.profile.doNotContact === true
+        profile.doNotEmail = before.profile.doNotEmail === true
       }
 
       await syncLegacyPrimaryCompanyLink(em, entity, profile, before.profile.companyEntityId)
@@ -2208,6 +2298,7 @@ const deletePersonCommand: CommandHandler<
       await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(entity)])
       await emitQueryIndexUpsertEvents(ctx, upsertEntries)
       await emitQueryIndexUpsertEvents(ctx, labelAssignmentIndexEntries(entity, txResult.restoredLabelAssignments))
+      await emitQueryIndexUpsertEvents(ctx, entityRoleDependencyIndexEntries(entity, payload?.dependencies, { activeOnly: true }))
       await emitQueryIndexUpsertEvents(ctx, dealUpserts)
     },
   }

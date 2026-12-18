@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/sync-akeneo",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -53,6 +53,7 @@
     }
   },
   "dependencies": {
+    "@open-mercato/cache": "workspace:*",
     "@open-mercato/core": "workspace:*",
     "@open-mercato/ui": "workspace:*",
     "node-html-markdown": "^2.0.0"

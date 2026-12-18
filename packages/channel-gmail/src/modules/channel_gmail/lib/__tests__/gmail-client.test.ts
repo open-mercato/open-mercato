@@ -434,3 +434,58 @@ describe('FetchGmailApiClient.getProfile request options', () => {
     expect(scheduledDelays.filter((ms) => ms === 10_000)).toHaveLength(2)
   })
 })
+
+describe('FetchGmailApiClient inbound label requests', () => {
+  const originalFetch = globalThis.fetch
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    setGmailApiClient(null)
+  })
+
+  function capture(body: unknown) {
+    const requests: Array<{ url: URL; body: unknown }> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({ url: new URL(String(input)), body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      return fakeResponse({ status: 200, body: JSON.stringify(body) })
+    }) as typeof fetch
+    setGmailApiClient(null)
+    return requests
+  }
+
+  it('keeps the default history request: labelId=INBOX and messageAdded only', async () => {
+    const requests = capture({ historyId: '5' })
+    await getGmailApiClient().listHistory({ accessToken: 't' }, { startHistoryId: '1' })
+    expect(requests[0].url.searchParams.get('labelId')).toBe('INBOX')
+    expect(requests[0].url.searchParams.getAll('historyTypes')).toEqual(['messageAdded'])
+  })
+
+  it('omits labelId and asks for labelAdded too when reading selected labels', async () => {
+    const requests = capture({ historyId: '5' })
+    await getGmailApiClient().listHistory(
+      { accessToken: 't' },
+      { startHistoryId: '1', labelId: null, historyTypes: ['messageAdded', 'labelAdded'] },
+    )
+    expect(requests[0].url.searchParams.has('labelId')).toBe(false)
+    expect(requests[0].url.searchParams.getAll('historyTypes')).toEqual(['messageAdded', 'labelAdded'])
+  })
+
+  it('keeps the default watch body and sends labelFilterBehavior only when asked', async () => {
+    const requests = capture({ historyId: '5', expiration: '1' })
+    await getGmailApiClient().watchInbox({ accessToken: 't' }, { topicName: 'projects/p/topics/t', labelIds: ['INBOX'] })
+    await getGmailApiClient().watchInbox(
+      { accessToken: 't' },
+      { topicName: 'projects/p/topics/t', labelIds: ['Label_1'], labelFilterBehavior: 'include' },
+    )
+    expect(requests[0].body).toEqual({ topicName: 'projects/p/topics/t', labelIds: ['INBOX'], labelFilterAction: 'include' })
+    expect(requests[1].body).toEqual({ topicName: 'projects/p/topics/t', labelIds: ['Label_1'], labelFilterBehavior: 'include' })
+  })
+
+  it('lists labels', async () => {
+    const requests = capture({ labels: [{ id: 'Label_1', name: 'Offers', type: 'user' }] })
+    await expect(getGmailApiClient().listLabels!({ accessToken: 't' })).resolves.toEqual({
+      labels: [{ id: 'Label_1', name: 'Offers', type: 'user' }],
+    })
+    expect(requests[0].url.pathname).toBe('/gmail/v1/users/me/labels')
+  })
+})

@@ -1,7 +1,10 @@
 {
+  "common.copied": "클립보드에 복사되었습니다",
+  "common.copy": "복사",
   "notifications.categories.webhooks": "웹훅",
   "webhook_custom.credentials.notifyOnFailedDelivery.helpText": "모든 재시도 후에도 웹훅을 전송하지 못하면 관리자에게 앱 내 알림을 보냅니다.",
   "webhook_custom.credentials.notifyOnFailedDelivery.label": "전송 실패 시 관리자에게 알림",
+  "webhook_custom.description": "Standard Webhooks 사양에 따라 웹훅을 보내고 받습니다.",
   "webhooks.deliveries.actions.retry": "재시도",
   "webhooks.deliveries.actions.viewDetails": "상세 정보 보기",
   "webhooks.deliveries.autoRefreshHint": "이 페이지가 열려 있는 동안 전달 로그가 자동으로 새로고침됩니다.",

@@ -7,10 +7,12 @@ import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-sc
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { DataExitProfile } from '@open-mercato/shared/modules/data-exit'
 import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import { DataExitRun } from '../data/entities'
 import { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './erasureFeatures'
 import { isErasureRunKind } from './constants'
+import { runProfile } from './gdprReturn'
 import { DataExitError } from './tableJsonExporter'
 import {
   resolveTargetTenantId,
@@ -62,6 +64,7 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   part_expired: 'This archive part expired and is no longer available.',
   storage_unavailable: 'The archive storage is unavailable. Try again later.',
   unknown_identifier_kind: 'No enabled module supports this identifier kind.',
+  unknown_subject_kind: 'No enabled module supports this subject kind.',
   subject_forbidden: 'You do not have permission to run GDPR subject exports for this scope.',
   erasure_forbidden: 'You do not have permission to run GDPR subject erasure for this scope.',
   erasure_policy_unavailable: 'The erasure approval policy is unavailable. Try again later.',
@@ -136,7 +139,12 @@ async function tenantExists(em: EntityManager, tenantId: string): Promise<boolea
   return rows.length > 0
 }
 
-export type ScopeRequest = { tenantId?: string | null; organizationId?: string | null; mode?: 'encrypted' | 'plain' }
+export type ScopeRequest = {
+  tenantId?: string | null
+  organizationId?: string | null
+  mode?: 'encrypted' | 'plain'
+  profile?: DataExitProfile
+}
 export type AuthorizedScope = { tenantId: string; organizationId: string | null }
 
 export async function resolveDataExitScopeAccess(
@@ -189,7 +197,7 @@ export async function authorizeScope(
   if (!(await hasScopeFeatures(ctx, scope, ['data_exit.view', exportFeature]))) {
     return { ok: false, response: await apiError('forbidden', 403) }
   }
-  if (request.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
+  if ((request.mode === 'plain' || request.profile === 'gdpr_return') && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
     return { ok: false, response: await apiError('plain_forbidden', 403) }
   }
   return { ok: true, scope }
@@ -315,7 +323,7 @@ export async function authorizeRunAction(
     )
   }
   const features = [run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant']
-  if (action === 'resume' && run.mode === 'plain') features.push('data_exit.export_plain')
+  if (action === 'resume' && (run.mode === 'plain' || runProfile(run) === 'gdpr_return')) features.push('data_exit.export_plain')
   return hasScopeFeatures(ctx, { tenantId: run.tenantId, organizationId: run.organizationId ?? null }, features)
 }
 

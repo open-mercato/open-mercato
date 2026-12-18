@@ -1,3 +1,4 @@
+jest.mock('../../lib/mfa-sudo', () => ({ requireMfaEnrollmentSudo: jest.fn().mockResolvedValue(undefined) }))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { EnforcementAudience, MfaEnforcementPolicy, UserMfaMethod } from '../../data/entities'
@@ -223,6 +224,61 @@ describe('MfaService', () => {
     })
   })
 
+  test('reuses one pending Email OTP row under the enrollment lock and updates secretHash', async () => {
+    const { service, registry, methods, em } = createServiceContext()
+    let sequence = 0
+    registry.register(createProvider({
+      type: 'otp_email',
+      allowMultiple: false,
+      setup: jest.fn(async () => ({ setupId: `email-setup-${++sequence}`, clientData: {} })),
+    }))
+    await service.setupMethod('user-1', 'otp_email', {})
+    await service.setupMethod('user-1', 'otp_email', {})
+    expect(methods).toHaveLength(1)
+    expect(methods[0].secret).toBe('email-setup-2')
+    expect(methods[0].secretHash).toBe(hashForLookup('email-setup-2'))
+    expect(em.execute).toHaveBeenCalledTimes(2)
+    expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['security:mfa:enrollment:user-1'])
+  })
+
+  test('prepares Email OTP outside the transaction and installs the pending challenge under the enrollment lock', async () => {
+    const { service, registry, methods, em } = createServiceContext()
+    const activatePendingSetup = jest.fn(() => {
+      expect(em.execute).toHaveBeenCalledWith(
+        expect.stringContaining('pg_advisory_xact_lock'), ['security:mfa:enrollment:user-1'],
+      )
+      return { setupId: 'prepared-email-setup', clientData: {} }
+    })
+    const prepareSetup = jest.fn(async () => {
+      expect(em.transactional).not.toHaveBeenCalled()
+      return activatePendingSetup
+    })
+    const provider = createProvider({ type: 'otp_email', allowMultiple: false, prepareSetup })
+    registry.register(provider)
+
+    await expect(service.setupMethod('user-1', 'otp_email', {})).resolves.toHaveProperty('setupId', 'prepared-email-setup')
+
+    expect(prepareSetup).toHaveBeenCalledTimes(1)
+    expect(provider.setup).not.toHaveBeenCalled()
+    expect(activatePendingSetup).toHaveBeenCalledTimes(1)
+    expect(methods[0]?.secret).toBe('prepared-email-setup')
+  })
+
+  test('rejects Email OTP preparation failures before opening the enrollment transaction', async () => {
+    const { service, registry, methods, em } = createServiceContext()
+    const error = new Error('[internal] Enrollment admission failed')
+    registry.register(createProvider({
+      type: 'otp_email',
+      allowMultiple: false,
+      prepareSetup: jest.fn().mockRejectedValue(error),
+    }))
+
+    await expect(service.setupMethod('user-1', 'otp_email', {})).rejects.toBe(error)
+
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(methods).toHaveLength(0)
+  })
+
   test('setupMethod delegates to provider and persists pending method', async () => {
     const { service, methods } = createServiceContext()
 
@@ -249,7 +305,7 @@ describe('MfaService', () => {
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.enrolled', expect.objectContaining({
       userId: 'user-1',
       methodType: 'totp',
-    }))
+    }), { tenantId: 'tenant-1', organizationId: 'org-1' })
   })
 
   test('confirms an encrypted pending secret using its lookup hash', async () => {
@@ -744,7 +800,7 @@ describe('MfaService', () => {
       expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.enrolled', expect.objectContaining({
         userId: 'customer-1',
         principalType: 'customer_user',
-      }))
+      }), { tenantId: 'tenant-1', organizationId: 'org-1' })
     })
 
     test('confirmMethod keeps the legacy advisory lock key for user principals', async () => {

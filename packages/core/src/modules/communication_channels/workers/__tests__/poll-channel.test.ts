@@ -1,6 +1,35 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
+import { InboundSourcesChangedError, assertInboundSourcesVersion, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+
+jest.mock('../../lib/inbound-sources-fence', () => {
+  const actual = jest.requireActual('../../lib/inbound-sources-fence')
+  return {
+    ...actual,
+    assertInboundSourcesVersion: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) throw new actual.InboundSourcesChangedError('changed')
+    }),
+    readInboundSourcesStaleReason: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      return current && currentVersion !== version ? 'changed' : null
+    }),
+    withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) return { current: false, reason: 'changed' }
+      try {
+        return { current: true, value: await work() }
+      } catch (error) {
+        if (actual.isInboundSourcesChangedError(error)) return { current: false, reason: error.reason }
+        throw error
+      }
+    }),
+  }
+})
 import { encodeCursor } from '../../lib/email-mime'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
@@ -626,6 +655,63 @@ describe('poll-channel worker behaviour', () => {
     })
   })
 
+  it('aborts the page like a transient failure, keeping the cursor, when the dead-letter check cannot run', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: any = {
+      id: 'c', isActive: true, status: 'connected', providerKey: 'imap', channelType: 'email',
+      capabilities: { realtimePush: false }, lastError: null, lastPolledAt: beforePoll, channelState: null,
+    }
+    const ingestExecute = jest.fn(async () => {
+      throw new Error('malformed MIME body')
+    })
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }))
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({ messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }, { externalMessageId: 'ext-2', body: 'y', subject: 's' }], nextCursor: undefined, hasMore: false }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.lastPolledAt).toBe(beforePoll)
+    expect(channel.lastError).toBe('transient_ingest_failure')
+  })
+
+  it('writes no dead-letter with the message content once the inbound sources changed during the page', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: any = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: null,
+    }
+    const ingestExecute = jest.fn(async () => {
+      channel.inboundSourcesUpdatedAt = new Date('2026-11-02T00:00:00.000Z')
+      throw new Error('malformed MIME body')
+    })
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }, { externalMessageId: 'ext-2', body: 'y', subject: 's' }],
+        nextCursor: undefined,
+        hasMore: false,
+      }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.lastPolledAt).toBe(beforePoll)
+    expect(channel.lastError).toBeNull()
+  })
+
   // TC-CHANNEL-EMAIL-028 — a permanently-unprocessable message must not stall
   // the channel: it lands in the dead-letter table and the cursor advances.
   it('writes a dead-letter and advances the cursor on a PERMANENT ingest failure', async () => {
@@ -855,7 +941,7 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     return em
   }
 
-  function makeJobCtx(dbRow: Row, fetchHistory: () => Promise<unknown>, commitError?: Error) {
+  function makeJobCtx(dbRow: Row, fetchHistory: (input?: unknown) => Promise<unknown>, commitError?: Error) {
     const adapter = { providerKey: 'imap', fetchHistory }
     return {
       jobId: 'job',
@@ -929,6 +1015,105 @@ describe('poll-channel concurrent jobs for the same channel', () => {
 
     expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8, pushStatus: 'active', watchExpirationMs: 2000 })
     expect(enqueueMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes configured inbound sources to fetchHistory and omits the field for a default channel', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const configured = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(makeJob(), makeJobCtx(configured, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    const defaults = makeRow({ uidValidity: 7, uidNext: 5 })
+    await handler(makeJob(), makeJobCtx(defaults, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    expect(calls[0].inboundSources).toEqual(['Offers'])
+    expect('inboundSources' in calls[1]).toBe(false)
+  })
+
+  it('discards the page when the inbound sources changed while the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.inboundSources = ['Invoices']
+        dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: true }
+      }),
+    )
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('writes no message, cursor or error when the inbound sources change after the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const execute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const ctx = makeJobCtx(dbRow, async () => {
+      dbRow.inboundSources = ['Invoices']
+      dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+      return { messages: [{ externalMessageId: 'from-removed-folder@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false }
+    })
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    await handler(makeJob(), ctx)
+    expect(execute).not.toHaveBeenCalled()
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('passes the starting version to every ingest and stops the page, writing nothing, when an ingest reports the sources changed', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const execute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      if (args.input.message.externalMessageId === 'b@x') throw new InboundSourcesChangedError('changed')
+      return { result: {}, logEntry: null }
+    })
+    const ctx = makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'a@x' }, { externalMessageId: 'b@x' }, { externalMessageId: 'c@x' }],
+      nextCursor: encode({ uidValidity: 7, uidNext: 9 }),
+      hasMore: false,
+    }))
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    await handler(makeJob(), ctx)
+    expect(execute.mock.calls.map((call) => call[1].input.message.externalMessageId)).toEqual(['a@x', 'b@x'])
+    expect(execute.mock.calls.every((call) => (call[1].input as { expectedInboundSourcesVersion?: number }).expectedInboundSourcesVersion === new Date('2026-01-02T00:00:00.000Z').getTime())).toBe(true)
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('treats a failing fence as a transient poll failure: cursor kept, error recorded, retried with backoff', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    ;(withInboundSourcesFence as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('timeout exceeded when trying to connect'), { code: 'ETIMEDOUT' }))
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'm@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false,
+    })))
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toEqual(expect.stringContaining('timeout'))
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), expect.objectContaining({ delayMs: expect.any(Number) }))
+  })
+
+  it('records unreadable inbound sources in lastError without leaving connected, and clears it on a clean poll', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers', 'Gone'] }
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+      sourceIssues: [{ source: 'Gone', code: 'not_found' }],
+    })))
+    expect(dbRow.status).toBe('connected')
+    expect(dbRow.lastError).toBe('inbound_source_unavailable:["Gone"]')
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 6 })
+
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+    })))
+    expect(dbRow.lastError).toBeNull()
   })
 
   it('keeps a requires_reauth status and its error set while the page was fetched', async () => {

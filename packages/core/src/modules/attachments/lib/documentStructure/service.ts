@@ -365,13 +365,16 @@ export function createAttachmentDocumentStructureService(
     if (!attachment) return null
     const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment, { decrypt: true })
     if (!partition) return null
+    const accessContext = scope.auth === undefined ? null : deps.accessContext?.() ?? null
     const access = await evaluateAttachmentAccess({
       auth: principal,
       attachment,
       partition,
       action: 'read',
-      context: scope.auth === undefined ? null : deps.accessContext?.() ?? null,
+      context: accessContext,
+      em,
       requireAuthForPublic: true,
+      requireParentEntityAccess: accessContext !== null,
     })
     return access.ok ? { attachment, scope: normalized } : null
   }

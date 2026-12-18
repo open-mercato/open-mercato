@@ -66,7 +66,7 @@ worker system-email-delivery({ deliveryId, scope, attempt })
   ├─ deliverSystemEmail(container, toPayload(row), toBody(row))
   │    ├─ ok        → status='sent', sentAt=now, purge content fields
   │    └─ throws    → c = classifyOutboundError(err)
-  │                   attempts += 1, lastError = c.message (truncated, no body content)
+  │                   attempts += 1, lastError = fixed transient/permanent classification
   │                   transient && attempts < max → status='pending', re-enqueue with backoff
   │                   else → status='failed', purge content, emit delivery_failed, reportError
 ```
@@ -85,7 +85,14 @@ Re-enqueue uses `queue.enqueue(payload, { delayMs })`, exactly like `outbound-de
 
 ### Retention
 
-Content fields (`recipient`, `subject`, `html_body`, `text_body`, `attachments`, `reply_to`) are set to `NULL` when a row reaches `sent` or `failed`. Metadata (status, attempts, timestamps, provider key, last error) is kept for diagnostics. Pruning old rows is out of scope for v1 (see Non-goals); the row is small once purged.
+Content fields (`recipient`, `subject`, `html_body`, `text_body`, `attachments`, `reply_to`) are set to `NULL` when a row reaches `sent` or `failed`. `last_error` is also set to `NULL` on every terminal outcome, including enqueue failure. Pending retries store only a fixed transient/permanent classification; provider exception text can contain recipients or one-time links and must never be persisted or emitted to events, logs, or telemetry. Metadata (status, attempts, timestamps, provider key) is kept for diagnostics. Pruning old rows is out of scope for v1 (see Non-goals); the row is small once purged.
+
+### Historical diagnostic cleanup (#12881)
+
+Existing terminal rows are skipped by the idempotent worker. Apply the module-owned `communication_channels.purge-terminal-system-email-errors@0.11.0` upgrade action once per tenant through the supported upgrade-actions runner (CLI with `--allow-tenant-wide`, or HTTP `/api/upgrade_actions/actions` with unrestricted tenant-wide `configs.manage` authority — organization-scoped administrators are denied with HTTP 403 and do not see tenant-wide actions in `GET`). It is explicitly tenant-wide: all organizations and organization-less deliveries in that tenant are covered. The atomic update clears only non-null `last_error` on `sent`/`failed` rows; pending deliveries, content, status, attempts and other tenants remain untouched. Repeating the action is harmless. No schema migration or inverse action restores discarded sensitive data.
+
+This action does not rewrite historical persistent events, telemetry, application logs, queue archives, or backups. Operators must use their existing scoped retention/deletion facilities for pre-upgrade `communication_channels.system_email.delivery_failed` events and system-email worker/enqueue error records in every sink and replica, and expire affected backups under their retention policy. Restrict access while cleanup is pending; revoke or expire any exposed one-time links through the normal account security workflow. Never export raw diagnostics for review.
+
 
 ## Architecture
 
@@ -132,7 +139,7 @@ Concurrency 5 keeps the module's added pool usage well inside the queue connecti
 | `from_is_instance_default` | boolean | preserves today's tenant-sender precedence |
 | `reply_to` | text, null | **encrypted**; purged |
 | `provider_key` | text, null | the configured provider before each attempt, replaced by the provider actually used on success |
-| `last_error` | text, null | classified message, truncated to 1000 chars, never body content |
+| `last_error` | text, null | fixed classification while pending; NULL when sent or failed |
 | `sent_at` | timestamptz, null | |
 | `created_at`, `updated_at` | timestamptz | `updated_at` per platform convention |
 
@@ -204,3 +211,4 @@ Backward compatibility: no contract surface is removed or changed; the default m
 - 2026-10-29 — Initial draft.
 - 2026-10-29 — Implemented: entity + migration (with encryption map backfill), queue, worker, per-call `delivery` option, env docs, test-seed hooks, unit and integration tests. Added `OM_SYSTEM_EMAIL_RETRY_BASE_MS`; integration coverage moved to the test-seed endpoint because the delivery mode is instance-wide.
 - 2026-10-29 — Review: resend-invite and quote send pin `delivery: 'sync'`; an enqueue failure now reaches `reportError`.
+- 2026-12-16 — Privacy review: terminal diagnostics are purged; added tenant-wide historical cleanup and operator retention guidance. Regression paths: `TC-CHANNEL-SYSEMAIL-001` asserts terminal `lastError: null`; `TC-CHANNEL-SYSEMAIL-002` covers real database cleanup across organizations and null-organization rows, tenant isolation, pending/content preservation and idempotence. Live execution awaits isolated QA provisioning.

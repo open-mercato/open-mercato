@@ -347,6 +347,7 @@ describe('createAgentFilesExtension', () => {
       principal: { roleFeatures: ['customers.deals.view'], toolAcl: 'intersect' },
       untrustedInputs: [{ label: 'Notes', path: 'deal.notes' }],
       modelSettings: { temperature: 0 },
+      outputRepair: false,
     }
     fs.writeFileSync(path.join(agentDir, 'GOVERNANCE.json'), JSON.stringify(governance), 'utf8')
 
@@ -359,7 +360,7 @@ describe('createAgentFilesExtension', () => {
       'utf8',
     )
     expect(manifest).toContain(
-      'governance: {"principal":{"roleFeatures":["customers.deals.view"],"toolAcl":"intersect"},"modelSettings":{"temperature":0},"untrustedInputs":[{"label":"Notes","path":"deal.notes"}]}',
+      'governance: {"principal":{"roleFeatures":["customers.deals.view"],"toolAcl":"intersect"},"modelSettings":{"temperature":0},"untrustedInputs":[{"label":"Notes","path":"deal.notes"}],"outputRepair":false}',
     )
     expect(manifest).toContain('export type FileAgentGovernance')
     expect(manifest).toContain('"path":"GOVERNANCE.json"')
@@ -386,6 +387,7 @@ describe('createAgentFilesExtension', () => {
     ['an unknown key', { allowedActions: [] }, /unknown key "allowedActions"/],
     ['a non-array integrity', { integrity: { id: 'x' } }, /"integrity" must be an array/],
     ['a non-object principal', { principal: ['customers.deals.view'] }, /"principal" must be an object/],
+    ['a non-boolean outputRepair', { outputRepair: 'false' }, /"outputRepair" must be a boolean/],
     ['a top-level array', [], /expected a JSON object/],
   ])('fails generation on a GOVERNANCE.json with %s', (_label, content, message) => {
     const fixture = makeRepoFixture()
