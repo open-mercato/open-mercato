@@ -177,6 +177,53 @@ describe('deleteChannelCommand behaviour', () => {
     expect(pushUnregisterMock).toHaveBeenCalledTimes(1)
   })
 
+  it('batches channel inbox state cleanup on personal channel delete', async () => {
+    const channel = {
+      id: validInput.channelId,
+      userId: validInput.userId,
+      tenantId: validInput.scope.tenantId,
+      organizationId: ORG,
+      providerKey: 'gmail',
+      externalIdentifier: 'owner@example.com',
+      isPrimary: false,
+      deletedAt: null as Date | null,
+    }
+    const clearForThreads = jest.fn(async () => undefined)
+    const em = {
+      findOne: jest.fn(async () => channel),
+      find: jest.fn(async () => [
+        { messageThreadId: 'thread-1', organizationId: ORG },
+        { messageThreadId: 'thread-2', organizationId: ORG },
+      ]),
+      flush: jest.fn(async () => undefined),
+    }
+    const ctx = {
+      container: {
+        resolve: ((name: string) => {
+          if (name === 'em') return { fork: () => em }
+          if (name === 'messagesClearChannelInboxStates') return { clearForThread: jest.fn(), clearForThreads }
+          return null
+        }) as <T>(name: string) => T,
+      },
+      auth: null,
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    } as never
+
+    const result = await deleteChannelCommand.execute(
+      { ...validInput, scope: { tenantId: validInput.scope.tenantId, organizationId: ORG } },
+      ctx,
+    )
+    expect(result).toMatchObject({ status: 'deleted', channelId: channel.id })
+    expect(clearForThreads).toHaveBeenCalledTimes(1)
+    expect(clearForThreads).toHaveBeenCalledWith(
+      em,
+      { tenantId: validInput.scope.tenantId, organizationId: ORG },
+      ['thread-1', 'thread-2'],
+    )
+  })
+
   it('undo() clears deletedAt to restore the row', async () => {
     const channel = { id: validInput.channelId, deletedAt: new Date() as Date | null, isPrimary: false }
     const em = { findOne: jest.fn(async () => channel), find: jest.fn(async () => []), flush: jest.fn(async () => undefined) }

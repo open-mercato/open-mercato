@@ -383,10 +383,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   })
 
   const injectedTabIds = React.useMemo(() => injectedTabs.map((tab) => tab.id), [injectedTabs])
+  const resolvedUrlTab = React.useMemo<CompanyTabId>(
+    () => resolveLegacyTab(searchParams?.get('tab'), injectedTabIds),
+    [searchParams, injectedTabIds],
+  )
   React.useEffect(() => {
-    const requested = resolveLegacyTab(searchParams?.get('tab'), injectedTabIds)
-    setActiveTab(requested === 'deals' && isDealsAccessReady && !canViewDeals ? 'people' : requested)
-  }, [searchParams, injectedTabIds, isDealsAccessReady, canViewDeals])
+    setActiveTab(resolvedUrlTab)
+  }, [resolvedUrlTab])
 
   // Tags
   const handleTagsChange = React.useCallback((nextTags: TagSummary[]) => {
@@ -412,9 +415,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   // on a tab that no longer exists for them. Wait for the granted features to load
   // so a permitted user is never bounced off the tab mid-fetch.
   React.useEffect(() => {
-    if (!isDealsAccessReady || canViewDeals) return
-    setActiveTab((current) => (current === 'deals' ? 'people' : current))
-  }, [isDealsAccessReady, canViewDeals])
+    if (!isDealsAccessReady || canViewDeals || activeTab !== 'deals') return
+    setActiveTab('people')
+  }, [activeTab, isDealsAccessReady, canViewDeals])
 
   // Deals scope
   const dealsScope = React.useMemo(
