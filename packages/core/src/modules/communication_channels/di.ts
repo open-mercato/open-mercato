@@ -17,9 +17,8 @@ import { ensureTestSeedAdapterRegistered } from './lib/test-seed'
 import { sendAsUser } from './lib/send-as-user'
 import { isSystemEmailTransportConfigured, sendSystemEmail } from './lib/system-email'
 import { resolveChannelTypeSafely } from './lib/resolve-channel-type'
-import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
+import { buildChannelInboxPredicate, resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
 import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
-import { buildChannelInboxPredicate } from './lib/channel-inbox-predicate'
 import {
   createCommunicationChannelsPrivacyHandler,
   type IntegrationCredentialsDeleter,

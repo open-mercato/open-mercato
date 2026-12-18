@@ -18,7 +18,7 @@ import {
   type ComposeTransactionGuard,
   type MailboxComposeTransaction,
 } from '@open-mercato/shared/modules/messages/compose-payload'
-import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { ensureChannelInboxRecipient } from '../lib/participantScope'
 import { Message, MessageObject, MessageChannelInboxState, MessageRecipient, type MessageActionData } from '../data/entities'
 import { emitMessagesEvent } from '../events'
 import {

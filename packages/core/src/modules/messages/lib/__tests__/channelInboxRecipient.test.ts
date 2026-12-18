@@ -9,9 +9,8 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import { MessageChannelInboxState } from '../../data/entities'
-import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
-import { ensureChannelInboxRecipient } from '../channelInboxRecipient'
-import type { MessagesParticipantScopeDatabase } from '../participantScope'
+import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-thread-access'
+import { ensureChannelInboxRecipient, type MessagesParticipantScopeDatabase } from '../participantScope'
 
 const canUseChannelThreadFallbackMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()

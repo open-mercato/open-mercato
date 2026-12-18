@@ -1,7 +1,7 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery } from 'kysely'
 import { describe, expect, it, jest } from '@jest/globals'
 import { GET } from '../route'
-import { buildChannelInboxPredicate } from '../../../../communication_channels/lib/channel-inbox-predicate'
+import { buildChannelInboxPredicate } from '../../../../communication_channels/lib/channel-thread-access'
 import type { MessagesParticipantScopeDatabase } from '../../../lib/participantScope'
 
 const resolveMessageContextMock = jest.fn<(...args: unknown[]) => Promise<unknown>>()

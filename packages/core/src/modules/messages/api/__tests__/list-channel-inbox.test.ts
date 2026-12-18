@@ -17,7 +17,7 @@ import {
 } from 'kysely'
 import { Message } from '../../data/entities'
 import type { MessagesParticipantScopeDatabase } from '../../lib/participantScope'
-import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
+import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-thread-access'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const orgId = '22222222-2222-4222-8222-222222222222'

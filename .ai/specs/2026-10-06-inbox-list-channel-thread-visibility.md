@@ -3,7 +3,7 @@
 > **Status:** Implemented for owner review. Messages and Communication Channels sign-off remains pending.
 > **Issue:** [open-mercato#6106](https://github.com/open-mercato/open-mercato/issues/6106) (follow-up to #5645 / #5535)
 > **PR:** [open-mercato#9634](https://github.com/open-mercato/open-mercato/pull/9634), carried forward from [open-mercato#6964](https://github.com/open-mercato/open-mercato/pull/6964)
-> **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`) and `communication_channels` (`lib/channel-inbox-predicate.ts`, `data/enrichers.ts`, `di.ts`)
+> **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`) and `communication_channels` (`lib/channel-thread-access.ts`, `data/enrichers.ts`, `di.ts`)
 
 ## Access policy proposed for owner review
 
@@ -59,7 +59,7 @@ Before rollout, record the following in a restricted deployment review.
 
 ### A. Hub predicate: inbound, unassigned, accessible channel
 
-`communication_channels/lib/channel-inbox-predicate.ts` — `buildChannelInboxPredicate(eb, scope, actor)` returns a SQL expression over the outer `messages as m` row:
+`communication_channels/lib/channel-thread-access.ts` — `buildChannelInboxPredicate(eb, scope, actor)` returns a SQL expression over the outer `messages as m` row:
 
 The inbound link must match the message, the unassigned mapping must match both the message thread and the linked external conversation, and the conversation must belong to the mapped channel. The link, mapping, and conversation must share the caller's tenant and organization.
 
@@ -69,7 +69,7 @@ The optional DI service `communicationChannelsBuildChannelInboxPredicate` applie
 
 ### B. Caller gate and resolver
 
-`messages/lib/channelThreadWidening.ts` — `resolveChannelInboxPredicate(container, scope)`:
+`messages/lib/participantScope.ts` — `resolveChannelInboxPredicate(container, scope)`:
 
 - Returns `null` unless the caller holds `messages.view` through RBAC (`canUseChannelThreadFallback`, wildcard-aware). The JWT carries no feature claim, so the check is never read from `ctx.auth`.
 - Returns `null` when the hub service is not registered or not callable.

@@ -1,7 +1,6 @@
 import { asFunction, asValue, createContainer } from 'awilix'
 import { DummyDriver, expressionBuilder, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql } from 'kysely'
-import { resolveChannelInboxPredicate } from '../channelThreadWidening'
-import type { MessagesParticipantScopeDatabase } from '../participantScope'
+import { resolveChannelInboxPredicate, type MessagesParticipantScopeDatabase } from '../participantScope'
 
 const SCOPE = {
   userId: 'operator-1',

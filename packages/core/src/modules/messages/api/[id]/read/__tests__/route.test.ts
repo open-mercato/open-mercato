@@ -4,7 +4,8 @@ import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/d
 const resolveMessageContextMock = jest.fn()
 const ensureChannelInboxRecipientMock = jest.fn(async (..._args: unknown[]) => null as unknown)
 
-jest.mock('@open-mercato/core/modules/messages/lib/channelInboxRecipient', () => ({
+jest.mock('@open-mercato/core/modules/messages/lib/participantScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/messages/lib/participantScope'),
   ensureChannelInboxRecipient: (...args: unknown[]) => ensureChannelInboxRecipientMock(...args),
 }))
 

@@ -8,10 +8,10 @@ import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
 } from '../../messages/lib/channelThreadAccess'
 import {
+  resolveChannelInboxPredicate,
   applyMessageParticipantScope,
   type MessagesParticipantScopeDatabase,
 } from '../../messages/lib/participantScope'
-import { resolveChannelInboxPredicate } from '../../messages/lib/channelThreadWidening'
 import { assertCanAccessChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { sanitizeChannelHtml } from '../lib/sanitize-channel-html'
 import {

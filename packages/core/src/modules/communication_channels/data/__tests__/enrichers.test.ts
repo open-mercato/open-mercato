@@ -11,7 +11,7 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import { applyMessageParticipantScope, type MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
-import { buildChannelInboxPredicate } from '../../lib/channel-inbox-predicate'
+import { buildChannelInboxPredicate } from '../../lib/channel-thread-access'
 
 const findEnricher = (id: string): ResponseEnricher => {
   const e = enrichers.find((x) => x.id === id)

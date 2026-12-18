@@ -29,7 +29,6 @@ import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
   resolveMessageChannelThreadAccess,
 } from '../lib/channelThreadAccess'
-import { resolveChannelInboxPredicate } from '../lib/channelThreadWidening'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMessageActionData } from '../lib/actions'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
@@ -44,7 +43,7 @@ import {
   canUseMessageEmailFeature,
   resolveMessageContext,
 } from '../lib/routeHelpers'
-import { applyMessageParticipantScope, channelInboxStateColumn, channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../lib/participantScope'
+import { resolveChannelInboxPredicate, applyMessageParticipantScope, channelInboxStateColumn, channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../lib/participantScope'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
