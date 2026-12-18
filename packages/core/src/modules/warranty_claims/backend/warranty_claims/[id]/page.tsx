@@ -793,6 +793,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
   const [events, setEvents] = React.useState<ClaimEvent[]>([])
   const [attachmentCount, setAttachmentCount] = React.useState(0)
   const [claimAttachments, setClaimAttachments] = React.useState<AiAssessAttachmentItem[]>([])
+  const [claimAttachmentsLoading, setClaimAttachmentsLoading] = React.useState(false)
   const [attachmentRefreshTick, setAttachmentRefreshTick] = React.useState(0)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -1010,7 +1011,11 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
 
   React.useEffect(() => {
     let cancelled = false
-    if (!claim || claim.id !== id || !featureAccess.attachmentsView) return
+    if (!claim || claim.id !== id || !featureAccess.attachmentsView) {
+      setClaimAttachmentsLoading(false)
+      return
+    }
+    setClaimAttachmentsLoading(true)
     void apiCall<{ items?: unknown[] }>(
       `/api/attachments?entityId=${encodeURIComponent('warranty_claims:warranty_claim')}&recordId=${encodeURIComponent(claim.id)}`,
       { headers: { 'x-om-forbidden-redirect': '0' } },
@@ -1027,6 +1032,9 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
           module: 'warranty_claims',
           code: 'warranty_claims.attachment_count_failed',
         })
+      })
+      .finally(() => {
+        if (!cancelled) setClaimAttachmentsLoading(false)
       })
     return () => {
       cancelled = true
@@ -2471,6 +2479,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                               canManage={canAssessLines}
                               canViewAttachments={featureAccess.attachmentsView}
                               claimAttachments={claimAttachments}
+                              claimAttachmentsLoading={claimAttachmentsLoading}
                               onRefresh={loadData}
                             />
                           </div>

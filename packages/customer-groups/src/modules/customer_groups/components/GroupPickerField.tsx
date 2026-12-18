@@ -100,13 +100,13 @@ export function GroupPickerField({
   const labelId = React.useId()
   const currentId = typeof value === 'string' ? value.trim() : ''
   const [lookupState, setLookupState] = React.useState<LookupState | null>(null)
-  const knownGroupsRef = React.useRef<Map<string, RemoteGroup>>(new Map())
+  const [knownGroups, setKnownGroups] = React.useState<Record<string, RemoteGroup>>({})
 
   const cachedGroup =
     currentId && lookupState?.id !== currentId
-      ? knownGroupsRef.current.get(currentId) ?? null
+      ? knownGroups[currentId] ?? null
       : null
-  const isResolving = Boolean(currentId) && lookupState?.id !== currentId && !cachedGroup
+  const isLoading = Boolean(currentId) && lookupState?.id !== currentId && !cachedGroup
 
   React.useEffect(() => {
     let cancelled = false
@@ -114,7 +114,7 @@ export function GroupPickerField({
       setLookupState(null)
       return
     }
-    const cached = knownGroupsRef.current.get(currentId)
+    const cached = knownGroups[currentId]
     if (cached) {
       setLookupState({ id: currentId, status: 'found', group: cached })
       return
@@ -122,7 +122,7 @@ export function GroupPickerField({
     lookupGroup(currentId).then((group) => {
       if (cancelled) return
       if (group) {
-        knownGroupsRef.current.set(currentId, group)
+        setKnownGroups((prev) => (prev[currentId] === group ? prev : { ...prev, [currentId]: group }))
         setLookupState({ id: currentId, status: 'found', group })
       } else {
         setLookupState({ id: currentId, status: 'unknown' })
@@ -131,16 +131,20 @@ export function GroupPickerField({
     return () => {
       cancelled = true
     }
-  }, [currentId])
+  }, [currentId, knownGroups])
 
   const loadSuggestions = React.useCallback(async (query?: string): Promise<ComboboxOption[]> => {
     const items = await loadGroupItems(query, '20')
     const options: ComboboxOption[] = []
+    const discovered: Record<string, RemoteGroup> = {}
     for (const item of items) {
       const option = mapGroup(item, t)
       if (!option) continue
-      knownGroupsRef.current.set(option.value, item)
+      discovered[option.value] = item
       options.push(option)
+    }
+    if (Object.keys(discovered).length > 0) {
+      setKnownGroups((prev) => ({ ...prev, ...discovered }))
     }
     return options
   }, [t])
@@ -156,7 +160,7 @@ export function GroupPickerField({
   )
 
   const seedOptions = React.useMemo<ComboboxOption[] | undefined>(() => {
-    if (!currentId || isResolving) return undefined
+    if (!currentId || isLoading) return undefined
     const resolvedGroup =
       lookupState?.id === currentId && lookupState.status === 'found'
         ? lookupState.group
@@ -169,7 +173,7 @@ export function GroupPickerField({
       return [{ value: unknownId, label: unknownGroupLabel }]
     }
     return undefined
-  }, [cachedGroup, currentId, isResolving, lookupState, t, unknownGroupLabel, unknownId])
+  }, [cachedGroup, currentId, isLoading, lookupState, t, unknownGroupLabel, unknownId])
 
   return (
     <div className="space-y-2" data-crud-field-id="customerGroupId" role="group" aria-labelledby={labelId}>
@@ -177,9 +181,9 @@ export function GroupPickerField({
         {t('customer_groups.widgets.groupPicker.label', 'Customer group')}
       </Label>
       <ComboboxInput
-        value={isResolving ? '' : currentId}
+        value={isLoading ? '' : currentId}
         onChange={(next) => onChange(next || null)}
-        disabled={disabled || isResolving}
+        disabled={disabled || isLoading}
         allowCustomValues={false}
         clearable={clearable}
         placeholder={t('customer_groups.widgets.groupPicker.placeholder', 'Search customer groups…')}

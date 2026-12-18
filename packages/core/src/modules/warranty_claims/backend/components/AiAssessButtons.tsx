@@ -66,6 +66,7 @@ type AiAssessButtonsProps = {
   canManage: boolean
   canViewAttachments?: boolean
   claimAttachments?: AiAssessAttachmentItem[]
+  claimAttachmentsLoading?: boolean
   onRefresh: () => Promise<void>
 }
 
@@ -262,6 +263,7 @@ export function AiAssessButtons({
   canManage,
   canViewAttachments = true,
   claimAttachments,
+  claimAttachmentsLoading = false,
   onRefresh,
 }: AiAssessButtonsProps) {
   const t = useT()
@@ -418,8 +420,9 @@ export function AiAssessButtons({
     }
   }
 
+  const isLoadingAttachments = loadingAttachments || claimAttachmentsLoading
   if (!canManage && !damage && !proof) return null
-  if (loadingAttachments && !attachments.length && !damage && !proof) {
+  if (isLoadingAttachments && !attachments.length && !damage && !proof) {
     return (
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <Spinner size="sm" />
@@ -439,7 +442,7 @@ export function AiAssessButtons({
           )}
         </p>
       ) : null}
-      {canManage && canViewAttachments !== false && !attachments.length && !loadingAttachments && !error ? (
+      {canManage && canViewAttachments !== false && !attachments.length && !isLoadingAttachments && !error ? (
         <p className="text-xs text-muted-foreground">
           {t(
             'warranty_claims.ai.assess.noAttachments',

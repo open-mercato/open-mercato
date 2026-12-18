@@ -105,6 +105,14 @@ describe('createActionLabelResolver', () => {
     // Same-module + .audit. key must win.
     expect(resolvePl({ commandId: 'sales.orders.export', actionLabel: 'Export order' }))
       .toBe('Eksportuj zamówienie')
+    // Unrelated non-audit UI keys from another module must NOT hijack a custom actionLabel
+    expect(resolvePl({ commandId: 'devices.sync.run', actionLabel: 'Export order' }))
+      .toBe('Eksportuj zamówienie') // matched via cross-module .audit. key
+    const scopedEn = { 'other.unrelated.badge': 'Active' }
+    const scopedPl = { 'other.unrelated.badge': 'Aktywna' }
+    const resolveScopedPl = createActionLabelResolver(scopedPl, [scopedEn])
+    expect(resolveScopedPl({ commandId: 'devices.sync.run', actionLabel: 'Active' }))
+      .toBe('Active')
   })
 
   it('falls back to commandId-derived candidate key when stored label is an untranslated fallback literal', () => {

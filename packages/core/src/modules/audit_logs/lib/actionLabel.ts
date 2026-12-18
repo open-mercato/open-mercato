@@ -1,6 +1,7 @@
 import type { Locale } from '@open-mercato/shared/lib/i18n/config'
 import type { Dict } from '@open-mercato/shared/lib/i18n/context'
 import { getSupportedLocales, loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export type ActionLabelEntry = {
   commandId: string
@@ -69,7 +70,7 @@ function scoreReverseMatchKey(key: string, moduleId: string | null): number {
   if (isSameModule && isAuditKey) return 4
   if (isSameModule) return 3
   if (isAuditKey || key.startsWith('audit_logs.')) return 2
-  return 1
+  return 0
 }
 
 export function createActionLabelResolver(
@@ -164,7 +165,12 @@ export async function createActionLabelLocalizer(options?: {
     otherLocales.map(async (loc) => {
       try {
         return await loadDictionary(loc)
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, {
+          module: 'audit_logs',
+          code: 'audit_logs.action_label_dictionary_load_failed',
+          attributes: { locale: loc },
+        })
         return {}
       }
     }),

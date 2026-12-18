@@ -95,7 +95,7 @@ export function AuditLogsActions({
   const noneLabel = t('audit_logs.common.none')
   const describeAction = React.useCallback((item: ActionLogItem) => ({
     action: formatActionLabel(item, t),
-    record: auditRecordName(item) || formatResource(item, noneLabel),
+    record: auditRecordName(item) || formatResource(item, noneLabel, t),
   }), [t, noneLabel])
   const latestPerResource = React.useMemo(() => {
     const map = new Map<string, string>()
