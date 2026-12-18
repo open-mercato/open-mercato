@@ -175,6 +175,12 @@ const inventoryProfileValidationError = {
   schema: inventoryProfileValidationErrorSchema,
 }
 
+const inventoryProfileTrackedStockError = {
+  status: 409,
+  description: 'Lot or serial tracking would be turned off while the covered variants still hold lot- or serial-tracked stock (code `inventory_profile_has_tracked_stock`).',
+  schema: z.object({ error: z.string(), code: z.literal('inventory_profile_has_tracked_stock') }),
+}
+
 export const openApi = createWmsCrudOpenApi({
   resourceName: 'Inventory profile',
   pluralName: 'Inventory profiles',
@@ -189,11 +195,12 @@ export const openApi = createWmsCrudOpenApi({
     schema: productInventoryProfileUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description: 'Updates an inventory profile by id. Reuses the catalogProductId/catalogVariantId pairing check whenever either id changes.',
-    errors: [inventoryProfileValidationError],
+    errors: [inventoryProfileValidationError, inventoryProfileTrackedStockError],
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
     responseSchema: defaultOkResponseSchema,
     description: 'Soft-deletes an inventory profile by id.',
+    errors: [inventoryProfileTrackedStockError],
   },
 })
