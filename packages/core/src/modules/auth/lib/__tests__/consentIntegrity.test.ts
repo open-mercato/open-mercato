@@ -250,3 +250,29 @@ describe('consentIntegrity versioned golden vectors, prefix dispatch, and salt r
       .toBe(deriveConsentSubjectRef(salt, '11111111-1111-4111-8111-111111111111'))
   })
 })
+
+it('seals marketing wording evidence and preserves verification of legacy events', () => {
+  const { computeConsentEventIntegrityHash, verifyConsentEventIntegrityHash } = loadModule()
+  const event = {
+    subjectRef: 'subject-ref',
+    consentType: 'marketing_email',
+    action: 'granted' as const,
+    occurredAt: '2026-01-01T00:00:00.000Z',
+  }
+  const labeled = { ...event, labelKey: 'onboarding.form.marketingLabel', labelHash: 'a'.repeat(64) }
+  const legacySeal = computeConsentEventIntegrityHash(event)
+  const seal = computeConsentEventIntegrityHash(labeled)
+
+  expect(legacySeal).toMatch(/^cev1:/)
+  expect(seal).toMatch(/^cev2:/)
+  expect(verifyConsentEventIntegrityHash(event, legacySeal)).toBe(true)
+  expect(verifyConsentEventIntegrityHash(labeled, seal)).toBe(true)
+  expect(verifyConsentEventIntegrityHash(event, seal)).toBe(false)
+  expect(verifyConsentEventIntegrityHash({ ...labeled, labelKey: 'other' }, seal)).toBe(false)
+  expect(verifyConsentEventIntegrityHash({ ...labeled, labelHash: 'b'.repeat(64) }, seal)).toBe(false)
+
+  // Multi-byte UTF-8 tampered hash with identical UTF-16 length must return false without throwing RangeError
+  const multiByteTampered = `${seal.slice(0, -1)}é`
+  expect(multiByteTampered.length).toBe(seal.length)
+  expect(verifyConsentEventIntegrityHash(labeled, multiByteTampered)).toBe(false)
+})

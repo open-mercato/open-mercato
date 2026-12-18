@@ -38,6 +38,7 @@ import {
 } from './runStore'
 import { recordSubjectDsrAction, recordSubjectErasureDsrAction } from './subjectAudit'
 import {
+  buildCoverageUnknownBlockers,
   canonicalJson,
   createPlanHashToken,
   previewBatchSubjectErasure,
@@ -51,7 +52,7 @@ import {
 } from './subjectErasurePlanner'
 import { estimateSubjects, type SubjectEstimateResult } from './subjectEstimator'
 import { maskEmail, maskGeneric } from './subjectMasking'
-import { buildSubjectPrivacyRegistry, type SubjectPrivacyRegistry } from './subjectRegistry'
+import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry, type SubjectPrivacyRegistry } from './subjectRegistry'
 import { resolveSubjects, type ResolveSubjectsResult } from './subjectResolver'
 import { DataExitError } from './tableJsonExporter'
 
@@ -128,7 +129,13 @@ function toStoredSubjectRequest(
 export function createDataExitSubjectErasureService(deps: DataExitSubjectErasureServiceDeps) {
   const nowFn = deps.now ?? (() => new Date())
   const enqueue = deps.enqueue ?? ((runId: string) => enqueueDataExitRun(runId))
-  const getRegistry = () => deps.registry ?? buildSubjectPrivacyRegistry()
+  const getRegistry = () =>
+    deps.registry ??
+    buildSubjectPrivacyRegistry(undefined, undefined, {
+      orm: deps.em,
+      container: deps.container,
+      requireOrmMetadata: true,
+    })
 
   const scopeOf = (operator: DataExitSubjectOperator): PrivacyScope => ({
     tenantId: operator.tenantId,
@@ -364,6 +371,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
     ): Promise<BatchSubmitErasureResult> {
       const now = nowFn()
       const registry = getRegistry()
+      assertKnownSubjectKinds(registry, input.subjects)
       const policy: PrivacyHardDeletePolicy = input.hardDeletePolicy ?? 'strict'
 
       const verified = verifyPlanHashToken(
@@ -391,6 +399,17 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       const expectedPhrase = `${expectedVerb} ${countForPhrase} ${countForPhrase === 1 ? 'SUBJECT' : 'SUBJECTS'}`
       if (input.confirmationText.trim() !== expectedPhrase) {
         throw new DataExitError('confirmation_mismatch', 'Confirmation phrase does not match.')
+      }
+
+      const coverageBlockers = buildCoverageUnknownBlockers(registry)
+      if (coverageBlockers.length > 0) {
+        if (eligibleConfirmedCount > 0) {
+          throw new DataExitError('plan_stale', 'Erasure coverage changed since preview; run a fresh preview.')
+        }
+        throw new ErasureBlockedError(
+          coverageBlockers,
+          'Batch erasure is blocked while privacy coverage is unknown.',
+        )
       }
 
       const requiresApproval = await isTwoPersonErasureApprovalRequired(deps.container, operator.tenantId)
@@ -616,6 +635,13 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       operator: DataExitSubjectOperator,
       run: DataExitRun,
     ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
+      const coverageBlockers = buildCoverageUnknownBlockers(getRegistry())
+      if (coverageBlockers.length > 0) {
+        throw new ErasureBlockedError(
+          coverageBlockers,
+          'Erasure retry is blocked while privacy coverage is unknown.',
+        )
+      }
       const updated = await retryErasureRun(deps.em, run.id, nowFn())
       await enqueue(updated.id)
       return {
@@ -699,6 +725,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       }
 
       const subjects = Array.from(subjectMap.values())
+      assertKnownSubjectKinds(registry, subjects)
       const estimate = await estimateSubjects(
         { container: deps.container, registry },
         { scope, subjects, identifiers: input.identifiers },

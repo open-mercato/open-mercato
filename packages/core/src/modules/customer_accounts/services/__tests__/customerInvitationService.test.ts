@@ -198,6 +198,7 @@ describe('CustomerInvitationService invitation terminal transitions', () => {
       ...scope,
       emailVerifiedAt: null,
       lastLoginAt: null,
+      sessionsRevokedAt: null,
       isActive: true,
       deletedAt: null,
     }, expect.objectContaining({ passwordHash: null, isActive: false, deletedAt: expect.any(Date) }))
@@ -248,13 +249,13 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
       nativeUpdate: jest.fn(async () => 1),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'nativeUpdate' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
@@ -317,6 +318,7 @@ describe('CustomerInvitationService.acceptInvitation — role lookup batching', 
       organizationId,
       deletedAt: null,
     })
+    expect(roleFinds[0][2]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } })
     expect(mockEm.findOne).not.toHaveBeenCalledWith(CustomerRole, expect.anything())
 
     const linkCreates = (mockEm.create as jest.Mock).mock.calls.filter((call) => call[0] === CustomerUserRole)
@@ -449,13 +451,13 @@ describe('CustomerInvitationService.acceptInvitation — soft-deleted email reus
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(),
       flush: jest.fn(async () => undefined),
       nativeUpdate: jest.fn(async () => 1),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'nativeUpdate' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })
@@ -571,12 +573,12 @@ describe('CustomerInvitationService.createInvitation — pending-invitation dedu
   beforeEach(() => {
     jest.clearAllMocks()
     mockEm = {
+      transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
       find: jest.fn(),
       findOne: jest.fn(),
       create: jest.fn((_: unknown, data: unknown) => data as any),
       persist: jest.fn(() => mockEm),
       flush: jest.fn(async () => undefined),
-      transactional: jest.fn(async (operation: (transactionEm: EntityManager) => Promise<unknown>) => operation(mockEm as unknown as EntityManager)),
     } as unknown as jest.Mocked<Pick<EntityManager, 'find' | 'findOne' | 'create' | 'persist' | 'flush' | 'transactional'>>
     service = new CustomerInvitationService(mockEm as unknown as EntityManager)
   })

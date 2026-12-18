@@ -35,8 +35,29 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
+import {
+  OUTBOUND_POLICY_DENIED_CODE,
+  defaultOutboundDenialMessage,
+  evaluateOutboundPolicies,
+  hasOutboundPoliciesToEvaluate,
+  normalizeOutboundRecipients,
+  type OutboundPolicyContext,
+  type OutboundPolicyRecipientDecision,
+} from '../../messages/lib/outboundPolicy'
 
 const logger = createLogger('communication_channels')
+const OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY = 'outboundRequiredPolicyIds'
+const OUTBOUND_POLICY_CONTEXT_METADATA_KEY = 'outboundPolicyContext'
+
+function omitHubOwnedMetadataKeys(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+  const sanitized = omitOutboundAttachments(metadata)
+  const {
+    [OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY]: _ignoredPolicyIds,
+    [OUTBOUND_POLICY_CONTEXT_METADATA_KEY]: _ignoredPolicyContext,
+    ...rest
+  } = sanitized
+  return rest
+}
 
 export type SendAsUserActor = {
   userId: string
@@ -95,6 +116,10 @@ export type SendAsUserInput = {
    */
   attachments?: OutboundAttachmentRef[]
   composerPayload?: MailboxComposePayload
+  /** Trusted outbound policy IDs required to approve delivery (hub-owned in channelMetadata). */
+  requiredPolicyIds?: string[]
+  /** Trusted outbound policy context persisted with the channel link for delivery-time re-checks. */
+  policyContext?: OutboundPolicyContext
 }
 
 export type SendAsUserResult =
@@ -112,6 +137,8 @@ export type SendAsUserResult =
       error: string
       fieldErrors?: Record<string, string>
       code?: string
+      reasonCode?: string
+      recipients?: OutboundPolicyRecipientDecision[]
       headers?: Record<string, string>
     }
 
@@ -285,6 +312,53 @@ export async function sendAsUser(
       'Select an email channel to send this message.',
     )
     return { ok: false, status: 422, error, fieldErrors: { userChannelId: error } }
+  }
+
+  const requiredPolicyIds = Array.isArray(input.requiredPolicyIds)
+    ? Array.from(new Set(input.requiredPolicyIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)))
+    : []
+  const metadataPersonId =
+    typeof input.channelMetadata?.crmPersonId === 'string' && input.channelMetadata.crmPersonId.trim().length > 0
+      ? input.channelMetadata.crmPersonId.trim()
+      : null
+  const mergedPolicyContext: OutboundPolicyContext = {
+    version: 1,
+    channel: channel.channelType,
+    ...(input.policyContext ?? {}),
+    personId: input.policyContext?.personId ?? metadataPersonId,
+    ...(input.composerPayload?.objects?.length
+      ? {
+          objects: input.composerPayload.objects.map((obj) => ({
+            entityModule: obj.entityModule,
+            entityType: obj.entityType,
+            entityId: obj.entityId,
+          })),
+        }
+      : {}),
+  }
+
+  if (hasOutboundPoliciesToEvaluate(requiredPolicyIds)) {
+    const policyDecision = await evaluateOutboundPolicies({
+      tenantId,
+      organizationId,
+      messageId: draft?.messageId ?? null,
+      channel: channel.channelType,
+      recipients: normalizeOutboundRecipients({ to: input.to, cc: input.cc, bcc: input.bcc }),
+      requiredPolicyIds,
+      policyContext: mergedPolicyContext,
+      container,
+    })
+    if (!policyDecision.allowed) {
+      const reasonCode = policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
+      return {
+        ok: false,
+        status: 409,
+        error: policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode),
+        code: OUTBOUND_POLICY_DENIED_CODE,
+        reasonCode,
+        recipients: policyDecision.deniedRecipients ?? [],
+      }
+    }
   }
 
   // Create the Message via the messages module compose command. The outbound
@@ -490,15 +564,19 @@ export async function sendAsUser(
         // Caller-supplied pass-through metadata merged FIRST so the validated
         // routing fields below always win — a caller cannot override the
         // recipients/subject/threading headers via `channelMetadata`. The
-        // attachment refs key is hub-owned: a caller-supplied value is dropped
-        // so no ref can skip the checks above.
-        ...omitOutboundAttachments(input.channelMetadata),
+        // attachment refs and outbound policy keys are hub-owned: caller-supplied
+        // values are dropped so no ref can skip the checks above.
+        ...omitHubOwnedMetadataKeys(input.channelMetadata),
         to: input.to,
         cc: input.cc ?? [],
         bcc: input.bcc ?? [],
         subject: input.subject,
         inReplyTo: input.inReplyTo ?? null,
         references: input.references ?? [],
+        ...(requiredPolicyIds.length ? { [OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY]: requiredPolicyIds } : {}),
+        ...(requiredPolicyIds.length || mergedPolicyContext.personId || mergedPolicyContext.objects?.length
+          ? { [OUTBOUND_POLICY_CONTEXT_METADATA_KEY]: mergedPolicyContext }
+          : {}),
         ...(outgoingAttachments.length ? { [OUTBOUND_ATTACHMENTS_METADATA_KEY]: outgoingAttachments } : {}),
       },
       tenantId,

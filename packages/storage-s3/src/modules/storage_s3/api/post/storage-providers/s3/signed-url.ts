@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import { isS3KeyAddressableByScope, isS3KeyScopedToTenant } from '../../../../lib/key-scope'
 import { credentialsErrorResponse } from '../../../../lib/credentials-errors'
-import { S3StorageDriver } from '../../../../lib/s3-driver'
+import type { S3StorageDriver } from '../../../../lib/s3-driver'
+import { resolveTenantS3Driver } from '../../../../lib/tenant-credentials'
 import { createHash, randomBytes } from 'node:crypto'
 import { resolveAttachmentMaxBytes } from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
@@ -31,22 +31,11 @@ const responseSchema = z.object({
   reservationId: z.string().optional(),
 })
 
-async function resolveDriver(tenantId: string, orgId: string): Promise<S3StorageDriver | null> {
-  const { resolve } = await createRequestContainer()
-  const credentialsService = resolve('integrationCredentialsService') as {
-    resolve(integrationId: string, scope: { tenantId: string; organizationId: string }): Promise<Record<string, unknown> | null>
-  }
-  const creds = await credentialsService.resolve('storage_s3', { tenantId, organizationId: orgId })
-  if (!creds) return null
-  return new S3StorageDriver({ ...creds, organizationId: orgId, tenantId })
-}
-
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
-    return NextResponse.json({ error: t('storage_s3.errors.unauthorized', 'Unauthorized') }, { status: 401 })
-  }
+  const request = await resolveStorageProviderRequest(req, t)
+  if (!request.ok) return request.response
+  const { scope } = request.ctx
 
   const json = await req.json().catch(() => null)
   const parsed = requestSchema.safeParse(json)
@@ -56,17 +45,17 @@ export async function POST(req: Request) {
 
   const { key, operation, expiresIn, contentType, size } = parsed.data
   const canAccessKey = operation === 'download'
-    ? isS3KeyAddressableByScope(key, auth.orgId, auth.tenantId)
-    : isS3KeyScopedToTenant(key, auth.orgId, auth.tenantId)
+    ? isS3KeyAddressableByScope(key, scope.organizationId, scope.tenantId)
+    : isS3KeyScopedToTenant(key, scope.organizationId, scope.tenantId)
   if (!canAccessKey) {
     return NextResponse.json({ error: t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.') }, { status: 403 })
   }
 
   let driver: S3StorageDriver | null
   try {
-    driver = await resolveDriver(auth.tenantId, auth.orgId)
+    driver = await resolveTenantS3Driver(request.ctx)
   } catch (error) {
-    return credentialsErrorResponse(error, t, auth.tenantId)
+    return credentialsErrorResponse(error, t, scope.tenantId)
   }
   if (!driver) {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
@@ -75,15 +64,14 @@ export async function POST(req: Request) {
   const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString()
 
   if (operation === 'upload') {
-    const { resolve } = await createRequestContainer()
     let attachmentQuotaService: AttachmentQuotaService | null = null
     let recoveryScheduler: ((
       payload: { reservationId: string; tenantId: string; organizationId: string },
       delayMs: number,
     ) => Promise<void>) | null = null
     try {
-      attachmentQuotaService = resolve('attachmentQuotaService') as AttachmentQuotaService
-      recoveryScheduler = resolve('storageS3QuotaRecoveryScheduler') as (
+      attachmentQuotaService = request.ctx.container.resolve('attachmentQuotaService') as AttachmentQuotaService
+      recoveryScheduler = request.ctx.container.resolve('storageS3QuotaRecoveryScheduler') as (
         payload: { reservationId: string; tenantId: string; organizationId: string },
         delayMs: number,
       ) => Promise<void>
@@ -100,12 +88,12 @@ export async function POST(req: Request) {
       await reconcileTenantS3Objects({
         driver,
         quotaService: attachmentQuotaService,
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
       })
       reservation = await attachmentQuotaService.reserve({
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
         bytes: reservedBytes,
         source: 'storage_s3_signed',
         storageDriver: 's3',
@@ -116,8 +104,8 @@ export async function POST(req: Request) {
       if (!recoveryScheduler) throw new Error('[internal] Storage quota recovery is unavailable.')
       await recoveryScheduler({
         reservationId: reservation.id,
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
       }, Math.max(1_000, reservation.expiresAt.getTime() - Date.now()))
       const url = new URL(`/api/storage-providers/s3/signed-upload/${compatibilityToken}`, req.url).toString()
       return NextResponse.json({ url, expiresAt, reservationId: reservation.id })

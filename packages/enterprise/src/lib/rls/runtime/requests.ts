@@ -1,6 +1,6 @@
 import { cache } from 'react'
-import { headers } from 'next/headers'
-import { after } from 'next/server'
+import { headers } from 'next/headers.js'
+import { after } from 'next/server.js'
 import {
   registerDatabaseExecutionContextResolver,
   type DatabaseContextResolution,

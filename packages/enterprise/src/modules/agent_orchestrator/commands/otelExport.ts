@@ -9,6 +9,7 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { otelExportSettingsSchema, type OtelExportSettings } from '../data/validators'
 import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../lib/access/invokeDenial'
+import { hasTenantWideFeatures } from '../lib/access/tenantWideAuthority'
 import {
   attachTenantConfigBeforeSnapshot,
   readTenantConfigBeforeSnapshot,
@@ -100,24 +101,34 @@ function requestsContentExport(value: unknown): boolean {
   return parsed.success && parsed.data.content === 'full'
 }
 
-async function assertContentWriteFeatures(
+/**
+ * The settings apply to every organization of the tenant (an endpoint set here
+ * receives every organization's traces), so a write needs the features in every
+ * organization of the tenant, not only in the selected one. Fails closed.
+ */
+export async function hasOtelExportTenantWideFeatures(
+  container: AwilixContainer,
+  auth: CommandRuntimeContext['auth'],
+  tenantId: string | null,
+  features: readonly string[],
+): Promise<boolean> {
+  return hasTenantWideFeatures(container, auth, tenantId, features)
+}
+
+async function assertTenantWideFeatures(
   ctx: CommandRuntimeContext,
   tenantId: string,
+  features: readonly string[],
 ): Promise<void> {
-  const allowed = await hasOtelExportFeatures(
-    ctx.container,
-    ctx.auth,
-    { tenantId, organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null },
-    OTEL_EXPORT_CONTENT_WRITE_FEATURES,
-  )
-  if (!allowed) {
-    throw new CrudHttpError(403, { error: '[internal] missing otel export content write features' })
+  if (!(await hasOtelExportTenantWideFeatures(ctx.container, ctx.auth, tenantId, features))) {
+    throw new CrudHttpError(403, { error: '[internal] otel export settings need tenant-wide write features' })
   }
 }
 
 /**
- * Whether the actor holds every listed feature in the given scope. Fails
- * closed on any ACL failure.
+ * Whether the actor holds every listed feature in the given organization scope.
+ * Used by the test-span route, which only touches the caller organization's
+ * destination and export ledger. Fails closed on any ACL failure.
  */
 export async function hasOtelExportFeatures(
   container: AwilixContainer,
@@ -168,8 +179,9 @@ export const updateOtelExportSettingsCommand: CommandHandler<
   async execute(rawInput, ctx) {
     const input = updateOtelExportSettingsSchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
+    await assertTenantWideFeatures(ctx, input.tenantId, OTEL_EXPORT_WRITE_FEATURES)
     if (input.settings.content === 'full') {
-      await assertContentWriteFeatures(ctx, input.tenantId)
+      await assertTenantWideFeatures(ctx, input.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES)
       const contentError = resolveOtelExportContentError(input.settings, resolveOtelExportDeployment())
       if (contentError) throw new CrudHttpError(422, { error: contentError })
     }
@@ -216,19 +228,10 @@ export const updateOtelExportSettingsCommand: CommandHandler<
       throw new CrudHttpError(400, { error: '[internal] otel export settings undo payload is missing' })
     }
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const allowed = await hasOtelExportFeatures(
-      ctx.container,
-      ctx.auth,
-      {
-        tenantId: payload.tenantId,
-        organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
-      },
-      OTEL_EXPORT_WRITE_FEATURES,
-    )
-    if (!allowed) {
-      throw new CrudHttpError(403, { error: '[internal] missing otel export write features' })
+    await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_WRITE_FEATURES)
+    if (requestsContentExport(payload.before)) {
+      await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES)
     }
-    if (requestsContentExport(payload.before)) await assertContentWriteFeatures(ctx, payload.tenantId)
     const before = readStoredSettings(payload.before)
     if (before) {
       const destinationError = resolveOtelExportDestinationSettingError(before, resolveOtelExportDeployment())

@@ -55,6 +55,16 @@ describe('flashMutationError', () => {
     expect(flash).toHaveBeenCalledWith(`translated:${key}`, 'error')
   })
 
+  it('maps the inactive_location code to its translated message', () => {
+    const error = Object.assign(new Error('inactive_location'), { status: 422 })
+    const translate = jest.fn((translationKey: string) => `translated:${translationKey}`)
+
+    flashMutationError(error, 'Failed to move inventory.', translate)
+
+    expect(translate).toHaveBeenCalledWith('wms.errors.codes.inactiveLocation', expect.any(String))
+    expect(flash).toHaveBeenCalledWith('translated:wms.errors.codes.inactiveLocation', 'error')
+  })
+
   it('keeps an unmapped server message as-is', () => {
     flashMutationError(new Error('Quantity exceeds the open ASN line.'), 'Failed to receive ASN line.')
 
@@ -68,6 +78,10 @@ describe('flashMutationError', () => {
   })
 
   it.each([
+    ['duplicate_serial', 'wms.errors.codes.duplicateSerial'],
+    ['invalid_qc_transition', 'wms.errors.invalidQcTransition'],
+    ['location_capacity_exceeded', 'wms.errors.codes.locationCapacityExceeded'],
+    ['putaway_lot_mismatch', 'wms.errors.codes.putawayLotMismatch'],
     ['putaway_quantity_exceeds_task', 'wms.errors.codes.putawayQuantityExceedsTask'],
     ['invalid_putaway_quantity', 'wms.errors.codes.invalidPutawayQuantity'],
     ['invalid_putaway_state', 'wms.errors.invalidPutawayState'],

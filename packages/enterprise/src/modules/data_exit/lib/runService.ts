@@ -1,7 +1,9 @@
 import fs from 'node:fs/promises'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -11,14 +13,13 @@ import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-d
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
-import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { DataExitRun, DataExitRunItem } from '../data/entities'
 import { emitDataExitEvent } from '../events'
 import { estimatePlan } from './estimator'
 import { toEstimateSnapshot } from './estimateService'
 import { resolveDataExitConfig, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_RUN_QUEUE, DATA_EXIT_STORAGE_PARTITION } from './constants'
-import { createPartStorage, type PartStorage, type PartStorageDriver } from './partStorage'
+import { createPartStorage, resolveArchiveStorageDriver, type ArchiveStorageFactory, type PartStorage } from './partStorage'
 import {
   claimRun,
   DATA_EXIT_LEASE_LOST,
@@ -40,10 +41,12 @@ import type { RunRuntime, RunWorkerDeps, RunWorkerHooks, RunWorkerPorts } from '
 import { runScope } from './runWorker'
 import {
   createAttachmentReader,
+  createExternalObjectReader,
   createRowDecryptor,
   createStrategyContextFactory,
   loadDataExitPlan,
 } from './runtime'
+import { runProfile } from './gdprReturn'
 import { DataExitError } from './tableJsonExporter'
 import { recordSubjectErasureDsrAction } from './subjectAudit'
 import { buildErasurePlanItems, executeSubjectErasure } from './subjectErasureExecutor'
@@ -65,14 +68,15 @@ export async function enqueueDataExitRun(runId: string, delayMs?: number): Promi
   await getDataExitRunQueue().enqueue({ runId }, { jobType: 'data_exit.run', ...(delayMs ? { delayMs } : {}) })
 }
 
-type StorageFactory = {
-  resolveForPartition(partitionCode: string, scope?: { tenantId: string; organizationId: string }): Promise<PartStorageDriver>
-}
-
 export async function ensureDataExitPartition(em: EntityManager): Promise<void> {
   const fork = em.fork()
   const existing = await fork.findOne(AttachmentPartition, { code: DATA_EXIT_STORAGE_PARTITION, tenantId: null, organizationId: null })
-  if (existing) return
+  if (existing) {
+    if (existing.isPublic === true) {
+      throw new DataExitError('storage_unavailable', 'Data exit storage partition must remain private')
+    }
+    return
+  }
   fork.persist(
     fork.create(AttachmentPartition, {
       code: DATA_EXIT_STORAGE_PARTITION,
@@ -83,7 +87,20 @@ export async function ensureDataExitPartition(em: EntityManager): Promise<void> 
       requiresOcr: false,
     }),
   )
-  await fork.flush()
+  try {
+    await fork.flush()
+  } catch (error) {
+    if (error instanceof UniqueConstraintViolationException || isUniqueViolation(error)) {
+      const raced = await em.fork().findOne(AttachmentPartition, { code: DATA_EXIT_STORAGE_PARTITION, tenantId: null, organizationId: null })
+      if (raced) {
+        if (raced.isPublic === true) {
+          throw new DataExitError('storage_unavailable', 'Data exit storage partition must remain private')
+        }
+        return
+      }
+    }
+    throw error
+  }
 }
 
 export function createContainerPartStorage(container: AwilixContainer): PartStorage {
@@ -91,16 +108,15 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
   let partitionReady = false
   return createPartStorage({
     warn: (message) => logger.warn(message),
-    async resolveDriver(scope: DataExitScope) {
-      const factory = tryResolve<StorageFactory>(container, 'storageDriverFactory')
+    async resolveDriver() {
+      const factory = tryResolve<ArchiveStorageFactory>(container, 'storageDriverFactory')
       if (!factory) throw new DataExitError('storage_unavailable')
       if (!partitionReady) {
         await ensureDataExitPartition(em)
         partitionReady = true
       }
-      const storageScope = scope.organizationId ? { tenantId: scope.tenantId, organizationId: scope.organizationId } : undefined
       try {
-        return await factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION, storageScope)
+        return await resolveArchiveStorageDriver(factory)
       } catch (error) {
         if (isAttachmentStorageConfigurationError(error) || isStorageDriverError(error)) {
           throw new DataExitError('storage_unavailable', '[internal] Data exit storage provider unavailable')
@@ -136,24 +152,34 @@ async function resolveRunArchivePassword(
 
 export async function loadRunRuntime(container: AwilixContainer, run: DataExitRun, config: DataExitRuntimeConfig): Promise<RunRuntime> {
   const scope = runScope(run)
-  const runtime = await loadDataExitPlan(container, { scope, moduleIds: run.moduleIds ?? null })
+  const profile = runProfile(run)
+  const runtime = await loadDataExitPlan(container, {
+    scope,
+    profile,
+    includeFiles: run.includeFiles,
+    moduleIds: run.moduleIds ?? null,
+  })
   const decrypt = createRowDecryptor(container, runtime.em)
   const archivePassword = await resolveRunArchivePassword(runtime.em, run)
+  const strategyContext = createStrategyContextFactory({
+    container,
+    em: runtime.em,
+    exec: runtime.exec,
+    plan: runtime.plan,
+    scope,
+    mode: run.mode,
+    decrypt,
+  })
   return {
     plan: runtime.plan,
     archivePassword,
+    em: runtime.em,
     exec: runtime.exec,
     decrypt,
-    strategyContext: createStrategyContextFactory({
-      container,
-      em: runtime.em,
-      exec: runtime.exec,
-      plan: runtime.plan,
-      scope,
-      mode: run.mode,
-      decrypt,
-    }),
+    strategyContext,
+    externalObjectContext: (signal) => strategyContext(null, null, signal),
     readAttachment: run.includeFiles ? createAttachmentReader(container) : undefined,
+    readExternalObject: run.includeFiles ? createExternalObjectReader(container) : undefined,
     encryptionMaps: run.mode === 'encrypted' ? async () => runtime.encryptionMaps : undefined,
     batchDelayMs: config.batchDelayMs,
   }
@@ -226,7 +252,11 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
         throw new DataExitError('invalid_subject_request', 'Subject export run is missing subject request payload')
       }
       const archivePassword = await resolveRunArchivePassword(em, run, decryptedRun)
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: em,
+        container,
+        requireOrmMetadata: true,
+      })
       const planItems = buildSubjectPlanItems(registry, subjectRequest.subjects)
       await ensureRunItems(em.fork(), run, { items: planItems })
       const attachmentService = tryResolve<AttachmentService>(container, 'attachmentService')
@@ -263,7 +293,11 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
         { tenantId: run.tenantId, organizationId: run.organizationId ?? undefined },
       )
       const subjectRequest = decryptedRun?.subjectRequest ?? run.subjectRequest ?? null
-      const registry = buildSubjectPrivacyRegistry()
+      const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+        orm: em,
+        container,
+        requireOrmMetadata: true,
+      })
       const planItems = buildErasurePlanItems(registry)
       await ensureRunItems(em.fork(), run, { items: planItems })
       const existingItems = await em

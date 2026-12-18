@@ -77,6 +77,32 @@ describe('RateFetchingService - Concurrent provider fetching', () => {
     expect(result.errors).toEqual([])
   })
 
+  it('skips persisting rates whose currency code was retired while the provider fetch was in flight', async () => {
+    const usd = createTestCurrency({ code: 'USD' })
+    const eur = createTestCurrency({ code: 'EUR' })
+    const { em, persisted } = createMockEntityManager({ currencies: [usd, eur] })
+    const service = new RateFetchingService(em)
+
+    service.registerProvider({
+      source: 'RENAME_RACE',
+      name: 'RENAME_RACE',
+      isAvailable: () => true,
+      fetchRates: jest.fn(async () => {
+        // Simulate a concurrent currency rename committing while the HTTP fetch was in flight.
+        eur.code = 'GBP'
+        return [createTestRate({ fromCurrencyCode: 'USD', toCurrencyCode: 'EUR', source: 'RENAME_RACE' })]
+      }),
+    })
+
+    const result = await service.fetchRatesForDate(TEST_DATE, TEST_SCOPE)
+    expect(result.totalFetched).toBe(0)
+    expect(persisted).toHaveLength(0)
+    expect(em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('pg_advisory_xact_lock'),
+      [expect.stringContaining(`currencies:base:${TEST_SCOPE.tenantId}:${TEST_SCOPE.organizationId}`)],
+    )
+  })
+
   it('isolates a provider failure while still persisting the successful provider', async () => {
     const currencies = [
       createTestCurrency({ code: 'USD' }),

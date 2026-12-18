@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { ChevronRight } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { ContentAccountMenu, ContentProfileLabel } from './ContentAccountMenu'
 
 type BreadcrumbItem = {
   label: string
@@ -10,6 +11,10 @@ type BreadcrumbItem = {
 }
 
 export type ContentLayoutLabels = {
+  account?: string
+  profile?: string
+  settings?: string
+  logout?: string
   home?: string
   login?: string
   terms?: string
@@ -19,6 +24,7 @@ export type ContentLayoutLabels = {
 }
 
 export type ContentLayoutProps = {
+  isAuthenticated?: boolean
   title: string
   intro?: ReactNode
   breadcrumb?: BreadcrumbItem[]
@@ -29,6 +35,7 @@ export type ContentLayoutProps = {
 }
 
 export function ContentLayout({
+  isAuthenticated = false,
   title,
   intro,
   breadcrumb,
@@ -61,9 +68,13 @@ export function ContentLayout({
             <Button asChild variant="ghost" size="sm">
               <Link href="/">{homeLabel}</Link>
             </Button>
-            <Button asChild size="sm">
-              <Link href="/login">{loginLabel}</Link>
-            </Button>
+            {isAuthenticated ? (
+              <ContentAccountMenu labels={labels} />
+            ) : (
+              <Button asChild size="sm">
+                <Link href="/login">{loginLabel}</Link>
+              </Button>
+            )}
           </nav>
         </div>
       </header>
@@ -137,8 +148,8 @@ export function ContentLayout({
             <Link className="transition-colors duration-150 hover:text-foreground" href="/">
               {homeLabel}
             </Link>
-            <Link className="transition-colors duration-150 hover:text-foreground" href="/login">
-              {loginLabel}
+            <Link className="transition-colors duration-150 hover:text-foreground" href={isAuthenticated ? '/backend/profile' : '/login'}>
+              {isAuthenticated ? (labels?.profile ?? <ContentProfileLabel />) : loginLabel}
             </Link>
             <Link className="transition-colors duration-150 hover:text-foreground" href="/terms">
               {termsLabel}

@@ -78,9 +78,11 @@ export function resolveInitDerivedSecrets(options: {
 
 export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.ProcessEnv = process.env) {
   const argValue = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) || undefined
-  const email = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
+  const suppliedEmail = argValue('--email') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL')
   const suppliedPassword = argValue('--password') ?? readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD')
   const isProduction = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+  const developmentEnv = isProduction ? {} : env
+  const email = suppliedEmail ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
   const skipPolicyArg = args.find((arg) =>
     arg === '--skip-password-policy' || arg.startsWith('--skip-password-policy=') ||
     arg === '--allow-weak-password' || arg.startsWith('--allow-weak-password='),
@@ -98,7 +100,9 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
       throw new Error(t('cli.init.errors.superadminPasswordPolicy'))
     }
   }
-  return { email, password: suppliedPassword ?? DEFAULT_SUPERADMIN_PASSWORD, skipPasswordPolicy }
+  const isDemoOwner = !isProduction && suppliedPassword === undefined
+  const password = suppliedPassword ?? readEnvValue(developmentEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
+  return { email, password, skipPasswordPolicy, isDemoOwner }
 }
 
 export function resolveStandaloneDevSuperadminWarning(
@@ -108,11 +112,16 @@ export function resolveStandaloneDevSuperadminWarning(
   if ((env.NODE_ENV ?? '').trim().toLowerCase() === 'production') return null
 
   const variables: string[] = []
-  const devEmail = readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') ?? DEFAULT_SUPERADMIN_EMAIL
+  const { email: devEmail, password: devPassword } = resolveInitSuperadminCredentials([], env)
   if (email !== devEmail) variables.push('OM_INIT_SUPERADMIN_EMAIL')
-  const devPassword = readEnvValue(env, 'OM_INIT_SUPERADMIN_PASSWORD') ?? DEFAULT_SUPERADMIN_PASSWORD
   if (password !== devPassword) variables.push('OM_INIT_SUPERADMIN_PASSWORD')
 
   if (variables.length === 0) return null
   return createInitTranslator(env)('cli.init.messages.standaloneDevSuperadminConfig', { variables: variables.join(', ') })
+}
+
+export function resolveInitSuperadminDisplayPassword(password: string, env: NodeJS.ProcessEnv = process.env): string {
+  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    ? createInitTranslator(env)('cli.init.passwordProvided')
+    : password
 }

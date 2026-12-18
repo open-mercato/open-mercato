@@ -6,6 +6,8 @@ import { Client } from 'pg'
 import { expect, test } from '@playwright/test'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import { createTillioLock, tillioOperatorLockKey, tillioPullLockKey } from '../lib/locking'
+import { detachOperator } from '../lib/operators'
+import { TILLIO_OPERATORS_INTEGRATION_ID, type TillioCredentialsService } from '../lib/operators-store'
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
@@ -258,6 +260,88 @@ test.describe('TC-PHONE-006: Tillio advisory lock', () => {
       await Promise.allSettled([runA, contender])
     }
   })
+
+  test('competing detaches leave a connection for credential writes and unrelated work', async () => {
+    const smallOrm = await createOrm(2)
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const key = tillioOperatorLockKey(scope)
+    const table = `tillio_qa_${randomUUID().replaceAll('-', '')}`
+    const operatorId = 'ringostat-fixture'
+    const initial = {
+      operators: [{
+        id: operatorId,
+        plugin: 'Ringostat',
+        token: 'fixture-token',
+        config: {},
+        tenantDomain: 'fixture.example',
+        envFingerprint: 'fixture-fingerprint',
+      }],
+      defaultOperatorId: operatorId,
+    }
+    const storeEm = smallOrm.em.fork({ disableContextResolution: true, useContext: false })
+    const credentialsService: TillioCredentialsService = {
+      getRaw: async (id) => {
+        const result = await storeEm.execute<Array<{ value: Record<string, unknown> }>>(
+          `select value from "${table}" where id = ?`, [id],
+        )
+        return result[0]?.value ?? null
+      },
+      save: async (id, value) => {
+        await storeEm.execute(`update "${table}" set value = ?::jsonb where id = ?`, [JSON.stringify(value), id])
+      },
+    }
+    const holderEntered = createLatch()
+    const persist = createLatch()
+    const detach = () => detachOperator({ credentialsService, scope }, operatorId, { force: true })
+    const outstanding: Promise<unknown>[] = []
+    let canPersist = false
+    const detachIfReady = async () => canPersist ? detach() : undefined
+
+    try {
+      await observer.query(`create table "${table}" (id text primary key, value jsonb not null)`)
+      await observer.query(`insert into "${table}" (id, value) values ($1, $2)`, [
+        TILLIO_OPERATORS_INTEGRATION_ID,
+        JSON.stringify(initial),
+      ])
+      const holder = createTillioLock(smallOrm.em.fork(), key)(async () => {
+        holderEntered.release()
+        await persist.promise
+        return detachIfReady()
+      })
+      outstanding.push(holder)
+      await holderEntered.promise
+
+      const contenders = [
+        createTillioLock(smallOrm.em.fork(), key)(detachIfReady),
+        createTillioLock(smallOrm.em.fork(), key)(detachIfReady),
+      ]
+      outstanding.push(...contenders)
+
+      let unrelated = false
+      const query = smallOrm.em.fork({ disableContextResolution: true, useContext: false })
+        .execute('select 1 as available')
+        .then(() => { unrelated = true })
+      outstanding.push(query)
+      await expect.poll(() => unrelated, { timeout: 2_000 }).toBe(true)
+
+      canPersist = true
+      persist.release()
+      await expect(holder).resolves.toEqual({ ok: true, detached: true, revoked: false })
+      await expect(Promise.all(contenders)).resolves.toEqual([
+        { ok: true, detached: false, revoked: false },
+        { ok: true, detached: false, revoked: false },
+      ])
+      await expect(credentialsService.getRaw(TILLIO_OPERATORS_INTEGRATION_ID, scope))
+        .resolves.toEqual({ operators: [], defaultOperatorId: null })
+      await expectLockRows(observer, key, { granted: 0, waiting: 0 }, 'all detach attempts released the lock')
+    } finally {
+      persist.release()
+      await Promise.allSettled(outstanding)
+      await smallOrm.close(true)
+      await observer.query(`drop table if exists "${table}"`)
+    }
+  })
+
 })
 
 test.describe('TC-PHONE-006: Tillio lock pool budget', () => {

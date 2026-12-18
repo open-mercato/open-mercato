@@ -201,6 +201,8 @@ Place each island beside its route in `components/`. These are the planned `"use
 
 ## Migration & Backward Compatibility
 
+Staff intake preserves the published nullable `organizationId` selector: an explicitly supplied `null` intentionally selects tenant-wide intake, as does `tenantScopeWide: true`. Both require the existing tenant-wide authorization and effective tenant/organization ACL; the flag is not an additional requirement for nullable-selector clients. An omitted organization uses the concrete active selection; with All organizations selected it is refused rather than silently creating a tenant-wide request. Explicit concrete organization IDs retain scoped authorization. The ordinary UI intake action is unavailable under All organizations.
+
 Add the Enterprise `privacy` module, tables, feature IDs, generated module/portal registrations, tool ID, CLI groups, routes and optional Data Exit origin linkage. Keep existing Data Exit run kinds, status transitions, subject ACLs, downloads, CLI, export manifest, and public privacy driver shapes intact. The linked route wraps the existing Enterprise admission path, and regular Data Exit callers continue to work. Use additive reader/projector handling for the new origin linkage and deploy the schema before enabling inbox registration. Include migration snapshots, upgrade notes and portal role grant migration/verification. Register the Enterprise module through the supported optional Enterprise module path, mirrored in the standalone template and documented when shipped. Disable `privacy` independently of Data Exit. Existing queued Data Exit runs and case evidence remain subject to their own lifecycle. Reconcile held admissions when re-enabled.
 
 ## Implementation Plan
@@ -224,6 +226,15 @@ Reviewed root, Enterprise, core customer accounts, UI and AI Assistant agent gui
 | UI | Existing DataTable and form/dialog components, localized and keyboard-accessible, static proposals for review |
 
 ## Changelog
+
+### 2026-12-17
+
+- Restore authorized explicit-null staff intake compatibility without requiring a second flag. Keep implicit All-organizations refusal and selected-organization intake. Extend route and HTTP/RBAC regressions for omitted/null/explicit concrete selectors, unauthorized tenant scope, foreign-tenant organization denial, persisted scope and ordinary UI refusal.
+
+### 2026-12-16
+
+- Inbox list and intake use the active organization and effective tenant. All-organizations reads remain restricted by the staff ACL and tenant; explicit filters narrow permitted scope. The ordinary staff intake action requires a concrete organization; All organizations remains a read scope, while explicit authorized tenant-wide intake remains available through the scoped API.
+- Extend TC-PRIVACY-003 with all-organizations, denied explicit filters, and scope-event refresh coverage. Capture request costs for selected and all-organizations reads. Live execution and measured SQL counts remain required evidence before approval.
 
 ### 2026-12-12
 
