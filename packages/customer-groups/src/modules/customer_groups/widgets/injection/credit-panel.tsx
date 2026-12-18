@@ -6,6 +6,7 @@ import { CreditCard, History, Lock } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
@@ -125,6 +126,7 @@ function CreditAccountCard({ row, ledgerVersion }: { row: CreditAccountRow; ledg
 
 function OwnerNotice({ owner, hasAccounts }: { owner: CreditPanelOwner; hasAccounts: boolean }) {
   const t = useT()
+  const customersEnabled = useModuleEnabled('customers') === true
   if (owner.kind === 'personWithCompany') {
     return (
       <Alert status="information" size="sm">
@@ -135,13 +137,18 @@ function OwnerNotice({ owner, hasAccounts }: { owner: CreditPanelOwner; hasAccou
               'Credit for {company} is managed on the company page.',
               { company: owner.company.displayName },
             )}
-          </span>{' '}
-          <Link
-            href={`/backend/customers/companies-v2/${encodeURIComponent(owner.company.id)}`}
-            className="font-medium underline underline-offset-4"
-          >
-            {t('customer_groups.groups.creditTab.company.openCompany', 'Open the company page')}
-          </Link>
+          </span>
+          {customersEnabled ? (
+            <>
+              {' '}
+              <Link
+                href={`/backend/customers/companies-v2/${encodeURIComponent(owner.company.id)}`}
+                className="font-medium underline underline-offset-4"
+              >
+                {t('customer_groups.groups.creditTab.company.openCompany', 'Open the company page')}
+              </Link>
+            </>
+          ) : null}
           {hasAccounts ? (
             <span className="mt-1 block">
               {t(

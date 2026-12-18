@@ -62,6 +62,11 @@ jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useBackendChrome: () => ({ payload: { grantedFeatures: grantedFeatures.current }, isReady: true }),
 }))
 
+const enabledModules: { current: string[] } = { current: ['customers'] }
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: (moduleId: string) => enabledModules.current.includes(moduleId),
+}))
+
 const apiCallMock = jest.mocked(apiCall)
 
 const ACCOUNT_ID = '11111111-1111-4111-8111-111111111111'
@@ -136,6 +141,7 @@ function renderPanel(context: Record<string, unknown> = { resourceKind: 'custome
 beforeEach(() => {
   jest.clearAllMocks()
   grantedFeatures.current = ['customer_groups.credit.view']
+  enabledModules.current = ['customers']
 })
 
 describe('CreditPanelWidget states', () => {
@@ -216,6 +222,18 @@ describe('CreditPanelWidget on a person page', () => {
     )
     await waitFor(() => expect(screen.queryByText('Loading credit accounts…')).toBeNull())
     expect(screen.queryByText('No credit account')).toBeNull()
+  })
+
+  it('shows the notice without the company link when the customers module is disabled', async () => {
+    enabledModules.current = []
+    mockApi({ accounts: { ok: true, status: 200, result: { items: [] } } })
+    renderPanel({
+      resourceKind: 'customers.person',
+      resourceId: PERSON_ID,
+      data: { canViewCompanies: true, company: { id: COMPANY_ID, displayName: 'Acme' } },
+    })
+    expect(await screen.findByText('Credit for Acme is managed on the company page.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open the company page' })).toBeNull()
   })
 
   it('still lists person-level accounts of a person with a company', async () => {

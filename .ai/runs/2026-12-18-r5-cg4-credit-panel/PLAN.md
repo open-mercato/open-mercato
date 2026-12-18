@@ -17,6 +17,7 @@
 | 1 | 1.1 | Spec in-place lines and upgrade-notes fragment | inline | done | 95f97b6e22 |
 | 1 | 1.2 | Ledger route orderId field | inline | done | bd439b9aa5 |
 | 1 | 1.3 | Credit panel read path: accounts, states, ledger, person-to-company | inline | done | a0158cbfdb |
+| 1 | 1.3-coupling-fix | Optional customers dependency for the company link (owner RL-48 option b) | inline | done | (this commit) |
 | 1 | 1.4 | Credit panel create, edit and adjust dialogs | inline | todo | — |
 | 2 | 2.1 | TC-CGRP-037 credit panel UI spec | inline | todo | — |
 | 2 | 2.2 | Spec changelog entry | inline | todo | — |
@@ -58,6 +59,7 @@ Paths relative to `packages/customer-groups/src/modules/customer_groups/` unless
 7. **Ledger.** DataTable with server pagination (card: list with prev/next); type, source, actor and release-reason labels; additive ledger field `orderId` with a "View order" link (US-E1 AC; Appendix C "release source with a technical prefix").
 8. **Pagination allowlist (R8).** The ledger total is exact (`findAndCountWithDecryption`); one allowlist entry, ceiling +1.
 9. **Tests.** Playwright TC-CGRP-037 (card: none).
+10. **Optional `customers` dependency (owner decision RL-48, option b, 2026-12-18).** The card says CG4 adds no dependency; the person page's link to `/backend/customers/companies-v2/<id>` is the first customer_groups reference to a customers page, so `customers` joins `optionalRequires` (with the English capability label the coupling checker requires) and the link renders only while `useModuleEnabled('customers')` is true. No baseline entry; the link stays in the panel.
 
 ## Audit rows (`.ai/analysis/pre-implement-2026-08-14-customer-groups-and-b2b-terms-release-5.md`)
 
