@@ -80,6 +80,7 @@ jest.mock('@open-mercato/ui/primitives/dialog', () => ({
 }))
 
 jest.mock('@open-mercato/ui/primitives/input', () => ({
+  ...jest.requireActual('@open-mercato/ui/primitives/input'),
   Input: (props: any) => <input {...props} />,
 }))
 
