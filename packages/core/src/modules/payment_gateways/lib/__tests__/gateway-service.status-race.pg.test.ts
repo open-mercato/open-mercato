@@ -535,6 +535,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       const first = await capture
       expect(first).toMatchObject({ status: 'captured', capturedAmountExact: '100' })
       expect(first).not.toHaveProperty('__reconciliationRequired')
+      expect(first).not.toHaveProperty('__paymentReconciliation')
       await expect(captureWithOperation(txn, operationId)).resolves.toEqual(first)
       expect(readSession(txn.providerSessionId).captureKeys).toHaveLength(1)
       expect(await readTransaction(txn.id)).toMatchObject({ unifiedStatus: 'failed', capturedAmount: '100' })
@@ -549,8 +550,8 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
             __paymentReconciliation: {
               version: 1,
               status: 'required',
-              observedStatus: 'failed',
               detectedAt: expect.any(String),
+              observedStatus: 'failed',
               resolution: null,
             },
           },
