@@ -1,0 +1,4 @@
+/* 08 Faktura sprzedaży — sales items grid column widths */
+.s08-items th.w-acc, .s08-items td.w-acc { width: 16.5rem; }
+.s08-items td:first-child { padding-left: 0.75rem; }
+.s08-items td { padding-top: 0.75rem; padding-bottom: 0.75rem; }

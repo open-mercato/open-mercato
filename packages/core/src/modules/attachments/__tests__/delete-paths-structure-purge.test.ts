@@ -129,6 +129,17 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (key: string) => {
       if (key === 'em') return mockEm
+      if (key === 'rbacService') {
+        return {
+          loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: [ORG_ID] })),
+          getEffectiveFeatures: jest.fn(async () => [
+            'attachments.view',
+            'attachments.manage',
+            'warranty_claims.claim.view',
+            'warranty_claims.claim.manage',
+          ]),
+        }
+      }
       if (key === 'storageDriverFactory') {
         return { resolveForPartition: jest.fn(async () => ({ delete: mockStorageDelete })) }
       }
@@ -139,6 +150,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID })),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope'),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => ORG_ID),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -159,7 +175,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('../../warranty_claims/lib/portalAuthGuard', () => ({
-  resolveLinkedCustomerAuth: jest.fn(async () => ({
+  resolveAuthorizedLinkedCustomerAuth: jest.fn(async () => ({
     sub: 'customer-user-1',
     email: 'customer@example.com',
     tenantId: TENANT_ID,
@@ -169,7 +185,7 @@ jest.mock('../../warranty_claims/lib/portalAuthGuard', () => ({
 }))
 
 jest.mock('../../warranty_claims/lib/portalClaimAccess', () => ({
-  loadPortalOwnedClaim: jest.fn(async () => ({ id: CLAIM_ID })),
+  loadPortalOwnedClaim: jest.fn(async () => ({ id: CLAIM_ID, status: 'draft' })),
 }))
 
 const expectedPurgeInput = { attachmentId: ATTACHMENT_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
@@ -214,6 +230,7 @@ describe('attachment delete paths purge document structure', () => {
   })
 
   it('purges through the warranty claims portal DELETE', async () => {
+    const { resolveAuthorizedLinkedCustomerAuth } = await import('../../warranty_claims/lib/portalAuthGuard')
     const { DELETE } = await import('../../warranty_claims/api/portal/attachments/route')
     const request = new Request(
       `http://localhost/api/warranty_claims/portal/attachments?attachmentId=${ATTACHMENT_ID}`,
@@ -222,6 +239,11 @@ describe('attachment delete paths purge document structure', () => {
 
     const response = await DELETE(request)
 
+    expect(resolveAuthorizedLinkedCustomerAuth).toHaveBeenCalledWith(
+      request,
+      'portal.warranty_claims.manage',
+      expect.objectContaining({ resolve: expect.any(Function) }),
+    )
     expect(response.status).toBe(200)
     expectStructurePurgedInsideDeleteTransaction()
   })

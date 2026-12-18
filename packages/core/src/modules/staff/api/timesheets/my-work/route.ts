@@ -22,15 +22,17 @@
  *    burn (which is a money statement). An `hours` budget is not money and stays.
  */
 
+import { canonicalizeTimeZone } from '@open-mercato/shared/lib/date/timezone'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findCurrentTimesheetStaffMember } from '../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -38,7 +40,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import {
-  StaffTeamMember,
   StaffTimeEntry,
   StaffTimeProject,
   StaffTimeProjectMember,
@@ -51,18 +52,18 @@ import {
 import { computeBudgetBurn } from '../../../lib/timesheets-projects/budgetBurn'
 import {
   addUtcDays,
-  getFirstDayOfMonthUtc,
-  getFirstDayOfNextMonthUtc,
-  getMondayUtc,
+  resolveMyWorkPeriods,
   toDateOnlyString,
 } from '../../../lib/timesheets-projects/dateBuckets'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
+import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { buildMyWorkKpis, pickRecentTaskIds, toMinutes, type MyWorkCapacity } from './myWorkAggregate'
 import { resolveCapacityForRange } from '../../../lib/time-tracking/capacityService'
 import {
   readSearchParamsRecord,
   runTimesheetInterceptors,
 } from '../_shared/withTimesheetInterceptors'
+import { resolveDateLocaleSettingsForScope } from '@open-mercato/shared/lib/date-locale/registry'
 
 const logger = createLogger('staff').child({ component: 'api/timesheets/my-work' })
 
@@ -78,14 +79,6 @@ const MAX_PROJECTS = 50
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [VIEW_FEATURE] },
-}
-
-type RbacServiceLike = {
-  userHasAllFeatures?: (
-    userId: string,
-    required: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<boolean>
 }
 
 const entrySchema = z.object({
@@ -176,22 +169,24 @@ export async function GET(req: Request) {
       })
     }
 
+    const query = readSearchParamsRecord(req.url)
+    const requestedZone = typeof query.timeZone === 'string' ? query.timeZone : undefined
+    const browserTimeZone = requestedZone && requestedZone.length <= 64
+      ? canonicalizeTimeZone(requestedZone)
+      : null
+
     const interceptors = await runTimesheetInterceptors({
       request: req,
       method: 'GET',
       scope: { container, userId: auth.sub, tenantId, organizationId },
-      query: readSearchParamsRecord(req.url),
+      query,
     })
     if (!interceptors.ok) return interceptors.response
     const { session } = interceptors
 
     const em = container.resolve('em') as EntityManager
-    const now = new Date()
-    const todayDate = toDateOnlyString(now)
-    const weekStart = getMondayUtc(now)
-    const weekEnd = addUtcDays(weekStart, 6)
-    const monthStart = getFirstDayOfMonthUtc(now)
-    const nextMonthStart = getFirstDayOfNextMonthUtc(now)
+    const dateLocaleSettings = await resolveDateLocaleSettingsForScope(container, { tenantId, userId: auth.sub })
+    const { todayDate, weekStart, weekEnd, monthStart, nextMonthStart } = resolveMyWorkPeriods(new Date(), browserTimeZone ?? dateLocaleSettings.timeZone)
     const monthEnd = addUtcDays(nextMonthStart, -1)
 
     let dailyHours: number | null = null
@@ -204,13 +199,7 @@ export async function GET(req: Request) {
       dailyHours = null
     }
 
-    const staffMember = await findOneWithDecryption(
-      em.fork(),
-      StaffTeamMember,
-      { userId: auth.sub, tenantId, organizationId, deletedAt: null },
-      {},
-      { tenantId, organizationId },
-    )
+    const staffMember = await findCurrentTimesheetStaffMember(em.fork(), auth, { tenantId, organizationId })
 
     const emptyKpis = buildMyWorkKpis(
       { todayMinutes: 0, weekMinutes: 0, monthMinutes: 0, monthNonBillableMinutes: 0 },
@@ -234,9 +223,8 @@ export async function GET(req: Request) {
       })
     }
 
-    const rbac = container.resolve('rbacService') as RbacServiceLike
-    const canSeeMoney =
-      (await rbac?.userHasAllFeatures?.(auth.sub, [RATES_FEATURE], { tenantId, organizationId })) ?? false
+    const ratesAccess = await resolveFeatureAccess(container, auth.sub, [RATES_FEATURE], { tenantId, organizationId })
+    const canSeeMoney = ratesAccess.allowed
 
     const totalsRows = (await em.getConnection().execute(
       `
@@ -497,6 +485,7 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Today, this week and this month for the calling staff member',
       description:
         'One aggregate for the time tracking landing page: day/week/month/non-billable totals with working-day targets, today’s entries, the caller’s projects with budget burn, and the tasks they last logged against. Always scoped to the caller — there is no way to ask about another person. Rate and amount-budget fields are present only for holders of `staff.timesheets.rates.view`.',
+      query: z.object({ timeZone: z.string().max(64).optional() }),
       responses: [
         { status: 200, description: 'My work summary', schema: responseSchema },
         { status: 400, description: 'Missing scope', schema: z.object({ error: z.string() }) },

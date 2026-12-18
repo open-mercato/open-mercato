@@ -1,5 +1,5 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Check, Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Check, Entity, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 
 /**
  * Hub entities for the Communication Channels module.
@@ -91,6 +91,9 @@ export class CommunicationChannel {
     | 'status'
     | 'lastError'
     | 'channelState'
+    | 'inboundSources'
+    | 'inboundSourcesUpdatedAt'
+    | 'lifecycleGeneration'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -196,6 +199,30 @@ export class CommunicationChannel {
   @Property({ name: 'channel_state', type: 'json', nullable: true })
   channelState?: Record<string, unknown> | null
 
+  /**
+   * Provider sources the channel reads inbound mail from: IMAP mailbox paths or
+   * Gmail label ids. `null` keeps the provider default (INBOX). Written only by
+   * the inbound-sources route; see .ai/specs/2026-11-29-channel-inbound-sources.md.
+   */
+  @Property({ name: 'inbound_sources', type: 'json', nullable: true })
+  inboundSources?: string[] | null
+
+  /**
+   * Version of `inboundSources`. Unlike `updatedAt` it does not move on polls, so
+   * it backs the setting's stale-write check and lets a poll that started from
+   * the previous setting discard its commit.
+   */
+  @Property({ name: 'inbound_sources_updated_at', type: Date, nullable: true })
+  inboundSourcesUpdatedAt?: Date | null
+
+  /**
+   * Monotonically increasing generation bumped by every lifecycle write that
+   * changes `status`, `is_active`, `deleted_at`, or `credentials_ref`, plus every
+   * connect/reconnect. Routine access-token refreshes never bump it.
+   */
+  @Property({ name: 'lifecycle_generation', type: 'bigint', default: 0 })
+  lifecycleGeneration: string = '0'
+
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
 
@@ -210,6 +237,28 @@ export class CommunicationChannel {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'communication_channel_folder_cursors' })
+@Unique({ name: 'communication_channel_folder_cursors_channel_folder_uq', properties: ['channelId', 'folderId'] })
+export class CommunicationChannelFolderCursor {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @ManyToOne(() => CommunicationChannel, { fieldName: 'channel_id', deleteRule: 'cascade', mapToPk: true })
+  channelId!: string
+
+  @Property({ name: 'folder_id', type: 'text', collation: 'C' })
+  folderId!: string
+
+  @Property({ type: 'text' })
+  cursor!: string
+
+  @Property({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  version!: string
+
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()' })
+  updatedAt!: Date
 }
 
 // ── ExternalConversation ──────────────────────────────────────
@@ -305,6 +354,11 @@ export class ExternalMessage {
 @Index({ name: 'message_channel_links_message_idx', properties: ['messageId'] })
 @Index({ name: 'message_channel_links_ext_conv_idx', properties: ['externalConversationId'] })
 @Index({ name: 'message_channel_links_ext_msg_idx', properties: ['externalMessageId'] })
+@Index({
+  name: 'message_channel_links_payload_retention_created_at_idx',
+  expression:
+    `create index "message_channel_links_payload_retention_created_at_idx" on "message_channel_links" ("created_at") where "channel_payload" is not null and ("direction" = 'inbound' or ("direction" = 'outbound' and "delivery_status" not in ('pending', 'queued')))`,
+})
 @Unique({ name: 'message_channel_links_message_uq', properties: ['messageId'] })
 export class MessageChannelLink {
   [OptionalProps]?: 'createdAt' | 'deliveryStatus' | 'externalMessageId' | 'channelPayload' | 'channelContentType' | 'interactiveState' | 'channelMetadata' | 'organizationId'
@@ -541,6 +595,7 @@ export class ChannelThreadToken {
 @Entity({ tableName: 'channel_ingest_dead_letters' })
 @Index({ name: 'channel_ingest_dead_letters_channel_idx', properties: ['channelId', 'tenantId'] })
 @Index({ name: 'channel_ingest_dead_letters_created_idx', properties: ['tenantId', 'createdAt'] })
+@Index({ name: 'channel_ingest_dead_letters_created_at_idx', properties: ['createdAt'] })
 export class ChannelIngestDeadLetter {
   [OptionalProps]?:
     | 'createdAt'

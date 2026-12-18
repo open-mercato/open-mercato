@@ -30,7 +30,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key,
+    t: (key: string, fallback?: string) => key === 'messages.errors.accessDenied' ? 'Translated channel denial' : fallback ?? key,
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   })),
 }))
@@ -552,6 +552,45 @@ describe('messages /api/messages/[id] PATCH', () => {
     jest.clearAllMocks()
   })
 
+  it('returns a validation error before executing a malformed draft update', async () => {
+    const resolve = jest.fn()
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, auth: null },
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+    })
+    const request = new Request('https://example.test/api/messages/draft', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        subject: 'Updated subject',
+        actionData: { actions: [{ id: 'open', label: 'Open', href: false }] },
+      }),
+    })
+
+    const response = await PATCH(request, { params: { id: 'draft' } })
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Invalid message payload',
+      details: [expect.objectContaining({ path: ['actionData', 'actions', 0, 'href'] })],
+    })
+    expect(resolve).not.toHaveBeenCalledWith('commandBus')
+  })
+
+  it('rejects invalid JSON without executing a draft update', async () => {
+    const resolve = jest.fn()
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, auth: null },
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+    })
+    const response = await PATCH(new Request('https://example.test/api/messages/draft', {
+      method: 'PATCH',
+      body: '{',
+    }), { params: { id: 'draft' } })
+
+    expect(response.status).toBe(400)
+    expect(resolve).not.toHaveBeenCalledWith('commandBus')
+  })
+
   it('accepts a draft update with an empty body and forwards it to the command bus', async () => {
     const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
     const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
@@ -612,7 +651,11 @@ describe('messages /api/messages/[id] PATCH', () => {
     }))
   })
 
-  it('refuses to send a saved draft through a connected mailbox instead of silently dropping the field', async () => {
+  it.each([
+    { emailGranted: true, threadAccess: true, status: 200 },
+    { emailGranted: false, threadAccess: true, status: 403 },
+    { emailGranted: true, threadAccess: false, status: 403 },
+  ])('checks both grants for a mailbox draft send ($emailGranted, $threadAccess)', async ({ emailGranted, threadAccess, status }) => {
     const tenantId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
     const organizationId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
     const userId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -625,6 +668,7 @@ describe('messages /api/messages/[id] PATCH', () => {
       organizationId,
       senderUserId: userId,
       isDraft: true,
+      visibility: 'internal',
       deletedAt: null,
     }
 
@@ -639,6 +683,8 @@ describe('messages /api/messages/[id] PATCH', () => {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'commandBus') return commandBus
+        if (name === 'rbacService') return { userHasAllFeatures: async () => emailGranted }
+        if (name === 'communicationChannelsResolveChannelThreadAccess' && !threadAccess) return async () => ({ canAccess: false })
         return null
       },
     }
@@ -660,10 +706,19 @@ describe('messages /api/messages/[id] PATCH', () => {
 
     const response = await PATCH(request, { params: { id: messageId } })
 
-    expect(response.status).toBe(422)
-    const body = await response.json()
-    expect(body.fieldErrors?.senderChannelId).toBeTruthy()
-    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(response.status).toBe(status)
+    if (status === 200) {
+      expect(await response.json()).toEqual({ ok: true, id: messageId })
+      expect(commandBus.execute).toHaveBeenCalledWith(
+        'messages.messages.update_draft',
+        expect.objectContaining({ input: expect.objectContaining({ isDraft: false, messageId, senderChannelId: channelId }) }),
+      )
+    } else {
+      expect(commandBus.execute).not.toHaveBeenCalled()
+      if (emailGranted && !threadAccess) {
+        expect(await response.json()).toEqual({ error: 'Translated channel denial' })
+      }
+    }
   })
 })
 

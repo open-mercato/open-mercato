@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/enterprise/modules/security/extension-points'
 import { useRouter } from 'next/navigation.js'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -8,7 +9,9 @@ import type { SortingState } from '@tanstack/react-table'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import MfaComplianceBadge from '../../../components/MfaComplianceBadge'
 import type { ComplianceItem, ComplianceResponse } from './_shared'
@@ -16,18 +19,22 @@ import { Button } from '@open-mercato/ui/primitives/button'
 
 const PAGE_SIZE = 20
 
-function formatLastLogin(value: string | undefined, fallback: string): string {
-  if (!value) return fallback
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return fallback
-  return parsed.toLocaleString()
+function formatLastLogin(
+  value: string | undefined,
+  fallback: string,
+  locale: string,
+  settings: DisplaySettings,
+): string {
+  return formatDisplayDateTime(value, locale, settings) ?? fallback
 }
 
 export default function SecurityUsersPage() {
   const router = useRouter()
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'email', desc: false }])
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [loading, setLoading] = React.useState(true)
@@ -102,7 +109,11 @@ export default function SecurityUsersPage() {
       id: 'compliance',
       header: t('security.admin.users.table.compliance', 'Compliance'),
       cell: ({ row }) => (
-        <MfaComplianceBadge enrolled={row.original.enrolled} compliant={row.original.compliant} />
+        <MfaComplianceBadge
+          enrolled={row.original.enrolled}
+          compliant={row.original.compliant}
+          deadline={row.original.deadline}
+        />
       ),
     },
     {
@@ -111,9 +122,11 @@ export default function SecurityUsersPage() {
       cell: ({ row }) => formatLastLogin(
         row.original.lastLoginAt,
         t('security.admin.users.lastLogin.unknown', 'Unknown'),
+        locale,
+        dateLocaleSettings,
       ),
     },
-  ], [t])
+  ], [t, locale, dateLocaleSettings])
 
   const filterDefs = React.useMemo<FilterDef[]>(() => [
     {

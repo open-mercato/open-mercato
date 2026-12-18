@@ -61,7 +61,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { stockItemUpdateSchema, type StockItemUpdateInput } from '../../../data/validators'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { stockItemStatusMap, type StockItemStatus } from '../../../components/statusMap'
@@ -124,7 +124,7 @@ export default function StockItemDetailPage({ params }: { params?: { id?: string
         setRecord(item)
       } catch (error) {
         if (cancelled) return
-        getTelemetryRuntime()?.reportError(error, { module: 'inventory_items', code: 'inventory_items.detail_load_failed' })
+        reportTelemetryError(error, { module: 'inventory_items', code: 'inventory_items.detail_load_failed' })
         setLoadError(t('inventory_items.detail.loadError', 'Failed to load stock item'))
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -351,7 +351,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseISO } from 'date-fns/parseISO'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterOverlay'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -426,7 +426,7 @@ export default function StockItemListPage() {
         setTotalIsCapped(result.totalIsCapped === true)
       } catch (error) {
         if (cancelled) return
-        getTelemetryRuntime()?.reportError(error, { module: 'inventory_items', code: 'inventory_items.list_load_failed' })
+        reportTelemetryError(error, { module: 'inventory_items', code: 'inventory_items.list_load_failed' })
         setLoadError(t('inventory_items.list.loadError', 'Failed to load inventory items'))
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -700,6 +700,15 @@ export type StockItemUpdateInput = z.infer<typeof stockItemUpdateSchema>
 "
 `;
 
+exports[`scaffold golden files emits the full DS-compliant UI slice for every field type (app target): data-exit.ts 1`] = `
+"import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {}
+
+export default dataExit
+"
+`;
+
 exports[`scaffold golden files emits the full DS-compliant UI slice for every field type (app target): i18n/de.json 1`] = `
 "{
   "inventory_items.create.success": "Stock item created",
@@ -951,6 +960,17 @@ export { features } from './acl'
 "
 `;
 
+exports[`scaffold golden files emits the full DS-compliant UI slice for every field type (app target): privacy.ts 1`] = `
+"import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [],
+}
+
+export default privacy
+"
+`;
+
 exports[`scaffold golden files emits the full DS-compliant UI slice for every field type (app target): setup.ts 1`] = `
 "import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 
@@ -1027,7 +1047,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { noteUpdateSchema, type NoteUpdateInput } from '../../../data/validators'
 import {
   NOTE_ENTITY_ID,
@@ -1083,7 +1103,7 @@ export default function NoteDetailPage({ params }: { params?: { id?: string } })
         setRecord(item)
       } catch (error) {
         if (cancelled) return
-        getTelemetryRuntime()?.reportError(error, { module: 'notes', code: 'notes.detail_load_failed' })
+        reportTelemetryError(error, { module: 'notes', code: 'notes.detail_load_failed' })
         setLoadError(t('notes.detail.loadError', 'Failed to load note'))
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -1300,7 +1320,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type NoteRow = {
   id: string
@@ -1363,7 +1383,7 @@ export default function NoteListPage() {
         setTotalIsCapped(result.totalIsCapped === true)
       } catch (error) {
         if (cancelled) return
-        getTelemetryRuntime()?.reportError(error, { module: 'notes', code: 'notes.list_load_failed' })
+        reportTelemetryError(error, { module: 'notes', code: 'notes.list_load_failed' })
         setLoadError(t('notes.list.loadError', 'Failed to load notes'))
       } finally {
         if (!cancelled) setIsLoading(false)
@@ -1532,6 +1552,15 @@ export const noteUpdateSchema = noteCreateSchema.extend({
 
 export type NoteCreateInput = z.infer<typeof noteCreateSchema>
 export type NoteUpdateInput = z.infer<typeof noteUpdateSchema>
+"
+`;
+
+exports[`scaffold golden files omits statusMap and StatusBadge when no select field is named status: no-status data-exit.ts 1`] = `
+"import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {}
+
+export default dataExit
 "
 `;
 
@@ -1723,6 +1752,17 @@ export const metadata: ModuleInfo = {
 }
 
 export { features } from './acl'
+"
+`;
+
+exports[`scaffold golden files omits statusMap and StatusBadge when no select field is named status: no-status privacy.ts 1`] = `
+"import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = {
+  dataClasses: [],
+}
+
+export default privacy
 "
 `;
 

@@ -119,6 +119,27 @@ describe('registerGeneratedAiToolEntries', () => {
     warnSpy.mockRestore()
   })
 
+  it('isolates an entry that throws during registration so remaining modules still register', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    const registerSpy = jest
+      .spyOn(toolRegistry, 'registerTool')
+      .mockImplementationOnce(() => {
+        throw new Error('boom')
+      })
+
+    const entries: AiToolConfigEntry[] = [
+      { moduleId: 'broken_mod', tools: [makeTool('broken_tool')] },
+      { moduleId: 'healthy_mod', tools: [makeTool('healthy_tool')] },
+    ]
+
+    const registered = registerGeneratedAiToolEntries(entries)
+
+    expect(registered).toBe(1)
+    expect(toolRegistry.getTool('healthy_tool')).toBeDefined()
+    registerSpy.mockRestore()
+    errorSpy.mockRestore()
+  })
+
   it('keeps tools resolvable through mcp-tool-adapter with identical shape', async () => {
     const entries: AiToolConfigEntry[] = [
       { moduleId: 'search', tools: [makeTool('search_query')] },

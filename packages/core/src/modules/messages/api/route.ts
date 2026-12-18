@@ -24,6 +24,7 @@ import {
 } from '../lib/composeSourceChannelType'
 import { delegateComposeToSender, requiresSenderDelegation } from '../lib/composeSenderDelegation'
 import { getExternalEmailBudgetErrorResponse } from '../lib/externalEmailBudget'
+import { getOutboundPolicyErrorResponse } from '../lib/outboundPolicy'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
   resolveMessageChannelThreadAccess,
@@ -44,6 +45,7 @@ import {
 } from '../lib/routeHelpers'
 import { applyMessageParticipantScope } from '../lib/participantScope'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { MessageCommandExecuteResult } from '../commands/shared'
@@ -186,6 +188,7 @@ export async function GET(req: Request) {
         query: input.search,
         tenantId: scope.tenantId ?? null,
         organizationId: scope.organizationId,
+        keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
       })
     : undefined
 
@@ -670,7 +673,13 @@ export async function POST(req: Request) {
     )
     if (!delegated.ok) {
       return Response.json(
-        { error: delegated.error, fieldErrors: delegated.fieldErrors },
+        {
+          error: delegated.error,
+          fieldErrors: delegated.fieldErrors,
+          ...(delegated.code ? { code: delegated.code } : {}),
+          ...(delegated.reasonCode ? { reasonCode: delegated.reasonCode } : {}),
+          ...(delegated.recipients ? { recipients: delegated.recipients } : {}),
+        },
         { status: delegated.status, headers: delegated.headers },
       )
     }
@@ -714,6 +723,8 @@ export async function POST(req: Request) {
   } catch (error) {
     const budgetResponse = getExternalEmailBudgetErrorResponse(error)
     if (budgetResponse) return budgetResponse
+    const policyResponse = getOutboundPolicyErrorResponse(error)
+    if (policyResponse) return policyResponse
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })

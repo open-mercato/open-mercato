@@ -4,11 +4,11 @@ import { usePathname } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { LanguageSwitcher } from './LanguageSwitcher'
 
-export function AuthFooter() {
+export function AuthFooter({ hideOnLogin = false }: { hideOnLogin?: boolean } = {}) {
   const pathname = usePathname()
   const t = useT()
   const shouldShow =
-    pathname === '/login' ||
+    (pathname === '/login' && !hideOnLogin) ||
     (typeof pathname === 'string' && pathname.startsWith('/onboarding'))
   if (!shouldShow) return null
   return (

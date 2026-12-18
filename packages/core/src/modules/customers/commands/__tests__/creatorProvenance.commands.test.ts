@@ -69,6 +69,7 @@ type HarnessState = {
 
 type MockEntityManager = {
   fork: () => MockEntityManager
+  transactional: <Result>(callback: (em: MockEntityManager) => Promise<Result>) => Promise<Result>
   findOne: jest.Mock
   find: jest.Mock
   count: jest.Mock
@@ -184,6 +185,7 @@ function newDeal(): CustomerDeal {
 function makeEntityManager(state: HarnessState): MockEntityManager {
   const em = {} as MockEntityManager
   em.fork = () => em
+  em.transactional = async (callback) => callback(em)
   em.findOne = jest.fn(async (entityType: unknown) => {
     if (entityType === Organization) return { id: ORGANIZATION_ID }
     if (entityType === CustomerEntity) return state.entity
@@ -254,6 +256,7 @@ function makeContext(
   return {
     container: {
       resolve: <Resolved>(name: string | symbol): Resolved => {
+        if (name === 'moduleConfigService') return undefined as Resolved
         if (name === 'em') return em as Resolved
         if (name === 'dataEngine') return dataEngine as Resolved
         if (name === 'eventBus') return undefined as Resolved

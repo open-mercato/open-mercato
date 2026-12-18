@@ -7,6 +7,9 @@
  * password) must return the same generic 401 body and run a constant-time bcrypt
  * comparison so the response cannot be used to enumerate accounts per tenant.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/login'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import {
@@ -14,6 +17,12 @@ import {
   createPasswordHasher,
   setPasswordHasher,
 } from '@open-mercato/shared/lib/auth/passwordHasher'
+
+const mockScopes = new AsyncLocalStorage<DatabaseExecutionContext>()
+const mockRunContext = jest.fn((context: DatabaseExecutionContext, callback: () => unknown) => mockScopes.run(context, callback))
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  runWithDatabaseExecutionContext: (context: DatabaseExecutionContext, callback: () => unknown) => mockRunContext(context, callback),
+}))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tenantEligibility', () => ({
   isCustomerTenantActive: jest.fn(async () => true),
@@ -44,6 +53,7 @@ const mockCustomerUserService = {
 }
 
 const mockContainer = {
+  dispose: jest.fn(async () => undefined),
   resolve: jest.fn((token: string) => {
     if (token === 'customerUserService') return mockCustomerUserService
     if (token === 'customerSessionService') return { createSession: mockCreateSession }
@@ -234,11 +244,21 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.login.failed',
       { email: 'probe@example.com', reason: 'locked', tenantId },
+      { tenantId: null, organizationId: null },
     )
   })
 
   test('resets the counter through the lock-aware reset and signs in when no lock engaged', async () => {
-    mockFindByEmail.mockResolvedValueOnce({ id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() })
+    const organizationId = '22222222-2222-4222-8222-222222222222'
+    const email = 'probe@example.com'
+    mockFindByEmail.mockResolvedValueOnce({
+      id: 'u1',
+      email,
+      organizationId,
+      isActive: true,
+      passwordHash: 'hash',
+      emailVerifiedAt: new Date(),
+    })
     mockVerifyPassword.mockResolvedValueOnce(true)
     mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(true)
     mockCreateSession.mockResolvedValueOnce({ rawToken: 'raw-session-token', jwt: 'customer-jwt', session: { id: 's1' } })
@@ -249,6 +269,31 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
     expect(mockResetFailedAttemptsUnlessLocked).toHaveBeenCalledWith(expect.objectContaining({ id: 'u1' }))
     expect(mockCreateSession).toHaveBeenCalledTimes(1)
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      { id: 'u1', email, tenantId, organizationId },
+      { tenantId, organizationId },
+    )
+  })
+
+  test('answers with the submitted e-mail and no name when the stored identity is still sealed (D50)', async () => {
+    const sealed = 'AAAAAAAAAAAAAAAA:YWJj:AAAAAAAAAAAAAAAAAAAAAA==:v1'
+    mockFindByEmail.mockResolvedValueOnce({ id: 'u1', organizationId: '22222222-2222-4222-8222-222222222222', email: sealed, displayName: sealed, isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() })
+    mockVerifyPassword.mockResolvedValueOnce(true)
+    mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(true)
+    mockCreateSession.mockResolvedValueOnce({ rawToken: 'raw-session-token', jwt: 'customer-jwt', session: { id: 's1' } })
+
+    const res = await POST(makeRequest(baseBody()))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.user).toMatchObject({ email: 'probe@example.com', displayName: '' })
+    expect(JSON.stringify(body)).not.toContain(sealed)
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      expect.objectContaining({ email: 'probe@example.com' }),
+      { tenantId, organizationId: '22222222-2222-4222-8222-222222222222' },
+    )
   })
 
   test('offers the password for an opportunistic rehash only after a successful login', async () => {
@@ -301,6 +346,68 @@ describe('POST /api/customer_accounts/login — login event failures are reporte
       module: 'customer_accounts',
       code: 'customer_accounts.login_event_failed',
     })
+  })
+})
+
+
+describe('POST /api/customer_accounts/login — verified tenant continuation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+    mockFindByEmail.mockImplementation(async (_email: string, selectedTenant: string) => {
+      expect(mockScopes.getStore()).toBeUndefined()
+      expect(selectedTenant).toBe(tenantId)
+      return { id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() }
+    })
+    mockCheckLockout.mockReturnValue(false)
+    mockVerifyPassword.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toBeUndefined()
+      return true
+    })
+    mockResetFailedAttemptsUnlessLocked.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+      return true
+    })
+    mockCreateSession.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+      return { rawToken: 'test-session', jwt: 'test-jwt' }
+    })
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('promotes only verified credentials and creates a fresh container in their tenant', async () => {
+    const response = await POST(makeRequest(baseBody()))
+    expect(response.status).toBe(200)
+    expect(mockRunContext).toHaveBeenCalledWith({ kind: 'tenant', tenantId, source: 'public-token', operation: 'customer-login' }, expect.any(Function))
+    const { createRequestContainer } = jest.requireMock('@open-mercato/shared/lib/di/container')
+    expect(createRequestContainer).toHaveBeenCalledTimes(2)
+    expect(mockScopes.getStore()).toBeUndefined()
+  })
+
+  test('does not authorize tenant execution from a login hint with an invalid password', async () => {
+    mockVerifyPassword.mockResolvedValue(false)
+    expect((await POST(makeRequest(baseBody()))).status).toBe(401)
+    expect(mockRunContext).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test('awaits success subscribers while tenant authority remains active', async () => {
+    let finish: (() => void) | undefined
+    let started: (() => void) | undefined
+    const eventStarted = new Promise<void>((resolve) => { started = resolve })
+    const eventFinished = new Promise<void>((resolve) => { finish = resolve })
+    mockEmitCustomerAccountsEvent.mockImplementation(async () => {
+      started?.()
+      await eventFinished
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+    })
+    let responded = false
+    const response = POST(makeRequest(baseBody())).then((result) => { responded = true; return result })
+    await eventStarted
+    expect(responded).toBe(false)
+    finish?.()
+    expect((await response).status).toBe(200)
   })
 })
 
@@ -384,25 +491,56 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     expect(mockCreateSession).not.toHaveBeenCalled()
   })
 
-  test('localizes the same generic overload refusal without revealing account details', async () => {
+  test('localizes the generic service-unavailable overload refusal without revealing account details', async () => {
     mockFindByEmail.mockResolvedValueOnce(verifiedUser())
     mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
-    mockTranslate.mockReturnValueOnce('Nieprawidłowy e-mail lub hasło')
+    mockTranslate.mockReturnValueOnce('Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.')
     const response = await POST(makeRequest(baseBody()))
     expect(response.status).toBe(503)
-    expect(await response.json()).toEqual({ ok: false, error: 'Nieprawidłowy e-mail lub hasło' })
-    expect(mockTranslate).toHaveBeenCalledWith('auth.login.errors.invalidCredentials', 'Invalid email or password')
+    expect(response.headers.get('retry-after')).toBe('1')
+    expect(await response.json()).toEqual({ ok: false, error: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.' })
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')
+    expect(mockTranslate).not.toHaveBeenCalledWith('auth.login.errors.invalidCredentials', expect.anything())
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
   })
 
-  test('answers a full password-hashing queue with a generic 503 and Retry-After', async () => {
+  test('answers a full password-hashing queue with a generic 503, Retry-After and the service-unavailable text', async () => {
     mockFindByEmail.mockResolvedValueOnce(verifiedUser())
     mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
     const res = await POST(makeRequest(baseBody()))
     expect(res.status).toBe(503)
     expect(res.headers.get('retry-after')).toBe('1')
-    expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(await res.json()).toEqual({ ok: false, error: 'Service temporarily unavailable. Please try again in a moment.' })
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
     expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test.each(['deadline', 'transient_db'] as const)(
+    'returns 503 with Retry-After: 1 when session issuance fails with %s',
+    async (reason) => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+      mockTranslate.mockImplementation((key: string) => `translated:${key}`)
+
+      const res = await POST(makeRequest(baseBody()))
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe('1')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    new AdvisoryLockUnavailableError('commit_unknown', 'synthetic-lock-key'),
+    new Error('Unrelated session failure'),
+  ])('propagates %s from session issuance', async (error) => {
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(POST(makeRequest(baseBody()))).rejects.toBe(error)
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
   })
 })

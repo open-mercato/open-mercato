@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -26,6 +27,7 @@ import { REGISTRATION_COVERAGE_TYPES, REGISTRATION_SOURCES } from '../../../data
 import { normalizeRegistration, type RegistrationRecord } from './registrationForm'
 import { WarrantyWorkspace } from '../../components/WarrantyWorkspace'
 import { extensionPoints } from '../../../extension-points'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 
 type RegistrationsResponse = {
   items?: unknown[]
@@ -122,8 +124,7 @@ function registrationSegmentQuery(segment: RegistrationSegment): Record<string, 
 
 function formatDate(value: string | null, locale: string): string | null {
   if (!value) return null
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString(locale || undefined)
+  return formatDisplayDate(toUtcDateInputValue(value), locale || undefined)
 }
 
 function hasExpired(value: string | null): boolean {
@@ -144,7 +145,7 @@ export default function WarrantyClaimRegistrationsPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [tabCounts, setTabCounts] = React.useState<Partial<Record<RegistrationSegment, number>>>({})
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [loading, setLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)

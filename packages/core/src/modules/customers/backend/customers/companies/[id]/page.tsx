@@ -41,7 +41,7 @@ import { InlineDictionaryEditor, renderMultilineMarkdownDisplay } from '../../..
 import { formatTemplate } from '../../../../components/detail/utils'
 import { coerceDisplayName } from '../../../../lib/displayName'
 import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib/detailHelpers'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import {
   CompanyPeopleSection,
@@ -66,6 +66,7 @@ type CompanyOverview = {
     description?: string | null
     ownerUserId?: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
@@ -96,6 +97,7 @@ type CompanyOverview = {
   deals: DealSummary[]
   todos: TodoLinkSummary[]
   people: CompanyPersonSummary[]
+  counts?: { people?: number }
   viewer?: {
     userId: string | null
     name?: string | null
@@ -346,7 +348,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
         setData(null)
       } else {
         // Background refresh: keep the overview on screen, but report the failure.
-        getTelemetryRuntime()?.reportError(err, {
+        reportTelemetryError(err, {
           module: 'customers',
           code: 'customers.company_overview_refresh_failed',
           attributes: { companyId },
@@ -823,6 +825,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
             company={company}
             profile={profile ?? null}
             createdByUserId={company.createdByUserId}
+            createdByName={company.createdByName}
             validators={validators}
             onDisplayNameSave={updateDisplayName}
             utilityActions={(
@@ -952,6 +955,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                   <CompanyPeopleSection
                     companyId={companyId}
                     initialPeople={data.people ?? []}
+                    activePeopleCount={data.counts?.people}
                     addActionLabel={t('customers.companies.detail.people.add', 'Add person')}
                     emptyLabel={t('customers.companies.detail.people.empty', 'No people linked to this company yet.')}
                     emptyState={{
@@ -960,6 +964,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                     }}
                     onActionChange={handleSectionActionChange}
                     onLoadingChange={handlePeopleLoadingChange}
+                    onDataRefresh={loadData}
                     translator={detailTranslator}
                     runGuardedMutation={runMutationWithContext}
                     onPeopleChange={(next) => {

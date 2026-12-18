@@ -1,5 +1,7 @@
+import { CredentialsEncryptionUnavailableError } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { TILLIO_INTEGRATION_ID } from '../integration'
 import { TillioOperatorLimitError } from '../lib/operators'
+import type { TillioLockRunner } from '../lib/locking'
 import { TILLIO_OPERATORS_INTEGRATION_ID, type TillioCredentialsService } from '../lib/operators-store'
 import { applyTillioEnvPreset, readTillioEnvPreset, TILLIO_ENV_VARS } from '../lib/preset'
 
@@ -285,10 +287,25 @@ describe('applyTillioEnvPreset', () => {
       [TILLIO_OPERATORS_INTEGRATION_ID]: { operators: [attachedOperator], defaultOperatorId: attachedOperator.id },
     })
 
+    let lockHeld = false
+    const withLock: TillioLockRunner = async (run) => {
+      lockHeld = true
+      try {
+        return await run()
+      } finally {
+        lockHeld = false
+      }
+    }
+    detachOperator.mockImplementationOnce(async () => {
+      expect(lockHeld).toBe(true)
+      return { ok: true, detached: true, revoked: true }
+    })
+
     const result = await applyTillioEnvPreset({
       credentialsService: service,
       ...fakeServices(),
       scope,
+      withLock,
       appUrl: 'https://app.example.com',
       env: {
         ...completeEnv,
@@ -333,5 +350,55 @@ describe('applyTillioEnvPreset', () => {
     expect(result.status).toBe('skipped')
     expect(service.save).not.toHaveBeenCalled()
     expect(service.getRaw).not.toHaveBeenCalledWith(TILLIO_OPERATORS_INTEGRATION_ID, scope)
+  })
+})
+
+describe('applyTillioEnvPreset over credentials no key opens (D19)', () => {
+  function unreadableStore() {
+    const { service, store } = fakeStore()
+    service.getRaw = jest.fn(async (id: string) => {
+      if (id === TILLIO_INTEGRATION_ID) throw new CredentialsEncryptionUnavailableError(scope.tenantId, 'undecryptable')
+      return store[id] ?? null
+    })
+    return { service, store }
+  }
+
+  it('returns skipped without force and runs neither the state upsert nor the health check', async () => {
+    const { service } = unreadableStore()
+    const services = fakeServices()
+
+    const result = await applyTillioEnvPreset({ credentialsService: service, ...services, scope, env: completeEnv })
+
+    expect(result.status).toBe('skipped')
+    expect(service.save).not.toHaveBeenCalled()
+    expect(services.integrationStateService.upsert).not.toHaveBeenCalled()
+    expect(services.integrationHealthService.runHealthCheck).not.toHaveBeenCalled()
+  })
+
+  it('fails under force with a message naming the integration and saves nothing', async () => {
+    const { service } = unreadableStore()
+    const services = fakeServices()
+
+    const result = await applyTillioEnvPreset({
+      credentialsService: service,
+      ...services,
+      scope,
+      env: { ...completeEnv, [TILLIO_ENV_VARS.force]: 'true' },
+    })
+
+    expect(result).toMatchObject({ status: 'blocked', reason: expect.stringContaining(TILLIO_INTEGRATION_ID) })
+    expect(service.save).not.toHaveBeenCalled()
+    expect(services.integrationHealthService.runHealthCheck).not.toHaveBeenCalled()
+  })
+
+  it('rethrows no-dek instead of treating it as existing credentials', async () => {
+    const { service } = fakeStore()
+    service.getRaw = jest.fn(async () => {
+      throw new CredentialsEncryptionUnavailableError(scope.tenantId, 'no-dek')
+    })
+
+    await expect(applyTillioEnvPreset({ credentialsService: service, ...fakeServices(), scope, env: completeEnv }))
+      .rejects.toBeInstanceOf(CredentialsEncryptionUnavailableError)
+    expect(service.save).not.toHaveBeenCalled()
   })
 })

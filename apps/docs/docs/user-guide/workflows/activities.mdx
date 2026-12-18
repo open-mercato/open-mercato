@@ -163,7 +163,7 @@ Publish events that a module has opted into workflow emission. Use an authorized
   "activityName": "Emit Order Placed Event",
   "activityType": "EMIT_EVENT",
   "config": {
-    "eventName": "order.created",
+    "eventName": "workflows.example.order_created",
     "payload": {
       "orderId": "{{context.orderId}}",
       "customerId": "{{context.customerId}}",
@@ -177,6 +177,9 @@ Publish events that a module has opted into workflow emission. Use an authorized
 **Parameters:**
 - `eventName`: Exact event ID from a module declaration with `workflowEmittable: true` (required)
 - `payload`: Event data (any JSON object)
+
+The event above is for demos. For webhooks or workflow triggers, use an opted-in
+event that the owning module exposes for subscriptions.
 
 The engine sets `tenantId` and `organizationId` from the running instance, removes any
 authored `organizationIds`, and adds the instance and workflow IDs in `_workflow`.

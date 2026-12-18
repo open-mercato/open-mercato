@@ -50,7 +50,7 @@ import { expectFocusedDeal, utcMonthDayLabel } from './helpers/timelineUi';
 
 export const integrationMeta = { dependsOnModules: ['perspectives'] };
 
-const PASSWORD = 'Secret123!';
+const PASSWORD = `Aa1!${crypto.randomUUID()}`;
 
 function todayKey(): string {
   return toUtcDateKey(new Date()) as string;
@@ -946,9 +946,11 @@ test.describe('TC-CRM-TL-002: deals timeline page (read-only)', () => {
       interactionId = ((await created.json()) as { id: string }).id;
       const createdPayload = created.request().postDataJSON() as { dealId?: string; scheduledAt?: string };
       expect(createdPayload.dealId, 'follow-up is linked to the deal').toBe(dealId);
-      const readBack = await apiRequest(request, 'GET', `/api/customers/interactions?id=${interactionId}`, { token });
-      const readBody = await readJsonSafe<{ items?: Array<{ dealId?: string; scheduledAt?: string }> }>(readBack);
-      const interaction = readBody?.items?.[0];
+      const readBack = await apiRequest(request, 'GET', `/api/customers/interactions?dealId=${dealId}`, { token });
+      expect(readBack.status(), await readBack.text()).toBe(200);
+      const readBody = await readJsonSafe<{ items?: Array<{ id: string; dealId?: string; scheduledAt?: string }> }>(readBack);
+      const interaction = readBody?.items?.find((item) => item.id === interactionId);
+      expect(interaction, 'the created follow-up is returned for its deal').toBeTruthy();
       expect(interaction?.dealId, 'API returns the follow-up with the deal id').toBe(dealId);
       expect(toUtcDateKey(interaction?.scheduledAt ?? null)).toBe(toUtcDateKey(createdPayload.scheduledAt ?? null));
       expect(interaction?.scheduledAt, 'the follow-up is scheduled, not just logged').toBeTruthy();
@@ -961,7 +963,7 @@ test.describe('TC-CRM-TL-002: deals timeline page (read-only)', () => {
     }
   });
 
-  test('a user without customers.companies.view sees the company as plain text', async ({ page, request }) => {
+  test('a user with people view but without company view sees only the linked person', async ({ page, request }) => {
     test.setTimeout(240_000);
     const token = await getAuthToken(request, 'admin');
     const { organizationId, tenantId } = getTokenContext(token);
@@ -992,9 +994,12 @@ test.describe('TC-CRM-TL-002: deals timeline page (read-only)', () => {
       await page.goto(`${TIMELINE_PAGE}?pipelineId=${scope.pipelineId}&deal=${dealId}`, { waitUntil: 'domcontentloaded' });
       const drawer = page.getByTestId('timeline-deal-drawer');
       await expect(drawer).toBeVisible({ timeout: 30_000 });
-      await expect(drawer.getByText(scope.companyName)).toBeVisible();
-      await expect(drawer.getByRole('link', { name: scope.companyName })).toHaveCount(0);
       await expect(drawer.getByRole('link', { name: scope.personName })).toBeVisible();
+      await expect(drawer.getByText(scope.companyName)).toHaveCount(0);
+      await expect(drawer.getByRole('link', { name: scope.companyName })).toHaveCount(0);
+      const card = timelineCard(page, dealId);
+      await expect(card).toBeAttached();
+      await expect(card).not.toContainText(scope.companyName);
       await expect(drawer.getByRole('button', { name: 'Change close date' })).toHaveCount(0);
       await expect(drawer.getByRole('button', { name: 'Mark won' })).toHaveCount(0);
     } finally {

@@ -1,3 +1,4 @@
 {
-  "events.optionalRequires.workflows": "Katalog zdarzeń dla wyzwalaczy przepływów pracy"
+  "events.optionalRequires.workflows": "Katalog zdarzeń dla wyzwalaczy przepływów pracy",
+  "events.stream.transportUnavailable": "Transport zdarzeń jest niedostępny"
 }

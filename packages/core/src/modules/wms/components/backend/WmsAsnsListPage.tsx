@@ -1,11 +1,12 @@
 "use client"
 
 import * as React from 'react'
+import { buildUrlWithSearch, useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ClipboardList, PackagePlus } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -15,6 +16,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Select,
@@ -63,8 +65,8 @@ export default function WmsAsnsListPage() {
   const statusFromUrl = searchParams.get('status')?.trim() || ''
 
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
-  const [statusFilter, setStatusFilter] = React.useState(statusFromUrl || (queueOpen ? '' : ''))
+  const [search, setSearch] = useUrlSearchState()
+  const [statusFilter, setStatusFilter] = React.useState(statusFromUrl)
   const [warehouseId, setWarehouseId] = React.useState('')
   const [warehouseOptions, setWarehouseOptions] = React.useState<Array<{ value: string; label: string }>>([])
   const [warehouseLabels, setWarehouseLabels] = React.useState<Record<string, string>>({})
@@ -85,16 +87,6 @@ export default function WmsAsnsListPage() {
     }
   }, [])
 
-  const dateFormatter = React.useMemo(
-    () =>
-      new Intl.DateTimeFormat(locale, {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }),
-    [locale],
-  )
-
   const queryKey = React.useMemo(
     () => ['wms-asns-list', page, search, statusFilter, warehouseId, sorting, queueOpen],
     [page, queueOpen, search, sorting, statusFilter, warehouseId],
@@ -102,6 +94,7 @@ export default function WmsAsnsListPage() {
 
   const asnsQuery = useQuery({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const sortCol = sorting[0]
       const params = new URLSearchParams({
@@ -205,15 +198,12 @@ export default function WmsAsnsListPage() {
         header: t('wms.backend.asns.columns.expectedAt', 'Expected'),
         enableSorting: true,
         cell: ({ row }) => {
-          const value = row.original.expected_at
-          if (!value) return '—'
-          const date = new Date(value)
-          if (Number.isNaN(date.getTime())) return '—'
-          return dateFormatter.format(date)
+          // A day picked in a date input, stored as UTC midnight: read it in UTC.
+          return formatDisplayDate(toUtcDateInputValue(row.original.expected_at), locale) ?? '—'
         },
       },
     ],
-    [dateFormatter, statusLabel, t, warehouseLabels],
+    [locale, statusLabel, t, warehouseLabels],
   )
 
   const rowActions = React.useCallback(
@@ -230,6 +220,12 @@ export default function WmsAsnsListPage() {
     ),
     [router, t],
   )
+
+  const createOpenerRef = React.useRef<HTMLButtonElement | null>(null)
+  const openCreateDialog = (event: React.MouseEvent<HTMLButtonElement>) => {
+    createOpenerRef.current = event.currentTarget
+    setCreateOpen(true)
+  }
 
   const title = queueOpen
     ? t('wms.backend.receiving.title', 'Receiving queue')
@@ -257,7 +253,7 @@ export default function WmsAsnsListPage() {
                 </Button>
               ) : null}
               {access.canManageAsn ? (
-                <Button type="button" onClick={() => setCreateOpen(true)}>
+                <Button type="button" onClick={openCreateDialog}>
                   <PackagePlus className="size-4" />
                   {t('wms.backend.asns.actions.create', 'Create ASN')}
                 </Button>
@@ -290,18 +286,14 @@ export default function WmsAsnsListPage() {
                   value={statusFilter || (queueOpen ? 'queue-open' : 'all')}
                   onValueChange={(value) => {
                     setPage(1)
-                    if (value === 'queue-open') {
-                      setStatusFilter('')
-                      router.replace('/backend/wms/asns?queue=open')
-                      return
-                    }
-                    if (value === 'all') {
-                      setStatusFilter('')
-                      router.replace('/backend/wms/asns')
-                      return
-                    }
-                    setStatusFilter(value)
-                    router.replace(`/backend/wms/asns?status=${encodeURIComponent(value)}`)
+                    const params = new URLSearchParams(searchParams.toString())
+                    const nextStatus = value === 'all' || value === 'queue-open' ? '' : value
+                    params.delete('queue')
+                    params.delete('status')
+                    if (value === 'queue-open') params.set('queue', 'open')
+                    if (nextStatus) params.set('status', nextStatus)
+                    setStatusFilter(nextStatus)
+                    router.replace(buildUrlWithSearch('/backend/wms/asns', params.toString(), search), { scroll: false })
                   }}
                 >
                   <SelectTrigger className="w-[180px]" data-testid="asn-status-filter">
@@ -347,7 +339,7 @@ export default function WmsAsnsListPage() {
               title={title}
               columns={columns}
               data={asnsQuery.data.items}
-              isLoading={asnsQuery.isLoading}
+              isLoading={asnsQuery.isLoading || (asnsQuery.isPlaceholderData && asnsQuery.isFetching)}
               entityId={E.wms.asn}
               searchValue={search}
               onSearchChange={(value) => {
@@ -382,7 +374,7 @@ export default function WmsAsnsListPage() {
                   )}
                   actions={
                     access.canManageAsn ? (
-                      <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+                      <Button type="button" size="sm" onClick={openCreateDialog}>
                         {t('wms.backend.asns.actions.create', 'Create ASN')}
                       </Button>
                     ) : null
@@ -398,6 +390,7 @@ export default function WmsAsnsListPage() {
         <CreateAsnDialog
           open={createOpen}
           onOpenChange={setCreateOpen}
+          openerRef={createOpenerRef}
           access={access}
           onCreated={(asnId) => router.push(`/backend/wms/asns/${encodeURIComponent(asnId)}`)}
         />

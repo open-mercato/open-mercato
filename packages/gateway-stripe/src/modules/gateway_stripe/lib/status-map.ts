@@ -16,7 +16,6 @@ export function mapStripeStatus(stripeStatus: string): UnifiedPaymentStatus {
 
 const WEBHOOK_EVENT_MAP: Record<string, UnifiedPaymentStatus> = {
   'payment_intent.succeeded': 'captured',
-  'payment_intent.payment_failed': 'failed',
   'payment_intent.canceled': 'cancelled',
   'payment_intent.requires_action': 'pending',
   'charge.refunded': 'refunded',

@@ -42,6 +42,7 @@ const GENERAL_PURPOSE_TOOLS = new Set([
   'attachments.list_record_attachments',
   'attachments.read_attachment',
   'meta.describe_agent',
+  'meta.cite_sources',
 ])
 
 const BASE_CATALOG_READ_TOOLS = new Set([
@@ -167,6 +168,17 @@ describe('catalog.catalog_assistant agent definition', () => {
     expect(attachments?.content).toContain(DOCUMENT_SECTIONS_TOOL)
     expect(attachments?.content).toContain('includeText: false')
     expect(attachments?.content).toContain('catalog:catalog_product')
+  })
+
+  it('offers grounded answer sources through meta.cite_sources', () => {
+    expect(agent.allowedTools).toContain('meta.cite_sources')
+    const merchandising = aiAgents.find((entry) => entry.id === 'catalog.merchandising_assistant')!
+    expect(merchandising.allowedTools).toContain('meta.cite_sources')
+    for (const template of [promptTemplate, merchandisingPromptTemplate]) {
+      const prompt = template.sections.map((section) => section.content).join('\n')
+      expect(prompt).not.toContain('numbered sources')
+      expect(prompt).not.toContain('[1], [2]')
+    }
   })
 
   it('never whitelists a mutation tool from the catalog pack', () => {

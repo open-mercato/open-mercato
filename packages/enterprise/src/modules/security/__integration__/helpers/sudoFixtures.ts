@@ -12,7 +12,15 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { createSuperadminApiToken, enrollTotp, fetchJson, generateTotpCode, loginViaApi } from './securityFixtures'
+import {
+  clearFixtureCredentials,
+  createSuperadminApiToken,
+  enrollTotp,
+  fetchJson,
+  generateNextTotpCode,
+  loginViaApi,
+  registerFixturePassword,
+} from './securityFixtures'
 
 export type SudoTestContext = {
   token: string
@@ -193,7 +201,10 @@ export async function createIsolatedMfaSudoFixture(request: APIRequestContext) {
         await client.query('delete from sudo_challenge_configs where id = any($1::uuid[])', [configIds])
       }
     })
-    for (const userId of userIds) await deleteUserIfExists(cleanupRequest, bootstrapToken, userId)
+    for (const userId of userIds) {
+      clearFixtureCredentials(userId)
+      await deleteUserIfExists(cleanupRequest, bootstrapToken, userId)
+    }
     await deleteRoleIfExists(cleanupRequest, bootstrapToken, roleId)
     await deleteOrganizationIfExists(cleanupRequest, bootstrapToken, organizationId)
   }
@@ -209,6 +220,7 @@ export async function createIsolatedMfaSudoFixture(request: APIRequestContext) {
         email, password, organizationId, roles: [roleId],
       })
       userIds.push(userId)
+      registerFixturePassword(userId, password)
       const login = await loginViaApi(request, email, password)
       users.push({ id: userId, token: login.token })
     }
@@ -254,7 +266,7 @@ export async function verifyTotpSudoChallenge(
       sessionId: initiated.body.sessionId,
       targetIdentifier: input.targetIdentifier,
       methodType: 'totp',
-      payload: { code: generateTotpCode(input.secret) },
+      payload: { code: generateNextTotpCode(input.secret) },
     },
   })
   expect(verified.status).toBe(200)

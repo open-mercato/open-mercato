@@ -1,8 +1,9 @@
 import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createSyncScheduleSchema, listSyncSchedulesQuerySchema } from '../../data/validators'
 import type { SyncScheduleService } from '../../lib/sync-schedule-service'
@@ -12,6 +13,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isInvalidScheduleValueError } from '@open-mercato/shared/lib/schedule/invalidScheduleValue'
 import { buildScheduleValueErrorBody } from '../../lib/schedule-value'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { scheduleWriteErrorResponse } from '../../lib/schedule-write-error'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['data_sync.configure'] },
@@ -28,7 +30,8 @@ export async function GET(req: Request) {
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -46,7 +49,6 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid query', details: parsed.error.flatten() }, { status: 400 })
   }
 
-  const container = await createRequestContainer()
   const scheduleService = container.resolve('dataSyncScheduleService') as SyncScheduleService
   const scope = { organizationId, tenantId: auth.tenantId }
   const { items, total } = await scheduleService.listSchedules(parsed.data, scope)
@@ -69,7 +71,8 @@ export async function POST(req: Request) {
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -78,7 +81,6 @@ export async function POST(req: Request) {
   const parsed = createSyncScheduleSchema.safeParse(payload)
   if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
-  const container = await createRequestContainer()
   const scheduleService = container.resolve('dataSyncScheduleService') as SyncScheduleService
   const scope = { organizationId, tenantId: auth.tenantId }
 
@@ -123,7 +125,10 @@ export async function POST(req: Request) {
     if (isInvalidScheduleValueError(error)) {
       return NextResponse.json(buildScheduleValueErrorBody(error.scheduleType), { status: 422 })
     }
-    const message = error instanceof Error ? error.message : 'Failed to save sync schedule'
-    return NextResponse.json({ error: message }, { status: 422 })
+    return scheduleWriteErrorResponse(error, {
+      ...scope,
+      operation: 'create',
+      integrationId: parsed.data.integrationId,
+    })
   }
 }

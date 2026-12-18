@@ -2,6 +2,8 @@
 
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
+import { useDealStatusVocabulary } from '../../../../components/hooks/useDealStatusVocabulary'
+import { canonicalDealStatus } from '../../../../lib/dealStatus'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -57,11 +59,12 @@ import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
-import type { FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
+import { mapDictionaryColorToTone, type FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
 import { ViewTabsRow, VIEW_TABS_ROW_COMPONENT_ID, type ViewTabsRowProps } from './components/ViewTabsRow'
 import { LANE_WIDTH_CLASS } from './components/constants'
 import { useCurrencyDictionary } from '../../../../components/detail/hooks/useCurrencyDictionary'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../../../../lib/duplicateDeal'
+import { isPipelineStageColorTone } from '../../../../lib/pipelineStageColors'
 import { FilterBarRow, type KanbanFilterChip } from './components/FilterBarRow'
 import { Lane, type LaneStage } from './components/Lane'
 import { LaneCurrencyBreakdown } from './components/LaneCurrencyBreakdown'
@@ -77,6 +80,7 @@ import {
 } from './components/QuickDealDialog'
 import { AddStageDialog, type AddStageContext } from './components/AddStageDialog'
 import { StatusFilterPopover } from './components/StatusFilterPopover'
+import { DealTypeFilterPopover, getDealTypeFilterParams, type DealTypeFilter } from './components/DealTypeFilterPopover'
 import { PipelineFilterPopover } from './components/PipelineFilterPopover'
 import { SortByPopover, type SortOption } from './components/SortByPopover'
 import { EntityFilterPopover, type EntityFilterOption } from './components/EntityFilterPopover'
@@ -143,9 +147,6 @@ type PipelineStageRecord = {
   order: number
   pipelineId: string
   defaultProbability?: number | null
-  // `color` is sourced from the `customer_dictionary_entries` row that backs each stage
-  // (kind = 'pipeline_stage'). After the 2026-05-19 hex→tone migration this stores a
-  // canonical tone identifier ('success', 'warning', etc.) rather than a hex string.
   color?: string | null
 }
 
@@ -153,6 +154,7 @@ type DealApiRecord = Record<string, unknown> & {
   id: string
   title?: string | null
   status?: string | null
+  deal_type?: string | null
   pipeline_stage?: string | null
   pipeline_id?: string | null
   pipeline_stage_id?: string | null
@@ -286,6 +288,7 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
     id,
     title,
     status,
+    record: item,
     valueAmount,
     valueCurrency,
     probability,
@@ -298,36 +301,18 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
   }
 }
 
-// Canonical tone identifiers stored in `customer_dictionary_entries.color` after the
-// 2026-05-19 hex→tone migration. Keep in sync with `TONE_OPTIONS` in `AddStageDialog.tsx`.
-const KNOWN_STAGE_TONES: ReadonlySet<string> = new Set([
-  'success',
-  'warning',
-  'info',
-  'error',
-  'neutral',
-  'brand',
-  'pink',
-])
-
 function buildLaneStages(
   stages: PipelineStageRecord[],
   unassignedLabel: string,
   hasUnassigned: boolean,
 ): LaneStage[] {
   const sorted = stages.slice().sort((a, b) => a.order - b.order)
-  const lanes: LaneStage[] = sorted.map((stage, index) => ({
-    id: stage.id,
-    label: stage.label,
-    // Prefer the stage's persisted tone (now stored as a canonical identifier post-migration)
-    // so colors picked by operators in AddStageDialog actually show up on the kanban. Falls
-    // back to the position-based rotation for stages with no color set or unmapped legacy
-    // values that survived the migration's neutral-fallback arm.
-    tone:
-      stage.color && KNOWN_STAGE_TONES.has(stage.color)
-        ? (stage.color as FilterOptionTone)
-        : FALLBACK_TONES[index % FALLBACK_TONES.length],
-  }))
+  const lanes: LaneStage[] = sorted.map((stage, index) => {
+    const color = typeof stage.color === 'string' ? stage.color.trim() : undefined
+    const hexColor = color && /^#[0-9a-f]{6}$/i.test(color) ? color : undefined
+    const tone = isPipelineStageColorTone(color) ? color : mapDictionaryColorToTone(hexColor)
+    return { id: stage.id, label: stage.label, tone: tone ?? FALLBACK_TONES[index % FALLBACK_TONES.length], hexColor }
+  })
   if (hasUnassigned) {
     lanes.push({ id: '__unassigned', label: unassignedLabel, tone: 'neutral' })
   }
@@ -447,6 +432,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   const router = useRouter()
   const requestedPipelineId = useSearchParams()?.get('pipelineId')
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary } = useDealStatusVocabulary()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
@@ -454,6 +440,8 @@ export default function DealsKanbanPage(): React.ReactElement {
   const [search, setSearch] = React.useState('')
   const [sortBy, setSortBy] = React.useState<SortOption>(DEFAULT_SORT)
   const [statusFilters, setStatusFilters] = React.useState<string[]>([])
+  const [dealTypeFilter, setDealTypeFilter] = React.useState<DealTypeFilter>({ mode: 'all' })
+  const dealTypeParams = React.useMemo(() => getDealTypeFilterParams(dealTypeFilter), [dealTypeFilter])
   const [ownerFilters, setOwnerFilters] = React.useState<string[]>([])
   const [peopleFilters, setPeopleFilters] = React.useState<string[]>([])
   const [companyFilters, setCompanyFilters] = React.useState<string[]>([])
@@ -645,7 +633,8 @@ export default function DealsKanbanPage(): React.ReactElement {
     () => ({
       pipelineId: selectedPipelineId,
       search: search.trim(),
-      status: statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
+      dealType: JSON.stringify(dealTypeParams),
+      status: JSON.stringify(statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))),
       owners: ownerFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       people: peopleFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       companies: companyFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
@@ -653,7 +642,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       closeTo: closeDateFilter.to ?? '',
       currency: currencyFilter ?? '',
     }),
-    [selectedPipelineId, search, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
+    [selectedPipelineId, search, dealTypeParams, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
   )
 
   // Aggregate query — gives accurate per-stage counts + totals (in base currency) across the entire pipeline,
@@ -667,6 +656,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${selectedPipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -676,7 +666,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     staleTime: 30_000,
     queryFn: async () => {
       if (!selectedPipelineId) return null
-      const params = new URLSearchParams()
+      const params = new URLSearchParams(dealTypeParams)
       params.set('pipelineId', selectedPipelineId)
       if (filterSignature.search.length) params.set('search', filterSignature.search)
       for (const status of statusFilters) params.append('status', status)
@@ -742,6 +732,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${filterSignature.pipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -770,7 +761,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         staleTime: 30_000,
         queryFn: async () => {
           if (!selectedPipelineId) return { items: [] as DealApiRecord[], total: 0 }
-          const params = new URLSearchParams()
+          const params = new URLSearchParams(dealTypeParams)
           params.set('page', '1')
           params.set('pageSize', String(LANE_PAGE_SIZE))
           params.set('pipelineId', selectedPipelineId)
@@ -807,6 +798,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     const dealsByStage = new Map<string, DealCardData[]>()
     const stageIdByDealId = new Map<string, string>()
     const allDeals: DealCardData[] = []
+    const loadedDealTypes = new Set<string>()
     let total = 0
     laneQueries.forEach((query, idx) => {
       const stage = lanes[idx]
@@ -826,6 +818,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         const mapped = mapDealRecord(item, fallbackTitle)
         if (!mapped) continue
         list.push(mapped)
+        if (item.deal_type) loadedDealTypes.add(item.deal_type)
         const stageId =
           typeof item.pipeline_stage_id === 'string' && item.pipeline_stage_id.trim().length
             ? item.pipeline_stage_id
@@ -836,7 +829,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       dealsByStage.set(stage.id, list)
       total += list.length
     })
-    return { dealsByStage, stageIdByDealId, allDeals, total }
+    return { dealsByStage, stageIdByDealId, allDeals, loadedDealTypes, total }
   }, [laneQueries, lanes, fallbackTitle, extraCardsByStage])
 
   const rawDeals = laneState.allDeals
@@ -936,7 +929,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       const requestGeneration = paginationGeneration.current
       setLoadingMoreByStage((prev) => ({ ...prev, [stageId]: true }))
       try {
-        const params = new URLSearchParams()
+        const params = new URLSearchParams(dealTypeParams)
         params.set('page', String(nextPage))
         params.set('pageSize', String(LANE_PAGE_SIZE))
         params.set('pipelineId', selectedPipelineId)
@@ -977,6 +970,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       loadingMoreByStage,
       extraCardsByStage,
       filterSignature.search,
+      dealTypeParams,
       statusFilters,
       ownerFilters,
       peopleFilters,
@@ -1745,6 +1739,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
   const handleResetView = React.useCallback(() => {
     setStatusFilters([])
+    setDealTypeFilter({ mode: 'all' })
     setOwnerFilters([])
     setPeopleFilters([])
     setCompanyFilters([])
@@ -1816,7 +1811,7 @@ export default function DealsKanbanPage(): React.ReactElement {
                 {
                   method: 'PUT',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ id: dealId, status }),
+                  body: JSON.stringify({ id: dealId, status: canonicalDealStatus(status, vocabulary) }),
                 },
                 {
                   errorMessage: translateWithFallback(
@@ -1861,7 +1856,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         setPendingDealId(null)
       }
     },
-    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t],
+    [deals, invalidateKanbanData, retryDealMutation, runDealMutation, t, vocabulary],
   )
 
   const deleteDeal = React.useCallback(
@@ -2269,6 +2264,7 @@ export default function DealsKanbanPage(): React.ReactElement {
             valueAmount: deal.valueAmount,
             valueCurrency: deal.valueCurrency,
             probability: deal.probability,
+            dealType: typeof deal.record?.deal_type === 'string' ? deal.record.deal_type : null,
             expectedCloseAt: deal.expectedCloseAt,
             ownerUserId: deal.owner?.userId,
           },
@@ -2519,6 +2515,13 @@ export default function DealsKanbanPage(): React.ReactElement {
   const leadingChipsNode = (
     <>
       <StatusFilterPopover values={statusFilters} onApply={setStatusFilters} canReadDictionary={canViewPeople} />
+      {hasFeature(features, 'customers.deals.view') && (
+        <DealTypeFilterPopover
+          value={dealTypeFilter}
+          onApply={setDealTypeFilter}
+          loadedTokens={laneState.loadedDealTypes}
+        />
+      )}
       <PipelineFilterPopover
         pipelines={pipelineFilterOptions}
         selectedPipelineId={selectedPipelineId}
@@ -2811,7 +2814,7 @@ export default function DealsKanbanPage(): React.ReactElement {
               Each gutter sized exactly to the 36px arrow button — no extra padding/gap so the
               scroller keeps as much horizontal room as possible (= more lanes fit). The buttons
               are absolute inside the gutter so they never overlap card content. */}
-          <div className="flex items-stretch">
+          <div className="isolate flex items-stretch">
             {/*
               Lane rail reads as an elevated tab over the kanban scroller (round-2 UX item 31,
               revised): `bg-card shadow-lg` gives it a real surface and a soft drop-shadow;
@@ -2995,6 +2998,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       </PageBody>
 
       <QuickDealDialog
+        vocabulary={vocabulary}
         open={canManageDeals && !!quickDealContext}
         context={quickDealContext}
         onClose={() => setQuickDealContext(null)}

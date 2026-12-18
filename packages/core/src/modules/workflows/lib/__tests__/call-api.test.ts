@@ -163,6 +163,21 @@ describe('executeCallApi', () => {
     expect(mockEm.flush).toHaveBeenCalled()
   })
 
+  it('retries only pre-handler capacity rejection with the same temporary key and cleans it up', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, {
+      status: 429, headers: { 'retry-after': '1', 'x-om-api-key-verification-throttled': '1' },
+    })).mockResolvedValueOnce(new Response('{"id":"order-retried"}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const result = await executeCallApi(mockEm, {
+      endpoint: '/api/sales/orders', method: 'POST', body: { value: 1 },
+    }, mockContext, mockContainer)
+    expect(result.status).toBe(200)
+    expect(result.body).toEqual({ id: 'order-retried' })
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+    expect(mockFetch.mock.calls[0]).toEqual(mockFetch.mock.calls[1])
+    expect(createdApiKeys).toHaveLength(1)
+    expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+  })
+
   it('creates the one-time API key on a context-detached EM so it commits outside the workflow transaction (issue #4202)', async () => {
     // CALL_API runs inside workflowExecutor.executeWorkflow()'s em.transactional(...).
     // If the key is written on the transaction-bound EM it stays invisible until
@@ -845,6 +860,31 @@ describe('executeCallApi', () => {
       expect(result.success).toBe(false)
       expect(result.retryCount).toBe(1)
       expect(mockFetch).toHaveBeenCalledTimes(4)
+      expect(createdApiKeys).toHaveLength(1)
+      expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+    })
+
+    it('does not retry when no traceable user roles can be resolved', async () => {
+      ;(mockEm.find as unknown as jest.Mock).mockImplementation(() => Promise.resolve([]))
+
+      const result = await executeWithRetries('/api/sales/orders')
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/no traceable user roles/)
+      expect(result.retryCount).toBe(1)
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it('does not resend a request whose response belongs to another tenant', async () => {
+      mockFetch.mockResolvedValue(okJson({ tenantId: 'tenant-other' }))
+
+      const result = await executeWithRetries('/api/sales/orders')
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/Tenant ID mismatch/)
+      expect(result.retryCount).toBe(1)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
       expect(createdApiKeys).toHaveLength(1)
       expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
     })

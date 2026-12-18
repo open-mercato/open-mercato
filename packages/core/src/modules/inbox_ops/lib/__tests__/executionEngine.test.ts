@@ -7,6 +7,7 @@ import {
   recalculateProposalStatus,
   acceptAllActions,
   getRequiredFeature,
+  tryRejectAction,
 } from '../executionEngine'
 import type { InboxActionType, InboxProposalAction } from '../../data/entities'
 import { REQUIRED_FEATURES_MAP } from '../constants'
@@ -229,6 +230,7 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         'inbox_ops.action.failed',
         expect.objectContaining({ actionId: freshAction.id }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
 
@@ -252,6 +254,7 @@ describe('executionEngine', () => {
           createdEntityId: 'order-1',
           createdEntityType: 'sales_order',
         }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
   })
@@ -264,7 +267,7 @@ describe('executionEngine', () => {
       const action = makeAction()
       mockFindOneWithDecryption.mockResolvedValueOnce(action)
 
-      await rejectAction(action, makeCtx(em))
+      await expect(rejectAction(action, makeCtx(em))).resolves.toBeUndefined()
 
       expect(em.nativeUpdate).toHaveBeenCalledWith(
         expect.anything(),
@@ -274,16 +277,18 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         'inbox_ops.action.rejected',
         expect.objectContaining({ actionId: 'action-1' }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
 
-    it('is a no-op when action was already processed (claimed=0)', async () => {
+    it('reports an unclaimed rejection without running side effects', async () => {
       const em = createMockEm()
       em.nativeUpdate.mockResolvedValue(0)
-      const action = makeAction({ status: 'executed' } as any)
+      const action = makeAction()
 
-      await rejectAction(action, makeCtx(em))
+      await expect(tryRejectAction(action, makeCtx(em))).resolves.toBe(false)
 
+      expect(em.nativeUpdate).toHaveBeenCalledTimes(1)
       expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
       expect(mockEventBus.emit).not.toHaveBeenCalled()
     })
@@ -309,6 +314,7 @@ describe('executionEngine', () => {
       expect(mockEventBus.emit).toHaveBeenCalledWith(
         'inbox_ops.proposal.rejected',
         expect.objectContaining({ proposalId: 'proposal-1' }),
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
     })
   })

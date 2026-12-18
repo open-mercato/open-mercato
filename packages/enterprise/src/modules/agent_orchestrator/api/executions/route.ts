@@ -9,6 +9,7 @@ import {
 } from '../../data/validators'
 import { readProcessOutcome, type ProcessOutcomeColumns } from '../../lib/tasks/outcome'
 import { resolveOutcomeHref } from '../../lib/tasks/outcomeLink'
+import { readSubjectFacets } from '../../lib/processes/subjectFacets'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -55,6 +56,8 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
   list: {
     schema: processExecutionListQuerySchema,
     entityId: ENTITY_TYPE,
+    // Definition history tracks writes from commands and workflow events outside this CRUD route.
+    cacheScope: (query) => query.processDefinitionId ? null : undefined,
     fields: [
       'id',
       'workflow_instance_id',
@@ -70,6 +73,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
       'subject_label',
       'subject_title',
       'subject_value_minor',
+      'subject_currency',
       'subject_fraud',
       'subject_facets',
       'status',
@@ -77,6 +81,8 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
       'milestones_reached',
       'agent_ids',
       'cost_minor',
+      'cost_amount',
+      'cost_currency_code',
       'currency',
       'run_count',
       'pending_proposal_count',
@@ -84,8 +90,6 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
       'outcome_id',
       'outcome_label',
       'failure_reason',
-      'assignee_user_id',
-      'team_id',
       'waiting_since',
       'opened_at',
       'completed_at',
@@ -148,7 +152,11 @@ const crud = makeCrudRoute<never, never, z.infer<typeof processExecutionListQuer
      */
     transformItem: (item: ProcessOutcomeColumns & Record<string, unknown>) => {
       const outcome = readProcessOutcome(item)
-      return { ...item, outcome_href: outcome ? resolveOutcomeHref(outcome) : null }
+      return {
+        ...item,
+        subject_facets: readSubjectFacets(item.subject_facets),
+        outcome_href: outcome ? resolveOutcomeHref(outcome) : null,
+      }
     },
   },
 })
@@ -170,6 +178,7 @@ const executionListItemSchema = z.object({
   subject_label: z.string().nullable().optional(),
   subject_title: z.string().nullable().optional(),
   subject_value_minor: z.number().nullable().optional(),
+  subject_currency: z.string().nullable().optional(),
   subject_fraud: z.boolean().nullable().optional(),
   subject_facets: z.unknown().nullable().optional(),
   status: z.string(),
@@ -177,6 +186,8 @@ const executionListItemSchema = z.object({
   milestones_reached: z.array(processMilestoneReachedSchema).nullable().optional(),
   agent_ids: z.array(z.string()).nullable().optional(),
   cost_minor: z.number().nullable().optional(),
+  cost_amount: z.string().nullable().optional(),
+  cost_currency_code: z.string().nullable().optional(),
   currency: z.string().nullable().optional(),
   run_count: z.number().nullable().optional(),
   pending_proposal_count: z.number().nullable().optional(),
@@ -186,8 +197,6 @@ const executionListItemSchema = z.object({
   /** Resolved server-side; null when the owning module is absent from this deployment. */
   outcome_href: z.string().nullable().optional(),
   failure_reason: z.string().nullable().optional(),
-  assignee_user_id: z.string().uuid().nullable().optional(),
-  team_id: z.string().uuid().nullable().optional(),
   waiting_since: z.string().nullable().optional(),
   opened_at: z.string().nullable().optional(),
   completed_at: z.string().nullable().optional(),

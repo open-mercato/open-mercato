@@ -14,6 +14,13 @@ import { crudFormSectionHostKey } from '../composition'
 import { getCrudFormSectionManifest, registerCrudFormSectionManifest } from '../manifest'
 import { buildCrudFormSectionPolicyHeaders } from '../policy-headers'
 import { encodeCurrentCrudFormSectionPolicyToken } from '../policy-token'
+import { EncryptionUnavailableError } from '../../../encryption/encryptionUnavailableError'
+
+jest.mock('../../../i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (key: string, fallback?: string) => key === 'api.errors.serviceUnavailable' ? 'Service temporarily unavailable. Please try again in a moment.' : fallback ?? key,
+  }),
+}))
 
 @Entity({ tableName: 'section_route_fixture' })
 class ScopedRecord {
@@ -422,6 +429,16 @@ describe('derived façade command pipeline', () => {
     expect(await response.json()).toMatchObject({ error: 'Fixture veto' })
     expect(fixture.execute).not.toHaveBeenCalled()
     expect(fixture.events).toEqual(['begin', 'rollback'])
+  })
+
+  it('answers a missing tenant key with the translated 503 body and its Retry-After header', async () => {
+    const fixture = executableFixture()
+    fixture.execute.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 42 }))
+    const response = await fixture.response()
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('42')
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(await response.json()).toEqual({ error: 'Service temporarily unavailable. Please try again in a moment.', code: 'ENCRYPTION_UNAVAILABLE' })
   })
 
   it('refuses a façade-only API interceptor registered after the policy was published', async () => {

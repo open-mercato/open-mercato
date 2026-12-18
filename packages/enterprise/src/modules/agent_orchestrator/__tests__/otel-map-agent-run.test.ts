@@ -24,6 +24,7 @@ import {
   type OtlpSpanInput,
 } from '../lib/trace/otel/otlpJson'
 import { indexToolCallContent } from '../lib/trace/otel/genAiContent'
+import { buildNativeTracePayload } from '../lib/runtime/nativeTraceCapture'
 import type { RunExportContent } from '../lib/trace/otel/loadRunExportContent'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -86,6 +87,13 @@ function buildRun(overrides: Partial<RunExportRun> = {}): RunExportRun {
     latencyMs: 5000,
     resultKind: 'proposal',
     agentType: 'decision_maker',
+    invokerKind: null,
+    invokerUserId: null,
+    entryPoint: null,
+    channel: null,
+    correlationId: null,
+    definitionHash: null,
+    captureLevel: null,
     createdAt: T0,
     completedAt: at(5000),
     ...overrides,
@@ -126,15 +134,18 @@ function buildBundle(overrides: Partial<MapAgentRunBundle> = {}): MapAgentRunBun
 
 function standaloneBundle(): MapAgentRunBundle {
   return buildBundle({
+    run: buildRun({
+      definitionHash: 'def-hash-1',
+      entryPoint: 'playground',
+      channel: 'backend',
+      correlationId: 'corr-1',
+      invokerKind: 'user',
+      invokerUserId: USER_ID,
+    }),
     manifest: {
-      'om.agent.definition_hash': 'def-hash-1',
       'om.prompt.override': { id: 'override-1', version: 4 },
       'om.tools.sha256': 'tools-hash-1',
       'om.knowledge': { pricing: 'v7' },
-      'om.entry_point': 'playground',
-      'om.channel': 'backend',
-      'om.correlation_id': 'corr-1',
-      'om.invoker': { kind: 'user', userId: USER_ID },
       'om.platform_trace': { traceparent: `00-${PLATFORM_TRACE_ID}-${PLATFORM_SPAN_ID}-01` },
     },
     spans: [
@@ -553,7 +564,7 @@ describe('mapAgentRunToOtlp', () => {
     expect(attr(cancelledSpan, 'error.type')).toBe('cancelled')
   })
 
-  test('toolless run maps legacy llm attributes and falls back to the run model for the span name', () => {
+  test('toolless run maps usage-only llm attributes and falls back to the run model for the span name', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
         run: buildRun({ completedAt: null, latencyMs: 2500 }),
@@ -564,7 +575,11 @@ describe('mapAgentRunToOtlp', () => {
             name: 'llm',
             endedAt: null,
             durationMs: 700,
-            attributes: { inputTokens: 11, outputTokens: 7, finishReason: 'stop' },
+            attributes: {
+              'gen_ai.usage.input_tokens': 11,
+              'gen_ai.usage.output_tokens': 7,
+              'gen_ai.response.finish_reasons': ['stop'],
+            },
           }),
         ],
       }),
@@ -769,8 +784,8 @@ describe('mapAgentRunToOtlp', () => {
   test('string attributes are redacted before export', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
+        run: buildRun({ channel: 'ops@example.com' }),
         manifest: {
-          'om.channel': 'ops@example.com',
           'om.knowledge': { token_source: 'Bearer abc.def.ghi' },
         },
       }),
@@ -943,6 +958,36 @@ describe('mapAgentRunToOtlp content', () => {
       'gen_ai.tool.call.result': JSON.stringify({ hits: 3 }),
     })
     expect(toolSpan.events).toBeUndefined()
+  })
+
+  test('a tool span captured by the native runtime exports its call content through the recorded call id', () => {
+    const nativePayload = buildNativeTracePayload({
+      runId: 'native-run',
+      agentId: 'sales.quote_drafter',
+      startedAtMs: 0,
+      endedAtMs: 100,
+      steps: [
+        {
+          modelId: 'gpt-test',
+          finishReason: 'tool-calls',
+          usage: { inputTokens: 1, outputTokens: 1 },
+          endedAtMs: 50,
+          toolCalls: [
+            { toolName: 'catalog.search', args: { query: 'chairs' }, result: { hits: 3 }, durationMs: 5, toolCallId: 'call-1' },
+          ],
+        },
+      ],
+    })
+    const nativeToolSpan = (nativePayload.spans ?? []).find((span) => span.kind === 'tool')
+    const nativeAttributes = (nativeToolSpan?.attributes ?? {}) as Record<string, unknown>
+    expect(nativeAttributes).toEqual({ 'gen_ai.tool.call.id': 'call-1' })
+
+    const toolSpan = spanByName(mapAgentRunToOtlp(contentBundle(exported(), nativeAttributes), OPTIONS), 'execute_tool catalog.search')
+    expect(toolSpan.attributes).toMatchObject({
+      'gen_ai.tool.call.id': 'call-1',
+      'gen_ai.tool.call.arguments': JSON.stringify({ query: 'chairs' }),
+      'gen_ai.tool.call.result': JSON.stringify({ hits: 3 }),
+    })
   })
 
   test('the inference details keep PII when the run was captured with redactPii off', () => {

@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AwilixContainer } from 'awilix'
+import { asFunction, createContainer, type AwilixContainer } from 'awilix'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -151,6 +151,33 @@ describe('resolveOrganizationScope', () => {
       })
       expect(result.selectedId).toBe(ORG_B_ID)
       expect(result.filterIds).toEqual(expect.arrayContaining([ORG_B_ID, 'org-b-child']))
+    })
+
+    it('honors the home organization selected for a create with no org cookie (#11834)', async () => {
+      const em = createMockEm(ALL_ORGS)
+      const rbac = createMockRbac({ isSuperAdmin: true, features: ['*'], organizations: null })
+      const result = await resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-1', isSuperAdmin: true }),
+        selectedId: HOME_ID,
+      })
+      expect(result.selectedId).toBe(HOME_ID)
+      expect(result.filterIds).toEqual([HOME_ID, 'org-home-child'])
+      expect(result.selectionRejected).toBeFalsy()
+    })
+
+    it('rejects the home organization selected for a create when it no longer exists (#11834)', async () => {
+      const em = createMockEm([ORG_A, ORG_B])
+      const rbac = createMockRbac({ isSuperAdmin: true, features: ['*'], organizations: null })
+      const result = await resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-1', isSuperAdmin: true }),
+        selectedId: HOME_ID,
+      })
+      expect(result.selectedId).toBeNull()
+      expect(result.selectionRejected).toBe(true)
     })
   })
 
@@ -1219,5 +1246,24 @@ describe('request-bound feature scope with explicit tenant overrides', () => {
     })
     expect(explicitScope.selectedId).toBe(ORG_B_ID)
     expect(explicitScope.filterIds).toEqual([ORG_B_ID, 'org-b-child'])
+  })
+
+  it('propagates registered dependency initialization errors on a real Awilix container while falling back when unregistered', async () => {
+    const auth = createAuth({ sub: 'user-1', orgId: ORG_A_ID })
+
+    const emptyContainer = createContainer()
+    await expect(resolveOrganizationScopeForRequest({ container: emptyContainer, auth })).resolves.toEqual({
+      selectedId: ORG_A_ID,
+      filterIds: [ORG_A_ID],
+      allowedIds: [ORG_A_ID],
+      tenantId: 'tenant-1',
+    })
+
+    const failingContainer = createContainer()
+    failingContainer.register('rbacService', asFunction(() => {
+      throw new Error('[internal] RBAC init failure')
+    }))
+    await expect(resolveOrganizationScopeForRequest({ container: failingContainer, auth }))
+      .rejects.toThrow('[internal] RBAC init failure')
   })
 })

@@ -1,8 +1,13 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { IsolationLevel } from '@mikro-orm/core'
 import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { SyncCursor, SyncRun } from '../data/entities'
+
+const logger = createLogger('data_sync').child({ component: 'sync-run-service' })
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -24,6 +29,50 @@ function buildRunSearchFilter(search: string): FilterQuery<SyncRun>[] | null {
 type SyncScope = {
   organizationId: string
   tenantId: string
+}
+
+export const SYNC_RUN_OVERLAP_MESSAGE = 'A sync run is already in progress for this integration and entity direction'
+
+const SYNC_RUN_OVERLAP_MARKER = Symbol.for('@open-mercato/data_sync/SyncRunOverlapError')
+
+export class SyncRunOverlapError extends Error {
+  readonly [SYNC_RUN_OVERLAP_MARKER] = true
+
+  constructor(readonly runId?: string) {
+    super(SYNC_RUN_OVERLAP_MESSAGE)
+    this.name = 'SyncRunOverlapError'
+  }
+}
+
+export function isSyncRunOverlapError(error: unknown): error is { runId?: string } {
+  return typeof error === 'object' && error !== null &&
+    SYNC_RUN_OVERLAP_MARKER in error && error[SYNC_RUN_OVERLAP_MARKER] === true &&
+    (!('runId' in error) || error.runId === undefined || typeof error.runId === 'string')
+}
+
+async function findRunningOverlap(
+  em: EntityManager,
+  integrationId: string,
+  entityType: string,
+  direction: SyncRun['direction'],
+  scope: SyncScope,
+): Promise<SyncRun | null> {
+  const [run] = await findWithDecryption(
+    em,
+    SyncRun,
+    {
+      integrationId,
+      entityType,
+      direction,
+      status: { $in: ['pending', 'running'] },
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    { limit: 1 },
+    scope,
+  )
+  return run ?? null
 }
 
 export type CursorCommitOptions = {
@@ -112,27 +161,88 @@ export function createSyncRunService(em: EntityManager) {
       entityType: string
       direction: 'import' | 'export'
       cursor?: string | null
+      resolveCursorOnAdmission?: 'shared' | 'resume'
       triggeredBy?: string | null
       progressJobId?: string | null
       jobId?: string | null
       parameters?: Record<string, unknown> | null
-    }, scope: SyncScope): Promise<SyncRun> {
-      const row = em.create(SyncRun, {
-        integrationId: input.integrationId,
-        entityType: input.entityType,
-        direction: input.direction,
-        status: 'pending',
-        cursor: input.cursor,
-        initialCursor: input.cursor,
-        triggeredBy: input.triggeredBy,
-        progressJobId: input.progressJobId,
-        jobId: input.jobId,
-        parameters: input.parameters ?? null,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      })
+    }, scope: SyncScope, prepareProgressJob?: (
+      tx: EntityManager,
+      deferAfterCommit: (callback: () => void | Promise<void>) => void,
+    ) => Promise<string | null>): Promise<SyncRun> {
+      const { integrationId, entityType, direction } = input
+      const lockKey = `data_sync:run:${JSON.stringify([
+        scope.tenantId.toLowerCase(), scope.organizationId.toLowerCase(), integrationId, entityType, direction,
+      ])}`
+      const afterCommitCallbacks: Array<() => void | Promise<void>> = []
+      const deferAfterCommit = (callback: () => void | Promise<void>) => {
+        afterCommitCallbacks.push(callback)
+      }
+      const row = await em.transactional(async (tx) => {
+        await tx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [lockKey])
+        const activeRun = await findRunningOverlap(tx, integrationId, entityType, direction, scope)
+        if (activeRun) throw new SyncRunOverlapError(activeRun.id)
 
-      await em.persist(row).flush()
+        let resolvedCursor = input.cursor ?? null
+        if (input.resolveCursorOnAdmission === 'shared') {
+          const cursorRow = await findOneWithDecryption(
+            tx,
+            SyncCursor,
+            {
+              integrationId,
+              entityType,
+              direction,
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+            },
+            undefined,
+            scope,
+          )
+          resolvedCursor = cursorRow?.cursor ?? null
+        } else if (input.resolveCursorOnAdmission === 'resume') {
+          const [latestRun] = await findWithDecryption(
+            tx,
+            SyncRun,
+            {
+              integrationId,
+              entityType,
+              direction,
+              organizationId: scope.organizationId,
+              tenantId: scope.tenantId,
+              deletedAt: null,
+            },
+            { orderBy: { createdAt: 'DESC' }, limit: 1 },
+            scope,
+          )
+          resolvedCursor = !latestRun || latestRun.status === 'completed' ? null : (latestRun.cursor ?? null)
+        }
+
+        const progressJobId = prepareProgressJob ? await prepareProgressJob(tx, deferAfterCommit) : input.progressJobId
+        const created = tx.create(SyncRun, {
+          integrationId,
+          entityType,
+          direction,
+          status: 'pending',
+          cursor: resolvedCursor,
+          initialCursor: resolvedCursor,
+          triggeredBy: input.triggeredBy,
+          progressJobId,
+          jobId: input.jobId,
+          parameters: input.parameters ?? null,
+          organizationId: scope.organizationId,
+          tenantId: scope.tenantId,
+        })
+        await tx.persist(created).flush()
+        return created
+      }, { isolationLevel: IsolationLevel.READ_COMMITTED })
+      for (const callback of afterCommitCallbacks) {
+        try {
+          await callback()
+        } catch (error) {
+          logger.error('A sync admission after-commit callback failed', { runId: row.id, err: error })
+          reportTelemetryError(error, { module: 'data_sync', code: 'data_sync.admission_callback_failed' })
+        }
+      }
       return row
     },
 
@@ -190,7 +300,13 @@ export function createSyncRunService(em: EntityManager) {
       return { items, total }
     },
 
-    async markStatus(runId: string, status: SyncRun['status'], scope: SyncScope, error?: string): Promise<SyncRun | null> {
+    async markStatus(
+      runId: string,
+      status: SyncRun['status'],
+      scope: SyncScope,
+      error?: string,
+      options?: { expectedStatus: SyncRun['status'] },
+    ): Promise<SyncRun | null> {
       const allowedStatuses: SyncRun['status'][] = status === 'running'
         ? ['pending', 'running']
         : status === 'paused'
@@ -207,7 +323,9 @@ export function createSyncRunService(em: EntityManager) {
           // terminal transition must atomically beat cancellation/failure in a
           // different request EntityManager. No transition can revive or
           // replace a different terminal state.
-          status: { $in: allowedStatuses },
+          status: { $in: options
+            ? allowedStatuses.filter((current) => current === options.expectedStatus)
+            : allowedStatuses },
         },
         {
           status,
@@ -215,7 +333,7 @@ export function createSyncRunService(em: EntityManager) {
           updatedAt: new Date(),
         },
       )
-      if (updated === 0 && status === 'running') return null
+      if (updated === 0 && (status === 'running' || options)) return null
 
       const row = await this.getRun(runId, scope)
       if (row && typeof em.refresh === 'function') {
@@ -427,23 +545,8 @@ export function createSyncRunService(em: EntityManager) {
       )
     },
 
-    async findRunningOverlap(integrationId: string, entityType: string, direction: 'import' | 'export', scope: SyncScope): Promise<SyncRun | null> {
-      const [run] = await findWithDecryption(
-        em,
-        SyncRun,
-        {
-          integrationId,
-          entityType,
-          direction,
-          status: { $in: ['pending', 'running'] },
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          deletedAt: null,
-        },
-        { limit: 1 },
-        scope,
-      )
-      return run ?? null
+    findRunningOverlap(integrationId: string, entityType: string, direction: 'import' | 'export', scope: SyncScope): Promise<SyncRun | null> {
+      return findRunningOverlap(em, integrationId, entityType, direction, scope)
     },
   }
 }

@@ -16,18 +16,20 @@ import {
   CustomerPipelineStage,
 } from '../../../data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
 import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
+import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
   buildCollectionTags,
@@ -38,6 +40,8 @@ import {
 } from '@open-mercato/shared/lib/crud/cache'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isMissingDealStageTransitionTable, warnMissingDealStageTransitionTable } from '../../../lib/dealStageTransitionTable'
+import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
+import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
@@ -57,6 +61,13 @@ type DealAssociation = {
   subtitle: string | null
   kind: 'person' | 'company'
   isPrimary?: boolean
+}
+
+function collectLinkedIds(refs: Array<CustomerEntity | string | null | undefined>): string[] {
+  const ids = refs
+    .map((ref) => typeof ref === 'string' ? ref : ref?.id)
+    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+  return Array.from(new Set(ids))
 }
 
 function normalizePersonAssociation(entity: CustomerEntity): { label: string; subtitle: string | null } {
@@ -183,9 +194,7 @@ async function loadAuditStageTransitionsFallback({
   const stageOrderById = new Map(pipelineStages.map((stage) => [stage.id, stage.order]))
   const stageLabelById = new Map(pipelineStages.map((stage) => [stage.id, stage.label]))
   const transitionsByStageId = new Map<string, StageTransitionPayload>()
-  const logsResult = await actionLogs.list({
-    tenantId: deal.tenantId,
-    organizationId: deal.organizationId,
+  const logsResult = await listActionLogsWithReadScope(actionLogs, recordReadScope({ tenantId: deal.tenantId, organizationId: deal.organizationId }), {
     resourceKind: 'customers.deal',
     resourceId: deal.id,
     limit: 200,
@@ -330,15 +339,17 @@ function buildDealDetailCacheKey(params: {
   scopeSignature: string
   view: 'full' | 'lite'
   includeKey: string
+  relatedAccess: string
 }): string {
   return [
-    'customers:deal:detail',
+    'customers:deal:detail:v2',
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
     `deal=${params.dealId}`,
     `scope=${params.scopeSignature}`,
     `view=${params.view}`,
     `include=${params.includeKey}`,
+    `related=${params.relatedAccess}`,
   ].join(':')
 }
 
@@ -361,7 +372,6 @@ export async function GET(request: Request, context: { params?: Record<string, u
   const includeFlags = readIncludeFlags(request)
   const viewMode = readViewMode(request)
   const liteView = viewMode === 'lite'
-  const includeStages = includeFlags.has('stages')
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(request)
   if (!auth?.sub && !auth?.isApiKey) {
@@ -379,10 +389,8 @@ export async function GET(request: Request, context: { params?: Record<string, u
   const deal = await findOneWithDecryption(
     em,
     CustomerDeal,
-    { id: parsedParams.data.id, deletedAt: null },
-    {
-      populate: ['people.person', 'people.person.personProfile', 'companies.company', 'companies.company.companyProfile'],
-    },
+    { id: parsedParams.data.id, deletedAt: null, ...(auth.tenantId ? { tenantId: auth.tenantId } : {}) },
+    {},
     { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
   )
   if (!deal) {
@@ -404,10 +412,28 @@ export async function GET(request: Request, context: { params?: Record<string, u
   )
   if (organizationReadDenied) return organizationReadDenied
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_deal, deal.id))) {
+    return notFound('Deal not found')
+  }
+
   const decryptionScope = {
     tenantId: deal.tenantId ?? auth.tenantId ?? null,
     organizationId: deal.organizationId ?? auth.orgId ?? null,
   }
+  const actorId = auth.sub
+  const recordScope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
+  const rbac = actorId && recordScope.tenantId && recordScope.organizationId
+    ? container.resolve<RbacService>('rbacService')
+    : null
+  const [canViewPeople, canViewCompanies, canViewPipeline] = actorId && rbac
+    ? await Promise.all([
+        rbac.userHasAllFeatures(actorId, ['customers.people.view'], recordScope),
+        rbac.userHasAllFeatures(actorId, ['customers.companies.view'], recordScope),
+        rbac.userHasAllFeatures(actorId, ['customers.pipelines.view'], recordScope),
+      ])
+    : [false, false, false]
+  const includeStages = canViewPipeline && includeFlags.has('stages')
 
   const viewerUserId = auth.isApiKey ? null : auth.sub ?? null
   const resolveViewer = async () => {
@@ -422,12 +448,15 @@ export async function GET(request: Request, context: { params?: Record<string, u
         {},
         { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
       ),
-      isDealClosedForReopen(deal) ? Promise.resolve().then(() => (
-        container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
-      )).catch((error: unknown) => {
-        reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
-        return false
-      }) : undefined,
+      resolveDealStatusVocabulary(container, decryptionScope.tenantId).then(({ vocabulary }) => {
+        if (!isDealClosedForReopen(deal, vocabulary)) return undefined
+        return Promise.resolve().then(() => (
+          container.resolve<RbacService>('rbacService').userHasAllFeatures(viewerUserId, dealReopenFeatures, decryptionScope)
+        )).catch((error: unknown) => {
+          reportTelemetryError(error, { module: 'customers', code: 'customers.deal.reopen.viewer_access_failed' })
+          return false
+        })
+      }),
     ])
     return {
       userId: viewerUserId,
@@ -437,15 +466,9 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  // Opt-in detail cache (ENABLE_CRUD_API_CACHE). The lookup runs after the deal is
-  // resolved and the tenant + organization read-access checks pass, so the cache
-  // only ever memoizes a payload this caller is already authorized to see; it then
-  // skips the heavy association / custom-field / pipeline-stage / dictionary /
-  // audit-fallback sweeps below. The viewer block is request-specific, so it is
-  // excluded from the cached value and always resolved fresh.
   const cacheTenantId = deal.tenantId ?? auth.tenantId ?? null
   const cacheOrganizationId = deal.organizationId ?? null
-  const detailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
+  const detailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
   const includeKey = includeFlags.size ? Array.from(includeFlags).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).join(',') : 'none'
   const detailCacheKey = detailCache
     ? buildDealDetailCacheKey({
@@ -455,6 +478,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
         scopeSignature: buildDealDetailScopeSignature(auth, scope),
         view: viewMode,
         includeKey,
+        relatedAccess: [canViewPeople, canViewCompanies, canViewPipeline].map(Number).join(''),
       })
     : null
 
@@ -493,66 +517,47 @@ export async function GET(request: Request, context: { params?: Record<string, u
     linkedPersonIds: string[]
     linkedCompanyIds: string[]
   }> => {
+    if (!recordScope.tenantId || !recordScope.organizationId) {
+      return { people: [], companies: [], linkedPersonIds: [], linkedCompanyIds: [] }
+    }
+    const personFilter = { ...recordScope, kind: 'person' as const, deletedAt: null }
+    const companyFilter = { ...recordScope, kind: 'company' as const, deletedAt: null }
     if (liteView) {
       const [personLinkRows, companyLinkRows] = await Promise.all([
         findWithDecryption(
           em,
           CustomerDealPersonLink,
-          { deal: deal.id },
+          { deal: deal.id, person: personFilter },
           { orderBy: { createdAt: 'ASC' } },
           decryptionScope,
         ),
         findWithDecryption(
           em,
           CustomerDealCompanyLink,
-          { deal: deal.id },
+          { deal: deal.id, company: companyFilter },
           { orderBy: { createdAt: 'ASC' } },
           decryptionScope,
         ),
       ])
 
-      const linkedPersonIds = Array.from(
-        new Set(
-          personLinkRows
-            .map((link) => {
-              const personRef = link.person
-              if (!personRef) return null
-              if (typeof personRef === 'string') return personRef
-              const personIdValue = personRef.id
-              return typeof personIdValue === 'string' ? personIdValue : null
-            })
-            .filter((value): value is string => typeof value === 'string' && value.trim().length > 0),
-        ),
-      )
-      const linkedCompanyIds = Array.from(
-        new Set(
-          companyLinkRows
-            .map((link) => {
-              const companyRef = link.company
-              if (!companyRef) return null
-              if (typeof companyRef === 'string') return companyRef
-              const companyIdValue = companyRef.id
-              return typeof companyIdValue === 'string' ? companyIdValue : null
-            })
-            .filter((value): value is string => typeof value === 'string' && value.trim().length > 0),
-        ),
-      )
+      const linkedPersonIds = collectLinkedIds(personLinkRows.map((link) => link.person))
+      const linkedCompanyIds = collectLinkedIds(companyLinkRows.map((link) => link.company))
 
       const [previewPeople, previewCompanies] = await Promise.all([
-        linkedPersonIds.length
+        canViewPeople && linkedPersonIds.length
           ? findWithDecryption(
               em,
               CustomerEntity,
-              { id: { $in: linkedPersonIds.slice(0, 3) } },
+              { id: { $in: linkedPersonIds.slice(0, 3) }, ...personFilter },
               { populate: ['personProfile'] },
               decryptionScope,
             )
           : [],
-        linkedCompanyIds.length
+        canViewCompanies && linkedCompanyIds.length
           ? findWithDecryption(
               em,
               CustomerEntity,
-              { id: { $in: linkedCompanyIds.slice(0, 3) } },
+              { id: { $in: linkedCompanyIds.slice(0, 3) }, ...companyFilter },
               { populate: ['companyProfile'] },
               decryptionScope,
             )
@@ -587,32 +592,19 @@ export async function GET(request: Request, context: { params?: Record<string, u
       findWithDecryption(
         em,
         CustomerDealPersonLink,
-        { deal: deal.id },
-        { populate: ['person', 'person.personProfile'] },
+        { deal: deal.id, person: personFilter },
+        canViewPeople ? { populate: ['person', 'person.personProfile'] } : {},
         decryptionScope,
       ),
       findWithDecryption(
         em,
         CustomerDealCompanyLink,
-        { deal: deal.id },
-        { populate: ['company', 'company.companyProfile'] },
+        { deal: deal.id, company: companyFilter },
+        canViewCompanies ? { populate: ['company', 'company.companyProfile'] } : {},
         decryptionScope,
       ),
     ])
-    const fallbackTenantId = deal.tenantId ?? auth.tenantId ?? null
-    const fallbackOrgId = deal.organizationId ?? auth.orgId ?? null
-    await decryptEntitiesWithFallbackScope(personLinks, {
-      em,
-      tenantId: fallbackTenantId,
-      organizationId: fallbackOrgId,
-    })
-    await decryptEntitiesWithFallbackScope(companyLinks, {
-      em,
-      tenantId: fallbackTenantId,
-      organizationId: fallbackOrgId,
-    })
-
-    const people = personLinks.reduce<DealAssociation[]>((acc, link) => {
+    const people = (canViewPeople ? personLinks : []).reduce<DealAssociation[]>((acc, link) => {
       const entity = link.person as CustomerEntity | null
       if (!entity || entity.deletedAt) return acc
       const { label, subtitle } = normalizePersonAssociation(entity)
@@ -620,7 +612,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       return acc
     }, [])
 
-    const companies = companyLinks.reduce<DealAssociation[]>((acc, link) => {
+    const companies = (canViewCompanies ? companyLinks : []).reduce<DealAssociation[]>((acc, link) => {
       const entity = link.company as CustomerEntity | null
       if (!entity || entity.deletedAt) return acc
       const { label, subtitle } = normalizeCompanyAssociation(entity)
@@ -630,21 +622,35 @@ export async function GET(request: Request, context: { params?: Record<string, u
     return {
       people,
       companies,
-      linkedPersonIds: people.map((entry) => entry.id),
-      linkedCompanyIds: companies.map((entry) => entry.id),
+      linkedPersonIds: canViewPeople ? people.map((entry) => entry.id) : collectLinkedIds(personLinks.map((link) => link.person)),
+      linkedCompanyIds: canViewCompanies ? companies.map((entry) => entry.id) : collectLinkedIds(companyLinks.map((link) => link.company)),
     }
   }
 
+  const creatorTenantId = deal.tenantId ?? auth.tenantId ?? null
   const resolveOwner = async () =>
     deal.ownerUserId
       ? await findOneWithDecryption(
         em,
         User,
-        { id: deal.ownerUserId, tenantId: deal.tenantId ?? auth.tenantId ?? null },
+        { id: deal.ownerUserId, tenantId: creatorTenantId },
         {},
         decryptionScope,
       )
       : null
+
+  const resolveCreator = async () => {
+    if (!deal.createdByUserId || deal.createdByUserId === deal.ownerUserId || !creatorTenantId) {
+      return null
+    }
+    return await findOneWithDecryption(
+      em,
+      User,
+      { id: deal.createdByUserId, tenantId: creatorTenantId, deletedAt: null },
+      {},
+      decryptionScope,
+    )
+  }
 
   const resolveStageTransitions = async (): Promise<CustomerDealStageTransition[]> => {
     if (!includeStages) return []
@@ -652,7 +658,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       return await findWithDecryption(
         em,
         CustomerDealStageTransition,
-        { deal: deal.id, deletedAt: null },
+        { deal: deal.id, deletedAt: null, ...recordScope },
         { orderBy: { stageOrder: 'ASC', transitionedAt: 'ASC' } },
         decryptionScope,
       )
@@ -665,7 +671,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  const [associations, customFieldValues, viewer, owner, effectiveStage, stageTransitions] = await Promise.all([
+  const [associations, customFieldValues, viewer, owner, creator, effectiveStage, stageTransitions] = await Promise.all([
     resolveAssociations(),
     loadCustomFieldValues({
       em,
@@ -677,11 +683,19 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }),
     resolveViewer(),
     resolveOwner(),
+    resolveCreator(),
     includeStages ? resolveEffectivePipelineStage(em, deal, decryptionScope) : Promise.resolve(null),
     resolveStageTransitions(),
   ])
 
-  const { people, companies, linkedPersonIds, linkedCompanyIds } = associations
+  const readableEntityIds = new Set(await recordAccess.filterIds(
+    E.customers.customer_entity,
+    [...associations.linkedPersonIds, ...associations.linkedCompanyIds],
+  ))
+  const people = associations.people.filter((entry) => readableEntityIds.has(entry.id))
+  const companies = associations.companies.filter((entry) => readableEntityIds.has(entry.id))
+  const linkedPersonIds = associations.linkedPersonIds.filter((id) => readableEntityIds.has(id))
+  const linkedCompanyIds = associations.linkedCompanyIds.filter((id) => readableEntityIds.has(id))
   const customFields = normalizeCustomFieldResponse(customFieldValues[deal.id]) ?? {}
   const ownerPayload = owner
     ? {
@@ -690,6 +704,10 @@ export async function GET(request: Request, context: { params?: Record<string, u
       email: owner.email ?? '',
     }
     : null
+  const creatorUser = deal.createdByUserId && creatorTenantId
+    ? (deal.createdByUserId === deal.ownerUserId ? owner : creator)
+    : null
+  const createdByName = normalizeCreatorDisplayName(creatorUser)
 
   const effectivePipelineId = deal.pipelineId ?? effectiveStage?.pipelineId ?? null
   const effectivePipelineStageId = deal.pipelineStageId ?? effectiveStage?.id ?? null
@@ -709,7 +727,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
         decryptionScope,
       )
       : [],
-    effectivePipelineId
+    canViewPipeline && effectivePipelineId
       ? findOneWithDecryption(
         em,
         CustomerPipeline,
@@ -755,15 +773,13 @@ export async function GET(request: Request, context: { params?: Record<string, u
       order: 0,
     }
   })()
-  const stageTransitionPayload = mergeStageTransitions({
+  const stageTransitionPayload = canViewPipeline ? mergeStageTransitions({
     persisted: persistedStageTransitions,
     recovered: recoveredStageTransitions,
     currentStage: effectiveCurrentStage,
     fallbackTimestamp: deal.createdAt.toISOString(),
-  })
+  }) : []
 
-  // Everything except the request-specific viewer block is shareable across
-  // authorized callers, so it is what gets cached.
   const cacheableBody = {
     deal: {
       id: deal.id,
@@ -779,7 +795,9 @@ export async function GET(request: Request, context: { params?: Record<string, u
       expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
+      createdByName,
       source: deal.source ?? null,
+      dealType: deal.dealType ?? null,
       closureOutcome: deal.closureOutcome ?? null,
       lossReasonId: deal.lossReasonId ?? null,
       lossNotes: deal.lossNotes ?? null,
@@ -813,6 +831,8 @@ export async function GET(request: Request, context: { params?: Record<string, u
     stageTransitions: stageTransitionPayload,
     owner: ownerPayload,
   }
+
+  cacheableBody.deal = await recordAccess.projectRecord(E.customers.customer_deal, cacheableBody.deal)
 
   if (detailCache && detailCacheKey) {
     try {
@@ -875,7 +895,13 @@ const dealDetailResponseSchema = z.object({
       .uuid()
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     source: z.string().nullable().optional(),
+    dealType: z.string().nullable().optional(),
     closureOutcome: z.enum(['won', 'lost']).nullable().optional(),
     lossReasonId: z.string().uuid().nullable().optional(),
     lossNotes: z.string().nullable().optional(),
@@ -928,7 +954,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Fetch deal with associations and pipeline context',
-      description: 'Returns a deal with linked people, companies, closure fields, optional pipeline history, custom fields, and viewer context.',
+      description: 'Returns a deal with linked IDs and counts, closure fields, custom fields, and viewer context. People and company previews, pipeline metadata, and stage history require their corresponding view permissions.',
       query: dealDetailQuerySchema,
       responses: [
         { status: 200, description: 'Deal detail payload', schema: dealDetailResponseSchema },

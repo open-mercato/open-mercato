@@ -22,6 +22,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -31,13 +32,14 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { WORK_INBOX_PRIORITIES } from '../../lib/work-inbox/provider'
 import type { WorkInboxWireRow } from '../../lib/work-inbox/provider'
 import { buildWorkInboxListQueryParams } from '../../lib/work-inbox/query'
 import { buildWorkInboxItemHref } from '../../lib/work-inbox/navigation'
+import { isHostCompletedTask } from '../../lib/task-completion'
 import { resolveWorkInboxEmptyState } from '../../lib/work-inbox/empty-state'
 import {
   WORK_INBOX_OVERDUE_TONE,
@@ -47,6 +49,7 @@ import {
 import { StatusChip } from '../../components/work-inbox/StatusChip'
 import { WorkInboxEmptyState } from '../../components/work-inbox/WorkInboxEmptyState'
 import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 /**
  * `data-table:workflows.tasks.list:*` is a FROZEN widget spot id — the
@@ -81,6 +84,7 @@ export default function WorkInboxPage() {
   const [entityHiddenCount, setEntityHiddenCount] = React.useState(0)
   const [degradedKinds, setDegradedKinds] = React.useState<string[]>([])
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const queryClient = useQueryClient()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
@@ -179,7 +183,7 @@ export default function WorkInboxPage() {
     }
     flash(t('workflows.tasks.messages.claimed'), 'success')
     invalidate()
-    router.push(buildWorkInboxItemHref(claimed.id))
+    router.push(claimed.detailHref ?? buildWorkInboxItemHref(claimed.id))
   }, [invalidate, router, t])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
@@ -289,9 +293,26 @@ export default function WorkInboxPage() {
             ) : null}
             {row.original.entityBindings.length > 0 ? (
               <div className="text-xs text-muted-foreground">
-                {row.original.entityBindings
-                  .map((binding) => binding.label || `${binding.entityType} ${binding.entityId}`)
-                  .join(', ')}
+                {row.original.entityBindings.map((binding, index) => {
+                  const text = binding.label || `${binding.entityType} ${binding.entityId}`
+                  return (
+                    <React.Fragment key={`${binding.entityType}:${binding.entityId}:${index}`}>
+                      {index > 0 ? ', ' : null}
+                      {binding.href ? (
+                        <Link
+                          href={binding.href}
+                          className="text-primary hover:underline"
+                          data-testid="work-inbox-entity-link"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {text}
+                        </Link>
+                      ) : (
+                        text
+                      )}
+                    </React.Fragment>
+                  )
+                })}
               </div>
             ) : null}
             {row.original.overdue ? (
@@ -380,7 +401,7 @@ export default function WorkInboxPage() {
           }
           const tone = row.original.overdue ? WORK_INBOX_OVERDUE_TONE.text : 'text-foreground'
           return (
-            <div className={`text-sm ${tone}`}>{new Date(row.original.dueDate).toLocaleString()}</div>
+            <div className={`text-sm ${tone}`}>{formatDisplayDateTime(row.original.dueDate, locale)}</div>
           )
         },
       },
@@ -390,7 +411,7 @@ export default function WorkInboxPage() {
         accessorKey: 'createdAt',
         cell: ({ row }) => (
           <span className="text-sm text-muted-foreground">
-            {new Date(row.original.createdAt).toLocaleString()}
+            {formatDisplayDateTime(row.original.createdAt, locale)}
           </span>
         ),
       },
@@ -431,7 +452,13 @@ export default function WorkInboxPage() {
             })
           }
 
-          if (item.detailHref && (item.status === 'PENDING' || item.status === 'IN_PROGRESS')) {
+          // A host-owned task (issue #7179) is finished in its host's flow, which
+          // `view` already links to; offering "Complete" would promise core's form.
+          if (
+            item.detailHref &&
+            (item.status === 'PENDING' || item.status === 'IN_PROGRESS') &&
+            !isHostCompletedTask(item.completion)
+          ) {
             items.push({
               id: 'complete',
               label: t('workflows.tasks.actions.complete'),
@@ -439,11 +466,15 @@ export default function WorkInboxPage() {
             })
           }
 
-          return <RowActions items={items} />
+          return (
+            <div data-testid="work-inbox-task-actions">
+              <RowActions items={items} />
+            </div>
+          )
         },
       },
     ],
-    [handleClaim, handleRelease, t],
+    [handleClaim, handleRelease, t, locale],
   )
 
   const rows = data ?? []

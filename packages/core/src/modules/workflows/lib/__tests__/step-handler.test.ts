@@ -1,13 +1,24 @@
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
+import type { AwilixContainer } from 'awilix'
+import { interpolateVariables, type executeActivities } from '../activity-executor'
 import * as stepHandler from '../step-handler'
 import { WorkflowEvent } from '../../data/entities'
+import { workflowsConfig } from '../../workflows'
+import { decideTaskVisibility, type BackofficeTaskPrincipal, type TaskFacts } from '../task-visibility'
 import type {
   WorkflowDefinition,
   WorkflowInstance,
+  WorkflowBranchInstance,
   StepInstance,
   UserTask,
 } from '../../data/entities'
+
+const mockExecuteActivities = jest.fn<typeof executeActivities>()
+jest.mock('../activity-executor', () => ({
+  ...jest.requireActual<typeof import('../activity-executor')>('../activity-executor'),
+  executeActivities: (...args: Parameters<typeof executeActivities>) => mockExecuteActivities(...args),
+}))
 
 describe('Step Handler (Unit Tests)', () => {
   let mockEm: jest.Mocked<EntityManager>
@@ -95,6 +106,35 @@ describe('Step Handler (Unit Tests)', () => {
   // ============================================================================
   // enterStep() Tests
   // ============================================================================
+
+  test.each([
+    { target: 'test-workflow', ancestors: [] },
+    { target: 'parent-workflow', ancestors: ['parent-workflow'] },
+    { target: 'child-workflow', ancestors: Array.from({ length: 16 }, (_, index) => `workflow-${index}`) },
+  ])('refuses child creation when the sub-workflow ancestry is cyclic or past the depth limit ($target)', async ({
+    target, ancestors,
+  }) => {
+    const step = { stepId: 'child', stepName: 'Child', stepType: 'SUB_WORKFLOW', config: { subWorkflowId: target } }
+    mockEm.findOne.mockResolvedValue({
+      ...mockDefinition,
+      definition: { steps: [step], transitions: [] },
+    } as WorkflowDefinition)
+    mockEm.create.mockImplementation((_entity, data) => data)
+    const result = await stepHandler.executeStep(
+      mockEm,
+      { ...mockInstance, metadata: { subWorkflowAncestors: ancestors } } as WorkflowInstance,
+      'child',
+      { workflowContext: {} },
+      {} as AwilixContainer,
+    )
+    expect(result.status).toBe('FAILED')
+    expect(result.error).toContain('Sub-workflow nesting')
+    expect(mockEm.findOne).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowId: target }),
+      expect.anything(),
+    )
+  })
 
   describe('enterStep', () => {
     test('should create step instance when entering a step', async () => {
@@ -399,6 +439,47 @@ describe('Step Handler (Unit Tests)', () => {
       expect(result.outputData).toBeDefined()
       expect(result.outputData.stepType).toBe('AUTOMATED')
     })
+
+    test('passes the fork branch id to an automated agent activity', async () => {
+      const definition = {
+        ...mockDefinition,
+        definition: {
+          steps: [{
+            stepId: 'inspect',
+            stepName: 'Inspect',
+            stepType: 'AUTOMATED',
+            activities: [{ activityId: 'agent', activityType: 'INVOKE_AGENT' }],
+          }],
+          transitions: [],
+        },
+      } as WorkflowDefinition
+      const step = {
+        id: 'step-instance-1',
+        workflowInstanceId: testInstanceId,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        status: 'ACTIVE',
+      } as StepInstance
+      const branch = { id: 'branch-1' } as WorkflowBranchInstance
+      mockEm.findOne.mockResolvedValue(definition)
+      mockEm.create.mockReturnValue(step)
+      mockExecuteActivities.mockResolvedValueOnce([])
+      const container = { resolve: jest.fn() } as unknown as AwilixContainer
+
+      const result = await stepHandler.executeStep(
+        mockEm,
+        mockInstance as WorkflowInstance,
+        'inspect',
+        { workflowContext: {} },
+        container,
+        branch,
+      )
+
+      expect(result.status).toBe('COMPLETED')
+      expect(mockExecuteActivities).toHaveBeenCalledWith(
+        mockEm, container, expect.any(Array), expect.objectContaining({ branchInstanceId: branch.id }),
+      )
+    })
   })
 
   // ============================================================================
@@ -555,6 +636,54 @@ describe('Step Handler (Unit Tests)', () => {
   // ============================================================================
 
   describe('executeStep - USER_TASK step', () => {
+    test.each([undefined, {}, { initiatedBy: '' }, { initiatedBy: '  ' }, { initiatedBy: 'trigger:event-id' }, { initiatedBy: '  trigger:event-id  ' }, { initiatedBy: 'api_key:test-key' }, { initiatedBy: '  api_key:test-key  ' }])('missing initiator metadata cannot use editable context (%p)', (metadata) => {
+      const instance = { ...mockInstance, metadata } as WorkflowInstance
+      expect(interpolateVariables('{{workflow.initiatedBy}}', {
+        initiatedBy: 'other-user', workflow: { initiatedBy: 'other-user' },
+      }, instance)).toBe('')
+    })
+
+    test('checkout customer task belongs to the initiating user in the instance scope', async () => {
+      const checkout = workflowsConfig.workflows.find((entry) => entry.workflowId === 'workflows.checkout-demo')!
+      const definition = { ...mockDefinition, definition: checkout.definition } as WorkflowDefinition
+      const initiator = '00000000-0000-4000-8000-000000000005'
+      const otherUser = '00000000-0000-4000-8000-000000000006'
+      mockEm.findOne.mockResolvedValue(definition)
+      mockEm.create.mockImplementation((_entity, data) => data)
+      const instance = {
+        ...mockInstance,
+        metadata: { initiatedBy: initiator },
+        context: { initiatedBy: otherUser, workflow: { initiatedBy: otherUser } },
+      } as WorkflowInstance
+
+      const result = await stepHandler.executeStep(mockEm, instance, 'customer_info', {
+        workflowContext: instance.context,
+        userId: otherUser,
+      })
+
+      expect(result.waitReason).toBe('USER_TASK')
+      const taskData = mockEm.create.mock.calls.find(([, data]) => 'assignedTo' in data)?.[1]
+      expect(taskData).toMatchObject({
+        assignedTo: initiator,
+        assignedToRoles: null,
+        assigneeKind: 'user',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      })
+      const task = { ...taskData, id: 'checkout-task', claimedBy: null, entityBindings: [] } as TaskFacts
+      const principal: BackofficeTaskPrincipal = {
+        kind: 'backoffice', userId: initiator, tenantId: testTenantId,
+        organizationIds: [testOrgId], roleNames: [], grantedFeatures: [], isSuperAdmin: false,
+      }
+      const access = (actor: BackofficeTaskPrincipal) => decideTaskVisibility(
+        actor, task, new Map(), { businessContextEnabled: true },
+      )
+      expect(access(principal).actable).toBe(true)
+      expect(access({ ...principal, userId: otherUser, isSuperAdmin: true }).actable).toBe(false)
+      expect(access({ ...principal, tenantId: 'other-tenant' }).actable).toBe(false)
+      expect(access({ ...principal, organizationIds: ['other-org'] }).actable).toBe(false)
+    })
+
     test('should execute USER_TASK step and enter waiting state', async () => {
       // Need two calls to findOne - one in enterStep, one in executeStep
       mockEm.findOne

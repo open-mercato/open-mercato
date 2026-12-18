@@ -16,8 +16,11 @@ import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime, formatNumber, mapAgent, mapOverviewMetrics, type OverviewMetricsView } from '../../components/types'
-import { subjectLabelOf } from '../../components/subjectRef'
+import { shortCaseId, subjectLabelOf } from '../../components/subjectRef'
+import { loadAuditDealLabels, loadAuditUserLabels, readDealSubject } from '../../components/auditLabels'
 
 type Disposition = 'pending' | 'approved' | 'edited' | 'rejected' | 'auto_approved'
 type DispositionFilter = 'all' | Disposition
@@ -30,6 +33,8 @@ type AuditRow = {
   subjectRef: string
   disposition: Disposition
   operator: string | null
+  operatorLabel: string | null
+  operatorRule: string | null
   reason: string | null
   workflowInstanceId: string | null
 }
@@ -67,7 +72,10 @@ type ListResponse = { items?: Array<Record<string, unknown>>; total?: number; to
 export default function AgentAuditPage() {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [rows, setRows] = React.useState<AuditRow[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
@@ -80,6 +88,20 @@ export default function AgentAuditPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRows([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setMetrics(null)
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          cancelled = true
+        }
+      }
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -101,6 +123,10 @@ export default function AgentAuditPage() {
       ])
       if (cancelled) return
       if (!proposalsCall.ok) {
+        setRows([])
+        setTotal(0)
+        setTotalIsCapped(false)
+        setMetrics(null)
         setError(t('agent_orchestrator.audit.error', 'Could not load the audit log.'))
         setIsLoading(false)
         return
@@ -131,12 +157,26 @@ export default function AgentAuditPage() {
         }
       }
 
+      const dealSubjects = new Map(proposals.map((proposal) => {
+        const runId = fieldOf(proposal, 'run_id', 'runId')
+        return [runId, readDealSubject(runById.get(runId)?.input)]
+      }))
+      const [dealLabels, operatorLabels] = await Promise.all([
+        loadAuditDealLabels([...dealSubjects.values()].map((deal) => deal.id)),
+        loadAuditUserLabels(proposals.map((proposal) => fieldOf(proposal, 'disposition_by_user_id', 'dispositionByUserId'))),
+      ])
+      if (cancelled) return
+
       const built: AuditRow[] = proposals.map((proposal) => {
         const agentId = fieldOf(proposal, 'agent_id', 'agentId')
         const runId = fieldOf(proposal, 'run_id', 'runId')
         const run = runById.get(runId)
         const input = run ? asObject(run.input) : null
-        const subjectRef = subjectLabelOf(input, runId || fieldOf(proposal, 'id'))
+        const deal = dealSubjects.get(runId)
+        const subjectRef = (deal?.id && (dealLabels.get(deal.id) ?? deal.label ?? shortCaseId(deal.id))) ||
+          subjectLabelOf(input, runId || fieldOf(proposal, 'id'))
+        const operator = fieldOf(proposal, 'disposition_by_user_id', 'dispositionByUserId') || null
+        const operatorRule = fieldOf(proposal, 'disposition_rule', 'dispositionRule') || null
         return {
           id: fieldOf(proposal, 'id'),
           when: fieldOf(proposal, 'created_at', 'createdAt') || null,
@@ -144,7 +184,9 @@ export default function AgentAuditPage() {
           agentLabel: agentLabels.get(agentId) || agentId || '—',
           subjectRef,
           disposition: dispositionOf(fieldOf(proposal, 'disposition') || 'pending'),
-          operator: fieldOf(proposal, 'disposition_by', 'dispositionBy') || null,
+          operator,
+          operatorLabel: operator ? operatorLabels.get(operator) ?? shortCaseId(operator) : null,
+          operatorRule,
           reason: fieldOf(proposal, 'disposition_reason', 'dispositionReason') || null,
           workflowInstanceId: fieldOf(proposal, 'workflow_instance_id', 'workflowInstanceId') || null,
         }
@@ -156,7 +198,7 @@ export default function AgentAuditPage() {
     return () => {
       cancelled = true
     }
-  }, [t, page, pageSize, disposition])
+  }, [t, page, pageSize, disposition, scopeVersion])
 
   const agentIcons = useAgentIconMap()
 
@@ -164,7 +206,7 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'when',
       header: t('agent_orchestrator.audit.col.when', 'When'),
-      cell: ({ row }) => <span className="whitespace-nowrap text-sm tabular-nums text-muted-foreground">{formatDateTime(row.original.when, locale) ?? '—'}</span>,
+      cell: ({ row }) => <span className="whitespace-nowrap text-sm tabular-nums text-muted-foreground">{formatDateTime(row.original.when, locale, dateLocaleSettings) ?? '—'}</span>,
     },
     {
       accessorKey: 'agentLabel',
@@ -186,7 +228,7 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'subjectRef',
       header: t('agent_orchestrator.audit.col.claim', 'Claim'),
-      cell: ({ row }) => <span className="font-mono text-xs text-foreground">{row.original.subjectRef}</span>,
+      cell: ({ row }) => <span className="text-sm text-foreground">{row.original.subjectRef}</span>,
     },
     {
       accessorKey: 'disposition',
@@ -200,16 +242,23 @@ export default function AgentAuditPage() {
     {
       accessorKey: 'operator',
       header: t('agent_orchestrator.audit.col.operator', 'Operator'),
-      cell: ({ row }) => row.original.operator
+      cell: ({ row }) => row.original.operatorRule === 'threshold'
+        ? <span className="text-sm text-foreground">{t('agent_orchestrator.traces.detail.disposedByRule')}</span>
+        : row.original.operatorRule
+          ? <span className="text-sm text-foreground" title={row.original.operatorRule}>{t('agent_orchestrator.audit.operator.rule')}</span>
+          : row.original.operator
         ? (
           <button
             type="button"
-            onClick={() => router.push(`/backend/audit/by-instigator/${encodeURIComponent(row.original.operator ?? '')}`)}
-            title={t('agent_orchestrator.audit.actions.chains', 'On-behalf-of chains')}
+            onClick={(event) => {
+              event.stopPropagation()
+              router.push(`/backend/audit/by-instigator/${encodeURIComponent(row.original.operator ?? '')}`)
+            }}
+            title={row.original.operator}
             aria-label={t('agent_orchestrator.audit.actions.chains', 'On-behalf-of chains')}
             className="text-sm text-brand-violet transition-opacity hover:opacity-80"
           >
-            {row.original.operator}
+            {row.original.operatorLabel}
           </button>
         )
         : <span className="text-sm text-muted-foreground">—</span>,
@@ -222,7 +271,7 @@ export default function AgentAuditPage() {
         ? <span className="block truncate text-sm text-muted-foreground" title={row.original.reason}>{row.original.reason}</span>
         : <span className="text-sm text-muted-foreground">—</span>,
     },
-  ], [t, locale, router, agentIcons])
+  ], [t, locale, dateLocaleSettings, router, agentIcons])
 
   if (isLoading && rows.length === 0) {
     return (

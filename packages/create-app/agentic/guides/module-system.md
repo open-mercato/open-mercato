@@ -6,6 +6,7 @@ Use the concern guides below. This path remains only so older prompts and links 
 |---|---|
 | Module ownership, layout, discovery, registration, or installed source | `.ai/guides/architecture.md` |
 | Entities, CRUD/API, commands, scoping, ACL, setup, events, workers, search, cache, or migrations | `.ai/guides/contracts.md` |
+| Module privacy and data return (`privacy.ts`, `data-exit.ts`), retention, purge and coverage | `.ai/guides/privacy.md` |
 | Forms, tables, pages, navigation, portal, translations, or design-system behavior | `.ai/guides/backend-ui.md` |
 | Enrichers, interceptors, guards, widgets, extensions, menus, replacements, or overrides | `.ai/guides/extensions.md` |
 | Provider packages, data sync, webhooks, import/export, shipping, payment, or email | `.ai/guides/integrations.md` |

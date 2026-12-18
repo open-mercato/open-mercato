@@ -2,6 +2,7 @@ const resolveMessageContextMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const findWithDecryptionMock = jest.fn(async () => [])
 const applyResponseEnricherToRecordMock = jest.fn()
+const getMessageObjectTypeMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
@@ -31,7 +32,7 @@ jest.mock('@open-mercato/core/modules/messages/lib/message-types-registry', () =
 }))
 
 jest.mock('@open-mercato/core/modules/messages/lib/message-objects-registry', () => ({
-  getMessageObjectType: () => null,
+  getMessageObjectType: (...args: unknown[]) => getMessageObjectTypeMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/messages/lib/actions', () => ({
@@ -79,10 +80,10 @@ function makeMessage() {
 
 const getGrantedFeaturesMock = jest.fn(async () => ['messages.view', 'communication_channels.view'])
 
-function makeCtx() {
+function makeCtx(objects: Array<Record<string, unknown>> = []) {
   const em = {
     findOne: jest.fn(async () => null),
-    find: jest.fn(async () => []),
+    find: jest.fn().mockResolvedValue([]).mockResolvedValueOnce(objects),
     flush: jest.fn(async () => undefined),
     persist: jest.fn(),
   }
@@ -108,6 +109,7 @@ function makeCtx() {
 describe('GET /api/messages/[id] — response enrichers', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    getMessageObjectTypeMock.mockReset()
     resolveMessageContextMock.mockImplementation(async () => makeCtx())
     findOneWithDecryptionMock.mockImplementation(async () => makeMessage())
     findWithDecryptionMock.mockImplementation(async () => [])
@@ -201,6 +203,101 @@ describe('GET /api/messages/[id] — response enrichers', () => {
 
     const [, , context] = applyResponseEnricherToRecordMock.mock.calls[0]
     expect((context as { userFeatures?: string[] }).userFeatures).toBeUndefined()
+  })
+
+  it('only loads previews and returns snapshots permitted by the account’s organization-scoped grants', async () => {
+    const loadCustomerPreview = jest.fn(async () => ({ title: 'Customer preview' }))
+    const loadStaffPreview = jest.fn(async () => ({ title: 'Staff preview' }))
+    const objects = [
+      { id: 'object-a', entityModule: 'customers', entityType: 'person', entityId: 'customer-id', entitySnapshot: { name: 'Customer snapshot' } },
+      { id: 'object-b', entityModule: 'staff', entityType: 'team_member', entityId: 'staff-id', entitySnapshot: { name: 'Staff snapshot' } },
+    ]
+    getMessageObjectTypeMock.mockImplementation((moduleId) => moduleId === 'customers'
+      ? { previewRequiredFeatures: ['customers.people.view'], loadPreview: loadCustomerPreview }
+      : { previewRequiredFeatures: ['staff.view'], loadPreview: loadStaffPreview })
+    getGrantedFeaturesMock.mockResolvedValueOnce(['messages.view', 'customers.*'])
+    resolveMessageContextMock.mockImplementationOnce(async () => makeCtx(objects))
+
+    const response = await GET(new Request(`http://localhost/api/messages/${messageId}`), {
+      params: { id: messageId },
+    })
+
+    expect(response.status).toBe(200)
+    expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId })
+    expect(loadCustomerPreview).toHaveBeenCalledWith('customer-id', { tenantId, organizationId })
+    expect(loadStaffPreview).not.toHaveBeenCalled()
+    await expect(response.json()).resolves.toMatchObject({
+      objects: [
+        { id: 'object-a', entityId: 'customer-id', snapshot: { name: 'Customer snapshot' }, preview: { title: 'Customer preview' } },
+        { id: 'object-b', entityId: 'staff-id', snapshot: null, preview: null },
+      ],
+    })
+  })
+
+  it('returns a stored snapshot only when the record-aware preview authorizes the viewer', async () => {
+    const loadAuthorizedPreview = jest.fn()
+      .mockResolvedValueOnce({ title: 'My leave request' })
+      .mockResolvedValueOnce(null)
+    const loadPreview = jest.fn()
+    getMessageObjectTypeMock.mockReturnValue({ loadAuthorizedPreview, loadPreview })
+    getGrantedFeaturesMock.mockResolvedValueOnce(['staff.my_leave_requests.view'])
+    resolveMessageContextMock.mockImplementationOnce(async () => makeCtx([
+      { id: 'object-a', entityModule: 'staff', entityType: 'leave_request', entityId: 'own', entitySnapshot: { status: 'pending' } },
+      { id: 'object-b', entityModule: 'staff', entityType: 'leave_request', entityId: 'other', entitySnapshot: { status: 'approved' } },
+    ]))
+
+    const response = await GET(new Request(`http://localhost/api/messages/${messageId}`), {
+      params: { id: messageId },
+    })
+
+    expect(loadAuthorizedPreview).toHaveBeenCalledWith('own', {
+      tenantId, organizationId, userId, grantedFeatures: ['staff.my_leave_requests.view'],
+      container: expect.objectContaining({ resolve: expect.any(Function) }),
+    })
+    expect(loadPreview).not.toHaveBeenCalled()
+    await expect(response.json()).resolves.toMatchObject({
+      objects: [
+        { entityId: 'own', preview: { title: 'My leave request' }, snapshot: { status: 'pending' } },
+        { entityId: 'other', preview: null, snapshot: null },
+      ],
+    })
+  })
+
+  it('withholds protected previews when it cannot resolve the viewer’s grants', async () => {
+    const loadPreview = jest.fn()
+    getMessageObjectTypeMock.mockReturnValue({ previewRequiredFeatures: ['sales.orders.view'], loadPreview })
+    getGrantedFeaturesMock.mockRejectedValueOnce(new Error('rbac down'))
+    resolveMessageContextMock.mockImplementationOnce(async () => makeCtx([
+      { id: 'object-a', entityModule: 'sales', entityType: 'order', entityId: 'order-id', entitySnapshot: { name: 'Sales snapshot' } },
+    ]))
+
+    const response = await GET(new Request(`http://localhost/api/messages/${messageId}`), {
+      params: { id: messageId },
+    })
+
+    expect(response.status).toBe(200)
+    expect(loadPreview).not.toHaveBeenCalled()
+    await expect(response.json()).resolves.toMatchObject({
+      objects: [{ id: 'object-a', entityId: 'order-id', snapshot: null, preview: null }],
+    })
+  })
+
+  it.each([undefined, {}])('withholds object data without an explicit view policy (%p)', async (definition) => {
+    const loadPreview = jest.fn()
+    getMessageObjectTypeMock.mockReturnValue(definition && { ...definition, loadPreview })
+    resolveMessageContextMock.mockImplementationOnce(async () => makeCtx([
+      { id: 'object-a', entityModule: 'custom', entityType: 'record', entityId: 'record-id', entitySnapshot: { name: 'Stored snapshot' } },
+    ]))
+
+    const response = await GET(new Request(`http://localhost/api/messages/${messageId}`), {
+      params: { id: messageId },
+    })
+
+    expect(response.status).toBe(200)
+    expect(loadPreview).not.toHaveBeenCalled()
+    await expect(response.json()).resolves.toMatchObject({
+      objects: [{ id: 'object-a', snapshot: null, preview: null }],
+    })
   })
 
   it('propagates a critical enricher failure instead of degrading silently', async () => {

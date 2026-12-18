@@ -106,6 +106,7 @@ import type { AiAgentMutationPolicy } from './ai-agent-definition'
 import { recordTokenUsage } from './token-usage-recorder'
 import { injectTaskPlanIntoStream } from './task-plan-stream'
 import { TASK_PLAN_RUNTIME_PROMPT_SECTION } from './task-plan-labels'
+import { CITATION_RUNTIME_PROMPT_SECTION, citationDeclarationStopCondition } from './citation-prompt'
 
 const logger = createLogger('ai_assistant').child({ component: 'agent-runtime' })
 
@@ -1242,6 +1243,7 @@ function resolveAgentModel(
     providerOverride,
     baseUrlOverride,
     allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
+    rejectDisallowedSavedBaseURL: true,
     tenantOverride: tenantOverride ?? undefined,
     requestOverride: requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlist ?? null,
@@ -1623,8 +1625,8 @@ async function resolveMutationPolicyOverride(
  * Mirrors the fail-open contract of {@link resolveMutationPolicyOverride}: any
  * error — missing container, missing `em`, repository throw, missing migration
  * — is logged at `warn` level and returns null so the model factory falls
- * through to lower-priority sources. A chat turn MUST never fail on override
- * lookup.
+ * through to lower-priority sources. Allowlist validation happens during
+ * model resolution, where higher-priority endpoint overrides are known.
  */
 async function resolveRuntimeModelOverride(
   agentId: string,
@@ -1902,6 +1904,19 @@ function appendRuntimeMutationPolicy(
   return `${systemPrompt}\n\n${block}`
 }
 
+function appendRuntimeCitationPrompt(systemPrompt: string, citationsEnabled: boolean): string {
+  if (!citationsEnabled) return systemPrompt
+  return `${systemPrompt}\n\n${CITATION_RUNTIME_PROMPT_SECTION}`
+}
+
+function withCitationStopCondition(
+  conditions: StopCondition<ToolSet>[],
+  enabled: boolean,
+): StopCondition<ToolSet>[] {
+  if (!enabled) return conditions
+  return [citationDeclarationStopCondition as StopCondition<ToolSet>, ...conditions]
+}
+
 function appendRuntimeTaskPlanPrompt(systemPrompt: string, agent: Pick<AiAgentDefinition, 'taskPlan'>): string {
   if (!isAgentTaskPlanEnabled(agent)) return systemPrompt
   return `${systemPrompt}\n\n${TASK_PLAN_RUNTIME_PROMPT_SECTION}`
@@ -1948,7 +1963,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   // idempotency hashes are always correlated within the same session.
   const effectiveSessionId = (input.sessionId ?? input.conversationId) || randomUUID()
 
-  const { agent, tools, toolCallTimings } = await resolveAiAgentTools({
+  const { agent, tools, toolCallTimings, citationLedger, citationsEnabled } = await resolveAiAgentTools({
     agentId: input.agentId,
     authContext: input.authContext,
     pageContext: input.pageContext,
@@ -1956,6 +1971,8 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     mutationPolicyOverride,
     container: input.container,
     conversationId: effectiveSessionId,
+    citations: true,
+    resolveCitationActiveTools: (agent) => resolveEffectiveLoopConfig(agent, input.loop).activeTools,
   })
   assertCallSettingsOverrideAllowed(agent, input.callSettings)
 
@@ -1975,7 +1992,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     input.authContext.userId,
   )
   const systemPrompt = appendRuntimeMutationPolicy(
-    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+    appendRuntimeCitationPrompt(
+      appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+      citationsEnabled,
+    ),
     agent,
     mutationPolicyOverride,
   )
@@ -2013,6 +2033,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     baseUrl: resolvedModel.baseURL,
     systemPrompt,
     promptOverride: composedPrompt.promptOverride,
+    citationLedger,
   })
   const observe = composeCallObservers(input.observe, runCapture?.observer)
   const runPromptContext: AgentRunPromptContext = {
@@ -2085,7 +2106,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   const modelMessages = await convertToModelMessages(hydratedMessages)
 
   const effectiveLoop = resolveEffectiveLoopConfig(agent, input.loop, WRAPPER_DEFAULT_LOOP_CHAT)
-  const stopConditions = translateStopConditions(effectiveLoop, sanitizeToolNameForModel)
+  const stopConditions = withCitationStopCondition(
+    translateStopConditions(effectiveLoop, sanitizeToolNameForModel),
+    citationsEnabled && agent.citations?.stopAfterDeclaration !== false,
+  )
   const wrapperPrepareStep = buildWrapperPrepareStep(agent, effectiveLoop, tools)
   const sdkActiveTools = mapActiveToolsForModel(effectiveLoop.activeTools, tools)
   const sdkToolChoice = mapToolChoiceForModel(effectiveLoop.toolChoice)
@@ -2251,7 +2275,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
             Connection: 'keep-alive',
           },
         })
-        return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+        return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
       } finally {
         if (wallClockTimer !== undefined) clearTimeout(wallClockTimer)
       }
@@ -2279,7 +2303,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
           Connection: 'keep-alive',
         },
       })
-      return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+      return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
     }
 
     // Default stream-text path (executionEngine === 'stream-text' or unset).
@@ -2314,7 +2338,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
         Connection: 'keep-alive',
       },
     })
-    return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+    return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
   }
 
   let streamResponse: Response

@@ -1,3 +1,5 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { expect, type APIRequestContext, type APIResponse } from '@playwright/test';
 import { apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { deleteEntityIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
@@ -452,6 +454,20 @@ export async function getDealTitle(
     `/api/customers/deals?id=${encodeURIComponent(dealId)}&pageSize=5`,
     dealId,
     ['title'],
+  );
+}
+
+export async function getDealUpdatedAt(
+  request: APIRequestContext,
+  token: string,
+  dealId: string,
+): Promise<string | null> {
+  return readRowField(
+    request,
+    token,
+    `/api/customers/deals?id=${encodeURIComponent(dealId)}&pageSize=5`,
+    dealId,
+    ['updatedAt', 'updated_at'],
   );
 }
 
@@ -1938,8 +1954,18 @@ export async function cleanupCustomEntityRecord(
   if (!token || !entityId || !recordId) return;
   try {
     await apiRequest(request, 'DELETE', '/api/entities/records', { token, data: { entityId, recordId } });
-  } catch {
-    return;
+  } finally {
+    if (parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
+      if (!process.env.DATABASE_URL) throw new Error('[internal] Managed integration cleanup requires DATABASE_URL');
+      const { tenantId, organizationId } = getTokenContext(token);
+      await withClient(async (client) => {
+        const scope = [entityId, recordId, tenantId, organizationId];
+        await client.query('delete from custom_field_values where entity_id = $1 and record_id = $2 and tenant_id = $3 and organization_id is not distinct from $4', scope);
+        await client.query('delete from custom_entities_storage where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id is not distinct from $4', scope);
+        const remaining = await client.query<{ count: string }>('select count(*)::text as count from custom_entities_storage where entity_type = $1 and entity_id = $2 and tenant_id = $3 and organization_id is not distinct from $4', scope);
+        expect(remaining.rows[0]?.count, 'Exact lock fixture storage must not contaminate later privacy cases').toBe('0');
+      });
+    }
   }
 }
 

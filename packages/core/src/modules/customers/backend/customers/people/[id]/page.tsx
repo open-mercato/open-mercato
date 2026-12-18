@@ -9,7 +9,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildOptimisticLockHeader, extractOptimisticLockConflict, extractRecordLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { mapCrudServerErrorToFormErrors } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
@@ -60,6 +60,7 @@ type PersonOverview = {
     displayName: string
     description?: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
@@ -322,7 +323,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   const savePerson = React.useCallback(
     async (patch: Record<string, unknown>, apply: (prev: PersonOverview) => PersonOverview) => {
       if (!data) return
-      const payload = { id: data.person.id, ...patch }
+      const payload = { ...patch, id: data.person.id, organizationId: data.person.organizationId }
       const result = await runMutationWithContext(
         () => withScopedApiRequestHeaders(
           buildOptimisticLockHeader((data?.person as { updatedAt?: string } | undefined)?.updatedAt),
@@ -443,15 +444,17 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
         flash(t('ui.forms.flash.saveSuccess'), 'success')
         return
       }
+      let nextUpdatedAt: string | null = null
       try {
         const payload = {
           id: data.person.id,
+          organizationId: data.person.organizationId,
           customFields: customPayload,
         }
-        await runMutationWithContext(
+        const result = await runMutationWithContext(
           () => withScopedApiRequestHeaders(
             buildOptimisticLockHeader((data?.person as { updatedAt?: string } | undefined)?.updatedAt),
-            () => apiCallOrThrow(
+            () => apiCallOrThrow<{ ok?: boolean; updatedAt?: string | null }>(
               '/api/customers/people',
               {
                 method: 'PUT',
@@ -463,7 +466,9 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
           ),
           payload,
         )
+        nextUpdatedAt = result?.result?.updatedAt ?? null
       } catch (err) {
+        if (extractOptimisticLockConflict(err) || extractRecordLockConflict(err)) throw err
         const { message: helperMessage, fieldErrors } = mapCrudServerErrorToFormErrors(err)
         const mappedErrors = fieldErrors
           ? Object.entries(fieldErrors).reduce<Record<string, string>>((acc, [key, value]) => {
@@ -481,7 +486,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
       setData((prev) => {
         if (!prev) return prev
         const nextCustomFields = { ...prefixed }
-        return { ...prev, customFields: nextCustomFields }
+        return { ...prev, customFields: nextCustomFields, person: nextUpdatedAt ? { ...prev.person, updatedAt: nextUpdatedAt } : prev.person }
       })
         flash(t('ui.forms.flash.saveSuccess'), 'success')
       },
@@ -699,6 +704,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
             person={person}
             profile={profile}
             createdByUserId={person.createdByUserId}
+            createdByName={person.createdByName}
             validators={{
               email: validators.email,
               phone: validators.phone,
@@ -850,6 +856,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                 return (
                   <ActivitiesSection
                     entityId={personId}
+                    includeLinked
                     dealOptions={dealSelectOptions}
                     defaultEntityId={personId ?? undefined}
                     runGuardedMutation={runMutationWithContext}

@@ -83,6 +83,13 @@ jest.mock('../hooks/useCustomerDictionary', () => {
   }
 })
 
+jest.mock('../../hooks/useDealStatusVocabulary', () => ({
+  useDealStatusVocabulary: () => ({
+    vocabulary: jest.requireActual('../../../lib/dealStatus').DEFAULT_DEAL_STATUS_VOCABULARY,
+    source: 'default', updatedAt: null, isLoading: false, isError: false,
+  }),
+}))
+
 jest.mock('../hooks/useCurrencyDictionary', () => ({
   useCurrencyDictionary: jest.fn(),
 }))
@@ -106,7 +113,12 @@ jest.mock('../DealDialog', () => ({
 
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
-  TabEmptyState: ({ title }: { title: string }) => <div>{title}</div>,
+  TabEmptyState: ({ title, action }: { title: string; action?: { label: string } }) => (
+    <div>
+      {title}
+      {action ? <button type="button">{action.label}</button> : null}
+    </div>
+  ),
 }))
 
 describe('DealsSection', () => {
@@ -166,6 +178,33 @@ describe('DealsSection', () => {
     expect(onActionChange).toHaveBeenCalledWith(null)
   })
 
+  it('returns focus to Link existing deal after Escape closes the dialog', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [], totalPages: 1 })
+    renderWithProviders(
+      <DealsSection
+        scope={{ kind: 'company', entityId: 'company-1' }}
+        addActionLabel="Add deal"
+        emptyLabel="—"
+        emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+      />,
+    )
+
+    await screen.findByText('No deals')
+    const opener = screen.getByRole('button', { name: 'Link existing deal' })
+    opener.focus()
+    fireEvent.click(opener)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Link deal' })
+    const search = within(dialog).getByRole('textbox', { name: 'Search all deals…' })
+    expect(search).toHaveFocus()
+    fireEvent.keyDown(search, { key: 'Escape' })
+
+    await waitFor(() => {
+      expect(dialog).not.toBeInTheDocument()
+      expect(opener).toHaveFocus()
+    })
+  })
+
   it('renders deals after loading', async () => {
     readApiResultOrThrowMock.mockResolvedValueOnce({
       items: [makeDeal()],
@@ -184,6 +223,31 @@ describe('DealsSection', () => {
     await waitFor(() => {
       expect(screen.getByText('Test Deal')).toBeInTheDocument()
     })
+  })
+
+  it.each([true, false])('omits deal write actions for viewers when linked deals exist: %s', async (hasLinkedDeals) => {
+    readApiResultOrThrowMock.mockResolvedValue({
+      items: hasLinkedDeals ? [makeDeal()] : [],
+      totalPages: 1,
+    })
+
+    renderWithProviders(
+      <DealsSection
+        scope={{ kind: 'person', entityId: 'person-1' }}
+        canManage={false}
+        addActionLabel="Add deal"
+        emptyLabel="—"
+        emptyState={{ title: 'No deals', actionLabel: 'Create deal' }}
+      />,
+    )
+
+    if (hasLinkedDeals) {
+      expect(await screen.findByRole('link', { name: 'Test Deal' })).toHaveAttribute('href', '/backend/customers/deals/deal-1')
+    } else {
+      expect(await screen.findByText('No deals')).toBeInTheDocument()
+    }
+    expect(screen.queryByRole('button', { name: /^(add deal|link existing deal|create deal|unlink)$/i })).toBeNull()
+    expect(updateCrudMock).not.toHaveBeenCalled()
   })
 
   it('formats the deal value and its expected-close date in the app locale', async () => {
@@ -218,11 +282,11 @@ describe('DealsSection', () => {
     const valueLabel = await screen.findByText(/1000,00/)
     expect(valueLabel.textContent?.replace(/[  ]/g, ' ')).toBe('1000,00 USD')
 
-    // `9.06.2026`, not the en-US `6/9/2026` the runtime default would produce. Asserting the
+    // `9 cze 2026`, not the en-US `Jun 9, 2026` the runtime default would produce. Asserting the
     // absence of the en-US shape too means a component that silently stops threading the locale
     // fails here instead of merely looking plausible.
-    expect(screen.getByText('9.06.2026')).toBeInTheDocument()
-    expect(screen.queryByText('6/9/2026')).not.toBeInTheDocument()
+    expect(screen.getByText('9 cze 2026')).toBeInTheDocument()
+    expect(screen.queryByText('Jun 9, 2026')).not.toBeInTheDocument()
   })
 
   it('clamps a long deal description so one card cannot flood the page', async () => {

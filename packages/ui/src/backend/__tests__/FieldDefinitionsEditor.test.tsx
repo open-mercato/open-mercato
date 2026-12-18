@@ -201,6 +201,16 @@ describe('FieldDefinitionsEditor', () => {
   })
 
 
+  it('declares every editor action button as type="button" so it never submits a host form', () => {
+    const source = readEditorSource()
+    const buttonOpenings = source.match(/<Button\b[^>]*>/g) ?? []
+
+    expect(buttonOpenings.length).toBeGreaterThan(0)
+    for (const opening of buttonOpenings) {
+      expect(opening).toMatch(/\btype="button"/)
+    }
+  })
+
   it('adds a select option without submitting its enclosing form', () => {
     const handleSubmit = jest.fn((event: { preventDefault: () => void }) => event.preventDefault())
     const handleDefinitionChange = jest.fn()
@@ -223,6 +233,54 @@ describe('FieldDefinitionsEditor', () => {
     expect(handleDefinitionChange).toHaveBeenCalledWith(0, expect.objectContaining({
       configJson: expect.objectContaining({ options: [{ value: 'high', label: 'high' }] }),
     }))
+  })
+
+  it('renders injected extra field controls and propagates patches immediately', () => {
+    const handleDefinitionChange = jest.fn()
+    const definitions: FieldDefinition[] = [
+      { key: 'pesel', kind: 'text', configJson: { label: 'PESEL', encrypted: true }, isActive: true },
+    ]
+
+    renderWithProviders(
+      <FieldDefinitionsEditor
+        definitions={definitions}
+        onAddField={() => undefined}
+        onRemoveField={() => undefined}
+        onDefinitionChange={handleDefinitionChange}
+        renderFieldExtras={(definition, onChange, index) => (
+          <button
+            type="button"
+            data-testid={`extra-${index}`}
+            onClick={() =>
+              onChange({
+                configJson: {
+                  ...(definition.configJson || {}),
+                  privacyIdentifierKind: 'national_id',
+                },
+              })
+            }
+          >
+            {String(definition.configJson?.privacyIdentifierKind ?? 'none')}
+          </button>
+        )}
+      />,
+    )
+
+    const button = screen.getByTestId('extra-0')
+    expect(button).toHaveTextContent('none')
+    fireEvent.click(button)
+
+    expect(button).toHaveTextContent('national_id')
+    expect(handleDefinitionChange).toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({
+        key: 'pesel',
+        configJson: expect.objectContaining({
+          encrypted: true,
+          privacyIdentifierKind: 'national_id',
+        }),
+      }),
+    )
   })
 
 })

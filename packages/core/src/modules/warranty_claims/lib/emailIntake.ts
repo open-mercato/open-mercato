@@ -70,6 +70,7 @@ function buildCommandCtx(container: AwilixContainer, scope: EmailIntakeScope): C
   return {
     container,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: [scope.organizationId],

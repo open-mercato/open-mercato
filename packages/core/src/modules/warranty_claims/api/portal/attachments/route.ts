@@ -1,8 +1,11 @@
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from '@open-mercato/core/modules/attachments/lib/partitionScope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -14,27 +17,36 @@ import { checkRateLimit, rateLimitErrorSchema, RATE_LIMIT_ERROR_FALLBACK, RATE_L
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { resolveAttachmentsUploadRateLimitConfig } from '@open-mercato/core/modules/attachments/lib/ocrLimits'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import { buildAttachmentImageUrl, slugifyAttachmentFileName } from '@open-mercato/core/modules/attachments/lib/imageUrls'
-import { StorageDriverFactory } from '@open-mercato/core/modules/attachments/lib/drivers'
+import { StorageDriverFactory, type StorageDriver } from '@open-mercato/core/modules/attachments/lib/drivers'
+import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy, isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
+import {
+  ATTACHMENT_STORAGE_ERROR_DESCRIPTION,
+  attachmentStorageErrorSchema,
+  withAttachmentStorageErrors,
+} from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { checkAttachmentAccess } from '@open-mercato/core/modules/attachments/lib/access'
 import { readAttachmentMetadata } from '@open-mercato/core/modules/attachments/lib/metadata'
 import { clearAttachmentThumbnailCache } from '@open-mercato/core/modules/attachments/lib/thumbnailCache'
-import { removeAttachmentRecord } from '@open-mercato/core/modules/attachments/lib/storageReferences'
+import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '@open-mercato/core/modules/attachments/lib/documentStructure/purge'
+import { lockAttachmentStorageForRemoval, removeAttachmentRecord } from '@open-mercato/core/modules/attachments/lib/storageReferences'
 import {
   isMultipartUploadLimitError,
   parseMultipartFormDataWithinUploadLimit,
   resolveDefaultAttachmentMaxUploadBytes,
 } from '@open-mercato/core/modules/attachments/lib/upload-limits'
 import type { ScopedAttachmentUploadErrorCode } from '@open-mercato/core/modules/attachments/lib/scoped-upload-service'
-import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import type { OpenApiResponseDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { isPortalEvidenceEditableStatus } from '../../../data/constants'
 import { WarrantyClaim } from '../../../data/entities'
 import { WARRANTY_CLAIM_RESOURCE_KIND } from '../../../commands/shared'
 import { CUSTOMER_VISIBLE_ATTACHMENT_TAG, isCustomerVisibleAttachment } from '../../../lib/attachmentVisibility'
 import { loadPortalOwnedClaim } from '../../../lib/portalClaimAccess'
 import { resolvePortalAttachmentUploadService } from '../../../lib/portalAttachmentUpload'
-import { resolveLinkedCustomerAuth } from '../../../lib/portalAuthGuard'
+import { resolveAuthorizedLinkedCustomerAuth } from '../../../lib/portalAuthGuard'
 
 const CLAIM_ATTACHMENT_ENTITY_ID = 'warranty_claims:warranty_claim'
 const logger = createLogger('warranty_claims').child({ route: 'portal-attachments' })
@@ -86,11 +98,11 @@ function toIso(value: Date | string | null | undefined): string | null {
   return Number.isNaN(date.getTime()) ? value : date.toISOString()
 }
 
-async function resolvePortalContext(req: Request): Promise<PortalContext | Response> {
-  const authOrResponse = await resolveLinkedCustomerAuth(req)
+async function resolvePortalContext(req: Request, requiredFeature: string): Promise<PortalContext | Response> {
+  const container = await createRequestContainer()
+  const authOrResponse = await resolveAuthorizedLinkedCustomerAuth(req, requiredFeature, container)
   if (authOrResponse instanceof Response) return authOrResponse
   const auth = authOrResponse
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   return {
     auth,
@@ -208,21 +220,119 @@ async function loadOwnedVisibleAttachment(
   return { attachment, claim }
 }
 
-async function deletePortalAttachment(context: PortalContext, attachment: Attachment): Promise<void> {
-  const removal = await removeAttachmentRecord(context.em, attachment)
-  if (!removal.removed) return
+async function resolvePortalAttachmentDriver(context: PortalContext, attachment: Attachment) {
+  const factory = await resolveStorageDriverFactory(context)
+  const scope = {
+    tenantId: attachment.tenantId ?? context.tenantId,
+    organizationId: attachment.organizationId ?? context.organizationId,
+  }
+  if (typeof factory.resolveForAttachmentRecord === 'function') {
+    return factory.resolveForAttachmentRecord(
+      { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+      scope,
+    )
+  }
+  return factory.resolveForPartition(attachment.partitionCode, scope)
+}
+
+async function resolvePortalAttachmentDriverForDelete(
+  context: PortalContext,
+  attachment: Attachment,
+): Promise<StorageDriver | undefined> {
+  // Always resolve/validate storage BEFORE removing the DB record (#7941) so
+  // strict policy, Enterprise edition_unavailable, retired-key, or driver_mismatch
+  // rejections fail closed with 503 and never orphan stored bytes.
+  try {
+    return await resolvePortalAttachmentDriver(context, attachment)
+  } catch (error) {
+    if (getAttachmentStoragePolicy() === 'strict' || isAttachmentStorageConfigurationError(error)) {
+      throw error
+    }
+    logger.error('Failed to resolve portal attachment storage before delete', {
+      err: error,
+      attachmentId: attachment.id,
+    })
+    return undefined
+  }
+}
+
+async function assertEditableOwnedClaimLocked(
+  em: EntityManager,
+  context: PortalContext,
+  claimId: string,
+  translate: (key: string, fallback?: string) => string,
+): Promise<void> {
+  const lockedClaim = await loadPortalOwnedClaim(
+    em,
+    {
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+      customerId: context.customerId,
+    },
+    claimId,
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+  )
+  if (!lockedClaim) {
+    throw new CrudHttpError(404, {
+      ok: false,
+      error: translate('warranty_claims.errors.notFound', 'Claim not found.'),
+    })
+  }
+  if (!isPortalEvidenceEditableStatus(lockedClaim.status)) {
+    throw new CrudHttpError(400, {
+      ok: false,
+      error: translate('warranty_claims.errors.invalidTransition', 'That status change is not allowed.'),
+    })
+  }
+}
+
+async function assertLockedPortalAttachment(
+  em: EntityManager,
+  context: PortalContext,
+  claimId: string,
+  expectedAttachment: Attachment,
+  translate: (key: string, fallback?: string) => string,
+): Promise<void> {
+  const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
+  const attachment = await findOneWithDecryption(em, Attachment, {
+    id: expectedAttachment.id,
+    entityId: CLAIM_ATTACHMENT_ENTITY_ID,
+    recordId: claimId,
+    partitionCode: expectedAttachment.partitionCode,
+    storagePath: expectedAttachment.storagePath,
+    ...scope,
+  }, { refresh: true }, scope)
+  if (!attachment || !isCustomerVisibleAttachment(readAttachmentMetadata(attachment.storageMetadata).tags)) {
+    throw new CrudHttpError(404, {
+      ok: false,
+      error: translate('warranty_claims.errors.notFound', 'Claim not found.'),
+    })
+  }
+}
+
+async function cleanupRemovedPortalAttachment(
+  context: PortalContext,
+  attachment: Attachment,
+  options: { releaseStorage: boolean; driver?: StorageDriver },
+): Promise<void> {
   await clearAttachmentThumbnailCache(attachment.partitionCode, attachment.id).catch((error) => {
     logger.error('Failed to clean portal attachment thumbnails', { err: error, attachmentId: attachment.id })
+    reportTelemetryError(error, {
+      module: 'warranty_claims',
+      code: 'warranty_claims.portal_attachment_thumbnail_cleanup_failed',
+      attributes: { attachmentId: attachment.id },
+    })
   })
-  if (attachment.storagePath && removal.releaseStorage) {
+  if (attachment.storagePath && options.releaseStorage && options.driver) {
     try {
-      const driver = await (await resolveStorageDriverFactory(context)).resolveForPartition(attachment.partitionCode, {
-        tenantId: attachment.tenantId ?? context.tenantId,
-        organizationId: attachment.organizationId ?? context.organizationId,
-      })
-      await driver.delete(attachment.partitionCode, attachment.storagePath)
+      await options.driver.delete(attachment.partitionCode, attachment.storagePath)
     } catch (error) {
       logger.error('Failed to remove portal attachment storage', { err: error, attachmentId: attachment.id })
+      reportTelemetryError(error, {
+        module: 'warranty_claims',
+        code: 'warranty_claims.portal_attachment_storage_delete_failed',
+        attributes: { attachmentId: attachment.id },
+      })
     }
   }
 
@@ -250,6 +360,24 @@ async function deletePortalAttachment(context: PortalContext, attachment: Attach
   }
 }
 
+async function deletePortalAttachment(
+  context: PortalContext,
+  owned: { attachment: Attachment; claim: WarrantyClaim },
+  translate: (key: string, fallback?: string) => string,
+): Promise<void> {
+  const { attachment, claim } = owned
+  const resolvedDriver = await resolvePortalAttachmentDriverForDelete(context, attachment)
+  const removal = await removeAttachmentRecord(context.em, attachment, {
+    beforeLock: () => assertEditableOwnedClaimLocked(context.em, context, claim.id, translate),
+    beforeRemove: () => assertLockedPortalAttachment(context.em, context, claim.id, attachment, translate),
+  })
+  if (!removal.removed) return
+  await cleanupRemovedPortalAttachment(context, attachment, {
+    releaseStorage: removal.releaseStorage,
+    driver: resolvedDriver,
+  })
+}
+
 async function streamOwnedAttachment(
   context: PortalContext,
   attachmentId: string,
@@ -261,6 +389,7 @@ async function streamOwnedAttachment(
   }
   const { attachment } = owned
   const partition = await resolveAttachmentPartition(context.em, attachment.partitionCode, attachment)
+  assertAttachmentStoragePartitionExists(Boolean(partition))
   if (!partition) {
     return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.load_failed', 'Failed to load warranty claim data.') }, { status: 500 })
   }
@@ -268,14 +397,12 @@ async function streamOwnedAttachment(
   if (!access.ok) {
     return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
   }
-  const driver = await (await resolveStorageDriverFactory(context)).resolveForPartition(attachment.partitionCode, {
-    tenantId: attachment.tenantId ?? '',
-    organizationId: attachment.organizationId ?? '',
-  })
+  const driver = await resolvePortalAttachmentDriver(context, attachment)
   let buffer: Buffer
   try {
     buffer = (await driver.read(attachment.partitionCode, attachment.storagePath)).buffer
-  } catch {
+  } catch (error) {
+    if (isAttachmentStorageConfigurationError(error)) throw error
     return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
   }
   const headers: Record<string, string> = {
@@ -289,72 +416,74 @@ async function streamOwnedAttachment(
   return new NextResponse(new Uint8Array(buffer), { status: 200, headers })
 }
 
-export async function GET(req: Request) {
-  const contextOrResponse = await resolvePortalContext(req)
+async function GETImpl(req: Request) {
+  const contextOrResponse = await resolvePortalContext(req, 'portal.warranty_claims.view')
   if (contextOrResponse instanceof Response) return contextOrResponse
   const context = contextOrResponse
-  const { translate } = await resolveTranslations()
-  const url = new URL(req.url)
-  const attachmentId = url.searchParams.get('attachmentId')
-  if (attachmentId) {
-    const attachmentIdParsed = z.string().uuid().safeParse(attachmentId)
-    if (!attachmentIdParsed.success) {
+  return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: context.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
+    const { translate } = await resolveTranslations()
+    const url = new URL(req.url)
+    const attachmentId = url.searchParams.get('attachmentId')
+    if (attachmentId) {
+      const attachmentIdParsed = z.string().uuid().safeParse(attachmentId)
+      if (!attachmentIdParsed.success) {
+        return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
+      }
+      return streamOwnedAttachment(context, attachmentIdParsed.data, translate)
+    }
+    const parsed = attachmentQuerySchema.safeParse({
+      claimId: url.searchParams.get('claimId') ?? undefined,
+      page: url.searchParams.get('page') ?? undefined,
+      pageSize: url.searchParams.get('pageSize') ?? undefined,
+    })
+    if (!parsed.success) {
       return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
     }
-    return streamOwnedAttachment(context, attachmentIdParsed.data, translate)
-  }
-  const parsed = attachmentQuerySchema.safeParse({
-    claimId: url.searchParams.get('claimId') ?? undefined,
-    page: url.searchParams.get('page') ?? undefined,
-    pageSize: url.searchParams.get('pageSize') ?? undefined,
-  })
-  if (!parsed.success) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
-  }
-  const claim = await loadOwnedClaim(context, parsed.data.claimId)
-  if (!claim) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
-  }
-  const filter = {
-    entityId: CLAIM_ATTACHMENT_ENTITY_ID,
-    recordId: claim.id,
-    tenantId: context.tenantId,
-    organizationId: context.organizationId,
-  }
-  const page = parsed.data.page ?? 1
-  const pageSize = parsed.data.pageSize ?? 100
-  if (!isAttachmentsModuleEnabled()) {
-    return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 1 })
-  }
-  const attachments = await findWithDecryption(
-    context.em,
-    Attachment,
-    filter,
-    { orderBy: { createdAt: 'DESC' } },
-    { tenantId: context.tenantId, organizationId: context.organizationId },
-  )
-  const partitionCodes = Array.from(new Set(attachments.map((attachment) => attachment.partitionCode)))
-  const partitionScope = { tenantId: context.tenantId, organizationId: context.organizationId }
-  const partitions = partitionCodes.length
-    ? await context.em.find(AttachmentPartition, { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(partitionScope) })
-    : []
-  const partitionsByCode = indexAttachmentPartitions(partitions)
-  const auth = attachmentAuth(context)
-  const visible = attachments.filter((attachment) => {
-    const partition = partitionsByCode(attachment.partitionCode, attachment)
-    if (!partition) return false
-    if (!isCustomerVisibleAttachment(readAttachmentMetadata(attachment.storageMetadata).tags)) return false
-    return checkAttachmentAccess(auth, attachment, partition, { requireAuthForPublic: true }).ok
-  })
+    const claim = await loadOwnedClaim(context, parsed.data.claimId)
+    if (!claim) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
+    }
+    const filter = {
+      entityId: CLAIM_ATTACHMENT_ENTITY_ID,
+      recordId: claim.id,
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+    }
+    const page = parsed.data.page ?? 1
+    const pageSize = parsed.data.pageSize ?? 100
+    if (!isAttachmentsModuleEnabled()) {
+      return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 1 })
+    }
+    const attachments = await findWithDecryption(
+      context.em,
+      Attachment,
+      filter,
+      { orderBy: { createdAt: 'DESC' } },
+      { tenantId: context.tenantId, organizationId: context.organizationId },
+    )
+    const partitionCodes = Array.from(new Set(attachments.map((attachment) => attachment.partitionCode)))
+    const partitionScope = { tenantId: context.tenantId, organizationId: context.organizationId }
+    const partitions = partitionCodes.length
+      ? await context.em.find(AttachmentPartition, { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(partitionScope) })
+      : []
+    const partitionsByCode = indexAttachmentPartitions(partitions)
+    const auth = attachmentAuth(context)
+    const visible = attachments.filter((attachment) => {
+      const partition = partitionsByCode(attachment.partitionCode, attachment)
+      if (!partition) return false
+      if (!isCustomerVisibleAttachment(readAttachmentMetadata(attachment.storageMetadata).tags)) return false
+      return checkAttachmentAccess(auth, attachment, partition, { requireAuthForPublic: true }).ok
+    })
 
-  const pagedVisible = visible.slice((page - 1) * pageSize, page * pageSize)
+    const pagedVisible = visible.slice((page - 1) * pageSize, page * pageSize)
 
-  return NextResponse.json({
-    items: pagedVisible.map(serializeAttachment),
-    total: visible.length,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(visible.length / pageSize)),
+    return NextResponse.json({
+      items: pagedVisible.map(serializeAttachment),
+      total: visible.length,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(visible.length / pageSize)),
+    })
   })
 }
 
@@ -367,157 +496,235 @@ function uploadTooLargeResponse(t: Awaited<ReturnType<typeof resolveTranslations
 }
 
 async function handleUpload(req: Request, replacement: boolean): Promise<Response> {
-  const contextOrResponse = await resolvePortalContext(req)
+  const contextOrResponse = await resolvePortalContext(req, 'portal.warranty_claims.manage')
   if (contextOrResponse instanceof Response) return contextOrResponse
   const context = contextOrResponse
-  const { t, translate } = await resolveTranslations()
-  let rateLimiterService: RateLimiterService | null = null
-  try {
-    rateLimiterService = context.container.resolve<RateLimiterService>('rateLimiterService') ?? null
-  } catch {
-    logger.warn('Portal attachment upload rate limiter unavailable; throttle skipped')
-  }
-  if (rateLimiterService) {
-    const rateLimitResponse = await checkRateLimit(
-      rateLimiterService,
-      resolveAttachmentsUploadRateLimitConfig(),
-      `portal:${context.tenantId}:${context.auth.sub}`,
-      t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
-    )
-    if (rateLimitResponse) return rateLimitResponse
-  }
-  const contentType = req.headers.get('content-type') || ''
-  if (!contentType.toLowerCase().includes('multipart/form-data')) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
-  }
-  let form: FormData
-  try {
-    form = await parseMultipartFormDataWithinUploadLimit(req)
-  } catch (error) {
-    if (isMultipartUploadLimitError(error)) return uploadTooLargeResponse(t)
-    throw error
-  }
-  const parsed = uploadBodySchema.safeParse({
-    claimId: form.get('claimId') ?? undefined,
-    file: form.get('file') instanceof File ? (form.get('file') as File).name : '',
-  })
-  const parsedAttachmentId = replacement
-    ? z.string().uuid().safeParse(form.get('attachmentId') ?? undefined)
-    : null
-  if (!parsed.success || (replacement && !parsedAttachmentId?.success)) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
-  }
-  const claim = await loadOwnedClaim(context, parsed.data.claimId)
-  if (!claim) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
-  }
-  const file = form.get('file')
-  if (!(file instanceof File)) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.portal.detail.fileRequired', 'Choose a file before uploading.') }, { status: 400 })
-  }
-  if (file.size > resolveDefaultAttachmentMaxUploadBytes()) return uploadTooLargeResponse(t)
-  const buffer = Buffer.from(await file.arrayBuffer())
-
-  const attachmentId = replacement && parsedAttachmentId?.success ? parsedAttachmentId.data : null
-  if (attachmentId && !isAttachmentsModuleEnabled()) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.portal.detail.attachmentError', 'Attachment upload failed.') }, { status: 503 })
-  }
-  const replacementTarget = attachmentId
-    ? await loadOwnedVisibleAttachment(context, attachmentId)
-    : null
-  if (replacement && (!replacementTarget || replacementTarget.claim.id !== claim.id)) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
-  }
-
-  const guarded = await runPortalAttachmentGuard(req, context, claim.id, replacement ? 'update' : 'create', {
-    claimId: claim.id,
-    attachmentId,
-    fileName: file.name,
-    fileSize: file.size,
-    mimeType: file.type,
-  })
-  if (!guarded.ok) {
-    return guarded.response
-  }
-
-  const uploadService = resolvePortalAttachmentUploadService(context.container)
-  if (!uploadService) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.portal.detail.attachmentError', 'Attachment upload failed.') }, { status: 503 })
-  }
-
-  let attachment: Attachment
-  try {
-    attachment = await uploadService.upload({
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      entityId: CLAIM_ATTACHMENT_ENTITY_ID,
-      recordId: claim.id,
-      fileName: file.name,
-      buffer,
-      declaredMimeType: file.type,
-      tags: [CUSTOMER_VISIBLE_ATTACHMENT_TAG],
+  return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: context.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
+    const { t, translate } = await resolveTranslations()
+    let rateLimiterService: RateLimiterService | null = null
+    try {
+      rateLimiterService = context.container.resolve<RateLimiterService>('rateLimiterService') ?? null
+    } catch {
+      logger.warn('Portal attachment upload rate limiter unavailable; throttle skipped')
+    }
+    if (rateLimiterService) {
+      const rateLimitResponse = await checkRateLimit(
+        rateLimiterService,
+        resolveAttachmentsUploadRateLimitConfig(),
+        `portal:${context.tenantId}:${context.auth.sub}`,
+        t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+      )
+      if (rateLimitResponse) return rateLimitResponse
+    }
+    const contentType = req.headers.get('content-type') || ''
+    if (!contentType.toLowerCase().includes('multipart/form-data')) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
+    }
+    let form: FormData
+    try {
+      form = await parseMultipartFormDataWithinUploadLimit(req)
+    } catch (error) {
+      if (isMultipartUploadLimitError(error)) return uploadTooLargeResponse(t)
+      throw error
+    }
+    const parsed = uploadBodySchema.safeParse({
+      claimId: form.get('claimId') ?? undefined,
+      file: form.get('file') instanceof File ? (form.get('file') as File).name : '',
     })
-  } catch (error) {
-    const { isScopedAttachmentUploadError } = await import('@open-mercato/core/modules/attachments/lib/scoped-upload-service')
-    if (isScopedAttachmentUploadError(error)) {
-      const [key, fallback] = ATTACHMENT_ERROR_TRANSLATIONS[error.code]
-        ?? ['warranty_claims.portal.detail.attachmentError', 'Attachment upload failed.']
+    const parsedAttachmentId = replacement
+      ? z.string().uuid().safeParse(form.get('attachmentId') ?? undefined)
+      : null
+    if (!parsed.success || (replacement && !parsedAttachmentId?.success)) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
+    }
+    const claim = await loadOwnedClaim(context, parsed.data.claimId)
+    if (!claim) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
+    }
+    if (replacement && !isPortalEvidenceEditableStatus(claim.status)) {
       return NextResponse.json(
-        { ok: false, error: t(key, fallback), code: error.code },
-        { status: error.status },
+        { ok: false, error: translate('warranty_claims.errors.invalidTransition', 'That status change is not allowed.') },
+        { status: 400 },
       )
     }
-    throw error
-  }
+    const file = form.get('file')
+    if (!(file instanceof File)) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.portal.detail.fileRequired', 'Choose a file before uploading.') }, { status: 400 })
+    }
+    if (file.size > resolveDefaultAttachmentMaxUploadBytes()) return uploadTooLargeResponse(t)
+    const buffer = Buffer.from(await file.arrayBuffer())
 
-  if (replacementTarget) {
-    await deletePortalAttachment(context, replacementTarget.attachment)
-  }
-  await guarded.runAfterSuccess()
+    const attachmentId = replacement && parsedAttachmentId?.success ? parsedAttachmentId.data : null
+    if (attachmentId && !isAttachmentsModuleEnabled()) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.portal.detail.attachmentError', 'Attachment upload failed.') }, { status: 503 })
+    }
+    const replacementTarget = attachmentId
+      ? await loadOwnedVisibleAttachment(context, attachmentId)
+      : null
+    if (replacement && (!replacementTarget || replacementTarget.claim.id !== claim.id)) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
+    }
 
-  return NextResponse.json({
-    ok: true,
-    item: {
-      ...serializeAttachment(attachment),
-      entityType: 'attachments:attachment',
-    },
+    const guarded = await runPortalAttachmentGuard(req, context, claim.id, replacement ? 'update' : 'create', {
+      claimId: claim.id,
+      attachmentId,
+      fileName: file.name,
+      fileSize: file.size,
+      mimeType: file.type,
+    })
+    if (!guarded.ok) {
+      return guarded.response
+    }
+
+    const replacementDriver = replacementTarget
+      ? await resolvePortalAttachmentDriverForDelete(context, replacementTarget.attachment)
+      : undefined
+
+    const uploadService = resolvePortalAttachmentUploadService(context.container)
+    if (!uploadService) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.portal.detail.attachmentError', 'Attachment upload failed.') }, { status: 503 })
+    }
+
+    let replacedAttachmentRemoved = false
+    let replacedAttachmentReleaseStorage = false
+    let replacedAttachmentIndexedSectionIds: string[] = []
+    let attachment: Attachment
+    try {
+      attachment = await uploadService.upload({
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        entityId: CLAIM_ATTACHMENT_ENTITY_ID,
+        recordId: claim.id,
+        fileName: file.name,
+        buffer,
+        declaredMimeType: file.type,
+        tags: [CUSTOMER_VISIBLE_ATTACHMENT_TAG],
+        persistLink: replacementTarget
+          ? async (tx) => {
+              await assertEditableOwnedClaimLocked(tx, context, claim.id, translate)
+              const removal = await lockAttachmentStorageForRemoval(tx, replacementTarget.attachment)
+              if (!removal.removed) {
+                throw new CrudHttpError(404, {
+                  ok: false,
+                  error: translate('warranty_claims.errors.notFound', 'Claim not found.'),
+                })
+              }
+              await assertLockedPortalAttachment(tx, context, claim.id, replacementTarget.attachment, translate)
+              const oldScope = {
+                tenantId: replacementTarget.attachment.tenantId ?? null,
+                organizationId: replacementTarget.attachment.organizationId ?? null,
+              }
+              const purge = await purgeDocumentStructure(
+                tx,
+                { attachmentId: replacementTarget.attachment.id, ...oldScope },
+                { flush: false },
+              )
+              replacedAttachmentIndexedSectionIds = purge.indexedSectionIds
+              replacedAttachmentReleaseStorage = removal.releaseStorage
+              replacedAttachmentRemoved = true
+              tx.remove(tx.getReference(Attachment, replacementTarget.attachment.id))
+              await tx.flush()
+            }
+          : undefined,
+      })
+    } catch (error) {
+      if (isCrudHttpError(error) && !isAttachmentStorageConfigurationError(error)) {
+        return NextResponse.json(error.body, { status: error.status })
+      }
+      const { isScopedAttachmentUploadError } = await import('@open-mercato/core/modules/attachments/lib/scoped-upload-service')
+      if (isScopedAttachmentUploadError(error)) {
+        const [key, fallback] = ATTACHMENT_ERROR_TRANSLATIONS[error.code]
+          ?? ['warranty_claims.portal.detail.attachmentError', 'Attachment upload failed.']
+        return NextResponse.json(
+          { ok: false, error: t(key, fallback), code: error.code },
+          { status: error.status },
+        )
+      }
+      throw error
+    }
+
+    if (replacementTarget && replacedAttachmentRemoved) {
+      if (replacedAttachmentIndexedSectionIds.length > 0) {
+        await enqueuePurgedSectionSearchDelete(
+          {
+            tenantId: replacementTarget.attachment.tenantId ?? null,
+            organizationId: replacementTarget.attachment.organizationId ?? null,
+          },
+          replacedAttachmentIndexedSectionIds,
+          context.container,
+        )
+      }
+      await cleanupRemovedPortalAttachment(context, replacementTarget.attachment, {
+        releaseStorage: replacedAttachmentReleaseStorage,
+        driver: replacementDriver,
+      })
+    }
+    await guarded.runAfterSuccess()
+
+    return NextResponse.json({
+      ok: true,
+      item: {
+        ...serializeAttachment(attachment),
+        entityType: 'attachments:attachment',
+      },
+    })
   })
 }
 
-export async function POST(req: Request) {
+async function POSTImpl(req: Request) {
   return handleUpload(req, false)
 }
 
-export async function PUT(req: Request) {
+async function PUTImpl(req: Request) {
   return handleUpload(req, true)
 }
 
-export async function DELETE(req: Request) {
-  const contextOrResponse = await resolvePortalContext(req)
+async function DELETEImpl(req: Request) {
+  const contextOrResponse = await resolvePortalContext(req, 'portal.warranty_claims.manage')
   if (contextOrResponse instanceof Response) return contextOrResponse
   const context = contextOrResponse
-  const { translate } = await resolveTranslations()
-  const url = new URL(req.url)
-  const parsed = deleteQuerySchema.safeParse({
-    attachmentId: url.searchParams.get('attachmentId') ?? undefined,
-  })
-  if (!parsed.success) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
-  }
-  const owned = await loadOwnedVisibleAttachment(context, parsed.data.attachmentId)
-  if (!owned) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
-  }
-  const guarded = await runPortalAttachmentGuard(req, context, owned.claim.id, 'delete', {
-    claimId: owned.claim.id,
-    attachmentId: owned.attachment.id,
-  })
-  if (!guarded.ok) return guarded.response
+  return await runWithDatabaseExecutionContext({ kind: 'tenant', tenantId: context.tenantId, source: 'portal', operation: 'portal-request' }, async () => {
+    const { translate } = await resolveTranslations()
+    const url = new URL(req.url)
+    const parsed = deleteQuerySchema.safeParse({
+      attachmentId: url.searchParams.get('attachmentId') ?? undefined,
+    })
+    if (!parsed.success) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
+    }
+    const owned = await loadOwnedVisibleAttachment(context, parsed.data.attachmentId)
+    if (!owned) {
+      return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.notFound', 'Claim not found.') }, { status: 404 })
+    }
+    if (!isPortalEvidenceEditableStatus(owned.claim.status)) {
+      return NextResponse.json(
+        { ok: false, error: translate('warranty_claims.errors.invalidTransition', 'That status change is not allowed.') },
+        { status: 400 },
+      )
+    }
+    const guarded = await runPortalAttachmentGuard(req, context, owned.claim.id, 'delete', {
+      claimId: owned.claim.id,
+      attachmentId: owned.attachment.id,
+    })
+    if (!guarded.ok) return guarded.response
 
-  await deletePortalAttachment(context, owned.attachment)
-  await guarded.runAfterSuccess()
-  return NextResponse.json({ ok: true })
+    try {
+      await deletePortalAttachment(context, owned, translate)
+    } catch (error) {
+      if (isCrudHttpError(error) && !isAttachmentStorageConfigurationError(error)) {
+        return NextResponse.json(error.body, { status: error.status })
+      }
+      throw error
+    }
+    await guarded.runAfterSuccess()
+    return NextResponse.json({ ok: true })
+  })
 }
+
+export const GET = withAttachmentStorageErrors(GETImpl)
+export const POST = withAttachmentStorageErrors(POSTImpl)
+export const PUT = withAttachmentStorageErrors(PUTImpl)
+export const DELETE = withAttachmentStorageErrors(DELETEImpl)
 
 const assignmentSchema = z.object({
   type: z.string(),
@@ -541,6 +748,22 @@ const attachmentItemSchema = z.object({
   createdAt: z.string().nullable(),
 })
 
+const portalErrorSchema = z.object({ ok: z.literal(false), error: z.string() })
+
+const storageUnavailableError: OpenApiResponseDoc = {
+  status: 503,
+  description: ATTACHMENT_STORAGE_ERROR_DESCRIPTION,
+  schema: attachmentStorageErrorSchema,
+}
+
+const uploadUnavailableError: OpenApiResponseDoc = {
+  status: 503,
+  description: `Attachment upload service unavailable, or ${ATTACHMENT_STORAGE_ERROR_DESCRIPTION}`,
+  schema: z.union([portalErrorSchema, attachmentStorageErrorSchema]),
+}
+
+const uploadRateLimitError: OpenApiResponseDoc = { status: 429, description: 'Attachment upload rate limit exceeded', schema: rateLimitErrorSchema }
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Warranty Claims Portal',
   summary: 'Customer portal warranty claim attachments',
@@ -548,6 +771,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List attachments for an owned claim',
       query: attachmentQuerySchema,
+      errors: [storageUnavailableError],
       responses: [
         {
           status: 200,
@@ -558,7 +782,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Upload an attachment for an owned claim',
-      errors: [{ status: 429, description: 'Attachment upload rate limit exceeded', schema: rateLimitErrorSchema }],
+      errors: [uploadRateLimitError, uploadUnavailableError],
       requestBody: { contentType: 'multipart/form-data', schema: uploadBodySchema },
       responses: [
         {
@@ -570,7 +794,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Replace an attachment on an owned claim',
-      errors: [{ status: 429, description: 'Attachment upload rate limit exceeded', schema: rateLimitErrorSchema }],
+      errors: [uploadRateLimitError, uploadUnavailableError],
       requestBody: { contentType: 'multipart/form-data', schema: replaceBodySchema },
       responses: [
         {
@@ -583,6 +807,7 @@ export const openApi: OpenApiRouteDoc = {
     DELETE: {
       summary: 'Delete an attachment from an owned claim',
       query: deleteQuerySchema,
+      errors: [storageUnavailableError],
       responses: [
         {
           status: 200,

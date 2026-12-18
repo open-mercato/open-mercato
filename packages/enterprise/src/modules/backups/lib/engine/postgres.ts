@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { privateDirectory, readBoundedFile } from './artifacts'
 import { BackupError } from './errors'
+import { captureSnapshotKmsCustody, verifyPostgresKmsCustody } from './kms-custody'
 import { samePhysicalDatabase } from './snapshot'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -10,7 +11,7 @@ import { chmod, lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from '
 import { isAbsolute, join } from 'node:path'
 import { PassThrough, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { Client, Query, type ClientConfig } from 'pg'
+import { Client, Query } from 'pg'
 import type { BackupSource, ByteStream, DatabaseIdentity, Entity, NativeOptions, RestoreTarget, RestoreRun, Snapshot, SourceChunk } from './types'
 
 const identifier = (value: string) => `"${value.replaceAll('"', '""')}"`
@@ -29,6 +30,27 @@ const failure = (code: string): BackupError => {
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const limits = { highWaterMark: 256 * 1024 }
 
+type PgClientConfig = {
+  host: string; port: number; database: string; user: string; password: string | undefined
+  ssl: false | { rejectUnauthorized: boolean; ca?: string; cert?: string; key?: string }
+  connectionTimeoutMillis: number; application_name: string; options: string
+}
+interface PgQuery<Row> {
+  submit(connection: unknown): void
+  on(event: 'row', listener: (row: Row) => void): unknown
+  on(event: 'error' | 'end', listener: () => void): unknown
+}
+interface PgClient {
+  connect(): Promise<unknown>
+  end(): Promise<void>
+  on(event: 'error', listener: () => void): unknown
+  once(event: 'end', listener: () => void): unknown
+  query<Row extends object = Record<string, unknown>>(text: string, values?: readonly unknown[]): Promise<{ rows: Row[]; rowCount: number | null }>
+  query<Submitted extends { submit(connection: unknown): void }>(submitted: Submitted): Submitted
+}
+const PgClient: new (config: PgClientConfig) => PgClient = Client
+const PgQuery: new <Row>(text: string) => PgQuery<Row> = Query
+
 type Wire = {
   stream: NodeJS.ReadWriteStream & { pause(): void; resume(): void; writableLength: number }
   sendCopyFromChunk(chunk: Buffer): void
@@ -36,7 +58,7 @@ type Wire = {
   sendCopyFail(message: string): void
 }
 
-class ExportQuery extends Query<Record<string, unknown>> {
+class ExportQuery extends PgQuery<Record<string, unknown>> {
   readonly output = new PassThrough(limits)
   private paused = false
   private wire?: Wire
@@ -51,7 +73,7 @@ class ExportQuery extends Query<Record<string, unknown>> {
   }
 }
 
-class ImportQuery extends Query<Record<string, unknown>> {
+class ImportQuery extends PgQuery<Record<string, unknown>> {
   inputFailure?: BackupError
   private stopped=false
   private readonly abort=new AbortController()
@@ -89,7 +111,7 @@ class ImportQuery extends Query<Record<string, unknown>> {
   }
 }
 
-async function* exportCopy(client: Client, sql: string): ByteStream {
+async function* exportCopy(client: PgClient, sql: string): ByteStream {
   const query = new ExportQuery(sql)
   query.on('error', () => { query.resumeSocket(); query.output.destroy(failure('BACKUP_COPY_READ_FAILED')) })
   query.on('end', () => { query.resumeSocket(); query.output.end() })
@@ -98,7 +120,7 @@ async function* exportCopy(client: Client, sql: string): ByteStream {
   finally { query.resumeSocket(); if (!query.output.readableEnded) await client.end() }
 }
 
-async function importCopy(client: Client, sql: string, input: ByteStream) {
+async function importCopy(client: PgClient, sql: string, input: ByteStream) {
   const query = new ImportQuery(sql, input)
   const done = new Promise<void>((resolve, reject) => {
     query.on('end', () => resolve())
@@ -153,7 +175,7 @@ export function parsePassword(text: string, fields: { host: string; port: string
   return undefined
 }
 
-async function connectionConfig(options: NativeOptions, service: string): Promise<ClientConfig> {
+async function connectionConfig(options: NativeOptions, service: string): Promise<PgClientConfig> {
   await privateFile(options.serviceFile); await privateFile(options.passwordFile)
   const config = parseService(await readFile(options.serviceFile, 'utf8'), service)
   const port = config.port ?? '5432'
@@ -177,7 +199,7 @@ async function connectionConfig(options: NativeOptions, service: string): Promis
 async function connect(options: NativeOptions, service: string) {
   options.signal?.throwIfAborted()
   const config = await connectionConfig(options, service)
-  const client = new Client(config)
+  const client = new PgClient(config)
   client.on('error', () => undefined)
   try { await client.connect() }
   catch (error) {
@@ -194,7 +216,7 @@ async function connect(options: NativeOptions, service: string) {
   return client
 }
 
-async function databaseIdentity(client: Client): Promise<DatabaseIdentity> {
+async function databaseIdentity(client: PgClient): Promise<DatabaseIdentity> {
   const result = await client.query<{ oid: string; major: string; encoding: string; collation: string; system_id: string; timeline: string; recovery: boolean;postmaster_start_us:string }>(`
     SELECT d.oid::text, (current_setting('server_version_num')::int / 10000)::text AS major,
       pg_encoding_to_char(d.encoding) AS encoding, d.datcollate AS collation,
@@ -221,7 +243,7 @@ async function binary(options: NativeOptions, name: string) {
 
 function environment(options: NativeOptions): NodeJS.ProcessEnv {
   return { PATH: options.binariesDir, PGSERVICEFILE: options.serviceFile, PGPASSFILE: options.passwordFile,
-    PGCONNECT_TIMEOUT: '10', LC_ALL: 'C', TZ: 'UTC', PGOPTIONS: '-c lock_timeout=30000' }
+    PGCONNECT_TIMEOUT: '10', LC_ALL: 'C', TZ: 'UTC', PGOPTIONS: '-c lock_timeout=30000' } as unknown as NodeJS.ProcessEnv
 }
 
 async function* native(options: NativeOptions, name: string, args: string[], input?: ByteStream): ByteStream {
@@ -257,12 +279,12 @@ async function verifyTools(options: NativeOptions, major: number) {
   }
 }
 
-async function databaseMigrationFingerprint(client: Client): Promise<string> {
+async function databaseMigrationFingerprint(client: PgClient): Promise<string> {
   const exists = (await client.query<{ present: string | null }>("SELECT to_regclass('public.mikro_orm_migrations')::text AS present")).rows[0].present
   if (!exists) return digest('[]')
   const hash = createHash('sha256'); hash.update('[')
   let count = 0; let size = 0; let invalid: BackupError | undefined
-  const query = new Query<{ row: string | null }>(`SELECT CASE WHEN octet_length(to_jsonb(m)::text)<=65536 THEN to_jsonb(m)::text ELSE NULL END AS row FROM public.mikro_orm_migrations m ORDER BY to_jsonb(m)::text`)
+  const query = new PgQuery<{ row: string | null }>(`SELECT CASE WHEN octet_length(to_jsonb(m)::text)<=65536 THEN to_jsonb(m)::text ELSE NULL END AS row FROM public.mikro_orm_migrations m ORDER BY to_jsonb(m)::text`)
   const done = new Promise<string>((resolve, reject) => {
     query.on('row', (entry: { row: string | null }) => {
       if (invalid) return
@@ -278,7 +300,7 @@ async function databaseMigrationFingerprint(client: Client): Promise<string> {
   return done
 }
 
-async function completeSchemaFingerprint(client: Client): Promise<string> {
+async function completeSchemaFingerprint(client: PgClient): Promise<string> {
   const sql = `WITH namespaces AS (
     SELECT oid FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','om_backup_restore')
       AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%'
@@ -301,7 +323,7 @@ async function completeSchemaFingerprint(client: Client): Promise<string> {
   ) SELECT kind,key,CASE WHEN octet_length(definition)<=1048576 THEN definition ELSE NULL END AS definition FROM metadata ORDER BY kind,key`
   const hash = createHash('sha256')
   let count = 0; let size = 0; let invalid: BackupError | undefined
-  const query = new Query<{ kind: string; key: string; definition: string | null }>(sql)
+  const query = new PgQuery<{ kind: string; key: string; definition: string | null }>(sql)
   const done = new Promise<string>((resolve, reject) => {
     query.on('row', (row: { kind: string; key: string; definition: string | null }) => {
       if (invalid) return
@@ -318,8 +340,8 @@ async function completeSchemaFingerprint(client: Client): Promise<string> {
 }
 
 export function createPostgresSource(options: NativeOptions): BackupSource {
-  let control: Client | undefined
-  const workers = new Set<Client>()
+  let control: PgClient | undefined
+  const workers = new Set<PgClient>()
   const close = async () => { await Promise.allSettled([...workers].map((client) => client.end())); workers.clear(); await control?.end(); control = undefined }
   return {
     async open(): Promise<Snapshot> {
@@ -330,7 +352,8 @@ export function createPostgresSource(options: NativeOptions): BackupSource {
       await verifyTools(options, identity.serverMajor)
       const connections = await control.query<{ capacity: number; used: number }>("SELECT current_setting('max_connections')::int AS capacity, (SELECT count(*)::int FROM pg_stat_activity) AS used")
       if (connections.rows[0].capacity - connections.rows[0].used < (options.jobs ?? 2) + 7) throw failure('BACKUP_CONNECTION_BUDGET')
-      await control.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      const snapshotConnection = control
+      await snapshotConnection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
       const snapshotRow = (await control.query<{ snapshot: string; evidence: string }>('SELECT pg_export_snapshot() AS snapshot, pg_current_snapshot()::text AS evidence')).rows[0]
       if (!/^[0-9A-Fa-f-]+$/.test(snapshotRow.snapshot)) throw failure('BACKUP_SNAPSHOT_INVALID')
       const [, xmax, active] = snapshotRow.evidence.split(':')
@@ -426,6 +449,7 @@ export function createPostgresSource(options: NativeOptions): BackupSource {
       const catalogDigest = digest(JSON.stringify({ schemaFingerprint, entities: entities.map(({ key, schema, table, columns, primaryKeys, kind, largeObjectOid, copyFormat }) => ({ key, schema, table, columns, primaryKeys, kind, largeObjectOid, copyFormat })), foreignKeys, catalog }))
       return {
         identity, evidence: { xmax, xipList: active ? active.split(',') : [] }, catalogDigest, migrationFingerprint, entities, foreignKeys,
+        kmsCustody() { return captureSnapshotKmsCustody(snapshotConnection) },
         async boundary() {
           const fresh = await connect(options, service)
           try {
@@ -562,21 +586,21 @@ export function createPostgresSource(options: NativeOptions): BackupSource {
 }
 
 export function createPostgresTarget(options: NativeOptions): RestoreTarget { return postgresTarget(options) }
-function postgresTarget(options: NativeOptions, bound?: { client: Client; runId: string }): RestoreTarget {
-  let client: Client | undefined = bound?.client
+function postgresTarget(options: NativeOptions, bound?: { client: PgClient; runId: string }): RestoreTarget {
+  let client: PgClient | undefined = bound?.client
   let runId: string | undefined = bound?.runId
   let activeRun: RestoreRun | undefined
   let lookupQueue:Promise<void>=Promise.resolve()
   let lockId: string | undefined
   let expected: { challenge: string; digest: string; baseline: string; expires: number } | undefined
   const current = async () => { if (!client) { if (!options.targetService) throw failure('BACKUP_TARGET_SERVICE_REQUIRED'); client = await connect(options, options.targetService) } return client }
-  const acquireLock = async (connection: Client) => {
+  const acquireLock = async (connection: PgClient) => {
     if (lockId) return
     const locked = (await connection.query<{locked:boolean}>("SELECT pg_try_advisory_lock(hashtextextended('om_backup_restore',0)) AS locked")).rows[0].locked
     if(!locked)throw failure('BACKUP_TARGET_LOCKED')
     lockId='om_backup_restore'
   }
-  const baseline = async (connection: Client):Promise<string> => {
+  const baseline = async (connection: PgClient):Promise<string> => {
     const catalog=await completeSchemaFingerprint(connection)
     if(!(await connection.query("SELECT 1 FROM pg_namespace WHERE nspname='om_backup_restore'")).rowCount)return digest(JSON.stringify({catalog,journal:null}))
     const run=(await connection.query('SELECT * FROM om_backup_restore.restore_run')).rows
@@ -584,7 +608,7 @@ function postgresTarget(options: NativeOptions, bound?: { client: Client; runId:
     const steps=(await connection.query("SELECT status,count(*)::text AS count,max(finished_at)::text AS newest FROM om_backup_restore.restore_steps GROUP BY status ORDER BY status")).rows
     return digest(JSON.stringify({catalog,run,chunks,steps}))
   }
-  const emptyBaseline=async(session:Client)=>{
+  const emptyBaseline=async(session:PgClient)=>{
           const objects = await session.query("SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' LIMIT 1")
           const extra = await session.query(`SELECT 1 FROM pg_namespace WHERE nspname NOT IN ('public','pg_catalog','information_schema') AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%'
             UNION ALL SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema')
@@ -597,20 +621,20 @@ function postgresTarget(options: NativeOptions, bound?: { client: Client; runId:
     const record=(await (await current()).query<{capacity:number;used:number}>("SELECT current_setting('max_connections')::int AS capacity,(SELECT count(*)::int FROM pg_stat_activity) AS used")).rows[0]
     if(record.capacity-record.used<count+7)throw new BackupError('BACKUP_CONNECTION_BUDGET',resumable?5:3,resumable)
   }
-  const validateChallenge=async(connection:Client,run:RestoreRun)=>{
+  const validateChallenge=async(connection:PgClient,run:RestoreRun)=>{
     const identityDigest=digest(JSON.stringify(await databaseIdentity(connection)))
     if(!expected||expected.challenge!==run.confirmation||expected.expires<Date.now()||expected.digest!==identityDigest||expected.baseline!==await baseline(connection))throw failure('BACKUP_TARGET_CONFIRMATION')
   }
-  const validateRun=async(connection:Client,run:RestoreRun)=>{
+  const validateRun=async(connection:PgClient,run:RestoreRun)=>{
     const records=(await connection.query<{run:string;backup:string;digest:string}>('SELECT restore_run_id AS run,backup_id AS backup,manifest_sha256 AS digest FROM om_backup_restore.restore_run')).rows
     if(records.length!==1||records[0].run!==run.runId||records[0].backup!==run.backupId||records[0].digest!==run.manifestSha256)throw failure('BACKUP_RESTORE_BINDING')
   }
-  const transaction = async (operation: (connection: Client) => Promise<void>) => {
+  const transaction = async (operation: (connection: PgClient) => Promise<void>) => {
     const connection = await current(); await connection.query('BEGIN')
     try { await operation(connection); await connection.query('COMMIT') }
     catch (error) { await connection.query('ROLLBACK').catch(() => undefined); throw error }
   }
-  const step = async (id: string, kind: string, operation: (connection: Client) => Promise<void>) => {
+  const step = async (id: string, kind: string, operation: (connection: PgClient) => Promise<void>) => {
     await transaction(async (connection) => {
       if ((await connection.query('SELECT 1 FROM om_backup_restore.restore_steps WHERE step_key=$1 AND status=\'done\'', [id])).rowCount) return
       await operation(connection)
@@ -648,6 +672,15 @@ function postgresTarget(options: NativeOptions, bound?: { client: Client; runId:
     },
     async analyze() { await (await current()).query('ANALYZE') },
     async migrationFingerprint() { return databaseMigrationFingerprint(await current()) },
+    async verifyKmsCustody(expected) {
+      const connection = await current()
+      await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      try {
+        return await verifyPostgresKmsCustody(connection, expected)
+      } finally {
+        await connection.query('ROLLBACK')
+      }
+    },
     async readCanary(entity, check) {
       const keys = entity.primaryKeys ?? []
       if (entity.kind === 'large-object' || !entity.columns.includes(check.field) || !keys.length || keys.length > 64

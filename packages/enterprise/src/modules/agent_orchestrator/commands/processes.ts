@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
@@ -11,6 +12,7 @@ import { tryPublishProcessStart } from '../lib/processes/startPublication'
 import { jsonSchemaToZod, type JsonSchemaNode } from '../lib/sdk/outcomeSchema'
 import { processRunTriggeredBySchema } from '../data/validators'
 import { allowsManualEntry } from '../lib/tasks/triggers'
+import { isWorkflowExecutorAvailable, WORKFLOWS_UNAVAILABLE_CODE } from '../lib/processes/workflowsAvailability'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'processes' })
 
@@ -116,11 +118,20 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
         ...scope,
         processDefinitionId: definition.id,
         idempotencyKey: input.idempotencyKey,
+        deletedAt: null,
       }, { fields: ['id'] })
       if (existing) {
         await tryPublishProcessStart(ctx.container, { id: existing.id, ...scope })
         return { executionId: existing.id, deduplicated: true }
       }
+    }
+
+    if (!isWorkflowExecutorAvailable(ctx.container)) {
+      const { t } = await resolveTranslations()
+      throw new CrudHttpError(503, {
+        error: t('agent_orchestrator.errors.workflowsModuleDisabled', 'Workflows module is not enabled'),
+        code: WORKFLOWS_UNAVAILABLE_CODE,
+      })
     }
 
     const now = new Date()
@@ -134,6 +145,8 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
       sourceEntityType: input.sourceEntityType ?? null,
       sourceEntityId: input.sourceEntityId ?? null,
       triggeredBy: input.triggeredBy,
+      triggeredByKind: input.triggeredBy.kind,
+      triggeredByRef: input.triggeredBy.ref ?? null,
       idempotencyKey: input.idempotencyKey ?? null,
       startPublishAfter: now,
       openedAt: now,
@@ -150,6 +163,7 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
           ...scope,
           processDefinitionId: definition.id,
           idempotencyKey: input.idempotencyKey,
+          deletedAt: null,
         }, { fields: ['id'] })
         if (winner) {
           await tryPublishProcessStart(ctx.container, { id: winner.id, ...scope })

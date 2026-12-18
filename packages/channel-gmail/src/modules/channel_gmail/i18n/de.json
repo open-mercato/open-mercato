@@ -1,0 +1,10 @@
+{
+  "channel_gmail.credentials.clientId.helpText": "In der Google Cloud Console unter APIs & Services → Credentials → OAuth 2.0 Client ID die autorisierte Weiterleitungs-URI auf <yourdomain>/api/communication_channels/oauth/gmail/callback setzen.",
+  "channel_gmail.credentials.clientId.label": "OAuth-Client-ID",
+  "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
+  "channel_gmail.credentials.clientSecret.helpText": "Gehört zur obigen Client-ID und wird verschlüsselt gespeichert.",
+  "channel_gmail.credentials.clientSecret.label": "OAuth-Clientgeheimnis",
+  "channel_gmail.credentials.scopes.helpText": "Leer lassen für die Standardbereiche gmail.modify und userinfo.email zum Senden, Empfangen und Verwalten von Labels.",
+  "channel_gmail.credentials.scopes.label": "OAuth-Bereiche (kommagetrennt)",
+  "channel_gmail.credentials.scopes.placeholder": "https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/userinfo.email"
+}

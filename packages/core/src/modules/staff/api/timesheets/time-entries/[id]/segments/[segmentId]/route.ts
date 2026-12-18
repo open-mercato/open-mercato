@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -10,9 +11,12 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../../data/entities'
 import { staffTimeEntrySegmentUpdateSchema } from '../../../../../../data/validators'
-import { getStaffMemberByUserId } from '../../../../../../lib/staffMemberResolver'
+import { assertTimeEntryUnlocked } from '../../../../../../commands/timesheets-entries'
+import { getOwnStaffMemberIds } from '../../../../../../lib/staffMemberResolver'
+import { assertTimeEntrySegmentRangeOrdered } from '../../../../../../lib/timesheets/timeEntrySegmentRange'
 import { emitStaffEvent } from '../../../../../../events'
 import { runTimesheetInterceptors } from '../../../../_shared/withTimesheetInterceptors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -88,8 +92,8 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: 'Time entry not found' }, { status: 404 })
   }
 
-  const staffMember = await getStaffMemberByUserId(em, auth.sub, tenantId, organizationId)
-  if (!staffMember || entry.staffMemberId !== staffMember.id) {
+  const ownStaffMemberIds = await getOwnStaffMemberIds(em, auth.sub, tenantId, organizationId)
+  if (!ownStaffMemberIds.includes(entry.staffMemberId)) {
     return NextResponse.json({ error: 'You can only manage your own time entries.' }, { status: 403 })
   }
 
@@ -131,13 +135,14 @@ export async function PATCH(req: Request) {
   // concurrent segment edits / timer-stop recomputes on the same entry serialize
   // instead of racing on a shared in-memory snapshot (issue #2416).
   let updatedSegment: StaffTimeEntrySegment
+  const { translate } = await resolveTranslations()
   try {
     updatedSegment = await em.transactional(async (trx) => {
       const lockedEntry = await findOneWithDecryption(
         trx,
         StaffTimeEntry,
         { id: ids.entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {
@@ -153,6 +158,17 @@ export async function PATCH(req: Request) {
       )
       if (!lockedSegment) {
         throw new CrudHttpError(404, { error: 'Segment not found' })
+      }
+
+      assertTimeEntryUnlocked(lockedEntry, translate)
+
+      if (parsed.data.startedAt !== undefined || parsed.data.endedAt !== undefined) {
+        assertTimeEntrySegmentRangeOrdered(
+          parsed.data.startedAt ?? lockedSegment.startedAt,
+          parsed.data.endedAt !== undefined ? parsed.data.endedAt : lockedSegment.endedAt,
+          parsed.data.endedAt === undefined ? 'startedAt' : 'endedAt',
+          translate,
+        )
       }
 
       if (parsed.data.startedAt !== undefined) {
@@ -193,7 +209,7 @@ export async function PATCH(req: Request) {
     timeEntryId: updatedSegment.timeEntryId,
     tenantId,
     organizationId,
-  }, { persistent: true }).catch((err) => {
+  }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
     logger.error('staff.timesheets emit time_entry_segment.updated failed', { err })
   })
 
@@ -240,7 +256,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Segment updated successfully', schema: segmentResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Invalid payload or missing segment id', schema: errorSchema },
+        { status: 400, description: 'Invalid payload, missing segment id, or an endedAt earlier than startedAt', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Segment not found', schema: errorSchema },
       ],

@@ -13,9 +13,9 @@ export function createDefaultMfaProviders(
   setupTokenSecret?: string,
 ) {
   return [
-    createMfaProviderSetup(new TotpProvider(securityConfig, setupTokenSecret), buildMfaProviderComponentHandles('totp')),
-    createMfaProviderSetup(new PasskeyProvider(securityConfig, setupTokenSecret), buildMfaProviderComponentHandles('passkey')),
-    createMfaProviderSetup(new OtpEmailProvider(securityConfig), buildMfaProviderComponentHandles('otp_email')),
+    createMfaProviderSetup(new TotpProvider(securityConfig, setupTokenSecret), buildMfaProviderComponentHandles('totp'), ['backoffice', 'portal']),
+    createMfaProviderSetup(new PasskeyProvider(securityConfig, setupTokenSecret), buildMfaProviderComponentHandles('passkey'), ['backoffice', 'portal']),
+    createMfaProviderSetup(new OtpEmailProvider(securityConfig), buildMfaProviderComponentHandles('otp_email'), ['backoffice']),
   ]
 }
 

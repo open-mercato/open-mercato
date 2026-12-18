@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/currencies/extension-points'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -13,6 +14,7 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Plus } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -56,7 +58,7 @@ export default function ExchangeRatesPage() {
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filters, setFilters] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -190,13 +192,7 @@ export default function ExchangeRatesPage() {
     {
       accessorKey: 'date',
       header: t('exchangeRates.list.columns.date'),
-      cell: ({ row }) => new Date(row.original.date).toLocaleString(undefined, {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit'
-      }),
+      cell: ({ row }) => formatDisplayDateTime(row.original.date, locale) ?? '—',
     },
       {
         accessorKey: 'source',
@@ -231,7 +227,7 @@ export default function ExchangeRatesPage() {
         header: t('exchangeRates.list.columns.createdAt'),
         cell: ({ row }) => {
           const date = row.original.createdAt
-          return date ? new Date(date).toLocaleString() : '—'
+          return formatDisplayDateTime(date, locale) ?? '—'
         },
       },
       {
@@ -239,7 +235,7 @@ export default function ExchangeRatesPage() {
         header: t('exchangeRates.list.columns.updatedAt'),
         cell: ({ row }) => {
           const date = row.original.updatedAt
-          return date ? new Date(date).toLocaleString() : '—'
+          return formatDisplayDateTime(date, locale) ?? '—'
         },
       },
     ],

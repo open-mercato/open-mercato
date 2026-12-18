@@ -192,6 +192,33 @@ describe('useGuardedMutation — surfaces optimistic-lock conflict on the unifie
       window.removeEventListener(BACKEND_MUTATION_ERROR_EVENT, captureError)
     }
   })
+
+  it('keeps runMutation referentially stable when triggerEvent updates across renders', async () => {
+    const { result, rerender } = renderHook(() => useGuardedMutation({ contextId: 'stable-form' }))
+    const initialRunMutation = result.current.runMutation
+
+    try {
+      mockReplacementTriggerEvent = jest.fn().mockResolvedValue({ ok: true })
+      rerender()
+
+      expect(result.current.runMutation).toBe(initialRunMutation)
+
+      await result.current.runMutation({
+        operation: async () => 'saved',
+        context: { formId: 'stable-form' },
+        mutationPayload: { body: 'note' },
+      })
+
+      expect(mockReplacementTriggerEvent).toHaveBeenNthCalledWith(
+        1, 'onBeforeSave', { body: 'note' }, { formId: 'stable-form' },
+      )
+      expect(mockReplacementTriggerEvent).toHaveBeenNthCalledWith(
+        2, 'onAfterSave', { body: 'note' }, { formId: 'stable-form' },
+      )
+    } finally {
+      mockReplacementTriggerEvent = null
+    }
+  })
 })
 
 it('passes new request-local guard headers directly on retry', async () => {

@@ -1,8 +1,10 @@
 import { asFunction, createContainer, asValue, AwilixContainer, InjectionMode, type Resolver, Lifetime } from 'awilix'
 import { RequestContext } from '@mikro-orm/core'
 import { getOrm } from '@open-mercato/shared/lib/db/mikro'
+import { recordRequestContainer } from '../db/requestCost'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeFieldHook, type AccessScopeQueryHook } from '../access/types'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { commandRegistry, CommandBus } from '@open-mercato/shared/lib/commands'
 import { applyDiOverridesToContainer, composeDiOverrides } from '@open-mercato/shared/modules/overrides'
@@ -15,8 +17,14 @@ import { getTelemetryRuntime } from '../telemetry/runtime'
 import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestScopeDisposal, runWithRequestScopeAcquisition } from './request-scope'
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
+import { isPublishedEncryptionKeyError } from '../encryption/keyPolicy'
 import { isCacheProviderError } from '../cache/providers'
+import { isFulltextProviderError } from '../search/fulltext-provider'
+import { isKmsDriverError } from '../encryption/kms-driver'
+import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
+import { isRateLimitProviderError } from '../ratelimit/provider'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
+import { noopTenantBrandingProvider } from '../branding/tenantBranding'
 
 const logger = createLogger('shared').child({ component: 'di' })
 
@@ -49,6 +57,7 @@ const BOOTSTRAP_CACHE_KEYS = [
   'rateLimiterService',
   'searchModuleConfigs',
   'searchIndexer',
+  'activeFulltextProvider',
 ] as const
 
 type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & { eventBus?: Resolver<unknown> }
@@ -255,7 +264,7 @@ function getProcessRootState(): ProcessRootState {
 }
 
 export function isProcessContainerRootEnabled(): boolean {
-  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT, false)
+  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
 }
 
 export function invalidateProcessContainer(): void {
@@ -458,7 +467,11 @@ async function buildProcessContainer(
     }),
     queryEngine: asScopedService((caller) => new BasicQueryEngine(caller.resolve<EntityManager>('em'), undefined, () => {
       try { return caller.resolve('tenantEncryptionService') } catch { return null }
-    })),
+    }, () => caller.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      ? caller.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      : null, () => caller.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      ? caller.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      : null)),
     dataEngine: asScopedService((caller) => new DefaultDataEngine(caller.resolve<EntityManager>('em'), caller)),
     commandRegistry: asValue(commandRegistry),
     commandBus: asScopedService(() => new CommandBus()),
@@ -467,6 +480,7 @@ async function buildProcessContainer(
       readers: getAllOptimisticLockReaders(),
     })),
     commandOptimisticLockGuardService: asScopedService(() => createCommandOptimisticLockGuardService()),
+    tenantBrandingProvider: asValue(noopTenantBrandingProvider),
   })
   try {
     for (const registrar of registrars) {
@@ -588,7 +602,12 @@ async function disposeFailedContainer(
   throw initializationError
 }
 
-export function createRequestContainer(): Promise<AppContainer> {
+export type CreateRequestContainerOptions = {
+  fresh?: boolean
+}
+
+export function createRequestContainer(_options?: CreateRequestContainerOptions): Promise<AppContainer> {
+  recordRequestContainer()
   return runWithRequestScopeAcquisition(buildRequestContainer)
 }
 
@@ -628,7 +647,11 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
     em: asValue(em),
     queryEngine: asValue(new BasicQueryEngine(em, undefined, () => {
       try { return container.resolve('tenantEncryptionService') as any } catch { return null }
-    })),
+    }, () => container.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+      : null, () => container.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      : null)),
     dataEngine: asValue(new DefaultDataEngine(em, container as any)),
     commandRegistry: asValue(commandRegistry),
     commandBus: asValue(new CommandBus()),
@@ -665,6 +688,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
     commandOptimisticLockGuardService: asFunction(() =>
       createCommandOptimisticLockGuardService(),
     ).scoped(),
+    tenantBrandingProvider: asValue(noopTenantBrandingProvider),
   })
   // Allow modules to override/extend. Fail-open by design (one broken module's
   // di.ts must not take down every request container), but never silently: the
@@ -677,6 +701,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         reg(container)
       }
     } catch (error) {
+      if (isPublishedEncryptionKeyError(error)) throw error
       logger.error('Module DI registrar failed', { registrarIndex, err: error })
     }
   }
@@ -705,7 +730,16 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error)) throw error
+        if (
+          isPublishedEncryptionKeyError(error)
+          || isCacheProviderError(error)
+          || isKmsDriverError(error)
+          || isFulltextProviderError(error)
+          || isRateLimitProviderError(error)
+          || isRateLimitAdmissionProviderError(error)
+        ) {
+          throw error
+        }
       }
     }
   }
@@ -717,6 +751,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
       getProcessRootState().registrarExecutions += 1
       await appDiRegistrar(container)
     } catch (error) {
+      if (isPublishedEncryptionKeyError(error)) throw error
       logger.error('App-level DI registrar failed', { err: error })
     }
   } else if (!isAppDiModuleUnresolvable()) {
@@ -730,6 +765,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           const maybe = appDi.register(container)
           if (maybe && typeof maybe.then === 'function') await maybe
         } catch (err) {
+          if (isPublishedEncryptionKeyError(err)) throw err
           warnAppDiFailureOnce(
             APP_DI_REGISTER_WARNING_KEY,
             'App-level DI override (src/di.ts register()) threw; its registrations are skipped',
@@ -738,6 +774,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         }
       }
     } catch (err) {
+      if (isPublishedEncryptionKeyError(err)) throw err
       if (isAppDiModuleNotFound(err)) {
         markAppDiModuleUnresolvable()
         logger.debug('App-level DI override module (@/di) not resolvable; skipping', { err })
