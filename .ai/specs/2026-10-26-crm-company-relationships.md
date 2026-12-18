@@ -390,7 +390,7 @@ Known gaps (deliberately not done in this iteration):
 - existing tenants get no seeded "Partner" type (the seed runs on tenant/organization creation only);
 - undo of a relationship delete and redo of a relationship create lock the relationship row before the company rows, so a concurrent company delete can deadlock (`40P01` → 500, no data damage).
 
-Repo surfaces touched outside the module: the enterprise RLS table inventory lists both new tables as `deferred`, and the CLI module-facts fixture counts 28 customers entities and 57 events.
+Repo surfaces touched outside the module: the shared table inventory (`packages/shared/src/lib/db/tableInventory.generated.ts`) lists both new tables as `deferred`, and the CLI module-facts fixture counts 30 customers entities and 60 events. Inside the module, `privacy.ts` exempts both tables and `data-exit.ts` declares them for GDPR return.
 
 ## Changelog
 

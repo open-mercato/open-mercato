@@ -45,7 +45,6 @@ import { CompanyKpiBar } from '../../../../components/detail/CompanyKpiBar'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
 import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
-import { CompanyLinksSection } from '../../../../components/detail/CompanyLinksSection'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
 import {
   buildCompanyEditPayload,
@@ -72,6 +71,7 @@ type CompanyDetailOverview = CompanyOverview & {
 
 const CompanyHierarchySection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection)
 const CompanyIdentifiersSection = lazyCompanySection(async () => (await import('../../../../components/identifiers/CompanyIdentifiersSection')).default)
+const CompanyLinksSection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyLinksSection')).CompanyLinksSection)
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
