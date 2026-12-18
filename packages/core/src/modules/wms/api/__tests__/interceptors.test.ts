@@ -9,22 +9,22 @@ import {
 import type { InterceptorContext, InterceptorRequest, InterceptorResponse } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { syncCatalogInventoryProfile } from '../../lib/catalogInventoryProfileSync'
 
-const loggerError = jest.fn()
+const mockLoggerError = jest.fn()
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
     debug: jest.fn(),
     info: jest.fn(),
     warn: jest.fn(),
-    error: (...args: unknown[]) => loggerError(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
     child: jest.fn(),
   }
   mocked.child.mockImplementation(() => mocked)
   return { createLogger: jest.fn(() => mocked) }
 })
 
-const reportError = jest.fn()
+const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportError(...args) }),
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
 jest.mock('../../lib/catalogInventoryProfileSync', () => ({
@@ -120,8 +120,8 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
   ])('keeps the committed $target write successful when the profile sync fails afterwards', async ({ interceptor, entityId, target }) => {
     const failure = new Error('numeric field overflow')
     syncCatalogInventoryProfileMock.mockRejectedValueOnce(failure)
-    reportError.mockClear()
-    loggerError.mockClear()
+    mockReportError.mockClear()
+    mockLoggerError.mockClear()
     const { context } = contextWithFeatures(true)
     const request = requestWithIntent(entityId)
     const before = await interceptor.before!(request, context)
@@ -134,11 +134,11 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
     expect(syncCatalogInventoryProfileMock).toHaveBeenCalledWith(
       expect.objectContaining({ target, recordId: 'catalog-record-1' }),
     )
-    expect(loggerError).toHaveBeenCalledWith(
+    expect(mockLoggerError).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({ target, recordId: 'catalog-record-1', err: failure }),
     )
-    expect(reportError).toHaveBeenCalledWith(
+    expect(mockReportError).toHaveBeenCalledWith(
       failure,
       expect.objectContaining({ module: 'wms', code: 'wms.catalog_inventory_profile_sync_failed' }),
     )
