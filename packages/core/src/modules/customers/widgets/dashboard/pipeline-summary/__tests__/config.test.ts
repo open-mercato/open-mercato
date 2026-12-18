@@ -156,3 +156,28 @@ describe('pipeline summary settings', () => {
     })
   })
 })
+
+
+it('excludes configured terminal aliases while preserving unknown-active and closure-outcome rules', () => {
+  const vocabulary = { won: ['signed'], lost: ['declined'], closed: ['archived'] }
+  const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'open' }, vocabulary)
+  for (const status of ['signed', 'declined', 'archived', 'win', 'won', 'lost', 'loose', 'closed']) {
+    expect(request.filters).toContainEqual({ field: 'status', operator: 'neq', value: status })
+  }
+  expect(request.filters).toContainEqual({ field: 'closureOutcome', operator: 'is_null' })
+  expect(request.filters?.some((filter) => filter.value === 'negotiating')).toBe(false)
+  expect(buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'all' }, vocabulary).filters).toBeUndefined()
+})
+
+it('applies the dashboard date range together with the configured terminal aliases', () => {
+  const vocabulary = { won: ['signed'], lost: ['declined'], closed: ['archived'] }
+  const dashboardDateRange = { preset: 'this_month' as const, from: '2026-12-01', to: '2026-12-31', compare: 'none' as const }
+  const settings = { dateRange: 'this_year' as const, statusScope: 'open' as const }
+
+  const globalRequest = buildPipelineDataRequest({ ...settings, dateRangeMode: 'global' }, vocabulary, dashboardDateRange)
+  expect(globalRequest.dateRange).toEqual({ field: 'createdAt', from: '2026-12-01', to: '2026-12-31' })
+  expect(globalRequest.filters).toContainEqual({ field: 'status', operator: 'neq', value: 'archived' })
+
+  const customRequest = buildPipelineDataRequest({ ...settings, dateRangeMode: 'custom' }, vocabulary, dashboardDateRange)
+  expect(customRequest.dateRange).toEqual({ field: 'createdAt', preset: 'this_year' })
+})

@@ -157,11 +157,11 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     }
   }
 
-  async function seedFixture(quantityOnHand: string, base?: { tenantId: string; catalogVariantId: string }): Promise<Fixture> {
+  async function seedFixture(quantityOnHand: string, base?: { tenantId: string }): Promise<Fixture> {
     const em = activeOrm().em.fork()
     const tenantId = base?.tenantId ?? randomUUID()
     const organizationId = randomUUID()
-    const catalogVariantId = base?.catalogVariantId ?? randomUUID()
+    const catalogVariantId = randomUUID()
     const warehouse = em.create(Warehouse, {
       tenantId,
       organizationId,
@@ -181,6 +181,10 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
       quantityAllocated: '0',
     })
     await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, tenant_id, organization_id) values (?, ?, ?)',
+      [catalogVariantId, tenantId, organizationId],
+    )
     return { tenantId, organizationId, warehouseId: warehouse.id, balanceId: balance.id, catalogVariantId }
   }
 
@@ -476,7 +480,6 @@ describeWithPostgres('wms_sales order hold lifecycle (PostgreSQL)', () => {
     const fixture = await seedFixture('10')
     const otherOrganization = await seedFixture('10', {
       tenantId: fixture.tenantId,
-      catalogVariantId: fixture.catalogVariantId,
     })
     const orderId = randomUUID()
     await holdOrder(fixture, orderId, 3)

@@ -6,6 +6,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { useOptionalT } from '@open-mercato/shared/lib/i18n/context'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import {
   guidedToursConfigResponseSchema,
@@ -24,7 +26,7 @@ export type GuidedTourDriver = 'embedded' | 'standalone'
 
 const logger = createLogger('guided_tours').child({ component: 'bootstrap-widget' })
 
-let configPromise: Promise<GuidedToursConfigResponse | null> | null = null
+let configPromise: { scopeVersion: number; promise: Promise<GuidedToursConfigResponse | null> } | null = null
 
 async function requestConfig(): Promise<GuidedToursConfigResponse | null> {
   const call = await apiCall<unknown>(GUIDED_TOURS_CONFIG_PATH, { cache: 'no-store' })
@@ -35,12 +37,16 @@ async function requestConfig(): Promise<GuidedToursConfigResponse | null> {
 }
 
 export function loadGuidedToursConfig(): Promise<GuidedToursConfigResponse | null> {
-  if (configPromise) return configPromise
-  const promise = requestConfig().catch((error: unknown) => {
-    if (configPromise === promise) configPromise = null
+  const scopeVersion = getCurrentOrganizationScopeVersion()
+  if (configPromise?.scopeVersion === scopeVersion) return configPromise.promise
+  const promise = requestConfig().then((config) => (
+    getCurrentOrganizationScopeVersion() === scopeVersion ? config : null
+  )).catch((error: unknown) => {
+    if (getCurrentOrganizationScopeVersion() !== scopeVersion) return null
+    if (configPromise?.promise === promise) configPromise = null
     throw error
   })
-  configPromise = promise
+  configPromise = { scopeVersion, promise }
   return promise
 }
 
@@ -84,6 +90,7 @@ async function mountDriver(
 export default function GuidedToursBootstrapWidget(
   _props: InjectionWidgetComponentProps<Record<string, unknown>, Record<string, unknown>>,
 ) {
+  const scopeVersion = useOrganizationScopeVersion()
   const router = useRouter()
   const t = useOptionalT()
   const routerRef = React.useRef(router)
@@ -103,6 +110,7 @@ export default function GuidedToursBootstrapWidget(
   React.useEffect(() => {
     let disposed = false
     let cleanup: GuidedTourRuntimeCleanup | null = null
+    setMutationBridge(null)
 
     const start = async () => {
       try {
@@ -157,7 +165,7 @@ export default function GuidedToursBootstrapWidget(
       }
       cleanup = null
     }
-  }, [])
+  }, [scopeVersion])
 
   if (!MutationBridge || !t) return null
   return <MutationBridge onReady={onBridgeReady} />

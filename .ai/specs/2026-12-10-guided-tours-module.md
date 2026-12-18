@@ -473,7 +473,7 @@ The prop spreads `tourAnchorProps(anchor, params(row))` onto each body `TableRow
 | Route / surface | Server root | Client islands | Data owner | Notes |
 | --- | --- | --- | --- | --- |
 | Every `/backend/**` route (shell) | existing `AppShell` layout (unchanged) | `GuidedToursBootstrap` via `backend:layout:footer` injection | `GET /api/guided_tours/config` | No page-root changes. Lazily loaded by the injection loader. |
-| Help menu | existing topbar | `GuidedToursDialog` (lazy on open) | `GET /api/guided_tours/tours` | Menu item is declarative (`menu:topbar:profile-dropdown`). |
+| Help menu | existing topbar | `GuidedToursDialog` (lazy on open) | `GET /api/guided_tours/tours` | Rendered menu widget (`backend:topbar:profile-menu`) checks effective config. |
 | Anchored pages (`planner`, `workflows`, `customers`) | existing pages | existing clients | — | Only `data-tour` attributes are added. No new client files. |
 
 ### `"use client"` Ledger
@@ -647,8 +647,14 @@ Every test creates its own fixtures (users, toggle overrides, records) through t
   - Workflow definition anchors live on `/backend/definitions/visual-editor`, because the `:id` route redirects there.
   - `customers.person.call-notes` anchors the activity composer description.
   - Protocol messages from foreign origins are logged at `warn`.
-  - The help menu item is gated by the `guided_tours.view` feature only, not hidden by the tenant toggle; the dialog shows an empty state when the toggle is off.
+  - The initial help menu item was gated by the `guided_tours.view` feature only; corrected on 2026-12-17 (issue #13041) to hide it unless the effective config enables both the module and standalone tours.
   - `PUT /states/{tourId}` requires `tourVersion` to equal the tour's current version (`422` otherwise).
   - An in-progress tour auto-resumes on page load.
   - Generated registries are wired through a loader indirection, `registerGuidedTourRegistryLoader`.
   - Locales include `ko` in addition to `en`, `pl`, `de` and `es`.
+
+- 2026-12-17 — Fixed #13041: use the existing rendered profile-menu injection slot to gate the entry on the memoized effective config (hidden while loading, disabled, or unavailable); match account-menu row spacing, close the account menu when selecting a rendered menu item, and use “Przewodniki” consistently in Polish. Regression coverage includes disabled/standalone-off/access-denied/request-failure cases and the enabled dialog launcher; existing config, tours, dialog and bootstrap suites cover the related API/runtime behavior.
+
+- 2026-12-17 — PR #13046 review follow-up: key the shared config request by organization-scope epoch, reload launcher and runtime on tenant/organization changes, and discard obsolete responses. Real-loader tests cover enabled/disabled transitions, remount deduplication, denied access and late success/failure races. Updated the Polish standalone viewport test selector.
+
+- 2026-12-18 — Reused QA task 41d324cc evidence (six scenarios passed at ae2f491e8c) to confirm two follow-ups: config availability must use the authorized selected organization, matching the tours API and feature-check; closing the lazy dialog must restore focus to the surviving account-menu trigger. Scope-denial and real-dialog close regressions cover both fixes. Prior browser results remain evidence for that head only; no new QA boot or weaker scenario criteria.
