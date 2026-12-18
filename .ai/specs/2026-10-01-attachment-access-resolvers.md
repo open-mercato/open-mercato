@@ -195,6 +195,10 @@ The generic attachment surfaces apply a parent authorization gate in addition to
 
 The authorization regression coverage includes asymmetric customer and sales feature grants for view and manage, record-specific cache isolation, and the Sync Excel upload and attachment file/delete flow in `TC-ATT-017`. The latter verifies grant, revocation, exact bytes and rejection when the upload record belongs to a different organization.
 
+### Historical Sync Excel upload protection (#8763)
+
+Historical `sync_excel:upload` owners require durable resolver authorization, including when Sync Excel is disabled during an upgrade. Retaining owner access without that check would preserve the authorization gap. The backfill applies only to partitions serving historical primary or assigned Sync Excel owners and preserves existing resolver requirements. Named core-team acknowledgment remains pending; this anchor documents the compatibility rationale and does not grant a waiver.
+
 ### Customers adoption
 
 The attachment resolver loads the contact or deal in the attachment’s tenant and organization. It applies the existing detail permission for the stored record kind. Missing, deleted, out-of-scope, and unauthorized owners use the same not-found decision. The access registry requires the owner resolver for primary links and assignments.

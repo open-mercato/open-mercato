@@ -31,8 +31,14 @@ describe('organizationIdsFromAssistedSellingScope', () => {
     expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: null, allowedIds: null }), ORG_A)).toBeNull()
     expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: [ORG_A, ORG_B, ORG_A] }), null)).toEqual([ORG_A, ORG_B])
     expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: [], allowedIds: [ORG_B] }), ORG_A)).toEqual([])
-    expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: [], allowedIds: [ORG_A] }), ORG_A)).toEqual([ORG_A])
+    expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: [], allowedIds: [ORG_A] }), ORG_A)).toEqual([])
   })
+  it('preserves empty ACL scope and rejected selections', () => {
+    expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: [], allowedIds: [] }), ORG_A)).toEqual([])
+    expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: [], allowedIds: null, selectionRejected: true }), ORG_A)).toEqual([])
+    expect(organizationIdsFromAssistedSellingScope(scope({ filterIds: null, allowedIds: [] }), ORG_A)).toEqual([])
+  })
+
 })
 
 describe('resolveAssistedSellingOrganizationIds', () => {

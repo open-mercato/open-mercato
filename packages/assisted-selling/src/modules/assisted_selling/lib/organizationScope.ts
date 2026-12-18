@@ -8,20 +8,13 @@ export function organizationIdsFromAssistedSellingScope(
   fallbackOrganizationId: string | null,
 ): string[] | null {
   if (!scope) return fallbackOrganizationId ? [fallbackOrganizationId] : null
-  const filterIds = Array.isArray(scope.filterIds)
-    ? scope.filterIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
-    : null
-  if (filterIds === null) {
-    if (scope.allowedIds === null) return null
-    return fallbackOrganizationId ? [fallbackOrganizationId] : null
+  if (scope.selectionRejected) return []
+  if (Array.isArray(scope.filterIds)) {
+    return Array.from(new Set(scope.filterIds.filter((id) => typeof id === 'string' && id.length > 0)))
   }
-  if (filterIds.length > 0) return Array.from(new Set(filterIds))
-  if (!fallbackOrganizationId) return []
-  const allowedIds = Array.isArray(scope.allowedIds) ? scope.allowedIds : null
-  if (allowedIds === null || allowedIds.length === 0 || allowedIds.includes(fallbackOrganizationId)) {
-    return [fallbackOrganizationId]
-  }
-  return []
+  if (scope.allowedIds === null) return null
+  if (!fallbackOrganizationId || !scope.allowedIds.includes(fallbackOrganizationId)) return []
+  return [fallbackOrganizationId]
 }
 
 type ResolveScopeParams = Parameters<typeof resolveOrganizationScopeForRequest>[0]

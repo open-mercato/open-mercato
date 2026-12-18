@@ -44,7 +44,7 @@ type RouteContext = {
   auth?: AuthContext
 }
 
-type CustomerNameRow = { id: string; tenantId: string; deletedAt?: Date | null; displayName?: string | null }
+type CustomerNameRow = { id: string; tenantId: string; organizationId: string; deletedAt?: Date | null; displayName?: string | null }
 
 type CallerContext = {
   container: AppContainer
@@ -86,14 +86,15 @@ async function resolveCustomerNames(
   tenantId: string,
   decryptionOrganizationId: string | null,
   customerIds: string[],
+  organizationIds: string[],
 ): Promise<Map<string, string | null>> {
-  if (customerIds.length === 0) return new Map()
+  if (customerIds.length === 0 || organizationIds.length === 0) return new Map()
   const customerEntity = tryResolve<EntityName<CustomerNameRow>>(container, 'CustomerEntity')
   if (!customerEntity) return new Map()
   const customers = await findWithDecryption(
     em,
     customerEntity,
-    { id: { $in: customerIds }, tenantId, deletedAt: null },
+    { id: { $in: customerIds }, tenantId, organizationId: { $in: organizationIds }, deletedAt: null },
     { fields: ['id', 'displayName'] },
     { tenantId, organizationId: decryptionOrganizationId },
   )
@@ -153,7 +154,7 @@ export async function GET(req: Request, routeCtx?: RouteContext) {
     )
 
     const [customerNames, assigneeNames] = await Promise.all([
-      resolveCustomerNames(container, em, tenantId, decryptionOrganizationId, uniqueIds(rows.map((row) => row.customerId))),
+      resolveCustomerNames(container, em, tenantId, decryptionOrganizationId, uniqueIds(rows.map((row) => row.customerId)), uniqueIds(rows.map((row) => row.organizationId))),
       resolveAssigneeNames(em, tenantId, decryptionOrganizationId, uniqueIds(rows.map((row) => row.assignedActorId))),
     ])
 

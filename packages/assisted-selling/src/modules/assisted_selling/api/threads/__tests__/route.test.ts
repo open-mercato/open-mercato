@@ -177,6 +177,14 @@ describe('GET /api/assisted_selling/threads', () => {
     expect(mockFindAndCount).not.toHaveBeenCalled()
   })
 
+  it('does not restore the home organization when the ACL denies every organization', async () => {
+    resolveScopeMock.mockResolvedValueOnce({ selectedId: null, filterIds: [], allowedIds: [] } as never)
+    const response = await callGet()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ items: [], total: 0 })
+    expect(mockFindAndCount).not.toHaveBeenCalled()
+  })
+
   it('fails closed with 503 organization_scope_unavailable when scope resolution throws', async () => {
     resolveScopeMock.mockRejectedValueOnce(new Error('scope service unavailable'))
 
@@ -220,6 +228,8 @@ describe('GET /api/assisted_selling/threads', () => {
     const body = await (await callGet()).json()
 
     expect(body.items[0]).toMatchObject({ customerName: 'Alice Buyer', assignedActorName: 'Rep One' })
+    const customerCall = mockFindWithDecryption.mock.calls.find((call) => call[1] !== UserRef)
+    expect(customerCall?.[2]).toMatchObject({ tenantId: TENANT_ID, organizationId: { $in: [ORG_ID] } })
     const userCall = mockFindWithDecryption.mock.calls.find((call) => call[1] === UserRef)
     expect(userCall?.[2]).toMatchObject({ tenantId: TENANT_ID })
     expect((userCall?.[3] as { fields: string[] }).fields).not.toContain('email')

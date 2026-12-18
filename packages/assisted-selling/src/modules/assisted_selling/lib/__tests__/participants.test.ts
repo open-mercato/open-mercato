@@ -44,7 +44,7 @@ describe('resolveOrBuildRepParticipant', () => {
     expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
       em,
       AssistedSellingParticipant,
-      { tenantId: 'tenant-1', threadId: 'thread-1', actorType: 'rep', actorId: 'rep-1', deletedAt: null },
+      { tenantId: 'tenant-1', organizationId: 'org-1', threadId: 'thread-1', actorType: 'rep', actorId: 'rep-1', deletedAt: null },
       undefined,
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )

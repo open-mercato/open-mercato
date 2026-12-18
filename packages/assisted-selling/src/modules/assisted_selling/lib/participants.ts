@@ -24,7 +24,7 @@ export async function resolveOrBuildRepParticipant(
   const existing = await findOneWithDecryption(
     em,
     AssistedSellingParticipant,
-    { tenantId: scope.tenantId, threadId: scope.threadId, actorType: 'rep', actorId, deletedAt: null },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId, threadId: scope.threadId, actorType: 'rep', actorId, deletedAt: null },
     undefined,
     decryptionScope,
   )
