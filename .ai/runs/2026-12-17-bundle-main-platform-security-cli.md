@@ -844,3 +844,13 @@ The original candidate and only this run's in-progress label are released
 before exact expected-SHA lease deletion LAST. Root
 platform-mobile-watch-fix.md/json and hash-pinned raw evidence record the actual
 terminal readback. No source/PR mutation follows that final lease release.
+
+### Phase 16: Current-main equivalent factoring conflict
+
+- [x] 16.1 Normal merge actual remote main `d41a21b1436c7646d11c68561a3c5081dd236bad` into public `6d83f49e1a12b15a5c66ebfda9116d2b37011cf5` — `af4a58b0f38a6fedda0b90d059e903c276f75abb`.
+- [x] 16.2 Sole conflict: communication_channels profile page; exact upstream blob `a1cb391666c3fc348d02a0540c076f5520c31205`, five identical effective `h-auto min-h-6 max-w-60 whitespace-normal py-1` values.
+- [x] 16.3 Static local TypeScript6.0.3 parser: zero syntax diagnostics, all15Tags free of duplicate className, all5pushTags have exactly one; whole-page AST equal after only constant expansion/attribute ordering; diff hygiene passed.
+Normal upstream integration changes86paths:85exact-main blobs and the automatic lesson-index union; full inventory retained in root follow-up. No unrelated repair or security re-review.
+Original plan prefix/12-source ledger, immutable authors/dates/coauthor/source trailers and retained source branches remain preserved. Historical f413 native3PASS/touch1, preimage3PASS and first-candidate mobile flake remain distinct; no native rerun is claimed.
+Delivery: ordinary existing-PR update, current-head triage and author COMMENT; historical6d83approval/checks do not approve this merge. Full new-head hosted CI, independent review and human batch QA remain outstanding/unwaived; root owns CI, no waiting/reruns here.
+Original claim-candidate release and owned in-progress removal precede exact owned lease CAS deletion LAST; actual terminal readback is in root `platform-current-base-conflict-followup.md/json`.
