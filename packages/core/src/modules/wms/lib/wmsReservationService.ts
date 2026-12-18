@@ -187,6 +187,13 @@ export type ReserveLinesForCheckoutResult =
   | { ok: true; lines: ReserveLinesForCheckoutLineResult[]; sideEffects: WmsSideEffects }
   | { ok: false; lines: ReserveLinesForCheckoutShortfallLine[] }
 
+export type LockOrderDemandInput = {
+  scope: Scope
+  orderId: string
+  lines: Array<{ catalogProductId: string; catalogVariantId: string }>
+  warehouseIds?: string[] | null
+}
+
 const QUANTITY_EPSILON = 0.000001
 
 const logger = createLogger('wms').child({ component: 'wms-reservation-service' })
@@ -738,6 +745,48 @@ async function loadActiveVariantIdsByProduct(
   return result
 }
 
+type GateLockPlan = {
+  lineVariantIds: string[]
+  poolRows: SafetyStockProfileRow[]
+  rollups: Array<{ productId: string; variantIds: string[] }>
+  lockVariantIds: string[]
+  lockedWarehouseIds: string[]
+}
+
+/**
+ * The variants a gate call over `lines` can touch (the line variants plus every active variant of a
+ * pooled product) and the warehouses holding their balances, narrowed by `warehouseIds` and locked by
+ * id. Shared by the gate and `lockOrderDemandInTransaction`, so a commit locks exactly the warehouse
+ * rows its re-gate can touch, before any demand lock.
+ */
+async function lockGateWarehouses(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  lines: Array<{ catalogProductId: string; catalogVariantId: string }>,
+  warehouseIds?: string[] | null,
+): Promise<GateLockPlan> {
+  const lineVariantIds = Array.from(new Set(lines.map((line) => line.catalogVariantId)))
+  const productIds = Array.from(new Set(lines.map((line) => line.catalogProductId))).sort(compareIds)
+  const poolRows = await loadProductPoolRows(em, scope, productIds)
+  const pooledProductIds = Array.from(new Set(poolRows.map((row) => row.catalog_product_id))).sort(compareIds)
+  const activeVariantsByProduct = await loadActiveVariantIdsByProduct(em, scope, pooledProductIds)
+  const rollups = pooledProductIds.map((productId) => ({
+    productId,
+    variantIds: Array.from(
+      new Set([
+        ...(activeVariantsByProduct.get(productId) ?? []),
+        ...lines.filter((line) => line.catalogProductId === productId).map((line) => line.catalogVariantId),
+      ]),
+    ).sort(compareIds),
+  }))
+  const lockVariantIds = Array.from(
+    new Set([...lineVariantIds, ...rollups.flatMap((rollup) => rollup.variantIds)]),
+  ).sort(compareIds)
+  const lockedWarehouseIds = await lockCandidateWarehouses(em, ctx, scope, lockVariantIds, warehouseIds)
+  return { lineVariantIds, poolRows, rollups, lockVariantIds, lockedWarehouseIds }
+}
+
 /** The gate's input to the §4.2 sellable computation: the locked rows, eligible lots only, summed per variant. */
 function aggregateAvailableByVariant(balances: InventoryBalance[], now: Date): Map<string, number> {
   const result = new Map<string, number>()
@@ -1161,27 +1210,15 @@ export class WmsReservationService {
       if (lines.length === 0) {
         return { ok: true as const, lines: [], sideEffects: {} }
       }
-      const lineVariantIds = Array.from(new Set(lines.map((line) => line.catalogVariantId)))
-      const productIds = Array.from(new Set(lines.map((line) => line.catalogProductId))).sort(compareIds)
       const now = new Date()
 
-      const poolRows = await loadProductPoolRows(innerTrx, scope, productIds)
-      const pooledProductIds = Array.from(new Set(poolRows.map((row) => row.catalog_product_id))).sort(compareIds)
-      const activeVariantsByProduct = await loadActiveVariantIdsByProduct(innerTrx, scope, pooledProductIds)
-      const rollups = pooledProductIds.map((productId) => ({
-        productId,
-        variantIds: Array.from(
-          new Set([
-            ...(activeVariantsByProduct.get(productId) ?? []),
-            ...lines.filter((line) => line.catalogProductId === productId).map((line) => line.catalogVariantId),
-          ]),
-        ).sort(compareIds),
-      }))
-      const lockVariantIds = Array.from(
-        new Set([...lineVariantIds, ...rollups.flatMap((rollup) => rollup.variantIds)]),
-      ).sort(compareIds)
-
-      const lockedWarehouseIds = await lockCandidateWarehouses(innerTrx, ctx, scope, lockVariantIds, warehouseIds)
+      const { lineVariantIds, poolRows, rollups, lockVariantIds, lockedWarehouseIds } = await lockGateWarehouses(
+        innerTrx,
+        ctx,
+        scope,
+        lines,
+        warehouseIds,
+      )
       const lockedBalances = await lockCandidateBalances(innerTrx, ctx, scope, lockVariantIds, lockedWarehouseIds)
       const variantProfileRows = await loadVariantSafetyStockRows(innerTrx, scope, lockVariantIds)
       const sellable = computeSellableQuantities(
@@ -1264,6 +1301,64 @@ export class WmsReservationService {
 
       return { ok: true as const, lines: resultLines, sideEffects: { reservations, balances } }
     })
+  }
+
+  /**
+   * @internal — availability's commit only; not part of the frozen contract.
+   * Takes, on the caller's transaction, the locks a commit needs before it touches any reservation or
+   * balance row (§4.1b "Deadlocks"): the gate's candidate warehouse rows by id, then the order demand
+   * lock of every line variant in variant id order (the lock the order's automation reserve takes).
+   * Returns the order's active `order` quantity per variant, read under those locks. The locks last
+   * until the caller's transaction ends.
+   */
+  async lockOrderDemandInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: LockOrderDemandInput,
+  ): Promise<Map<string, number>> {
+    const scope = resolveAuthorizedScope(ctx, input.scope)
+    const heldByVariant = new Map<string, number>()
+    if (input.lines.length === 0) return heldByVariant
+    await lockGateWarehouses(trx, ctx, scope, input.lines, input.warehouseIds)
+    const variantIds = Array.from(new Set(input.lines.map((line) => line.catalogVariantId))).sort(compareIds)
+    for (const catalogVariantId of variantIds) {
+      await trx.execute(RESERVATION_DEMAND_LOCK_SQL, [
+        reservationDemandLockKey(scope, { sourceType: 'order', sourceId: input.orderId, catalogVariantId }),
+      ])
+    }
+    for (const catalogVariantId of variantIds) {
+      const held = await loadActiveReservedQuantity(trx, scope, {
+        sourceType: 'order',
+        sourceId: input.orderId,
+        catalogVariantId,
+      })
+      heldByVariant.set(catalogVariantId, roundQuantity(held))
+    }
+    return heldByVariant
+  }
+
+  /**
+   * @internal — availability's commit recovery and drift check only; not part of the frozen contract.
+   * The rows of `ids` in the input scope, in the order of `ids`. Reads without a lock.
+   */
+  async findReservationsByIds(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: Scope & { ids: string[] },
+  ): Promise<InventoryReservation[]> {
+    const scope = resolveAuthorizedScope(ctx, input)
+    if (input.ids.length === 0) return []
+    const rows = await findWithDecryption(
+      trx,
+      InventoryReservation,
+      { id: { $in: input.ids }, ...scopePredicate(scope), deletedAt: null },
+      undefined,
+      scope,
+    )
+    const position = new Map(input.ids.map((id, index) => [id, index]))
+    return [...rows].sort(
+      (left, right) => (position.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (position.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+    )
   }
 
   /**
