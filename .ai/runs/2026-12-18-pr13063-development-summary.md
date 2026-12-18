@@ -9,6 +9,7 @@ Restore the intentional development login credential summary requested by the ma
 - [x] 1.1 Compare base behavior and add real-CLI environment regression cases.
 - [x] 1.2 Restore non-production summary values and align specification/migration documentation.
 - [x] 1.3 Run focused validation and independent diff review; publish the correction on the same PR — 1c44de5c39
+- [x] Post-review fix: keep diagnostic redaction consistent across combined credential sources — 157daab775
 
 ## Validation
 
