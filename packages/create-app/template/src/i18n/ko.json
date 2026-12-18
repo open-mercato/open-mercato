@@ -18,6 +18,7 @@
   "api.errors.organizationOutsideScope": "선택한 조직이 접근 범위를 벗어났습니다.",
   "api.errors.organizationRequired": "조직 컨텍스트가 필요합니다",
   "api.errors.organizationSelectionAdjusted": "조직 선택이 조정되었습니다. 페이지를 확인한 후 다시 시도해 주세요.",
+  "api.errors.organizationSelectionInvalid": "선택한 조직을 더 이상 사용할 수 없습니다. 조직을 다시 선택한 후 다시 시도하세요.",
   "api.errors.rateLimit": "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
   "api.errors.rateLimitUnavailable": "서비스를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
   "api.errors.serviceUnavailable": "일시적으로 서비스를 이용할 수 없습니다. 잠시 후 다시 시도해 주세요.",

@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { GET as getRun } from '../api/runs/[id]/route'
 import { POST as disposeProposal } from '../api/proposals/[id]/dispose/route'
 import { POST as createOverride, DELETE as retireOverride } from '../api/pricing/overrides/route'

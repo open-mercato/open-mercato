@@ -45,7 +45,10 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   const disposeContainer = async () => {
-    await container.dispose().catch(() => {})
+    const disposable = container as unknown as { dispose?: () => Promise<void> }
+    if (typeof disposable.dispose === 'function') {
+      await disposable.dispose()
+    }
   }
   const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')

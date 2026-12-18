@@ -183,7 +183,7 @@
     "react-email": "^6.9.3",
     "remark-gfm": "^4.0.1",
     "resend": "^6.24.0",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "tailwind-merge": "^3.6.0",
     "ts-pattern": "^5.9.0",
     "zod": "^4.6.6"

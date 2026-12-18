@@ -335,7 +335,6 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     expect(emitInboxOpsEvent).toHaveBeenCalledWith(
       'inbox_ops.action.edited',
       expect.objectContaining({ actionId: 'action-1' }),
-      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
 

@@ -106,7 +106,6 @@ describe('customer_accounts admin role optimistic locking', () => {
       expect(emitCustomerAccountsEvent).toHaveBeenCalledWith(
         method === 'PUT' ? 'customer_accounts.role.updated' : 'customer_accounts.role.deleted',
         expect.objectContaining({ id: ROLE_ID, ...scope }),
-        scope,
       )
     }
   })
