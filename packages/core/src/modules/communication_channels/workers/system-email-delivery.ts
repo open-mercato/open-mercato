@@ -15,7 +15,6 @@ import {
   enqueueSystemEmailDeliveryJob,
   purgeSystemEmailDeliveryContent,
   resolveSystemEmailMaxAttempts,
-  truncateSystemEmailError,
   type SystemEmailDeliveryJob,
 } from '../lib/system-email-queue'
 
@@ -115,7 +114,10 @@ async function recordFailedAttempt(
 ): Promise<void> {
   const classification = classifyOutboundError(error)
   delivery.attempts = attempt
-  delivery.lastError = truncateSystemEmailError(classification.message)
+  const safeError = classification.transient
+    ? '[internal] transient system email delivery failure'
+    : '[internal] permanent system email delivery failure'
+  delivery.lastError = safeError
 
   const maxAttempts = resolveSystemEmailMaxAttempts()
   if (classification.transient && attempt < maxAttempts) {
@@ -124,7 +126,7 @@ async function recordFailedAttempt(
       deliveryId,
       attempt,
       maxAttempts,
-      reason: classification.message,
+      reason: safeError,
     })
     await enqueueSystemEmailDeliveryJob(
       { deliveryId, scope, attempt: attempt + 1 },
@@ -140,9 +142,9 @@ async function recordFailedAttempt(
     deliveryId,
     attempt,
     transient: classification.transient,
-    reason: classification.message,
+    reason: safeError,
   })
-  getTelemetryRuntime()?.reportError(error, {
+  getTelemetryRuntime()?.reportError(new Error(safeError), {
     module: 'communication_channels',
     code: 'communication_channels.system_email_delivery_failed',
   })
@@ -154,7 +156,7 @@ async function recordFailedAttempt(
       organizationId: scope.organizationId,
       providerKey: delivery.providerKey,
       attempts: attempt,
-      error: delivery.lastError,
+      error: safeError,
     },
     { persistent: true },
   )
