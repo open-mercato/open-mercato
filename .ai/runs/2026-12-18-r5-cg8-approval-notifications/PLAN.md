@@ -25,7 +25,7 @@
 | 2 | 2.2 | Approval notification subscribers with the pending re-check | inline | done | pending |
 | 2 | 2.3 | Real-Postgres approval e-mail ledger suite | inline | done | pending |
 | 2 | 2.4 | Playwright TC-CGRP-038 decided e-mails | inline | done | pending |
-| 3 | 3.1 | Docs: notification registry row, purchase-approvals user guide, env comment and upgrade note | inline | todo | — |
+| 3 | 3.1 | Docs: notification registry row, purchase-approvals user guide, env comment and upgrade note | inline | done | pending |
 | 3 | 3.2 | Spec changelog: CG8 implemented | inline | todo | — |
 
 ## Goal
