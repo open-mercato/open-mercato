@@ -15,7 +15,11 @@ export type OrderLifecycleEventId =
 export type OrderLifecycleSubject = Pick<
   SalesOrder,
   'id' | 'orderNumber' | 'status' | 'tenantId' | 'organizationId'
->
+> & Partial<Pick<SalesOrder, 'cancellationTransitionId'>>
+
+export type OrderLifecycleEmitOptions = {
+  requireCancelledEnqueue?: boolean
+}
 
 export type OrderStatusTransition = {
   order: OrderLifecycleSubject
@@ -29,19 +33,52 @@ export function normalizeOrderStatusValue(raw: unknown): string | null {
   return trimmed.length ? trimmed : null
 }
 
+function buildOrderLifecyclePayload(
+  eventId: OrderLifecycleEventId,
+  order: OrderLifecycleSubject,
+  transition?: { previousStatus: string | null; status: string | null },
+) {
+  const transitionId = eventId === 'sales.order.cancelled' ? order.cancellationTransitionId ?? null : null
+  return {
+    id: order.id,
+    orderId: order.id,
+    orderNumber: order.orderNumber,
+    ...(transition ?? {}),
+    ...(transitionId ? { transitionId } : {}),
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+  }
+}
+
+async function enqueueOrderCancelledEvent(
+  order: OrderLifecycleSubject,
+  transition: { previousStatus: string | null; status: string | null },
+): Promise<void> {
+  const payload = buildOrderLifecyclePayload('sales.order.cancelled', order, transition)
+  try {
+    await emitSalesEvent('sales.order.cancelled', payload, {
+      persistent: true,
+      deliverInline: false,
+      tenantId: order.tenantId,
+      organizationId: order.organizationId,
+    })
+  } catch (err) {
+    logger.warn('order cancellation event enqueue failed', { orderId: order.id, err })
+    reportTelemetryError(err, {
+      module: 'sales',
+      code: 'sales.order_cancelled_enqueue_failed',
+      attributes: { eventId: 'sales.order.cancelled', orderId: order.id },
+    })
+    throw err
+  }
+}
+
 async function emitOrderLifecycleEvent(
   eventId: OrderLifecycleEventId,
   order: OrderLifecycleSubject,
   transition?: { previousStatus: string | null; status: string | null },
 ): Promise<void> {
-  const payload = {
-    id: order.id,
-    orderId: order.id,
-    orderNumber: order.orderNumber,
-    ...(transition ?? {}),
-    tenantId: order.tenantId,
-    organizationId: order.organizationId,
-  }
+  const payload = buildOrderLifecyclePayload(eventId, order, transition)
   try {
     await emitSalesEvent(eventId, payload, {
       persistent: true,
@@ -58,7 +95,14 @@ async function emitOrderLifecycleEvent(
   }
 }
 
-export async function emitOrderLifecycleEventsForTransition(input: OrderStatusTransition): Promise<void> {
+/**
+ * With `requireCancelledEnqueue`, `sales.order.cancelled` is enqueue-only and its rejection is
+ * rethrown, so the caller answers only after the persistent queue accepted the event.
+ */
+export async function emitOrderLifecycleEventsForTransition(
+  input: OrderStatusTransition,
+  options?: OrderLifecycleEmitOptions,
+): Promise<void> {
   const previousStatus = normalizeOrderStatusValue(input.previousStatus)
   const status = normalizeOrderStatusValue(input.order.status)
   const restoredFromDeletion = input.restoredFromDeletion === true
@@ -72,8 +116,27 @@ export async function emitOrderLifecycleEventsForTransition(input: OrderStatusTr
     await emitOrderLifecycleEvent('sales.order.confirmed', input.order, transition)
   }
   if (isCancelledOrderStatus(status)) {
-    await emitOrderLifecycleEvent('sales.order.cancelled', input.order, transition)
+    if (options?.requireCancelledEnqueue) {
+      await enqueueOrderCancelledEvent(input.order, transition)
+    } else {
+      await emitOrderLifecycleEvent('sales.order.cancelled', input.order, transition)
+    }
   }
+}
+
+/**
+ * Enqueues `sales.order.cancelled` again for an order already cancelled: no status changes, so the
+ * payload is built here, with the fenced expected status as `previousStatus` and the stored
+ * cancellation identity. An order cancelled before that identity existed carries none.
+ */
+export async function emitOrderCancelledReplay(
+  order: OrderLifecycleSubject,
+  input: { previousStatus: string | null },
+): Promise<void> {
+  await enqueueOrderCancelledEvent(order, {
+    previousStatus: normalizeOrderStatusValue(input.previousStatus),
+    status: normalizeOrderStatusValue(order.status),
+  })
 }
 
 export async function emitOrderDeletedEvent(order: OrderLifecycleSubject): Promise<void> {
