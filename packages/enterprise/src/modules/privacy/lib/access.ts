@@ -13,19 +13,9 @@ import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/serv
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-<<<<<<< HEAD
-import { PRIVACY_RESOURCE_KIND } from './constants'
-=======
 import { getSelectedOrganizationFromRequest, resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
-import {
-  PRIVACY_RESOURCE_KIND,
-  PRIVACY_RETENTION_MANAGE_FEATURE,
-  PRIVACY_RETENTION_SCHEDULE_FEATURE,
-  PRIVACY_TENANT_PURGE_FEATURE,
-  type PrivacyOperationKind,
-} from './constants'
->>>>>>> 31efdfd2cb (fix(platform,ui): bundle 8 privacy, email diagnostics, mutation-guard, workflow, content, and UI fixes (#12983))
+import { PRIVACY_RESOURCE_KIND } from './constants'
 import { PrivacyRequest } from '../data/entities'
 import { resolveTrustedProxyDepth } from './ip'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'

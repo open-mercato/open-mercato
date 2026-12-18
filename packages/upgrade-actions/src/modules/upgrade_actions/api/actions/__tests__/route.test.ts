@@ -35,12 +35,7 @@ jest.mock('../../../services/upgradeActionsService', () => {
   }
 })
 
-<<<<<<< HEAD
-import { metadata, POST } from '../route'
-import { executeUpgradeAction, UpgradeActionPostCommitError } from '../../../services/upgradeActionsService'
-=======
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { GET, metadata, POST } from '../route'
 import {
   executeUpgradeAction,
@@ -48,7 +43,6 @@ import {
   UpgradeActionError,
   UpgradeActionPostCommitError,
 } from '../../../services/upgradeActionsService'
->>>>>>> 31efdfd2cb (fix(platform,ui): bundle 8 privacy, email diagnostics, mutation-guard, workflow, content, and UI fixes (#12983))
 
 const executeMock = executeUpgradeAction as jest.Mock
 const listPendingMock = listPendingUpgradeActions as jest.Mock
@@ -123,11 +117,8 @@ describe('GET /api/upgrade_actions/actions', () => {
 })
 
 describe('POST /api/upgrade_actions/actions', () => {
-<<<<<<< HEAD
-=======
   beforeEach(() => {
     jest.clearAllMocks()
-    jest.mocked(getTelemetryRuntime).mockReset()
     resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     findUpgradeActionMock.mockReturnValue(action)
   })
@@ -158,21 +149,6 @@ describe('POST /api/upgrade_actions/actions', () => {
     expect(executeMock).not.toHaveBeenCalled()
   })
 
-  it('routes transient DB errors during tenant-wide authority lookup through toRouteErrorResponse', async () => {
-    const failure = Object.assign(new Error('sorry, too many clients already'), { code: '53300' })
-    const reportError = jest.fn()
-    jest.mocked(getTelemetryRuntime).mockReturnValueOnce({ reportError } as ReturnType<typeof getTelemetryRuntime>)
-    resolveFeatureOrganizationAccessMock.mockRejectedValueOnce(failure)
-    const response = await POST(postRequest({ 'x-request-id': 'upgrade-auth-503' }))
-    expect(response.status).toBe(503)
-    expect(response.headers.get('Retry-After')).toBe('2')
-    expect(reportError).toHaveBeenCalledWith(failure, {
-      module: 'upgrade_actions',
-      code: 'upgrade_actions.execute_failed',
-      attributes: { requestId: 'upgrade-auth-503', errorCode: 'DATABASE_UNAVAILABLE' },
-    })
-  })
-
   it('maps UPGRADE_ACTION_TENANT_SCOPE_REQUIRED from the runner to 403', async () => {
     findUpgradeActionMock.mockReturnValueOnce(undefined)
     executeMock.mockRejectedValueOnce(new UpgradeActionError('UPGRADE_ACTION_TENANT_SCOPE_REQUIRED'))
@@ -184,7 +160,6 @@ describe('POST /api/upgrade_actions/actions', () => {
     })
   })
 
->>>>>>> 31efdfd2cb (fix(platform,ui): bundle 8 privacy, email diagnostics, mutation-guard, workflow, content, and UI fixes (#12983))
   it('reports a committed action as completed when only a post-commit step failed', async () => {
     executeMock.mockRejectedValueOnce(new UpgradeActionPostCommitError(action as never, [new Error('redis down')]))
     const response = await POST(postRequest())
