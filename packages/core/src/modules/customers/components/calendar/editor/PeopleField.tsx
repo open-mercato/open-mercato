@@ -54,6 +54,7 @@ export function PeopleField({
   includeCustomers,
   includeStaff = true,
   staffAvailability,
+  onCreatePersonForGuest,
   disabled,
 }: {
   mode: 'multi' | 'single'
@@ -65,6 +66,7 @@ export function PeopleField({
   /** Pass false when the staff module is not loaded — customer-only options. */
   includeStaff?: boolean
   staffAvailability?: PeopleFieldAvailability | null
+  onCreatePersonForGuest?: (participant: EditorParticipant, index: number) => void
   disabled?: boolean
 }) {
   const t = useT()
@@ -169,7 +171,27 @@ export function PeopleField({
           <PersonChip
             key={participant.userId ?? participant.email ?? index}
             name={participant.name}
-            badge={participant.isCustomer ? customerBadge : participant.userId ? undefined : guestBadge}
+            badge={participant.isCustomer
+              ? customerBadge
+              : participant.userId
+                ? undefined
+                : (
+                  <span className="inline-flex items-center gap-1">
+                    {guestBadge}
+                    {onCreatePersonForGuest && participant.email && !disabled ? (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onCreatePersonForGuest(participant, index)
+                        }}
+                        className="rounded px-1 text-overline font-medium text-primary underline-offset-2 hover:underline"
+                      >
+                        {t('customers.calendar.editor.createPerson', 'Create person')}
+                      </button>
+                    ) : null}
+                  </span>
+                )}
             onRemove={() => onChange(value.filter((_, entryIndex) => entryIndex !== index))}
             removeLabel={t('customers.calendar.editor.removePerson', 'Remove {name}', { name: participant.name })}
             disabled={disabled}

@@ -74,6 +74,49 @@ test('TC-ATT-12644: reserved partition codes cannot be claimed or exposed, and u
       [id],
     ))
     expect(remaining.rows).toHaveLength(locked ? 1 : 0)
+
+    // Verify POST /api/attachments rejects uploads to reserved system partitions (data_exit and formLogos)
+    // both via explicit partitionCode override and via a custom field configJson.partitionCode.
+    const uploadHeaders = { Authorization: `Bearer ${token}`, Cookie: `om_selected_org=${organizationId}` }
+    const recordId = `qa-reserved-record-${id}`
+    const customFieldKey = `qa_reserved_logo_${id.replaceAll('-', '').slice(0, 12)}`
+    const customFieldId = randomUUID()
+    await withClient((client) => client.query(
+      `insert into custom_field_defs
+         (id, entity_id, key, kind, config_json, is_active, tenant_id, organization_id, created_at, updated_at)
+       values ($1, 'attachments:library', $2, 'attachment', '{"partitionCode":"formLogos"}'::json, true, $3, $4, now(), now())`,
+      [customFieldId, customFieldKey, tenantId, organizationId],
+    ))
+    try {
+      for (const code of ['data_exit', 'formLogos']) {
+        const overrideUpload = await request.post('/api/attachments', {
+          headers: uploadHeaders,
+          multipart: {
+            entityId: 'attachments:library',
+            recordId,
+            partitionCode: code,
+            file: { name: 'probe.txt', mimeType: 'text/plain', buffer: Buffer.from('probe') },
+          },
+        })
+        expect(overrideUpload.status()).toBe(400)
+        const overrideBody = await readJsonSafe<{ error?: string }>(overrideUpload)
+        expect(overrideBody?.error).toContain('reserved for system use')
+      }
+      const fieldUpload = await request.post('/api/attachments', {
+        headers: uploadHeaders,
+        multipart: {
+          entityId: 'attachments:library',
+          recordId,
+          fieldKey: customFieldKey,
+          file: { name: 'probe.txt', mimeType: 'text/plain', buffer: Buffer.from('probe') },
+        },
+      })
+      expect(fieldUpload.status()).toBe(400)
+      const fieldBody = await readJsonSafe<{ error?: string }>(fieldUpload)
+      expect(fieldBody?.error).toContain('reserved for system use')
+    } finally {
+      await withClient((client) => client.query('delete from custom_field_defs where id = $1', [customFieldId]))
+    }
   } finally {
     await withClient((client) => client.query('delete from attachment_partitions where id = any($1::uuid[])', [cleanupIds]))
     await deleteOrganizationIfExists(request, token, organizationId)

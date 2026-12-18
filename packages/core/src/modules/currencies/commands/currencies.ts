@@ -293,7 +293,6 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
         'create',
         [
           async () => {
-            await lockBaseCurrencyScope(em, scope)
             const existing = await em.findOne(Currency, {
               code: parsed.code,
               organizationId: parsed.organizationId,
@@ -388,7 +387,6 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
       'create.undo',
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
           const current = await readScopedSnapshotRecord(em, after)
           if (!current || current.deletedAt) return
           const activeRatesCount = await countActiveRatesForCode(em, scope, current.code)
@@ -433,7 +431,6 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
         'create.redo',
         [
           async () => {
-            await lockBaseCurrencyScope(em, scope)
             if (isBase) {
               demotedBaseCurrencyIds = await findLiveBaseCurrencyIds(em, scope, snapshot.id)
               await setBaseFlag(em, scope, demotedBaseCurrencyIds, false)
@@ -513,7 +510,6 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
       'update',
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
           const current = await em.findOne(
             Currency,
             buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
@@ -534,6 +530,13 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
             })
             if (existing) {
               throw conflict('Currency code already exists for this organization.')
+            }
+            if ((await countActiveRatesForCode(em, scope, record.code)) > 0) {
+              throw await translatedHttpError(
+                400,
+                'currencies.errors.codeChangeHasRates',
+                "This currency's code can't be changed while active exchange rates use it. Delete or deactivate those exchange rates first.",
+              )
             }
           }
 
@@ -642,9 +645,19 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
       'update.undo',
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
           const current = await readScopedSnapshotRecord(em, before)
           if (!current) return
+          if (
+            !current.deletedAt
+            && current.code !== before.code
+            && (await countActiveRatesForCode(em, scope, current.code)) > 0
+          ) {
+            throw await translatedHttpError(
+              409,
+              'currencies.errors.undoHasRates',
+              "This change can't be undone because exchange rates now use this currency. Delete or deactivate those exchange rates first.",
+            )
+          }
           if (promoted && current.isBase && !current.deletedAt) {
             restoredBaseId = await resolvePredecessorOrRefuse(em, scope, predecessorIds)
           }
@@ -707,7 +720,6 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
       'delete',
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
           const current = await em.findOne(
             Currency,
             buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
@@ -781,7 +793,6 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
       'delete.undo',
       [
         async () => {
-          await lockBaseCurrencyScope(em, scope)
           const current = await readScopedSnapshotRecord(em, before)
           if (!current) return
           if (current.isBase) {

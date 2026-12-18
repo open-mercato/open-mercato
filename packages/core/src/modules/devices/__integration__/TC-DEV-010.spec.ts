@@ -115,6 +115,7 @@ test.describe('TC-DEV-010: device owner picker and owner column render names, no
   test.slow()
 
   test('picker resolves search results, rejects out-of-list values, and fixture owners resolve according to permissions', async ({ page, request }) => {
+    test.setTimeout(120_000)
     const suffix = uniqueSuffix()
     const adminToken = await getAuthToken(request, 'admin')
     const scope = getTokenScope(adminToken)

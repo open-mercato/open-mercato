@@ -14,6 +14,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { clearFixtureCredentials, registerFixturePassword } from './securityFixtures'
 
 export const signInActivityTest = base.extend<Record<never, never>, { prepareSignInEventQueue: void }>({
   prepareSignInEventQueue: [async ({}, use) => {
@@ -59,6 +60,7 @@ export async function createActivityFixture(request: APIRequestContext) {
   const actors: Array<{ tenantId: string; userId: string }> = []
 
   async function dispose() {
+    for (const { userId } of actors) clearFixtureCredentials(userId)
     try {
       await drainIntegrationQueue('events')
     } finally {
@@ -113,6 +115,7 @@ export async function createActivityFixture(request: APIRequestContext) {
     const password = `Aa1!${randomUUID()}`
     const userId = await createUserFixture(request, adminToken, { email, password, organizationId, roles: [roleId] })
     actors.push({ tenantId, userId })
+    registerFixturePassword(userId, password)
     cleanup.push(() => deleteUserIfExists(request, adminToken, userId))
     const policy = await apiRequest(request, 'POST', '/api/security/enforcement', {
       token: adminToken,

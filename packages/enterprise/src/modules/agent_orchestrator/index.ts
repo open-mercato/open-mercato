@@ -173,6 +173,14 @@ export type {
   DispositionOnResult,
   DispositionCtx,
 } from './lib/disposition/dispositionService'
+export {
+  AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY,
+} from './lib/runtime/artifactDataExitService'
+export type {
+  AgentArtifactDataExitObjectRef,
+  AgentArtifactDataExitService,
+  AgentArtifactDataExitStream,
+} from './lib/runtime/artifactDataExitService'
 export { disposeProposalCommand } from './commands/dispose'
 export type {
   DisposeProposalCommandInput,

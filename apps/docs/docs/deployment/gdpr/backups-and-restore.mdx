@@ -1,0 +1,51 @@
+---
+title: Backups and restore after erasure
+description: Protecting encrypted backups, maintaining an external erasure register, and re-applying erasures before reopening a restored Open Mercato deployment.
+---
+
+> **Not legal advice:** This page describes operational backup and post-restore erasure replay procedures for Open Mercato. It is not legal advice and does not certify GDPR compliance. The controller decides its backup retention period and recovery procedures.
+
+References: [GDPR Art. 17 and Art. 32(1)(c)](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [EDPB CEF 2025 Right to Erasure report](https://www.edpb.europa.eu/system/files/documents/2026-02/edpb_cef-report_2025_right-to-erasure_en.pdf) (Issue 6), and [EDPB Guidelines 01/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-012022-on-data-subject-rights-right-of-access_en) §110.
+
+## Backup requirements (OSS / Enterprise)
+
+- **Encrypt every backup at rest** and restrict access to backup archives separately from production credentials and key material.
+- **Keep key material recoverable but separated:** PostgreSQL dumps contain ciphertext for encrypted fields; a backup cannot be restored without its matching tenant encryption key or KMS history (see [Encryption setup](../../user-guide/encryption) and [Enterprise backup and recovery](../enterprise-backup-recovery)).
+- **Set a stated maximum backup retention window:** Every backup taken before an erasure still holds the erased person's data until that backup expires. State that maximum retention period in your [Records of processing](./records-of-processing) and disclose it when answering Art. 15 and Art. 17 requests ([EDPB 01/2022](https://www.edpb.europa.eu/documents/guideline/guidelines-012022-on-data-subject-rights-right-of-access_en) §110).
+  - In **Enterprise**, `OM_BACKUP_RETENTION_DAYS` defaults to `35` days (`packages/enterprise/src/modules/backups/lib/config.ts:26,245`).
+
+## Maintain an off-database erasure register (OSS / Enterprise)
+
+Because restoring an earlier database backup rolls back tables inside the application database, **never rely solely on records inside the restored database** to know which erasures occurred after the backup timestamp.
+
+Keep a restricted, encrypted **erasure register** outside the primary application database and its backup set:
+
+- **What to record per erasure:**
+  - execution date and UTC timestamp (`finishedAt`);
+  - authorized tenant and organization scope (`tenantId`, optional `organizationId`);
+  - erasure mode (`anonymize` or `hard_delete`, plus policy when applicable);
+  - verified stable subject references (for example `customers:person:<uuid>`, `customer_accounts:user:<uuid>`, `auth:user:<uuid>`);
+  - the Enterprise Data Exit run ID and `X-Certificate-SHA256` (or the OSS manual completion record and affected modules);
+  - any manually redacted free-text locations or uncovered modules (`notCovered`).
+- **Handling replay input safely:**
+  - **Enterprise:** Downloaded Data Exit Erasure Certificates (`/api/data_exit/runs/{id}/certificate`) are PII-minimized and intentionally omit raw lookup identifiers (`packages/enterprise/src/modules/data_exit/backend/config/data-exit/subject/page.tsx`). Link the certificate ID/SHA-256 to your external register entry. Only when stable subject IDs are insufficient to replay a lookup (for example address-only records matched by email), store the verified identifier-only replay input in that separate, encrypted register.
+  - **OSS:** Record the manual erasure steps, affected modules, and verified subject references in the external register.
+- **Retention of replay input:** Retain replay entries **only** for as long as a backup predating the erasure could still be restored (your maximum backup retention window), then purge the replay input so the register itself does not become an indefinite personal-data store.
+
+## Restore and point-in-time recovery procedure (OSS / Enterprise)
+
+Whenever you restore a database backup or run point-in-time recovery (PITR) to a timestamp `T`, carry out these steps in an **isolated restore environment before reopening production traffic**:
+
+1. **Restore into isolation:** Restore the database and attachment storage into a non-public recovery environment (see [Enterprise backup and recovery](../enterprise-backup-recovery#isolated-recovery) for isolated Enterprise restore). Keep web traffic, inbound webhooks, scheduled outbound syncs, and email delivery (`OM_DISABLE_EMAIL_DELIVERY=true`) paused so no restored personal data is sent externally.
+2. **Replay every erasure completed after timestamp `T`:** Filter your external erasure register for all entries with execution timestamp `> T`, and replay each one under its original tenant and organization scope:
+   - **Enterprise:** Re-run `mercato data_exit subject-erase` (or submit through `/backend/config/data-exit/subject`) for each recorded subject reference and mode, review previews and `notCovered` modules, and repeat any manual free-text or uncovered-module actions recorded in the register.
+   - **OSS:** Repeat the recorded manual module-by-module deletions/anonymizations (including `yarn mercato auth erase-consent-subject` where applicable) and manual free-text edits.
+3. **Verify cleanup and rebuild derived stores:**
+   - Confirm that the replayed subjects and their attachments are absent from database tables, attachment storage (local filesystem or S3), and prior Data Exit archive parts.
+   - Rebuild search and query indexes against the cleaned database:
+     ```bash
+     yarn mercato query_index reindex --tenant <tenantId> --force
+     yarn mercato search reindex --tenant <tenantId> --force
+     ```
+   - The platform integration suite tests erasure replay in a disposable restore database. Run and record the verification against your own environment after every real restore or recovery drill.
+4. **Reopen access:** Re-enable outbound delivery and switch traffic to the verified environment only after replay and index verification succeed. Record the restore date, backup timestamp, and replayed erasure IDs in your operations log.

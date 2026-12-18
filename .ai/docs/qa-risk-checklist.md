@@ -117,6 +117,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - Escape in a nested layer closes only that layer.
 - Cmd/Ctrl+Enter submits and Escape cancels in every dialog, also after an error.
+- For staff portal sign-in email correction, verify Escape, Cancel after validation fails, and Close restore focus to the trigger. Follow the actual confirmation email link and verify the user can sign in with their existing password.
 - For the create-app picker, exercise wrapped titles and warnings at 80×24 and 80×15. Check Ctrl+C in both the searchable and numbered prompts, and parity with and without a recipe on an older catalog line that has no legacy command.
 
 ## False alarms

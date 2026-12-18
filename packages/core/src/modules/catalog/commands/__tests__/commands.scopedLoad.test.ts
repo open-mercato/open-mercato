@@ -258,16 +258,17 @@ describe('catalog write commands load records inside the caller scope (#3825)', 
     const { findWithDecryption } = jest.requireMock('@open-mercato/shared/lib/encryption/find') as {
       findWithDecryption: jest.Mock
     }
-    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
-      if (entityName(entity) === 'CatalogProductVariant') return store.get('CatalogProductVariant') ?? []
+    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      const name = entityName(entity)
+      if (name === 'CatalogProductVariant') return store.get(name) ?? []
+      if (name === 'CatalogOffer') {
+        expect(where).toEqual({ product: PRODUCT_ID, tenantId: TENANT_A, organizationId: ORG_A })
+        return store.get(name) ?? []
+      }
       return []
     })
     const ctx = buildCtx()
     const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
-    em.find.mockImplementation(async (entity: unknown) => {
-      if (entityName(entity) === 'CatalogOffer') return store.get('CatalogOffer') ?? []
-      return []
-    })
     try {
       const handler = loadCommand('catalog.products.delete')
       await handler.prepare?.({ id: PRODUCT_ID }, { ...ctx, transactionalEm: em })

@@ -4,6 +4,7 @@
   "directory.audit.organizations.update": "Aktualizuj organizację",
   "directory.audit.tenants.create": "Utwórz najemcę",
   "directory.audit.tenants.delete": "Usuń najemcę",
+  "directory.audit.tenants.restore": "Przywróć najemcę",
   "directory.audit.tenants.update": "Aktualizuj najemcę",
   "directory.branding.actions.reset": "Użyj domyślnego logo",
   "directory.branding.actions.save": "Zapisz branding",

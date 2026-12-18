@@ -50,6 +50,8 @@ function mapParticipants(payload: CalendarInteractionPayload): CalendarParticipa
     if (typeof participant.name === 'string') entry.name = participant.name
     if (typeof participant.email === 'string') entry.email = participant.email
     if (typeof participant.status === 'string') entry.status = participant.status
+    if (typeof participant.role === 'string') entry.role = participant.role
+    if (typeof participant.rsvpStatus === 'string') entry.rsvpStatus = participant.rsvpStatus
     mapped.push(entry)
   }
   return mapped
@@ -63,7 +65,10 @@ export function mapInteractionToCalendarItem(
   if (!timing) return null
 
   const location = payload.location ?? null
-  const platform = detectPlatform(location)
+  const meetingUrl = payload.meetingUrl ?? null
+  const meetingProvider = payload.meetingProvider ?? null
+  const meetingDetails = payload.meetingDetails ?? null
+  const platform = detectPlatform(meetingUrl ?? location)
 
   return {
     id: payload.id,
@@ -73,6 +78,9 @@ export function mapInteractionToCalendarItem(
     status: narrowStatus(payload.status),
     ...timing,
     location,
+    meetingUrl,
+    meetingProvider,
+    meetingDetails,
     platform,
     locationKind: detectLocationKind(location, platform),
     participants: mapParticipants(payload),
