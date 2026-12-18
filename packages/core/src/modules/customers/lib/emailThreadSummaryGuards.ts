@@ -60,6 +60,16 @@ export type EmailThreadSummaryFlightKey = {
 
 export type EmailThreadSummaryFlight = { acquired: false } | { acquired: true; release: () => Promise<void> }
 
+function reportFlightUnavailable(error: unknown, step: 'resolve' | 'acquire' | 'release'): void {
+  const errorName = error instanceof Error ? error.name : 'unknown'
+  logger.warn('Email thread summary single-flight marker unavailable', { errorName, step })
+  getTelemetryRuntime()?.reportError(new Error('[internal] email_thread_summary_flight_unavailable'), {
+    module: 'customers',
+    code: 'customers.email_thread_summary_flight_unavailable',
+    attributes: { errorName, step },
+  })
+}
+
 /**
  * Best-effort single-flight marker for one summary key, so a second click on
  * the same thread does not start a second model call while the first runs.
@@ -76,7 +86,8 @@ export async function acquireEmailThreadSummaryFlight(
   let cache: CacheStrategy | undefined
   try {
     cache = tryResolve<CacheStrategy>(container, 'cache')
-  } catch {
+  } catch (error) {
+    reportFlightUnavailable(error, 'resolve')
     return unguarded
   }
   if (!cache) return unguarded
@@ -93,7 +104,8 @@ export async function acquireEmailThreadSummaryFlight(
   try {
     if (await activeCache.get(cacheKey)) return { acquired: false }
     await activeCache.set(cacheKey, token, { ttl: SINGLE_FLIGHT_TTL_MS })
-  } catch {
+  } catch (error) {
+    reportFlightUnavailable(error, 'acquire')
     return unguarded
   }
   return {
@@ -101,8 +113,8 @@ export async function acquireEmailThreadSummaryFlight(
     release: async () => {
       try {
         if ((await activeCache.get(cacheKey)) === token) await activeCache.delete(cacheKey)
-      } catch {
-        return
+      } catch (error) {
+        reportFlightUnavailable(error, 'release')
       }
     },
   }

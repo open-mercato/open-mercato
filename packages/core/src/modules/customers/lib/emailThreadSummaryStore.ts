@@ -236,7 +236,14 @@ export async function cleanupEmailThreadSummariesForEntity(
   let eventBus: EmailThreadSummaryEventBus | null = null
   try {
     eventBus = ctx.resolve<EmailThreadSummaryEventBus>('eventBus')
-  } catch {
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : 'unknown'
+    logger.warn('Email thread summary cleanup could not resolve the event bus', { errorName, tenantId })
+    getTelemetryRuntime()?.reportError(new Error('[internal] email_thread_summary_event_bus_unavailable'), {
+      module: 'customers',
+      code: 'customers.email_thread_summary_event_bus_unavailable',
+      attributes: { errorName },
+    })
     eventBus = null
   }
   await emitEmailThreadSummaryIndexPurge(em, eventBus, { tenantId, organizationId })

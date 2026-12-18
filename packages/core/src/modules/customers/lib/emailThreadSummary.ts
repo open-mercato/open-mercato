@@ -109,7 +109,8 @@ function resolveStaffKey(
  */
 function flattenHeaderValue(value: string | null | undefined, cap: number): string | null {
   const flattened = (value ?? '')
-    .replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .normalize('NFKC')
+    .replace(/\p{Cf}/gu, '')
     .replace(/[\s\u0085\u001c-\u001e]+/g, ' ')
     .trim()
   if (flattened.length === 0) return null
@@ -143,7 +144,7 @@ function describeExternalSender(message: EmailThreadSummaryPromptMessage): strin
 
 function quoteBody(body: string): string {
   return body
-    .split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/)
+    .split(/\r\n|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/)
     .map((line) => (line.length > 0 ? `> ${line}` : '>'))
     .join('\n')
 }
@@ -165,7 +166,7 @@ export function buildEmailThreadSummaryPrompt(input: EmailThreadSummaryPromptInp
 
   const subject =
     newestFirst
-      .map((message) => flattenHeaderValue(message.subject, EMAIL_THREAD_SUMMARY_SUBJECT_CAP))
+      .map((message) => flattenHeaderValue((message.subject ?? '').replace(/[[\]]/g, ' '), EMAIL_THREAD_SUMMARY_SUBJECT_CAP))
       .find((candidate) => candidate !== null) ?? '(no subject)'
   const language = LANGUAGE_NAMES[input.locale] ?? input.locale
   const staffNumbers = new Map<string, number>()
