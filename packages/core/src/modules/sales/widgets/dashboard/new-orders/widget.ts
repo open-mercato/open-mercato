@@ -18,7 +18,7 @@ const widget: DashboardWidgetModule<SalesNewOrdersSettings> = {
     },
     title: 'New Orders',
     description: 'Displays recently created sales orders.',
-    features: ['dashboards.view', 'sales.widgets.new-orders'],
+    features: ['dashboards.view', 'sales.widgets.new-orders', 'sales.orders.view'],
     defaultSize: 'md',
     defaultEnabled: true,
     defaultSettings: DEFAULT_SETTINGS,

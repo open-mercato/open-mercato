@@ -16,7 +16,7 @@ const widget: DashboardWidgetModule<SalesNewQuotesSettings> = {
     },
     title: 'New Quotes',
     description: 'Displays recently created sales quotes.',
-    features: ['dashboards.view', 'sales.widgets.new-quotes'],
+    features: ['dashboards.view', 'sales.widgets.new-quotes', 'sales.quotes.view'],
     defaultSize: 'md',
     defaultEnabled: true,
     defaultSettings: DEFAULT_SETTINGS,

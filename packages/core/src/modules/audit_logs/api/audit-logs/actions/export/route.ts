@@ -36,8 +36,10 @@ export const metadata = {
 const ACTION_TYPE_TOKENS = ACTION_LOG_FILTER_TYPES
 const SORT_FIELDS = ['createdAt', 'user', 'action', 'field', 'source'] as const
 const SORT_DIRECTIONS = ['asc', 'desc'] as const
+const csvDelimiterSchema = z.enum(['comma', 'semicolon'])
 
 const exportQuerySchema = z.object({
+  csvDelimiter: csvDelimiterSchema.describe('CSV separator; semicolon includes a UTF-8 BOM for regional spreadsheet opening. Defaults to comma.').optional(),
   organizationId: z.string().uuid().describe('Limit results to a specific organization').optional(),
   actorUserId: z
     .string()
@@ -131,6 +133,11 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const url = new URL(req.url)
+  const csvDelimiter = csvDelimiterSchema.optional().safeParse(url.searchParams.get('csvDelimiter') ?? undefined)
+  if (!csvDelimiter.success || url.searchParams.getAll('csvDelimiter').length > 1) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('audit_logs.export.invalid_delimiter') }, { status: 400 })
+  }
   const queryOrgId = url.searchParams.get('organizationId')
   const { scope: readScope, organizationId, featureContext } = await resolveReadScope({
     container,
@@ -269,7 +276,9 @@ export async function GET(req: Request) {
     rows,
   }
 
-  const serialized = serializeExport(prepared, 'csv')
+  const serialized = serializeExport(prepared, 'csv', csvDelimiter.data === 'semicolon'
+    ? { delimiter: ';', utf8Bom: true }
+    : undefined)
   const filename = defaultExportFilename('changelog-export', 'csv')
 
   const filtered = Boolean(
