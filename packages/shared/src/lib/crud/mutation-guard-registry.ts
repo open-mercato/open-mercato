@@ -129,16 +129,7 @@ export async function runMutationGuards(
 // Legacy guard bridge
 // ---------------------------------------------------------------------------
 
-<<<<<<< HEAD
 export function bridgeLegacyGuard(container: AwilixContainer): MutationGuard | null {
-=======
-export function bridgeLegacyGuard(
-  container: AwilixContainer,
-  organizationScope?: OrganizationScope | null,
-  legacyOperation?: CrudMutationGuardValidateInput['operation'],
-  legacyValidationResourceId?: string,
-): MutationGuard | null {
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   const legacyService = resolveCrudMutationGuardService(container)
   if (!legacyService) return null
 
@@ -154,13 +145,8 @@ export function bridgeLegacyGuard(
         organizationId: input.organizationId,
         userId: input.userId,
         resourceKind: input.resourceKind,
-<<<<<<< HEAD
         resourceId: input.resourceId ?? '',
         operation: input.operation,
-=======
-        resourceId: legacyValidationResourceId ?? input.resourceId ?? '',
-        operation: legacyOperation ?? input.operation,
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         requestMethod: input.requestMethod,
         requestHeaders: input.requestHeaders,
         mutationPayload: input.mutationPayload,

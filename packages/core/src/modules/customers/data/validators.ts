@@ -392,17 +392,7 @@ export const customerDictionaryEntryCreateSchema = scopedSchema.extend({
   color: dictionaryColorSchema.nullable().optional(),
   icon: dictionaryIconSchema.nullable().optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
-<<<<<<< HEAD
 }).superRefine(validateDictionaryBehavior)
-=======
-  createOnly: z.boolean().optional(),
-  expectedOperation: z.enum(['create', 'update']).optional(),
-  expectedEntryId: uuid().nullable().optional(),
-}).superRefine(validateDictionaryBehavior).refine(
-  (entry) => !entry.createOnly || entry.kind === 'activity_type',
-  { path: ['createOnly'], message: 'Create-only is only supported for activity types' },
-)
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 export type CustomerDictionaryEntryCreateInput = z.infer<typeof customerDictionaryEntryCreateSchema>
 

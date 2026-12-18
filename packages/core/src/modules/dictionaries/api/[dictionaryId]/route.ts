@@ -4,8 +4,10 @@ import { Dictionary } from '@open-mercato/core/modules/dictionaries/data/entitie
 import { resolveDictionariesRouteContext, resolveDictionaryActorId } from '@open-mercato/core/modules/dictionaries/api/context'
 import { CrudHttpError, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import {
+  runCrudMutationGuardAfterSuccess,
+  validateCrudMutationGuard,
+} from '@open-mercato/shared/lib/crud/mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   resolveDictionaryEntrySortMode,
@@ -124,7 +126,7 @@ export async function PATCH(req: Request, ctx: { params?: { dictionaryId?: strin
   try {
     const context = await resolveDictionariesRouteContext(req)
     const { dictionaryId } = paramsSchema.parse({ dictionaryId: ctx.params?.dictionaryId })
-    let payload = updateSchema.parse(await readJsonSafe(req, {}))
+    const payload = updateSchema.parse(await req.json().catch(() => ({})))
     const dictionary = await loadDictionary(context, dictionaryId)
 
     await enforceCommandOptimisticLockWithGuards(context.container, {
@@ -135,24 +137,20 @@ export async function PATCH(req: Request, ctx: { params?: { dictionaryId?: strin
     })
 
     const guardUserId = resolveDictionaryActorId(context.auth)
-    const guard = await runRouteMutationGuards({
-      container: context.container,
-      req,
-      auth: {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-      },
-      input: {
-        resourceKind: 'dictionaries.dictionary',
-        resourceId: dictionary.id,
-        operation: 'update',
-        mutationPayload: payload,
-      },
-      legacyOperation: 'update',
+    const guardResult = await validateCrudMutationGuard(context.container, {
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+      userId: guardUserId,
+      resourceKind: 'dictionaries.dictionary',
+      resourceId: dictionary.id,
+      operation: 'update',
+      requestMethod: req.method,
+      requestHeaders: req.headers,
+      mutationPayload: payload,
     })
-    if (!guard.ok) return guard.response
-    if (guard.modifiedPayload) payload = updateSchema.parse(guard.modifiedPayload)
+    if (guardResult && !guardResult.ok) {
+      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    }
 
     const protection = getSystemDictionaryProtectionMessage(dictionary, context.translate)
     const changesKey = payload.key && payload.key.trim().toLowerCase() !== dictionary.key
@@ -212,7 +210,19 @@ export async function PATCH(req: Request, ctx: { params?: { dictionaryId?: strin
       throw err
     }
 
-    await guard.runAfterSuccess()
+    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
+      await runCrudMutationGuardAfterSuccess(context.container, {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+        resourceKind: 'dictionaries.dictionary',
+        resourceId: dictionary.id,
+        operation: 'update',
+        requestMethod: req.method,
+        requestHeaders: req.headers,
+        metadata: guardResult.metadata ?? null,
+      })
+    }
 
     return NextResponse.json({
       id: dictionary.id,
@@ -252,23 +262,20 @@ export async function DELETE(req: Request, ctx: { params?: { dictionaryId?: stri
     })
 
     const guardUserId = resolveDictionaryActorId(context.auth)
-    const guard = await runRouteMutationGuards({
-      container: context.container,
-      req,
-      auth: {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-      },
-      input: {
-        resourceKind: 'dictionaries.dictionary',
-        resourceId: dictionary.id,
-        operation: 'delete',
-        mutationPayload: null,
-      },
-      legacyOperation: 'delete',
+    const guardResult = await validateCrudMutationGuard(context.container, {
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+      userId: guardUserId,
+      resourceKind: 'dictionaries.dictionary',
+      resourceId: dictionary.id,
+      operation: 'delete',
+      requestMethod: req.method,
+      requestHeaders: req.headers,
+      mutationPayload: null,
     })
-    if (!guard.ok) return guard.response
+    if (guardResult && !guardResult.ok) {
+      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    }
 
     const protection = getSystemDictionaryProtectionMessage(dictionary, context.translate)
     if (protection) {
@@ -279,7 +286,19 @@ export async function DELETE(req: Request, ctx: { params?: { dictionaryId?: stri
     dictionary.deletedAt = dictionary.deletedAt ?? new Date()
     await context.em.flush()
 
-    await guard.runAfterSuccess()
+    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
+      await runCrudMutationGuardAfterSuccess(context.container, {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+        resourceKind: 'dictionaries.dictionary',
+        resourceId: dictionary.id,
+        operation: 'delete',
+        requestMethod: req.method,
+        requestHeaders: req.headers,
+        metadata: guardResult.metadata ?? null,
+      })
+    }
 
     return NextResponse.json({ ok: true })
   } catch (err) {

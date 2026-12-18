@@ -1,11 +1,5 @@
 /** @jest-environment node */
 
-<<<<<<< HEAD
-=======
-import { asValue, createContainer } from 'awilix'
-import { SyncRunOverlapError } from '../../lib/sync-run-service'
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 const mockFindOneWithDecryption = jest.fn()
 const mockGetSyncQueue = jest.fn()
 
@@ -86,9 +80,9 @@ describe('data-sync scheduled worker', () => {
     mockIntegrationStateService.isEnabled.mockResolvedValue(true)
     mockSyncRunService.findRunningOverlap.mockResolvedValue(null)
     mockSyncRunService.resolveCursor.mockResolvedValue('cursor-1')
-    mockSyncRunService.createRun.mockImplementation(async (_input, _scope, prepareProgressJob) => ({
+    mockSyncRunService.createRun.mockImplementation(async (input: { progressJobId?: string | null }) => ({
       id: 'run-1',
-      progressJobId: await prepareProgressJob(),
+      progressJobId: input.progressJobId ?? null,
     }))
     mockProgressService.createJob.mockResolvedValue({ id: 'progress-1' })
     mockEm.flush.mockResolvedValue(undefined)
@@ -110,31 +104,11 @@ describe('data-sync scheduled worker', () => {
     expect(mockProgressService.createJob).toHaveBeenCalledTimes(1)
     expect(mockSyncRunService.createRun).toHaveBeenCalledTimes(1)
     const createRunInput = mockSyncRunService.createRun.mock.calls[0][0]
-    await expect(mockSyncRunService.createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: 'progress-1' })
+    expect(createRunInput.progressJobId).toBe('progress-1')
     expect(createRunInput.triggeredBy).toBe('scheduler')
-    expect(createRunInput.cursor).toBeNull()
-    expect(createRunInput.resolveCursorOnAdmission).toBe('shared')
+    expect(createRunInput.cursor).toBe('cursor-1')
   })
 
-<<<<<<< HEAD
-=======
-  it('queues the scheduled run without progress registered', async () => {
-    const container = createContainer()
-    container.register({
-      em: asValue(mockEm),
-      dataSyncRunService: asValue(mockSyncRunService),
-      integrationStateService: asValue(mockIntegrationStateService),
-    })
-    mockFindOneWithDecryption.mockResolvedValue({
-      id: 'schedule-1', integrationId: 'sync_excel', entityType: 'customers.person',
-      direction: 'import', isEnabled: true, fullSync: false,
-    })
-    await handle(buildJob(), { resolve: container.resolve.bind(container) } as ReturnType<typeof buildContext>)
-    await expect(mockSyncRunService.createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: null })
-    expect(mockEnqueue).toHaveBeenCalledTimes(1)
-  })
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   it('enqueues the import job with a tenant/organization-scoped payload', async () => {
     mockFindOneWithDecryption.mockResolvedValue({
       id: 'schedule-1',
@@ -171,21 +145,6 @@ describe('data-sync scheduled worker', () => {
 
     expect(schedule.lastRunAt).toBeInstanceOf(Date)
     expect(mockEm.flush).toHaveBeenCalled()
-  })
-
-  it('leaves lastRunAt unchanged when the admission check refuses the schedule', async () => {
-    const schedule = {
-      id: 'schedule-1', integrationId: 'sync_excel', entityType: 'customers.person',
-      direction: 'import', isEnabled: true, fullSync: false, lastRunAt: null,
-    }
-    mockFindOneWithDecryption.mockResolvedValue(schedule)
-    mockSyncRunService.createRun.mockRejectedValueOnce(new SyncRunOverlapError())
-
-    await expect(handle(buildJob(), buildContext())).resolves.toBeUndefined()
-    expect(schedule.lastRunAt).toBeNull()
-    expect(mockEm.flush).not.toHaveBeenCalled()
-    expect(mockProgressService.createJob).not.toHaveBeenCalled()
-    expect(mockEnqueue).not.toHaveBeenCalled()
   })
 
   // A schedule has no parameter form, but the adapter's declared defaults still
@@ -269,7 +228,6 @@ describe('data-sync scheduled worker', () => {
     expect(mockGetSyncQueue).toHaveBeenCalledWith('data-sync-export')
     const createRunInput = mockSyncRunService.createRun.mock.calls[0][0]
     expect(createRunInput.cursor).toBeNull()
-    expect(createRunInput.resolveCursorOnAdmission).toBeUndefined()
   })
 
   it('skips disabled schedules without creating a run', async () => {

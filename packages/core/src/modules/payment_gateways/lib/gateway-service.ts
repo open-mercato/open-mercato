@@ -25,12 +25,7 @@ import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransacti
 import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
-<<<<<<< HEAD
 import { reconcileSessionAmountWithOrder, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-=======
-import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import {
@@ -293,11 +288,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           `Cannot replay ${input.action} because the payment status has changed since the operation completed`,
         )
       }
-      const reconciliation = prepared.recordId && input.action === 'capture'
-        ? readReconciliation({ operationType: input.action, status: 'succeeded', updatedAt: transaction.updatedAt,
-          result: { ...prepared.result, __settledTransactionStatus: settledStatus } }, transaction.currencyCode)
-        : null
-      return { ...prepared.result, ...(reconciliation && prepared.recordId ? { reconciliation: reconciliationResponse(prepared.recordId) } : {}) } as unknown as TResult
+      return prepared.result as unknown as TResult
     }
 
     const operation = prepared.claim.record
@@ -325,7 +316,6 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           transaction: currentTransaction,
           idempotencyKey: prepared.claim.providerIdempotencyKey,
         })
-        let completionResult = result
         providerInvoked = true
         const statusChanged = await completePaymentOperation(
           targetEm,
@@ -343,27 +333,10 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
               ? current.unifiedStatus as UnifiedPaymentStatus
               : null
             input.applyResult(current, result)
-<<<<<<< HEAD
             return { statusChanged: outcome === 'applied', settledStatus: current.unifiedStatus }
-=======
-            const reconciliation = input.action === 'capture'
-              ? readReconciliation({ operationType: input.action, status: 'succeeded', updatedAt: new Date(),
-                result: { ...result, __settledTransactionStatus: current.unifiedStatus } }, current.currencyCode)
-              : null
-            if (reconciliation) {
-              completionResult = { ...result, reconciliation: reconciliationResponse(operation.id) }
-              incompatibleConcurrentStatus = current.unifiedStatus as UnifiedPaymentStatus
-            }
-            return {
-              statusChanged: outcome === 'applied',
-              settledStatus: current.unifiedStatus,
-              reconciliationRequired: outcome === 'incompatible' || reconciliation !== null,
-              ...(reconciliation ? { storedResult: { ...(completionResult as unknown as Record<string, unknown>), [RECONCILIATION_KEY]: storeReconciliationState(reconciliation) } } : {}),
-            }
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
           },
         )
-        return { result: completionResult, statusChanged }
+        return { result, statusChanged }
       }
       const { result, statusChanged } = input.action === 'cancel'
         ? await withFreshCancelIdentityMap(async (tx) => {

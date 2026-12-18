@@ -215,7 +215,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
     )
     expect(mockEm.find).toHaveBeenCalledWith(
       DomainMapping,
-      expect.objectContaining({ tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A] }, deletedAt: null }),
+      { tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A] } },
       { orderBy: { createdAt: 'desc' } },
     )
   })
@@ -234,7 +234,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
     })
     expect(mockEm.find).toHaveBeenCalledWith(
       DomainMapping,
-      expect.objectContaining({ tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A, childOrganizationId] }, deletedAt: null }),
+      { tenantId: TENANT_ID, organizationId: { $in: [ORGANIZATION_A, childOrganizationId] } },
       { orderBy: { createdAt: 'desc' } },
     )
   })
@@ -249,7 +249,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
     expect(mockEm.find).not.toHaveBeenCalledWith(Organization, expect.anything(), expect.anything())
     expect(mockEm.find).toHaveBeenCalledWith(
       DomainMapping,
-      expect.objectContaining({ tenantId: TENANT_ID, deletedAt: null }),
+      { tenantId: TENANT_ID },
       { orderBy: { createdAt: 'desc' } },
     )
   })

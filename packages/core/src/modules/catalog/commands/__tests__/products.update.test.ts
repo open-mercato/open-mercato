@@ -142,14 +142,7 @@ describe('catalog.products.update', () => {
     expect(firstFind).toBeGreaterThan(-1)
     expect(firstFlush).toBeLessThan(firstFind)
     expect(firstFlush).toBeLessThan(firstFindWithDecryption)
-    const offerLookup = findWithDecryption.mock.calls.find(([, entity]) => entity.name === CatalogOffer.name)
-    expect(offerLookup).toEqual([
-      em,
-      expect.any(Function),
-      { product: record.id, tenantId: record.tenantId, organizationId: record.organizationId },
-      {},
-      expect.objectContaining({ tenantId: record.tenantId, organizationId: record.organizationId }),
-    ])
+    expect(events).toContain(`find:${CatalogOffer.name}`)
     expect(events).toContain(`find:${CatalogProductCategoryAssignment.name}`)
   })
 

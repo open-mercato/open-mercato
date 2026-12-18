@@ -263,7 +263,6 @@ describe('wms inventory cycle count command', () => {
         InventoryBalance,
         {
           tenantId: TENANT,
-          organizationId: ORG,
           warehouse: WAREHOUSE_ID,
           location: LOCATION_ID,
           catalogVariantId: VARIANT_ID,

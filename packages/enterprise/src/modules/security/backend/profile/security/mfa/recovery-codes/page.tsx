@@ -1,12 +1,11 @@
 'use client'
 
-import { SudoProvider } from '../../../../../components/SudoProvider'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { FormHeader } from '@open-mercato/ui/backend/forms/FormHeader'
 import RecoveryCodesProviderDetails from '../../../../../components/RecoveryCodesProviderDetails'
 
-function RecoveryCodesPageContent() {
+export default function RecoveryCodesPage() {
   const t = useT()
 
   return (
@@ -25,13 +24,5 @@ function RecoveryCodesPageContent() {
         <RecoveryCodesProviderDetails />
       </PageBody>
     </Page>
-  )
-}
-
-export default function RecoveryCodesPage() {
-  return (
-    <SudoProvider>
-      <RecoveryCodesPageContent />
-    </SudoProvider>
   )
 }

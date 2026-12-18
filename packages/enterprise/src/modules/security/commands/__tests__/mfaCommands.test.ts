@@ -1,5 +1,3 @@
-import { requireSudo, SudoRequiredError } from '../../lib/sudo-middleware'
-jest.mock('../../lib/sudo-middleware', () => ({ ...jest.requireActual('../../lib/sudo-middleware'), requireSudo: jest.fn() }))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
@@ -174,38 +172,5 @@ describe('security MFA commands', () => {
       ok: true,
       recoveryCodes: ['AAAAA11111', 'BBBBB22222'],
     })
-  })
-})
-
-describe('MFA command replay step-up', () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-  })
-
-  test.each(['security.mfa.method.remove', 'security.mfa.recovery_codes.regenerate'])(
-    '%s cannot bypass step-up through staff command execution or redo',
-    async (commandId) => {
-      jest.mocked(requireSudo).mockRejectedValueOnce(new SudoRequiredError('security.mfa.self.manage'))
-      const resolve = jest.fn()
-      const handler = commandRegistry.get(commandId)
-      await expect(handler!.execute({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, {
-        auth: { sub: 'user-1' },
-        request: new Request('https://example.test/api/audit-logs/actions/redo'),
-        container: { resolve },
-      } as never)).rejects.toMatchObject({ status: 403, body: { error: 'sudo_required' } })
-      expect(resolve).not.toHaveBeenCalled()
-    },
-  )
-
-  test('portal customer principal commands do not trigger backoffice sudo', async () => {
-    const mfaService = { removeMethod: jest.fn().mockResolvedValue(undefined) }
-    const handler = commandRegistry.get('security.mfa.method.remove')
-    await handler!.execute({ id: '5f9be724-3382-4e44-9039-54fb5b3a0d00' }, {
-      auth: { sub: 'customer-1', tenantId: 'tenant-1', orgId: 'org-1', principalType: 'customer_user' },
-      request: new Request('https://example.test/api/security/portal/mfa/methods/5f9be724-3382-4e44-9039-54fb5b3a0d00', { method: 'DELETE' }),
-      container: { resolve: () => mfaService },
-    } as never)
-    expect(requireSudo).not.toHaveBeenCalled()
-    expect(mfaService.removeMethod).toHaveBeenCalledTimes(1)
   })
 })

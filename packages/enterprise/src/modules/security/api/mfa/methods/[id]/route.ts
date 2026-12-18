@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server'
-import { requireSudo } from '../../../../lib/sudo-middleware'
 import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
@@ -29,7 +28,6 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
   }
 
   try {
-    await requireSudo(req, 'security.mfa.self.manage', requestContext.commandContext)
     const commandBus = requestContext.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.mfa.method.remove', {
       input: { id: methodId },

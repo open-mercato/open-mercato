@@ -11,7 +11,6 @@ import type {
   CatalogProductType,
 } from './types'
 import type { ReferenceUnitCode } from '@open-mercato/shared/lib/units/unitCodes'
-import { nextCatalogVersion } from '../lib/recordVersion'
 import type { PriceHistoryChangeType, PriceHistorySource } from '../lib/omnibusTypes'
 
 @Entity({ tableName: 'catalog_product_option_schemas' })
@@ -265,7 +264,7 @@ export class CatalogProduct {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: (record: CatalogProduct) => nextCatalogVersion(record.updatedAt) })
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -541,7 +540,7 @@ export class CatalogOffer {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: (record: CatalogOffer) => nextCatalogVersion(record.updatedAt) })
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })

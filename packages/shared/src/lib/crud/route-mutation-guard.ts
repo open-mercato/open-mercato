@@ -1,9 +1,4 @@
 import type { AwilixContainer } from 'awilix'
-<<<<<<< HEAD
-=======
-import { runWithRequestScopeContainer } from '../di/request-scope'
-import type { OrganizationScope } from '../auth/principal-service'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import {
   bridgeLegacyGuard,
   runMutationGuards,
@@ -126,45 +121,30 @@ export async function runRouteMutationGuards(params: {
   req: Request
   auth: RouteMutationGuardAuth
   input: RouteMutationGuardInput
-<<<<<<< HEAD
-=======
-  /** Original operation for routes migrating from the legacy, four-operation DI contract. */
-  legacyOperation?: RouteMutationGuardOperation
-  /** Original pre-write resource ID for routes whose registry guard targets a different resource. */
-  legacyValidationResourceId?: string
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 }): Promise<RouteMutationGuardResult> {
   const { container, req, auth, input } = params
   const operation = toRegistryMutationOperation(input.operation)
 
   const allGuards: MutationGuard[] = [...getAllMutationGuardInstances()]
-<<<<<<< HEAD
   const legacyGuard = bridgeLegacyGuard(container)
-=======
-  const legacyGuard = bridgeLegacyGuard(
-    container, auth.organizationScope, params.legacyOperation, params.legacyValidationResourceId,
-  )
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   if (legacyGuard) allGuards.push(legacyGuard)
 
   const userFeatures = await resolveRouteUserFeatures(container, auth)
 
-  const guardResult = await runWithRequestScopeContainer(container, () =>
-    runMutationGuards(
-      allGuards,
-      {
-        tenantId: auth.tenantId,
-        organizationId: auth.organizationId ?? null,
-        userId: auth.userId,
-        resourceKind: input.resourceKind,
-        resourceId: input.resourceId ?? null,
-        operation,
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        mutationPayload: input.mutationPayload ?? null,
-      },
-      { userFeatures },
-    ),
+  const guardResult = await runMutationGuards(
+    allGuards,
+    {
+      tenantId: auth.tenantId,
+      organizationId: auth.organizationId ?? null,
+      userId: auth.userId,
+      resourceKind: input.resourceKind,
+      resourceId: input.resourceId ?? null,
+      operation,
+      requestMethod: req.method,
+      requestHeaders: req.headers,
+      mutationPayload: input.mutationPayload ?? null,
+    },
+    { userFeatures },
   )
 
   if (!guardResult.ok) {
@@ -184,7 +164,6 @@ export async function runRouteMutationGuards(params: {
     runAfterSuccess: async (resourceId = input.resourceId ?? '') => {
       for (const { guard, metadata } of guardResult.afterSuccessCallbacks) {
         try {
-<<<<<<< HEAD
           await guard.afterSuccess!({
             tenantId: auth.tenantId,
             organizationId: auth.organizationId ?? null,
@@ -196,21 +175,6 @@ export async function runRouteMutationGuards(params: {
             requestHeaders: req.headers,
             metadata,
           })
-=======
-          await runWithRequestScopeContainer(container, () =>
-            guard.afterSuccess!({
-              tenantId: auth.tenantId,
-              organizationId: auth.organizationId ?? null,
-              userId: auth.userId,
-              resourceKind: input.resourceKind,
-              resourceId: guard === legacyGuard ? legacyResourceId ?? resourceId : resourceId,
-              operation,
-              requestMethod: req.method,
-              requestHeaders: req.headers,
-              metadata,
-            }),
-          )
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         } catch (error) {
           logger.error('Mutation guard afterSuccess failed', { guardId: guard.id, err: error })
         }

@@ -1,5 +1,4 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { requireMfaCommandSudo } from '../lib/mfa-sudo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { regenerateRecoveryCodesSchema } from '../data/validators'
@@ -27,10 +26,6 @@ registerCommand({
     const parsed = regenerateRecoveryCodesSchema.safeParse(rawInput)
     if (!parsed.success) {
       throw new CrudHttpError(400, { error: 'Invalid payload', issues: parsed.error.issues })
-    }
-
-    if (!isCustomerPrincipal(principal)) {
-      await requireMfaCommandSudo(ctx)
     }
 
     const mfaService = ctx.container.resolve<MfaService>('mfaService')

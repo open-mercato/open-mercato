@@ -10,8 +10,6 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -239,15 +237,6 @@ export default function CustomerDomainSettingsPage() {
     [refresh, registerMode, replaceTargetId, runMutationWithContext, selectedOrgId, t],
   )
 
-  const reportDomainActionFailure = React.useCallback((call: { status: number; result: { error?: string } | null }) => {
-    if (call.status === 404) {
-      refresh()
-      flash(t('customer_accounts.domainMapping.dns.noLongerAvailable', 'This domain mapping is no longer available.'), 'error')
-      return
-    }
-    flash(call.result?.error || t('customer_accounts.domainMapping.error.load', 'Could not load custom-domain configuration'), 'error')
-  }, [refresh, t])
-
   const handleCheckNow = React.useCallback(
     async (mapping: DomainMappingRow) => {
       setIsMutating(true)
@@ -259,7 +248,8 @@ export default function CustomerDomainSettingsPage() {
             { method: 'POST' },
           )
           if (!call.ok || !call.result?.ok) {
-            reportDomainActionFailure(call)
+            const message = call.result?.error || t('customer_accounts.domainMapping.error.load', 'Could not load custom-domain configuration')
+            flash(message, 'error')
             return
           }
           refresh()
@@ -268,7 +258,7 @@ export default function CustomerDomainSettingsPage() {
         setIsMutating(false)
       }
     },
-    [refresh, reportDomainActionFailure, runMutationWithContext],
+    [refresh, runMutationWithContext, t],
   )
 
   const handleRetryTls = React.useCallback(
@@ -282,7 +272,8 @@ export default function CustomerDomainSettingsPage() {
             { method: 'POST' },
           )
           if (!call.ok || !call.result?.ok) {
-            reportDomainActionFailure(call)
+            const message = call.result?.error || t('customer_accounts.domainMapping.error.load', 'Could not load custom-domain configuration')
+            flash(message, 'error')
             return
           }
           refresh()
@@ -291,7 +282,7 @@ export default function CustomerDomainSettingsPage() {
         setIsMutating(false)
       }
     },
-    [refresh, reportDomainActionFailure, runMutationWithContext],
+    [refresh, runMutationWithContext, t],
   )
 
   const handleRemove = React.useCallback(
@@ -320,23 +311,18 @@ export default function CustomerDomainSettingsPage() {
             ),
           )
           if (!call.ok || !call.result?.ok) {
-            await raiseCrudError(call.response, t('customer_accounts.domainMapping.error.load'))
+            const message = call.result?.error || t('customer_accounts.domainMapping.error.load', 'Could not load custom-domain configuration')
+            flash(message, 'error')
+            return
           }
           flash(t('customer_accounts.domainMapping.removed', 'Domain removed'), 'success')
           refresh()
         })
-      } catch (error: unknown) {
-        if (!surfaceRecordConflict(error, t)) {
-          reportDomainActionFailure({
-            status: error && typeof error === 'object' && 'status' in error && typeof error.status === 'number' ? error.status : 0,
-            result: { error: error instanceof Error ? error.message : undefined },
-          })
-        }
       } finally {
         setIsMutating(false)
       }
     },
-    [confirm, orderedMappings, refresh, reportDomainActionFailure, runMutationWithContext, t],
+    [confirm, orderedMappings, refresh, runMutationWithContext, t],
   )
 
   const replaceTargetHostname = React.useMemo(() => {

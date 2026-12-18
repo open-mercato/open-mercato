@@ -413,7 +413,7 @@ const crud = makeCrudRoute({
         const { translate } = await resolveTranslations()
         return parseScopedCommandInput(offerUpdateSchema, raw ?? {}, ctx, translate)
       },
-      response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt }),
+      response: () => ({ ok: true }),
     },
     delete: {
       commandId: 'catalog.offers.delete',
@@ -474,7 +474,7 @@ export const openApi = createCatalogCrudOpenApi({
   },
   update: {
     schema: offerUpdateSchema,
-    responseSchema: defaultOkResponseSchema.extend({ updatedAt: z.string().optional() }),
+    responseSchema: defaultOkResponseSchema,
     description: 'Updates an existing offer by id.',
   },
   del: {

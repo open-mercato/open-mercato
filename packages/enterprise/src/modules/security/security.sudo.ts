@@ -2,10 +2,6 @@ import type { SecuritySudoTarget } from './lib/module-security-registry'
 
 export const sudoTargets: SecuritySudoTarget[] = [
   {
-    identifier: 'security.mfa.self.manage',
-    challengeMethod: 'auto',
-  },
-  {
     identifier: 'security.sudo.manage',
     challengeMethod: 'auto',
   },

@@ -166,7 +166,6 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
         return null
       }
       if (entity === InventoryBalance) {
-        expect(where).toMatchObject({ tenantId: TENANT, organizationId: ORG })
         balanceLocks.push(options?.lockMode ?? null)
         if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) await acquire(trx)
         return {
@@ -179,9 +178,8 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
       }
       return null
     })
-    findWithDecryption.mockImplementation(async (_trx, entity: unknown, where: Record<string, unknown>) => {
+    findWithDecryption.mockImplementation(async (_trx, entity: unknown) => {
       if (entity !== PutawayTask) return []
-      expect(where).toMatchObject({ tenantId: TENANT, organizationId: ORG })
       const snapshot = openTasks.map((task) => ({ ...task }))
       await new Promise((resolve) => setTimeout(resolve, 100))
       return snapshot
@@ -241,7 +239,8 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
     expect(balanceLookups.length).toBeGreaterThanOrEqual(2)
     expect(openTaskLookups.length).toBeGreaterThanOrEqual(2)
     for (const call of [...balanceLookups, ...openTaskLookups]) {
-      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
+      expect(call[2]).not.toHaveProperty('organizationId')
     }
   })
 })

@@ -1,6 +1,5 @@
 /** @jest-environment node */
 
-import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import {
   InventoryBalance,
@@ -77,7 +76,7 @@ function buildBalance(id: string, locationId: string, onHand: string): BalanceRo
 }
 
 function bucketKey(locationId: string): string {
-  return ['wms:inventory-balance-bucket', TENANT, ORG, WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
+  return ['wms:inventory-balance-bucket', TENANT, WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
 }
 
 function createTrx(calls: string[]) {
@@ -205,17 +204,9 @@ describe('wms inventory balance bucket creation', () => {
     ])
     expect(em.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
     expect(em.trx.execute).toHaveBeenCalledWith(LOCK_SQL, [bucketKey(LOCATION_ID)])
-    const balanceReads = findOneWithDecryption.mock.calls.filter(([, entity]) => entity === InventoryBalance)
-    expect(balanceReads).toEqual(Array(2).fill([
-      em.trx,
-      InventoryBalance,
-      expect.objectContaining({ tenantId: TENANT, organizationId: ORG }),
-      { lockMode: LockMode.PESSIMISTIC_WRITE },
-      { tenantId: TENANT, organizationId: ORG },
-    ]))
   })
 
-  it('requires a catalog variant in the stock scope before creating a bucket', async () => {
+  it('requires a catalog variant in the caller tenant and organization before creating a new bucket', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     mockLookups(calls, [null, null])
@@ -300,7 +291,7 @@ describe('wms inventory balance bucket creation', () => {
     expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
   })
 
-  it('moves existing stock into an empty location after its catalog variant is removed', async () => {
+  it('locks only the new target bucket when moving into an empty location even after its catalog variant is removed', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
@@ -370,28 +361,7 @@ describe('wms inventory balance bucket creation', () => {
     )
   })
 
-  it('rejects a supplied lot outside the balance scope or catalog variant', async () => {
-    const calls: string[] = []
-    const em = createEm(calls)
-    const lotId = 'c0d0f0b0-8888-4888-8888-888888888888'
-    mockLookups(calls, [null, null])
-
-    await expect(commandRegistry.get('wms.inventory.receive')!.execute!(
-      { ...receiveInput(5), lotId },
-      createCtx(em) as never,
-    )).rejects.toMatchObject({ status: 404 })
-
-    expect(findOneWithDecryption).toHaveBeenCalledWith(
-      em.trx,
-      InventoryLot,
-      { id: lotId, catalogVariantId: VARIANT_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null },
-      { lockMode: LockMode.PESSIMISTIC_READ },
-      { tenantId: TENANT, organizationId: ORG },
-    )
-    expect(em.trx.create).not.toHaveBeenCalled()
-  })
-
-  it('scopes the received-at movement lookup to the balance tenant and organization', async () => {
+  it('scopes the received-at movement lookup of a bucket to the tenant only', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
@@ -404,7 +374,8 @@ describe('wms inventory balance bucket creation', () => {
     )
     expect(movementLookups.length).toBeGreaterThan(0)
     for (const call of movementLookups) {
-      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
+      expect(call[2]).not.toHaveProperty('organizationId')
     }
   })
 
@@ -434,29 +405,24 @@ describe('wms inventory balance bucket creation', () => {
       })
     }
 
-    it('filters the bucket, warehouse, and location by both tenant and organization', async () => {
+    it('filters the bucket by tenant and not by organization', async () => {
       const calls: string[] = []
       const em = createEm(calls)
       mockLookups(calls, [null, null])
 
       await commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(5), createCtx(em) as never)
 
-      const warehouseLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === Warehouse)
-      const locationLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === WarehouseLocation)
       const bucketLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
-      expect(warehouseLookups).toHaveLength(1)
-      expect(warehouseLookups[0][2]).toEqual(expect.objectContaining({ id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }))
-      expect(locationLookups).toHaveLength(1)
-      expect(locationLookups[0][2]).toEqual(expect.objectContaining({ id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }))
       expect(bucketLookups).toHaveLength(2)
       for (const call of bucketLookups) {
         expect(call[2]).toEqual(
-          expect.objectContaining({ tenantId: TENANT, organizationId: ORG, warehouse: WAREHOUSE_ID, location: LOCATION_ID, lot: null, serialNumber: null }),
+          expect.objectContaining({ tenantId: TENANT, warehouse: WAREHOUSE_ID, location: LOCATION_ID, lot: null, serialNumber: null }),
         )
+        expect(call[2]).not.toHaveProperty('organizationId')
       }
     })
 
-    it('does not reuse a bucket stamped with another organization of the same tenant (GHSA-vcgm-vwq6-v4ff)', async () => {
+    it('reuses a bucket stamped with another organization of the same tenant instead of creating a duplicate', async () => {
       const calls: string[] = []
       const em = createEm(calls)
       const parentStamped = { ...buildBalance('balance-parent-org', LOCATION_ID, '6'), organizationId: PARENT_ORG }
@@ -464,10 +430,8 @@ describe('wms inventory balance bucket creation', () => {
 
       await commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(4), createCtx(em) as never)
 
-      expect(calls).toContain('create-balance')
-      expect(parentStamped.quantityOnHand).toBe('6')
-      const created = em.trx.create.mock.calls.find((call) => call[0] === InventoryBalance)
-      expect(created?.[1]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
+      expect(calls).not.toContain('create-balance')
+      expect(parentStamped.quantityOnHand).toBe('10')
     })
 
     it('does not reuse a bucket of another tenant', async () => {

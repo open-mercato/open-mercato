@@ -4,21 +4,12 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-<<<<<<< HEAD
 import {
   validateCrudMutationGuard,
   runCrudMutationGuardAfterSuccess,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
 import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
-=======
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
-
-import { hasDomainMappingErrorCode } from '../../../../lib/domainMappingLifecycle'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 const FEATURE = 'customer_accounts.domain.manage'
 
@@ -61,17 +52,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   try {
     updated = await service.healthCheck(id)
   } catch (err) {
-    if (isCrudHttpError(err) && err.status === 409 && err.body.code === 'domain_mapping_not_verified') {
-      const { translate } = await resolveTranslations()
-      return NextResponse.json({
-        ok: false,
-        error: translate('customer_accounts.domainMapping.dns.txtUnverified'),
-        code: 'domain_mapping_not_verified',
-      }, { status: 409 })
-    }
-    if (hasDomainMappingErrorCode(err, 'domain_mapping_unavailable')) {
-      return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
-    }
     return toRouteErrorResponse(err, {
       request: req,
       module: 'customer_accounts',
@@ -133,7 +113,6 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 409, description: 'DNS ownership must be verified before checking TLS health', schema: errorSchema.extend({ code: z.literal('domain_mapping_not_verified') }) },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Not found', schema: errorSchema },

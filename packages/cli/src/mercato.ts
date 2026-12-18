@@ -1523,9 +1523,7 @@ export async function run(argv = process.argv) {
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-          password: parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
-            ? '[redacted]'
-            : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
+          password: createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
