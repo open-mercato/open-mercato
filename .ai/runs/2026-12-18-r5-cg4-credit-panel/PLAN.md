@@ -18,8 +18,8 @@
 | 1 | 1.2 | Ledger route orderId field | inline | done | bd439b9aa5 |
 | 1 | 1.3 | Credit panel read path: accounts, states, ledger, person-to-company | inline | done | a0158cbfdb |
 | 1 | 1.3-coupling-fix | Optional customers dependency for the company link (owner RL-48 option b) | inline | done | be20b6ad3f |
-| 1 | 1.4 | Credit panel create, edit and adjust dialogs | inline | done | (this commit) |
-| 2 | 2.1 | TC-CGRP-037 credit panel UI spec | inline | todo | — |
+| 1 | 1.4 | Credit panel create, edit and adjust dialogs | inline | done | 0ee788b61c |
+| 2 | 2.1 | TC-CGRP-037 credit panel UI spec | inline | done | (this commit) |
 | 2 | 2.2 | Spec changelog entry | inline | todo | — |
 
 ## Goal

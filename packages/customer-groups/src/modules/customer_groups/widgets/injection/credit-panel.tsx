@@ -137,7 +137,7 @@ function CreditAccountCard({ row, ledgerVersion, canManage, canAdjust, onEdit, o
         </div>
       </div>
       {isAvailableBelowZero(row) ? (
-        <Alert status="warning" size="sm" className="mt-3">
+        <Alert status="warning" size="sm" className="mt-3" data-testid="credit-account-warning-below-zero">
           <AlertDescription>
             {t(
               'customer_groups.groups.creditTab.warnings.availableBelowZero',
@@ -147,7 +147,7 @@ function CreditAccountCard({ row, ledgerVersion, canManage, canAdjust, onEdit, o
         </Alert>
       ) : null}
       {holdsPrepaidCredit(row) ? (
-        <Alert status="warning" size="sm" className="mt-3">
+        <Alert status="warning" size="sm" className="mt-3" data-testid="credit-account-warning-prepaid">
           <AlertDescription>
             {t('customer_groups.groups.creditTab.warnings.prepaid', 'This customer holds prepaid credit.')}
           </AlertDescription>
