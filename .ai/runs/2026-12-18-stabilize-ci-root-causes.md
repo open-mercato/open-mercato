@@ -48,6 +48,7 @@ Eliminate the root causes behind the failing and 100%-recurring flaky CI tests o
 - All integration fixes preserve every original assertion and tighten determinism without weakening coverage.
 
 ## Progress
+PR: #13157
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
