@@ -149,6 +149,62 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
     )
   })
 
+  it('sends single-line draft headers and preserves the reply body', async () => {
+    const { action } = setupHappyPath()
+    action.payload = {
+      ...action.payload,
+      subject: 'Re: Order\r\n\tupdate',
+      body: 'Hello,\n\nThank you for your order.',
+      inReplyToMessageId: '<message-1@example.com>\n <message-2@example.com>',
+      references: ['<first@example.com>\r <second@example.com>', '  ', '<third@example.com>'],
+    }
+
+    const response = await POST(makeRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockResendSend).toHaveBeenCalledWith(expect.objectContaining({
+      subject: 'Re: Order update',
+      text: 'Hello,\n\nThank you for your order.',
+      headers: {
+        'In-Reply-To': '<message-1@example.com> <message-2@example.com>',
+        References: '<first@example.com> <second@example.com> <third@example.com>',
+      },
+    }))
+    expect(mockCreateMessageRecordForReply).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: 'Re: Order update' }),
+      'email-1',
+      expect.any(Object),
+    )
+  })
+
+  it('normalizes stored threading headers when the draft omits them', async () => {
+    const { email } = setupHappyPath()
+    email.messageId = '\r\n <message@example.com>'
+    email.emailReferences = ['<first@example.com>\r\n <second@example.com>', '\n']
+
+    const response = await POST(makeRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockResendSend).toHaveBeenCalledWith(expect.objectContaining({
+      headers: {
+        'In-Reply-To': '<message@example.com>',
+        References: '<first@example.com> <second@example.com>',
+      },
+    }))
+  })
+
+  it('omits empty threading headers', async () => {
+    const { email } = setupHappyPath()
+    email.messageId = ' \r\n '
+    email.emailReferences = [' ', '\n']
+
+    const response = await POST(makeRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockResendSend).toHaveBeenCalledTimes(1)
+    expect(mockResendSend.mock.calls[0][0]).not.toHaveProperty('headers')
+  })
+
   it('returns 503 when RESEND_API_KEY is not set and messages module unavailable', async () => {
     setupHappyPath()
     delete process.env.RESEND_API_KEY
