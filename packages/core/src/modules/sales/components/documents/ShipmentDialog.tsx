@@ -1065,6 +1065,12 @@ export function ShipmentDialog({
           { shippingMethodId: t('sales.documents.shipments.errorShippingMethod', 'Select a shipping method.') },
         )
       }
+      const selectedMethod = shippingMethods.find((entry) => entry.id === shippingMethodId)
+      if (mode === 'create' && values.addShippingAdjustment && selectedMethod?.currencyCode &&
+        selectedMethod.currencyCode.trim().toUpperCase() !== currencyCode?.trim().toUpperCase()) {
+        const message = t('sales.documents.currencyMismatch', 'Item and adjustment currencies must match the document currency. Enter a price in the document currency.')
+        throw createCrudFormError(message, { addShippingAdjustment: message })
+      }
       const items = validateItems(values.items)
       const shipmentAddressId =
         typeof values.shipmentAddressId === 'string' ? values.shipmentAddressId : ''

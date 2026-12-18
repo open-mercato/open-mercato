@@ -1,4 +1,5 @@
 {
+  "sales.documents.currencyMismatch": "Item and adjustment currencies must match the document currency. Enter a price in the document currency.",
   "audit_logs.resource_kind.sales.documentAddress": "Address",
   "audit_logs.resource_kind.sales.note": "Note",
   "audit_logs.resource_kind.sales.payment": "Payment",

@@ -1,4 +1,5 @@
 {
+  "sales.documents.currencyMismatch": "Waluty pozycji i korekt muszą być zgodne z walutą dokumentu. Wprowadź cenę w walucie dokumentu.",
   "audit_logs.resource_kind.sales.documentAddress": "Adres",
   "audit_logs.resource_kind.sales.note": "Notatka",
   "audit_logs.resource_kind.sales.payment": "Płatność",

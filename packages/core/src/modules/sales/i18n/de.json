@@ -1,4 +1,5 @@
 {
+  "sales.documents.currencyMismatch": "Die Währungen von Positionen und Anpassungen müssen der Dokumentwährung entsprechen. Geben Sie einen Preis in der Dokumentwährung ein.",
   "audit_logs.resource_kind.sales.documentAddress": "Adresse",
   "audit_logs.resource_kind.sales.note": "Notiz",
   "audit_logs.resource_kind.sales.payment": "Zahlung",

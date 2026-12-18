@@ -1,4 +1,5 @@
 {
+  "sales.documents.currencyMismatch": "Las monedas de las partidas y los ajustes deben coincidir con la moneda del documento. Introduzca un precio en la moneda del documento.",
   "audit_logs.resource_kind.sales.documentAddress": "Dirección",
   "audit_logs.resource_kind.sales.note": "Nota",
   "audit_logs.resource_kind.sales.payment": "Pago",

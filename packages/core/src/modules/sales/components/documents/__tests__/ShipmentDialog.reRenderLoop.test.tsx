@@ -15,10 +15,12 @@
  */
 import * as React from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
+import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { ShipmentDialog } from '../ShipmentDialog'
 
 jest.setTimeout(20000)
 
+let capturedShipmentSubmit: ((values: Record<string, unknown>) => Promise<void>) | undefined
 let crudFormMountCount = 0
 
 const mockApiCall = jest.fn()
@@ -53,6 +55,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 jest.mock('../optimisticLock', () => ({
   handleSectionMutationError: jest.fn(),
   rowOptimisticVersion: () => undefined,
+  salesDocumentMutationVersion: () => '2026-12-18T00:00:00.000Z',
 }))
 
 jest.mock('@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents', () => ({
@@ -131,7 +134,8 @@ jest.mock('@open-mercato/ui/backend/inputs', () => ({
 jest.mock('@open-mercato/ui/backend/CrudForm', () => {
   const ReactLib = require('react')
   return {
-    CrudForm: ({ fields = [] }: any) => {
+    CrudForm: ({ fields = [], onSubmit }: any) => {
+      capturedShipmentSubmit = onSubmit
       ReactLib.useEffect(() => {
         crudFormMountCount += 1
         if (crudFormMountCount > 50) {
@@ -274,4 +278,16 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
     })
     expect(crudFormMountCount).toBe(2)
   })
+  it('refuses a foreign shipping adjustment before creating a shipment', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
+      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] : [],
+    } }))
+    render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({ shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: true })).rejects.toThrow('currencies must match')
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+  })
+
 })

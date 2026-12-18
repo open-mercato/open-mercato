@@ -679,7 +679,7 @@ describe('LineItemDialog service lines', () => {
     expect(definedKeys(payload)).not.toContain('kind')
   })
 
-  it('creates the first line without a separate document currency write', async () => {
+  it('rejects a foreign first-line price without a document currency write', async () => {
     render(
       <LineItemDialog
         open
@@ -695,13 +695,10 @@ describe('LineItemDialog service lines', () => {
     await waitFor(() => expect(capturedSubmit).toBeTruthy())
 
     await act(async () => {
-      await capturedSubmit?.(serviceValues({ currencyCode: 'EUR' }))
+      await expect(capturedSubmit?.(serviceValues({ currencyCode: 'EUR' }))).rejects.toThrow('currencies must match')
     })
 
-    expect(mockCreateCrud).toHaveBeenCalledTimes(1)
-    const [resourcePath, payload] = mockCreateCrud.mock.calls[0] as [string, FormValues]
-    expect(resourcePath).toBe('sales/quote-lines')
-    expect(payload).toMatchObject({ kind: 'service', serviceId: 'service-1', currencyCode: 'EUR' })
+    expect(mockCreateCrud).not.toHaveBeenCalled()
     expect(mockUpdateCrud).not.toHaveBeenCalled()
   })
 
@@ -1085,4 +1082,14 @@ describe('LineItemDialog service lines', () => {
     const [, payload] = mockCreateCrud.mock.calls[0] as [string, FormValues]
     expect(definedKeys(payload)).not.toContain('quantityUnit')
   })
+  it('refuses a foreign service price before sending a line mutation', async () => {
+    render(<LineItemDialog open kind="quote" documentId="quote-1" currencyCode="USD" organizationId="org-1" tenantId="tenant-1" onOpenChange={() => {}} onSaved={async () => {}} />)
+    await waitFor(() => expect(capturedSubmit).toBeTruthy())
+    await act(async () => {
+      await expect(capturedSubmit?.(serviceValues({ currencyCode: 'PLN' }))).rejects.toThrow('currencies must match')
+    })
+    expect(mockCreateCrud).not.toHaveBeenCalled()
+    expect(mockUpdateCrud).not.toHaveBeenCalled()
+  })
+
 })
