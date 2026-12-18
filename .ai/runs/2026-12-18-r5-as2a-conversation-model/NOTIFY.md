@@ -16,3 +16,7 @@
 ## 2026-12-18T15:28:09Z — final gate
 - validation.commands green except pre-existing yarn test failures (Polish locale, bc-guard CPU budget under load (passes alone), bwrap sandbox).
 - Playwright TC-ASSIST-002/003 not run locally (no stack); CI is their first run.
+
+## 2026-12-18T15:41:24Z — run end
+- om-auto-review-pr --autofix: one fix iteration (5.1-review-fix). Comment review posted; it is approve-equivalent with no blockers, and two owner decisions are listed in the PR body.
+- PR #13130 flipped to ready. Labels: review, feature, needs-qa, priority-medium, risk-high. https://github.com/open-mercato/open-mercato/pull/13130

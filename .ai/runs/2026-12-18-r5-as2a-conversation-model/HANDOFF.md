@@ -1,25 +1,24 @@
 # Handoff — 2026-12-18-r5-as2a-conversation-model
 
-**Last updated:** 2026-12-18T13:48:52Z
+**Last updated:** 2026-12-18T15:41:24Z
 **Branch:** feat/r5-as2a-conversation-model
-**PR:** https://github.com/open-mercato/open-mercato/pull/13130 (draft)
-**Current phase/step:** Phase 3 Step 3.3
-**Last commit:** 60ced3e0d3 — feat(assisted_selling): open-thread command and request validators
+**PR:** https://github.com/open-mercato/open-mercato/pull/13130 (ready for review)
+**Current phase/step:** complete — every Tasks row is done
+**Last code commit:** b1e6e26c58 — review fixes
 
 ## What just happened
-- Steps 1.1–3.2 landed: spec rev 6.6, four entities + migration A + snapshot, privacy class + handler + DI, encryption maps + backfill migration B, helpers, open-thread command and validators. Checkpoint 1 green.
+- Steps 1.1–4.3 landed, the final gate ran (pre-existing failures only), and the om-auto-review-pr pass added 5.1-review-fix.
+- The review was posted as a comment review because the automation cannot approve its own PR.
 
 ## Next concrete action
-- Step 3.3: `api/threads/route.ts` (GET/POST), i18n keys `errors.list_failed` / `errors.unexpected` in five locales + compat copies, route tests.
+- An independent human review and approval.
+- QA (needs-qa) per the PR body steps.
+- Watch the first CI run of TC-ASSIST-002 and TC-ASSIST-003.
 
-## Blockers / open questions
-- none
+## Open decisions (owner)
+- Assignee on open (spec §5.1 "set on first rep join" vs the card): recommended for AS2b's join.
+- Spec §6.0 versus the auth `User` import: amend §6.0, or file a core DI user read follow-up.
 
 ## Environment caveats
-- Dev runtime runnable: unknown (not probed yet)
-- Browser / UI checks: skipped (no UI)
-- Database/migration state: clean; never `yarn db:migrate` against the shared database
-
-## Worktree
-- Path: .ai/tmp/om-auto-create-pr-loop/r5-as2a-conversation-model-20261218-142927
-- Created this run: yes
+- No local app stack: the Playwright specs were not run locally.
+- Never `yarn db:migrate` against the shared database.
