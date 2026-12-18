@@ -518,7 +518,7 @@ UI patterns:
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can also return `409 location_has_stock`; `PUT /api/wms/locations` can return `409 location_has_children`, `409 location_has_stock`, `422 location_parent_warehouse_mismatch`, or `422 location_parent_cycle`; undo of a location update or archive re-roots the location instead of closing a loop (added 2026-12-16); pre-existing loops or archived stocked locations are not repaired.
 - `POST /api/wms/inventory/receive`, `/move`, `/adjust` and `/cycle-count` return `422 inactive_location` when the write would add stock to an inactive location (added 2026-12-16); stock already in such a location can still be moved out or adjusted down.
-- `POST /api/wms/inventory/receive`, `/adjust` and `/cycle-count` return `422 inactive_warehouse` when the write would add stock to a deactivated warehouse (added 2026-12-18); inventory CSV import preview flags such rows with `inactive_warehouse`.
+- `POST /api/wms/inventory/receive`, `/adjust`, `/cycle-count`, `/api/wms/asns/{id}/receive` (QC pass) and `/api/wms/scan/receive` return `422 inactive_warehouse` when the write would add stock to a deactivated warehouse (added 2026-12-18); `POST /api/wms/inventory/import/validate` marks such rows as errors with `inactive_warehouse`, and `/import/apply` fails them with the same code.
 - If current product forms already show placeholder inventory flags, WMS becomes the owner of the data behind those flags via injected UI and command-backed APIs rather than direct catalog schema mutation.
 
 ## Implementation Plan
@@ -616,7 +616,7 @@ Apply requests with a repeated row number receive HTTP 400 before any adjustment
 | TC-WMS-IMPORT-SEP-001 | API/UI | Validate quoted semicolon CSV and apply a UTF-8 upload through the Polish import dialog | six columns map, one row posts, and the balance reflects the imported quantity |
 | TC-WMS-IMPORT-RETRY-001 | UI/API | Download the import template, upload a comma file, and retry after a location moves during the batch | partial apply stays open, revalidation keeps the original batch ID, and each movement and balance change occurs once |
 | TC-WMS-INACTIVE-LOC-001 | API/UI | Receive, move in, positive adjust and a raising cycle count into an inactive location | each returns `422 inactive_location` and on-hand is unchanged; moving out and a negative adjust still work; the Move dialog shows the translated message |
-| TC-WMS-INACTIVE-WH-001 | API/UI | Receive, positive adjust and a raising cycle count in a deactivated warehouse | each returns `422 inactive_warehouse` and on-hand is unchanged; a negative adjust still works; the Adjust dialog shows the translated message |
+| TC-WMS-INACTIVE-WH-001 | API/UI | Receive, an ASN line receipt, positive adjust and a raising cycle count in a deactivated warehouse | each returns `422 inactive_warehouse` and on-hand is unchanged; a negative adjust still works; the Adjust dialog shows the translated message |
 
 ### Unit Coverage
 

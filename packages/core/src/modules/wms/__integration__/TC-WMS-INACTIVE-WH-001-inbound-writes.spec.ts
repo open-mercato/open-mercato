@@ -26,6 +26,7 @@ const FEATURES = [
   'wms.receive_inventory',
   'wms.adjust_inventory',
   'wms.cycle_count',
+  'wms.manage_asn',
 ]
 
 const INACTIVE_WAREHOUSE_MESSAGE = 'The warehouse is inactive. Activate it or choose another warehouse.'
@@ -41,6 +42,8 @@ type Fixture = {
   variantId: string | null
   warehouseId: string | null
   locationId: string | null
+  stagingLocationId: string | null
+  asnId: string | null
   restoreAcl: () => Promise<void>
 }
 
@@ -61,6 +64,8 @@ async function startFixture(request: APIRequestContext): Promise<Fixture> {
     variantId: null,
     warehouseId: null,
     locationId: null,
+    stagingLocationId: null,
+    asnId: null,
     restoreAcl,
   }
 }
@@ -112,6 +117,31 @@ async function setUpFixture(request: APIRequestContext, fixture: Fixture) {
   })
 }
 
+async function createAsnFixture(request: APIRequestContext, fixture: Fixture) {
+  const { token, scope, suffix } = fixture
+  fixture.stagingLocationId = await createCrudFixture(request, token, '/api/wms/locations', {
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    warehouseId: fixture.warehouseId,
+    code: `TCIW-STG-${suffix}`,
+    type: 'staging',
+    isActive: true,
+  })
+  const created = await postAction<{ id?: string; lineIds?: string[] }>(request, token, '/api/wms/asns', {
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    warehouseId: fixture.warehouseId,
+    expectedAt: new Date().toISOString(),
+    referenceNumber: `TCIW-ASN-${suffix}`,
+    lines: [{ catalogVariantId: fixture.variantId, expectedQty: 1, targetStagingLocationId: fixture.stagingLocationId }],
+  })
+  fixture.asnId = created.id ?? null
+  const lineId = created.lineIds?.[0] ?? null
+  expect(fixture.asnId).toBeTruthy()
+  expect(lineId).toBeTruthy()
+  return lineId
+}
+
 async function setWarehouseActive(request: APIRequestContext, fixture: Fixture, isActive: boolean) {
   const response = await apiRequest(request, 'PUT', '/api/wms/warehouses', {
     token: fixture.token,
@@ -120,9 +150,9 @@ async function setWarehouseActive(request: APIRequestContext, fixture: Fixture, 
   expect(response.status()).toBe(200)
 }
 
-async function onHand(request: APIRequestContext, fixture: Fixture) {
-  if (!fixture.locationId) return 0
-  const balances = await fetchBalancesAtLocation(request, fixture.token, fixture.locationId)
+async function onHand(request: APIRequestContext, fixture: Fixture, locationId = fixture.locationId) {
+  if (!locationId) return 0
+  const balances = await fetchBalancesAtLocation(request, fixture.token, locationId)
   return balances.reduce((sum, item) => sum + toNumber(item.quantity_on_hand), 0)
 }
 
@@ -130,18 +160,22 @@ async function cleanupFixture(request: APIRequestContext, fixture: Fixture) {
   try {
     try {
       if (fixture.warehouseId) await setWarehouseActive(request, fixture, true)
-      const remaining = await onHand(request, fixture)
-      if (remaining > 0 && fixture.variantId) {
-        await postAction(request, fixture.token, '/api/wms/inventory/adjust', {
-          ...scoped(fixture),
-          locationId: fixture.locationId,
-          delta: -remaining,
-          reason: 'TC-WMS-INACTIVE-WH cleanup',
-          referenceType: 'manual',
-          referenceId: randomUUID(),
-        })
+      for (const locationId of [fixture.locationId, fixture.stagingLocationId]) {
+        const remaining = await onHand(request, fixture, locationId)
+        if (remaining > 0 && fixture.variantId) {
+          await postAction(request, fixture.token, '/api/wms/inventory/adjust', {
+            ...scoped(fixture),
+            locationId,
+            delta: -remaining,
+            reason: 'TC-WMS-INACTIVE-WH cleanup',
+            referenceType: 'manual',
+            referenceId: randomUUID(),
+          })
+        }
       }
     } finally {
+      await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/asns', fixture.asnId)
+      await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', fixture.stagingLocationId)
       await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/locations', fixture.locationId)
       await deleteGeneralEntityIfExists(request, fixture.token, '/api/wms/warehouses', fixture.warehouseId)
       await deleteCatalogProductIfExists(request, fixture.token, fixture.productId)
@@ -152,10 +186,11 @@ async function cleanupFixture(request: APIRequestContext, fixture: Fixture) {
 }
 
 test.describe('TC-WMS-INACTIVE-WH-001: a deactivated warehouse accepts no incoming stock', () => {
-  test('receive, positive adjust and a raising cycle count are refused; draining still works', async ({ request }) => {
+  test('receive, ASN receipt, positive adjust and a raising cycle count are refused; draining still works', async ({ request }) => {
     const fixture = await startFixture(request)
     try {
       await setUpFixture(request, fixture)
+      const asnLineId = await createAsnFixture(request, fixture)
       await setWarehouseActive(request, fixture, false)
       const inbound: Array<[string, Record<string, unknown>]> = [
         ['/api/wms/inventory/receive', { quantity: 1, referenceType: 'manual' }],
@@ -171,6 +206,23 @@ test.describe('TC-WMS-INACTIVE-WH-001: a deactivated warehouse accepts no incomi
         expect.soft((await readJsonSafe<{ error?: string }>(response))?.error, path).toBe('inactive_warehouse')
       }
       expect.soft(await onHand(request, fixture)).toBe(3)
+
+      const asnReceipt = await apiRequest(request, 'POST', `/api/wms/asns/${fixture.asnId}/receive`, {
+        token: fixture.token,
+        data: {
+          organizationId: fixture.scope.organizationId,
+          tenantId: fixture.scope.tenantId,
+          lineId: asnLineId,
+          receivedQty: 1,
+          targetReceivedQty: 1,
+          targetStagingLocationId: fixture.stagingLocationId,
+          qcStatus: 'passed',
+          performedBy: fixture.scope.userId,
+        },
+      })
+      expect.soft(asnReceipt.status()).toBe(422)
+      expect.soft((await readJsonSafe<{ error?: string }>(asnReceipt))?.error).toBe('inactive_warehouse')
+      expect.soft(await onHand(request, fixture, fixture.stagingLocationId)).toBe(0)
 
       await postAction(request, fixture.token, '/api/wms/inventory/adjust', {
         ...scoped(fixture),
