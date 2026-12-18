@@ -81,6 +81,8 @@ Only these fields are forwarded to the email service — `cc` / `bcc` are not su
 
 When the transport rejects the email, or `to` does not resolve to an email address, the activity fails and follows its retry policy.
 
+The system transport sends the email before the activity completes, also when `OM_SYSTEM_EMAIL_DELIVERY=queued`, so a delivery failure reaches the retry policy. If the activity's timeout passes while the email is being sent, the activity fails without a retry: the email may still be delivered, and a retry could send it twice.
+
 ### CALL_API
 
 Call one of the application's own API endpoints. (For third-party HTTP calls, use [CALL_WEBHOOK](#call_webhook) — it is the one that goes off-instance and is SSRF-guarded.)

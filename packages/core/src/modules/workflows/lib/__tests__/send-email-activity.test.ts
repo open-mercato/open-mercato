@@ -13,7 +13,10 @@ const EMAIL_ENV_KEYS = [
   'ADMIN_EMAIL',
   'OM_DISABLE_EMAIL_DELIVERY',
   'OM_TEST_MODE',
+  'OM_SYSTEM_EMAIL_DELIVERY',
 ] as const
+
+const RETRY_TWICE = { maxAttempts: 2, initialIntervalMs: 0, backoffCoefficient: 1, maxIntervalMs: 0 }
 
 describe('SEND_EMAIL through the system email transport (#12442)', () => {
   const savedEnv = Object.fromEntries(EMAIL_ENV_KEYS.map((key) => [key, process.env[key]]))
@@ -38,11 +41,11 @@ describe('SEND_EMAIL through the system email transport (#12442)', () => {
 
   const context: ActivityContext = { workflowInstance: instance, workflowContext: instance.context }
 
-  const run = (config: Record<string, unknown>) =>
+  const run = (config: Record<string, unknown>, activity: Partial<ActivityDefinition> = {}) =>
     executeActivity(
       {} as EntityManager,
       container,
-      { activityId: 'email', activityName: 'Email', activityType: 'SEND_EMAIL', config } as ActivityDefinition,
+      { activityId: 'email', activityName: 'Email', activityType: 'SEND_EMAIL', config, ...activity } as ActivityDefinition,
       context,
     )
 
@@ -91,6 +94,62 @@ describe('SEND_EMAIL through the system email transport (#12442)', () => {
     const payload = transportSend.mock.calls[0]?.[0] as Record<string, unknown>
     expect(payload.html).toBe('<p>Hello</p>')
     expect(payload.text).toBeUndefined()
+  })
+
+  test('asks the transport for synchronous delivery', async () => {
+    await run({ to: 'jane@example.com', subject: 'Hi', body: 'Hello' })
+
+    expect(transportSend).toHaveBeenCalledWith(expect.objectContaining({ delivery: 'sync' }))
+  })
+
+  test('with OM_SYSTEM_EMAIL_DELIVERY=queued, waits for the provider so a delivery failure is retried and fails the activity', async () => {
+    process.env.OM_SYSTEM_EMAIL_DELIVERY = 'queued'
+    const provider = jest.fn(async () => {
+      throw new Error('Provider rejected the message')
+    })
+    // Mirrors the system transport: a send without its own `delivery` follows the instance setting and
+    // resolves once enqueued, leaving the provider call (and its failure) to a background worker.
+    transportSend.mockImplementation(async (payload: unknown) => {
+      const { delivery } = payload as { delivery?: string }
+      if ((delivery ?? process.env.OM_SYSTEM_EMAIL_DELIVERY) === 'queued') return undefined
+      await provider()
+      return undefined
+    })
+
+    const result = await run({ to: 'jane@example.com', subject: 'Hi', body: 'Hello' }, { retryPolicy: RETRY_TWICE })
+
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('Provider rejected the message')
+    expect(provider).toHaveBeenCalledTimes(2)
+  })
+
+  test('does not retry a send that timed out after it was handed to the transport, so the email is not sent twice', async () => {
+    let finishSend: () => void = () => undefined
+    transportSend.mockImplementation(() => new Promise<undefined>((resolve) => {
+      finishSend = () => resolve(undefined)
+    }))
+
+    const result = await run({ to: 'jane@example.com', subject: 'Hi', body: 'Hello' }, { timeoutMs: 15, retryPolicy: RETRY_TWICE })
+
+    expect(result.success).toBe(false)
+    expect(result.retryCount).toBe(1)
+    expect(result.error).toContain('Activity execution timeout after 15ms')
+    expect(result.error).toContain('the email was already handed to the email transport, so the activity is not retried')
+
+    // The first send was not cancelled and completes later; there is still only one.
+    finishSend()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(transportSend).toHaveBeenCalledTimes(1)
+  })
+
+  test('still retries a send the transport rejected', async () => {
+    transportSend.mockRejectedValueOnce(new Error('SMTP connection refused'))
+
+    const result = await run({ to: 'jane@example.com', subject: 'Hi', body: 'Hello' }, { timeoutMs: 1000, retryPolicy: RETRY_TWICE })
+
+    expect(result.success).toBe(true)
+    expect(result.retryCount).toBe(1)
+    expect(transportSend).toHaveBeenCalledTimes(2)
   })
 
   test('fails the activity when the transport fails', async () => {

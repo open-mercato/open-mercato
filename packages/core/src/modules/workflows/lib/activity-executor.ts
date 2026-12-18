@@ -327,6 +327,29 @@ function isActivityRefusal(error: unknown): error is ActivityRefusalError {
 }
 
 /**
+ * The activity timed out while it was waiting on an effect that cannot be
+ * cancelled (see `awaitUncancellableEffect`): the effect may still complete, so
+ * whether it happened is unknown. A retry could repeat it, e.g. send the same
+ * email twice, so `executeActivity` and the async worker fail the activity on
+ * this attempt instead of retrying it (#12442).
+ *
+ * Recognised structurally (`activityOutcomeUnknown: true`), like refusals.
+ */
+export class ActivityOutcomeUnknownError extends Error {
+  readonly activityOutcomeUnknown = true
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ActivityOutcomeUnknownError'
+  }
+}
+
+export function isActivityOutcomeUnknown(error: unknown): error is ActivityOutcomeUnknownError {
+  if (!error || typeof error !== 'object') return false
+  return (error as { activityOutcomeUnknown?: unknown }).activityOutcomeUnknown === true
+}
+
+/**
  * Thrown by `interpolateVariables` in strict mode when a token cannot be
  * resolved (unresolved context path, env-allowlist miss, unknown workflow.*
  * key, failed or unparseable transform pipeline). Activity call sites rethrow
@@ -679,6 +702,7 @@ export async function executeActivity(
         error instanceof WorkflowExecutionPrincipalMissingError
       ) break
       if (isActivityRefusal(error)) break
+      if (isActivityOutcomeUnknown(error)) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -953,7 +977,8 @@ async function executeActivityByType(
  * ({ sent: false, simulated: true, reason }) instead of claiming success.
  * A real send failure propagates so the activity retry loop handles it.
  * When a timeout AbortSignal is provided it is forwarded on the emailService payload and
- * the await is raced against abort (#5148).
+ * the await is raced against abort (#5148). The system transport cannot be cancelled, so it
+ * delivers synchronously and a timeout during that send is not retried (#12442).
  */
 export async function executeSendEmail(
   config: any,
@@ -1018,17 +1043,23 @@ export async function executeSendEmail(
     throw new Error('SEND_EMAIL "to" did not resolve to an email address')
   }
 
-  // Plain text unless the author opts into HTML: the body carries interpolated context values, and
-  // sniffing for tags would let one of them turn a text email into markup.
-  await raceAbortable(
+  // `sendEmail` takes no AbortSignal, so a timeout cannot stop a send that has started. While it is
+  // in flight a timeout fails the activity as "outcome unknown" instead of retrying it into a
+  // second email.
+  await awaitUncancellableEffect(signal, 'the email was already handed to the email transport', () =>
     sendEmail({
       to,
       subject: String(subject),
+      // Plain text unless the author opts into HTML: the body carries interpolated context values,
+      // and sniffing for tags would let one of them turn a text email into markup.
       ...(bodyFormat === 'html' ? { html: content } : { text: content }),
       tenantId: context.workflowInstance.tenantId,
       organizationId: context.workflowInstance.organizationId,
-    }),
-    signal
+      // Wait for the provider, not the queue: with OM_SYSTEM_EMAIL_DELIVERY=queued the send would
+      // resolve once enqueued, so the activity would report `sent: true` for an email whose
+      // delivery fails later, outside its retry policy.
+      delivery: 'sync',
+    })
   )
   throwIfAborted(signal)
   return { sent: true, to, subject, via: 'system-email' }
@@ -2644,6 +2675,8 @@ function sleep(ms: number): Promise<void> {
  * `raceAbortable` — neither the event bus nor the command bus declare a `signal`
  * parameter, so a write/emit that has already begun cannot be rolled back.
  * EXECUTE_FUNCTION forwards it as its third argument (#5148 / #4918).
+ * SEND_EMAIL through the system transport waits in `awaitUncancellableEffect`;
+ * a timeout there rejects with `ActivityOutcomeUnknownError`, which is not retried.
  */
 async function executeWithTimeout<T>(
   executor: (signal: AbortSignal) => Promise<T>,
@@ -2654,8 +2687,14 @@ async function executeWithTimeout<T>(
 
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
+      // Built before abort(): aborting settles the effect's race, and the error
+      // must reflect what was in flight when the timeout fired.
+      const timeoutError = createActivityTimeoutError(
+        abortController.signal,
+        `Activity execution timeout after ${timeoutMs}ms`
+      )
       abortController.abort()
-      reject(new Error(`Activity execution timeout after ${timeoutMs}ms`))
+      reject(timeoutError)
     }, timeoutMs)
   })
 
@@ -2709,6 +2748,48 @@ function raceAbortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T>
       }
     )
   })
+}
+
+/**
+ * Activity signals that are waiting on an effect which cannot be cancelled,
+ * with a description of that effect for the timeout error.
+ */
+const uncancellableEffects = new WeakMap<AbortSignal, string>()
+
+/**
+ * Start `start()` and wait for it like `raceAbortable`, for an effect that
+ * takes no AbortSignal. While it runs, a timeout of this activity rejects with
+ * `ActivityOutcomeUnknownError` (see `createActivityTimeoutError`): the effect
+ * may still complete after the timeout, so retrying could repeat it.
+ */
+async function awaitUncancellableEffect<T>(
+  signal: AbortSignal | undefined,
+  description: string,
+  start: () => Promise<T>
+): Promise<T> {
+  if (!signal) return await start()
+  throwIfAborted(signal)
+  uncancellableEffects.set(signal, description)
+  try {
+    return await raceAbortable(start(), signal)
+  } finally {
+    uncancellableEffects.delete(signal)
+  }
+}
+
+/**
+ * The error an activity timeout rejects with, on both the synchronous path
+ * (`executeWithTimeout`) and the async worker. Call it before aborting
+ * `signal`. When the activity is waiting on an effect that cannot be
+ * cancelled, the result is an `ActivityOutcomeUnknownError`, which is not
+ * retried.
+ */
+export function createActivityTimeoutError(signal: AbortSignal, message: string): Error {
+  const effect = uncancellableEffects.get(signal)
+  if (effect === undefined) return new Error(message)
+  return new ActivityOutcomeUnknownError(
+    `${message}; ${effect}, so the activity is not retried: the outcome is unknown and a retry could repeat it`
+  )
 }
 
 bindActivityExecutor({
