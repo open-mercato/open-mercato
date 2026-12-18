@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-portal-logout-revoke-jwt-session",
+  "title": "Customer portal logout leaves the backing session live when only the JWT is sent",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/portal-logout-revoke-jwt-session",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:32:54.183Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "yarn workspace @open-mercato/core jest src/modules/customer_accounts/api/portal/__tests__/logout.route.test.ts",
+    "red": {
+      "state": "16e71d5cb9df",
+      "code": 1,
+      "at": "2026-12-18T23:32:37.608Z"
+    }
+  }
+}
