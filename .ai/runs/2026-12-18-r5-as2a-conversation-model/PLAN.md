@@ -20,7 +20,7 @@
 | 2 | 2.2 | Privacy class assisted_selling.conversations with export handler and DI key | inline | done | 1962b52019 |
 | 2 | 2.3 | Encryption maps and the encryption-map backfill migration | inline | done | 77fe077893 |
 | 3 | 3.1 | Organization scope, cart access, rep participant and feature-check helpers | inline | done | e4f9a33ab5 |
-| 3 | 3.2 | Open-thread command and request validators | inline | todo | — |
+| 3 | 3.2 | Open-thread command and request validators | inline | done | a359712278 |
 | 3 | 3.3 | GET and POST /api/assisted_selling/threads with i18n | inline | todo | — |
 | 4 | 4.1 | Playwright TC-ASSIST-002 staff threads API | inline | todo | — |
 | 4 | 4.2 | Playwright TC-ASSIST-003 encryption-map backfill | inline | todo | — |

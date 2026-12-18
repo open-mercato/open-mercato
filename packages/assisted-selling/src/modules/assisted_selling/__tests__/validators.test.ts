@@ -1,5 +1,7 @@
 import {
   assistedSellingReleaseModeSchema,
+  assistedSellingThreadListQuerySchema,
+  assistedSellingThreadOpenRequestSchema,
   assistedSellingStoreSettingsSaveSchema,
   assistedSellingStoreSettingsUpdateSchema,
 } from '../data/validators'
@@ -108,5 +110,46 @@ describe('assisted_selling store settings save schema (scoping)', () => {
       mode: 'both',
     })
     expect(parsed.success).toBe(false)
+  })
+})
+
+describe('assistedSellingThreadOpenRequestSchema', () => {
+  const cartId = '44444444-4444-4444-8444-444444444444'
+
+  it('accepts a cart id with or without a message and trims the message', () => {
+    expect(assistedSellingThreadOpenRequestSchema.parse({ cartId })).toEqual({ cartId })
+    expect(assistedSellingThreadOpenRequestSchema.parse({ cartId, message: '  Hello  ' })).toEqual({ cartId, message: 'Hello' })
+    expect(assistedSellingThreadOpenRequestSchema.parse({ cartId, message: '   ' })).toEqual({ cartId, message: '' })
+  })
+
+  it('caps the trimmed message at 2000 characters', () => {
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId, message: `  ${'a'.repeat(2000)}  ` }).success).toBe(true)
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId, message: 'a'.repeat(2001) }).success).toBe(false)
+  })
+
+  it('refuses a non-uuid cart id, a missing cart id and unknown keys', () => {
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId: 'cart-1' }).success).toBe(false)
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({}).success).toBe(false)
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId, organizationId: cartId }).success).toBe(false)
+  })
+})
+
+describe('assistedSellingThreadListQuerySchema', () => {
+  const uuid = '55555555-5555-4555-8555-555555555555'
+
+  it('coerces paging and accepts every filter', () => {
+    expect(
+      assistedSellingThreadListQuerySchema.parse({ page: '2', pageSize: '100', storeId: uuid, status: 'closed', assignedActorId: uuid, hasLiveProposals: 'false' }),
+    ).toEqual({ page: 2, pageSize: 100, storeId: uuid, status: 'closed', assignedActorId: uuid, hasLiveProposals: 'false' })
+    expect(assistedSellingThreadListQuerySchema.parse({ assignedActorId: 'me' }).assignedActorId).toBe('me')
+    expect(assistedSellingThreadListQuerySchema.parse({ assignedActorId: 'unassigned' }).assignedActorId).toBe('unassigned')
+  })
+
+  it('refuses pageSize above 100, an unknown status and a malformed assignee', () => {
+    expect(assistedSellingThreadListQuerySchema.safeParse({ pageSize: '101' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ pageSize: '0' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ status: 'archived' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ assignedActorId: 'someone' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ storeId: 'store-1' }).success).toBe(false)
   })
 })
