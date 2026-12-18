@@ -12,3 +12,7 @@
 - Draft PR #13130 opened and claimed (comment 7841983981).
 - Package typecheck and tests (128) pass; core privacy-table-coverage and moved-modules compat pass; `yarn generate` clean.
 - Decision: `data-exit.ts` keeps `assisted_selling_proposals.ai_pending_action_id`; the omission list names only the Phase 3 `ai_*` message columns (PLAN Decision 22).
+
+## 2026-12-18T15:28:09Z — final gate
+- validation.commands green except pre-existing yarn test failures (Polish locale, bc-guard CPU budget under load (passes alone), bwrap sandbox).
+- Playwright TC-ASSIST-002/003 not run locally (no stack); CI is their first run.
