@@ -161,7 +161,7 @@ export async function isSalesOrderCancelled(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   })
-  return isCancelledOrderStatus(order?.status)
+  return isCancelledOrderStatus(order?.status) || isCancelledOrderStatus(order?.fulfillment_status)
 }
 
 const ORDER_LINE_PAGE_SIZE = 1000
