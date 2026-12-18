@@ -12,6 +12,8 @@ const mockResolveCompanyCustomFieldRouting = jest.fn()
 const mockMergeCompanyCustomFieldValues = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
+const mockGetGrantedFeatures = jest.fn()
+const mockGetConfigRecord = jest.fn()
 
 const mockEm = {
   findOne: jest.fn(),
@@ -32,7 +34,8 @@ let mockBaseCurrencyRegistered = false
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { getGrantedFeatures: async () => ['customers.*'] }
+    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
+    if (token === 'moduleConfigService') return { getRecord: mockGetConfigRecord }
     if (token === 'baseCurrencyService') {
       if (!mockBaseCurrencyRegistered) throw new Error('[internal] baseCurrencyService is not registered')
       return mockBaseCurrencyService
@@ -168,6 +171,8 @@ describe('GET /api/customers/companies/[id] — deal KPI status vocabulary (#466
     mockEm.count.mockReset()
     mockEm.count.mockResolvedValue(0)
     mockContainer.resolve.mockClear()
+    mockGetGrantedFeatures.mockReset().mockResolvedValue(['customers.*'])
+    mockGetConfigRecord.mockReset().mockResolvedValue(null)
     mockBaseCurrencyRegistered = false
     mockBaseCurrencyService.resolveBaseCurrency.mockReset()
 
@@ -249,6 +254,42 @@ describe('GET /api/customers/companies/[id] — deal KPI status vocabulary (#466
     expect(kpis.completedDealsCount).toBe(0)
     expect(kpis.ltvValue).toBeNull()
   })
+
+  it('classifies company KPIs with the owning tenant vocabulary', async () => {
+    mockGetConfigRecord.mockResolvedValue({
+      source: 'tenant', tenantId: 'tenant-1',
+      value: { won: ['contract_signed'], lost: ['declined'], closed: ['archived'] },
+    })
+    mockCompany()
+    mockDealLinks([
+      { id: 'deal-won', status: 'contract_signed', valueAmount: '4000', valueCurrency: 'PLN' },
+      { id: 'deal-lost', status: 'declined', valueAmount: '2500', valueCurrency: 'PLN' },
+      { id: 'deal-open', status: 'negotiations', valueAmount: '700', valueCurrency: 'PLN' },
+    ])
+
+    const kpis = await fetchKpis()
+
+    expect(kpis.activeDealsCount).toBe(1)
+    expect(kpis.activeDealsValue).toBe(700)
+    expect(kpis.completedDealsCount).toBe(1)
+    expect(kpis.ltvValue).toBe(4000)
+    expect(mockGetConfigRecord).toHaveBeenCalledWith('customers', 'dealStatusVocabulary', { tenantId: 'tenant-1' })
+  })
+
+  it('omits deal KPIs and never loads deal links without deal viewing permission', async () => {
+    mockGetGrantedFeatures.mockResolvedValue(['customers.companies.view'])
+    mockCompany()
+    mockDealLinks([
+      { id: 'deal-won', status: 'win', valueAmount: '4000', valueCurrency: 'PLN' },
+    ])
+
+    const kpis = await fetchKpis()
+
+    for (const field of ['activeDealsCount', 'activeDealsValue', 'completedDealsCount', 'ltvValue', 'dealCurrency']) {
+      expect(kpis).not.toHaveProperty(field)
+    }
+    expect(mockFindWithDecryption.mock.calls.some((call) => call[1]?.name === 'CustomerDealCompanyLink')).toBe(false)
+  })
 })
 
 // Regression for issue #8242: with no deal to read a currency from, the KPI bar fell back to a
@@ -256,6 +297,8 @@ describe('GET /api/customers/companies/[id] — deal KPI status vocabulary (#466
 describe('GET /api/customers/companies/[id] — deal KPI currency fallback (#8242)', () => {
   beforeEach(() => {
     jest.resetModules()
+    mockGetGrantedFeatures.mockReset().mockResolvedValue(['customers.*'])
+    mockGetConfigRecord.mockReset().mockResolvedValue(null)
     mockGetAuthFromRequest.mockReset()
     mockFindWithDecryption.mockReset()
     mockFindOneWithDecryption.mockReset()
