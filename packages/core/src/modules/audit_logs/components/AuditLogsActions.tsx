@@ -4,7 +4,7 @@ import { formatResource } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { DataTable, type PaginationProps } from '@open-mercato/ui/backend/DataTable'
+import { DataTable, type DataTableExportConfig, type PaginationProps } from '@open-mercato/ui/backend/DataTable'
 import type { RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -72,6 +72,7 @@ export function AuditLogsActions({
   onUndoError,
   onRedoError,
   pagination,
+  exporter,
 }: {
   items: ActionLogItem[] | undefined
   onRefresh: () => Promise<void>
@@ -81,6 +82,7 @@ export function AuditLogsActions({
   onUndoError?: (reason?: string) => void
   onRedoError?: (reason?: string) => void
   pagination?: PaginationProps
+  exporter?: DataTableExportConfig
 }) {
   const t = useT()
   const locale = useLocale()
@@ -324,6 +326,7 @@ export function AuditLogsActions({
         isLoading={Boolean(isLoading) || Boolean(undoingToken) || Boolean(redoingId)}
         onRowClick={(item) => setSelected(item)}
         pagination={pagination}
+        exporter={exporter}
       />
       {selected ? (
         <ActionLogDetailsDialog

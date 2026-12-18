@@ -1,5 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import path from 'node:path';
+import { require as tsxRequire } from 'tsx/cjs/api';
 import {
   discoverIntegrationSpecFiles,
   filterIntegrationSpecsForModules,
@@ -7,6 +8,13 @@ import {
   parseIntegrationModuleList,
   parseIntegrationSpecList,
 } from '../../../packages/cli/src/lib/testing/integration-discovery';
+
+const { installNextSubpathResolveHook } = tsxRequire(
+  '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook',
+  __filename,
+) as typeof import('@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook');
+
+installNextSubpathResolveHook();
 
 process.env.ENABLE_CRUD_API_CACHE ??= 'true';
 

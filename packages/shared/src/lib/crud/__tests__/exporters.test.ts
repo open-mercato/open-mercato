@@ -36,7 +36,7 @@ describe('CRUD export serializers', () => {
     }
     expect(serializeExport(prepared, 'csv').body.split('\n')).toEqual([
       'Name',
-      "x;'=1+1;y",
+      `"x;'=1+1;y"`,
     ])
     expect(JSON.parse(serializeExport(prepared, 'json').body)).toEqual([
       { Name: 'x;=1+1;y' },
@@ -128,4 +128,38 @@ describe('CRUD export serializers', () => {
       expect(xmlBody).toContain('<foo_bar_2>second</foo_bar_2>')
     })
   })
+  it('quotes semicolons in headers and values without changing safe ordinary text', () => {
+    const serialized = serializeExport({
+      columns: [{ field: 'name', header: 'Name; Region' }, { field: 'quantity', header: 'Quantity' }],
+      rows: [{ name: 'Acme; North', quantity: -2 }],
+    }, 'csv')
+    expect(serialized.body).toBe('"Name; Region",Quantity\n"Acme; North",-2')
+  })
+
+  it('exports opt-in semicolon CSV with UTF-8 BOM, quote doubling and embedded newlines', () => {
+    const prepared = {
+      columns: [{ field: 'label', header: 'Label; region' }, { field: 'amount', header: 'Amount' }],
+      rows: [{ label: 'Łódź; "North"\r\n東京', amount: -2 }],
+    }
+    expect(serializeExport(prepared, 'csv', { delimiter: ';', utf8Bom: true }).body)
+      .toBe('\uFEFF"Label; region";Amount\n"Łódź; ""North""\r\n東京";-2')
+    expect(serializeExport(prepared, 'csv').body)
+      .toBe('"Label; region",Amount\n"Łódź; ""North""\r\n東京",-2')
+  })
+
+  it('keeps formula protection, safe structured values and default signatures in both CSV dialects', () => {
+    const prepared = {
+      columns: [{ field: 'label', header: '=Header' }, { field: 'details', header: 'Details' }],
+      rows: [{ label: 'x;=1+1', details: { site: 'North; Annex' } }],
+    }
+    expect(serializeExport(prepared, 'csv', { delimiter: ';' }).body)
+      .toBe(`'=Header;Details\n"x;'=1+1";"{""site"":""North; Annex""}"`)
+    expect(serializeExport(prepared, 'csv', { delimiter: ',' }))
+      .toEqual(serializeExport(prepared, 'csv'))
+    for (const format of ['json', 'xml', 'markdown'] as const) {
+      expect(serializeExport(prepared, format, { delimiter: ';', utf8Bom: true }))
+        .toEqual(serializeExport(prepared, format))
+    }
+  })
+
 })

@@ -12,7 +12,7 @@ import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercat
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import type { AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 
-export const integrationMeta = { dependsOnModules: ['catalog'] }
+export const integrationMeta = { dependsOnModules: ['catalog', 'attachments'] }
 
 test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage before confirmation writes', async ({ request }) => {
   expect(['1', 'true']).toContain(process.env.OM_INTEGRATION_TEST)
@@ -24,6 +24,7 @@ test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage be
       { bootstrapFromAppRoot }, { createRequestContainer }, { prepareMutation },
       { seedAgentRegistryForTests, resetAgentRegistryForTests }, { loadAllModuleTools },
       { registerMcpTool, getToolRegistry, unregisterMcpTool }, { POST }, { getOrm }, { POST: cancel },
+      { getAttachmentAccessRegistry },
     ] = await Promise.all([
       import('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
       import('@open-mercato/shared/lib/di/container'),
@@ -34,11 +35,14 @@ test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage be
       import('@open-mercato/ai-assistant/modules/ai_assistant/api/ai/actions/[id]/confirm/route'),
       import('@open-mercato/shared/lib/db/mikro'),
       import('@open-mercato/ai-assistant/modules/ai_assistant/api/ai/actions/[id]/cancel/route'),
+      import('@open-mercato/core/modules/attachments/lib/access-registry'),
     ])
     const token = await getAuthToken(request, 'admin')
     const { tenantId, organizationId, userId } = getTokenScope(token)
     const productId = await createProductFixture(request, token, { title: `IT scope ${randomUUID()}`, sku: `IT-SCOPE-${randomUUID()}` })
     const client = new Client({ connectionString: process.env.DATABASE_URL })
+    const partitionId = randomUUID()
+    const partitionCode = `it-scope-${partitionId}`
     const attachmentIds = [randomUUID(), randomUUID(), randomUUID()]
     const actionIds: string[] = []
     const toolName = `it_attachment_${randomUUID().replaceAll('-', '')}`
@@ -50,6 +54,7 @@ test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage be
       await client.connect()
       await bootstrapFromAppRoot(path.resolve(process.cwd(), 'apps/mercato'))
       expect(didBootstrapRegistrationsFail(), 'Attachment owner policies must load in the test worker').toBe(false)
+      expect(getAttachmentAccessRegistry().invalid, 'Attachment access registry must load successfully').toBe(false)
       container = await createRequestContainer()
       const queryLogger = (await getOrm()).config.getLogger()
       const originalLogQuery = queryLogger.logQuery
@@ -82,10 +87,13 @@ test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage be
         },
       }
       registerMcpTool(tool, { moduleId: 'ai_assistant' })
+      await client.query(`insert into attachment_partitions (id, code, title, tenant_id, organization_id, storage_driver, is_public, requires_ocr, created_at, updated_at)
+        values ($1, $2, 'Attachment scope fixture', $3, $4, 'local', false, false, now(), now())`,
+      [partitionId, partitionCode, tenantId, organizationId])
       for (const [index, id] of attachmentIds.entries()) {
         await client.query(`insert into attachments (id, entity_id, record_id, organization_id, tenant_id, partition_code, file_name, mime_type, file_size, storage_driver, storage_path, url, created_at)
-          values ($1, 'catalog:product', $2, $3, $4, 'private', 'scope.txt', 'text/plain', 1, 'local', $5, '/scope.txt', now())`,
-        [id, productId, index === 1 ? randomUUID() : organizationId, index === 2 ? randomUUID() : tenantId, `it-scope/${id}`])
+          values ($1, 'catalog:product', $2, $3, $4, $6, 'scope.txt', 'text/plain', 1, 'local', $5, '/scope.txt', now())`,
+        [id, productId, index === 1 ? randomUUID() : organizationId, index === 2 ? randomUUID() : tenantId, `it-scope/${id}`, partitionCode])
       }
       const registeredTool = getToolRegistry().getTool(toolName)!
       for (const [index, attachmentId] of attachmentIds.entries()) {
@@ -140,6 +148,7 @@ test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage be
         await client.query('delete from notifications where tenant_id = $1 and organization_id = $2 and source_entity_id = any($3::uuid[])', [tenantId, organizationId, actionIds])
         await client.query('delete from ai_pending_actions where id = any($1::uuid[])', [actionIds])
         await client.query('delete from attachments where id = any($1::uuid[])', [attachmentIds])
+        await client.query('delete from attachment_partitions where id = $1 and tenant_id = $2 and organization_id = $3', [partitionId, tenantId, organizationId])
       } finally {
         await client.end()
         await container?.dispose()
