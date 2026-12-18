@@ -24,7 +24,7 @@
 | 3 | 3.3 | GET and POST /api/assisted_selling/threads with i18n | inline | done | 6eef302bed |
 | 4 | 4.1 | Playwright TC-ASSIST-002 staff threads API | inline | done | 880467b858 |
 | 4 | 4.2 | Playwright TC-ASSIST-003 encryption-map backfill | inline | done | 66e8faa3b8 |
-| 4 | 4.3 | Upgrade note fragment assisted-selling-conversations | inline | todo | — |
+| 4 | 4.3 | Upgrade note fragment assisted-selling-conversations | inline | done | bacf6ae650 |
 
 ## Goal
 
