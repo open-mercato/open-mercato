@@ -29,6 +29,7 @@ export type FilterDef = {
   // Optional async loader for options (used by select/tags/combobox)
   loadOptions?: (query?: string) => Promise<FilterOption[]>
   multiple?: boolean
+  allowCustomValues?: boolean
   placeholder?: string
   group?: string
   formatValue?: (value: string) => string
@@ -196,6 +197,14 @@ export function FilterOverlay({
     onClear?.()
   }
 
+  // Every control is named by its filter's visible label: single controls point at the label with
+  // aria-labelledby, composite widgets (date range, tags, combobox, multi-select) sit in a group
+  // named the same way. Without it a select announces its value and a text input its placeholder.
+  const labelIdPrefix = React.useId()
+  const labelIdFor = (filterId: string) => `${labelIdPrefix}-filter-${filterId}-label`
+  const isComposite = (f: FilterDef) =>
+    f.type === 'dateRange' || f.type === 'tags' || f.type === 'combobox' || (f.type === 'select' && !!f.multiple)
+
   const tagLoaders = React.useMemo(() => {
     const map = new Map<string, (q?: string) => Promise<Array<string | TagsInputOption>>>()
     for (const f of stableFilters) {
@@ -257,18 +266,28 @@ export function FilterOverlay({
             <div className="flex-1 overflow-auto p-4 space-y-4">
               {extraContent ? <div className="space-y-2 rounded-md border bg-muted/30 p-3">{extraContent}</div> : null}
               {filters.map((f) => (
-                <div key={f.id} className="space-y-2">
-                  <div className="flex items-center gap-1.5 text-sm font-medium">
-                    {f.label}
-                    {f.tooltip ? (
+                <div
+                  key={f.id}
+                  className="space-y-2"
+                  role={isComposite(f) ? 'group' : undefined}
+                  aria-labelledby={isComposite(f) ? labelIdFor(f.id) : undefined}
+                >
+                  {f.tooltip ? (
+                    <div className="flex items-center gap-1.5 text-sm font-medium">
+                      <span id={labelIdFor(f.id)}>{f.label}</span>
                       <SimpleTooltip content={f.tooltip}>
                         <Info className="size-3.5 text-muted-foreground" aria-label="More information" />
                       </SimpleTooltip>
-                    ) : null}
-                  </div>
+                    </div>
+                  ) : (
+                    <div id={labelIdFor(f.id)} className="flex items-center gap-1.5 text-sm font-medium">
+                      {f.label}
+                    </div>
+                  )}
                   {f.type === 'text' && (
                     <input
                       type="text"
+                      aria-labelledby={labelIdFor(f.id)}
                       className="w-full h-11 rounded border px-2 text-sm"
                       placeholder={f.placeholder}
                       value={values[f.id] ?? ''}
@@ -376,7 +395,7 @@ export function FilterOverlay({
                           value={values[f.id] || undefined}
                           onValueChange={(next) => setValue(f.id, next || undefined)}
                         >
-                          <SelectTrigger size="lg">
+                          <SelectTrigger size="lg" aria-labelledby={labelIdFor(f.id)}>
                             <SelectValue placeholder={t('ui.forms.select.emptyOption', '—')} />
                           </SelectTrigger>
                           <SelectContent>
@@ -456,7 +475,7 @@ export function FilterOverlay({
                         value={arr}
                         suggestions={suggestionList}
                         loadSuggestions={loadSuggestions}
-                        allowCustomValues={false}
+                        allowCustomValues={f.allowCustomValues ?? false}
                         resolveLabel={resolveTagLabel}
                         resolveDescription={resolveTagDescription}
                         placeholder={f.placeholder}
@@ -475,7 +494,7 @@ export function FilterOverlay({
                             else if (next === 'false') setValue(f.id, false)
                           }}
                         >
-                          <SelectTrigger size="lg">
+                          <SelectTrigger size="lg" aria-labelledby={labelIdFor(f.id)}>
                             <SelectValue placeholder={t('ui.forms.select.emptyOption', '—')} />
                           </SelectTrigger>
                           <SelectContent>

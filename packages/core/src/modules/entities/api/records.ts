@@ -404,11 +404,19 @@ export async function POST(req: Request) {
     const norm = normalizeValues(values)
 
     // Validate against custom field definitions
+    let fieldErrors: Record<string, string> | undefined
     try {
       const { validateCustomFieldValuesServer } = await import('../lib/validation')
       const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true })
-      if (!check.ok) return NextResponse.json({ error: 'Validation failed', fields: check.fieldErrors }, { status: 400 })
+      if (!check.ok) fieldErrors = check.fieldErrors
     } catch { /* ignore if helper missing */ }
+    if (fieldErrors) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({
+        error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+        fields: fieldErrors,
+      }, { status: 400 })
+    }
 
     const normalizedRecordId = (() => {
       const raw = String(recordId || '').trim()
@@ -497,11 +505,19 @@ export async function PUT(req: Request) {
 
     // Validate against custom field definitions. An update merges into the stored record, so a
     // required field may be omitted (it keeps its value) but not cleared; a create needs them all.
+    let fieldErrors: Record<string, string> | undefined
     try {
       const { validateCustomFieldValuesServer } = await import('../lib/validation')
       const check = await validateCustomFieldValuesServer(em, { entityId, organizationId: targetOrgId, tenantId: auth.tenantId!, values: norm, rejectUndeclaredKeys: true, partial: !createsRecord })
-      if (!check.ok) return NextResponse.json({ error: 'Validation failed', fields: check.fieldErrors }, { status: 400 })
+      if (!check.ok) fieldErrors = check.fieldErrors
     } catch { /* ignore if helper missing */ }
+    if (fieldErrors) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({
+        error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+        fields: fieldErrors,
+      }, { status: 400 })
+    }
 
     if (createsRecord) {
       const created = await de.createCustomEntityRecord({

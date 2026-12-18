@@ -7,7 +7,8 @@ import { apiError, authorizeSubjectScope, resolveDataExitRequest } from '../../.
 import { dataExitErrorSchema } from '../../../lib/apiSchemas'
 import { recordSubjectDsrAction } from '../../../lib/subjectAudit'
 import { estimateSubjects } from '../../../lib/subjectEstimator'
-import { buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
+import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
+import { DataExitError } from '../../../lib/tableJsonExporter'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['data_exit.subject_export'] },
@@ -26,7 +27,19 @@ export async function POST(req: Request) {
   const authorized = await authorizeSubjectScope(ctx, parsed.data)
   if (!authorized.ok) return authorized.response
 
-  const registry = buildSubjectPrivacyRegistry()
+  const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+    orm: ctx.em,
+    container: ctx.container,
+    requireOrmMetadata: true,
+  })
+  try {
+    assertKnownSubjectKinds(registry, parsed.data.subjects)
+  } catch (error) {
+    if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+      return apiError('unknown_subject_kind', 422)
+    }
+    throw error
+  }
   const estimate = await estimateSubjects(
     { container: ctx.container, registry },
     {
@@ -72,7 +85,13 @@ const estimateResponseSchema = z.object({
     files: z.number(),
     bytes: z.number(),
   }),
-  notCovered: z.array(z.object({ moduleId: z.string(), reason: z.string() })),
+  notCovered: z.array(
+    z.object({
+      moduleId: z.string(),
+      reason: z.string(),
+      tables: z.array(z.string()).optional(),
+    }),
+  ),
 })
 
 export const openApi: OpenApiRouteDoc = {

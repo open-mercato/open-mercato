@@ -3148,6 +3148,8 @@ function isMainModule(): boolean {
 }
 
 export async function main(): Promise<void> {
+  const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+  assertEncryptionKeyPolicy()
   const [
     { Connection, Server },
     { bootstrapFromAppRoot },

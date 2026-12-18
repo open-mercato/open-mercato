@@ -12,6 +12,7 @@
 // suite; the block below is deliberately narrow, proving only the three orchestration
 // properties Step 2.4 named.
 
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { evaluatePromotions, isPromotionEligible } from '../evaluation-engine'
 import { clearableEndOfDayDateSchema } from '../../data/validators'
 import type { EvaluationInput, NormalizedPromotion } from '../types'
@@ -183,6 +184,48 @@ describe('evaluatePromotions — ordering, cumulativity, and tag exclusion acros
     expect(result.appliedPromotions[0].effects).toEqual([
       { type: 'CART_DISCOUNT', appliesTo: 'order', currency: 'USD', label: { en: 'Test' }, amountNet: '0.00', amountGross: '0.00', basis: 'net' },
     ])
+  })
+})
+
+function deliveryPromotion(): NormalizedPromotion {
+  return promotion({
+    rootGroup: {
+      operator: 'and',
+      rules: [{ type: 'delivery_method', config: { deliveryMethodCode: 'standard' } }],
+      benefits: [
+        {
+          type: 'delivery_discount',
+          appliesTo: 'order',
+          config: { deliveryMethodCode: 'standard', discountType: 'percentage', value: '50', labels: { en: 'Free delivery' } },
+        },
+      ],
+      children: [],
+    },
+  })
+}
+
+describe('evaluatePromotions — delivery promotions', () => {
+  it('matches the delivery_method rule and resolves a gross DELIVERY_DISCOUNT when the caller supplies delivery context', () => {
+    const deliveryCost = restoreMoney({ amount: '10.00', currencyCode: 'USD', currencyDecimalPlaces: 2 })
+    const result = evaluatePromotions([deliveryPromotion()], input({ deliveryMethodCode: 'standard', deliveryCost }))
+
+    expect(result.appliedPromotions).toHaveLength(1)
+    expect(result.appliedPromotions[0].effects).toEqual([
+      {
+        type: 'DELIVERY_DISCOUNT',
+        appliesTo: 'order',
+        currency: 'USD',
+        label: { en: 'Free delivery' },
+        deliveryMethodCode: 'standard',
+        amountNet: '-5.00',
+        amountGross: '-5.00',
+        basis: 'gross',
+      },
+    ])
+  })
+
+  it('never matches the promotion when the caller omits delivery context (cart stage)', () => {
+    expect(evaluatePromotions([deliveryPromotion()], input()).appliedPromotions).toEqual([])
   })
 })
 

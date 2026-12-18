@@ -15,8 +15,16 @@ import { ActivitiesSection } from '../ActivitiesSection'
 
 const readApiResultOrThrowMock = jest.fn()
 const apiCallMock = jest.fn()
+let mockBackendChrome: { payload: { grantedFeatures?: string[] } | null; isReady: boolean } = {
+  payload: { grantedFeatures: ['auth.users.list'] },
+  isReady: true,
+}
 
 let mockCanDeleteActivity = true
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => mockBackendChrome,
+}))
 
 jest.mock('../hooks/useActivityDeleteAccess', () => ({
   useActivityDeleteAccess: () => () => mockCanDeleteActivity,
@@ -147,6 +155,10 @@ beforeEach(() => {
   readApiResultOrThrowMock.mockReset()
   apiCallMock.mockReset()
   activityTimelineMock.mockClear()
+  mockBackendChrome = {
+    payload: { grantedFeatures: ['auth.users.list'] },
+    isReady: true,
+  }
   readApiResultOrThrowMock.mockResolvedValue(interactionsFor(AUTHOR_IDS))
 })
 
@@ -241,5 +253,38 @@ describe('ActivitiesSection author lookup', () => {
 
     // `name` is what `/api/auth/users` emits; the email is only the fallback.
     await waitFor(() => expect(authorNamesFromTimeline()[AUTHOR_IDS[0]]).toBe('Ada Lovelace'))
+  })
+
+  it('does not call /api/auth/users when auth.users.list is not granted', async () => {
+    mockBackendChrome = { payload: { grantedFeatures: ['customers.*'] }, isReady: true }
+    readApiResultOrThrowMock.mockResolvedValue(interactionsFor([AUTHOR_IDS[0]]))
+
+    renderSection()
+
+    await waitFor(() => expect(authorNamesFromTimeline()).toEqual({ [AUTHOR_IDS[0]]: null }))
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('does not call /api/auth/users while backend chrome is not ready', async () => {
+    mockBackendChrome = { payload: null, isReady: false }
+    readApiResultOrThrowMock.mockResolvedValue(interactionsFor([AUTHOR_IDS[0]]))
+
+    renderSection()
+
+    await waitFor(() => expect(authorNamesFromTimeline()).toEqual({ [AUTHOR_IDS[0]]: null }))
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('resolves missing author names when granted via an auth wildcard', async () => {
+    mockBackendChrome = { payload: { grantedFeatures: ['auth.*'] }, isReady: true }
+    readApiResultOrThrowMock.mockResolvedValue(interactionsFor([AUTHOR_IDS[0]]))
+    apiCallMock.mockResolvedValue(okResponse([
+      { id: AUTHOR_IDS[0], name: 'Grace Hopper', email: 'grace@example.com' },
+    ]))
+
+    renderSection()
+
+    await waitFor(() => expect(authorNamesFromTimeline()[AUTHOR_IDS[0]]).toBe('Grace Hopper'))
+    expect(userLookupBatches()).toEqual([[AUTHOR_IDS[0]]])
   })
 })

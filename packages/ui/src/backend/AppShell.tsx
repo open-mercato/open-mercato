@@ -31,6 +31,7 @@ import { dismissRecordConflict } from './conflicts/store'
 import { ProgressTopBar } from './progress/ProgressTopBar'
 import { PartialIndexBanner } from './indexes/PartialIndexBanner'
 import { OrganizationScopeBoundary } from './OrganizationScopeBoundary'
+import { ClientBulkOperationSwitchGuard } from './ClientBulkOperationSwitchGuard'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { slugifySidebarId } from '@open-mercato/shared/modules/navigation/sidebarPreferences'
 import type { BackendChromeBrand } from '@open-mercato/shared/modules/navigation/backendChrome'
@@ -1053,20 +1054,21 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
           <nav className="flex flex-col gap-2">
           {sortedSections.map((section, sectionIndex) => {
             const sectionNavQueryActive = hideSearch ? false : navQueryActive
+            const sectionLabel = section.labelKey ? t(section.labelKey, section.label) : section.label
+            const sectionMatches = sectionNavQueryActive && matchesQuery(sectionLabel)
             const matchesItemQuery = (item: typeof section.items[number]): boolean => {
               if (!sectionNavQueryActive) return true
               const label = item.labelKey ? t(item.labelKey, item.label) : item.label
               if (matchesQuery(label)) return true
               return Array.isArray(item.children) && item.children.some(matchesItemQuery)
             }
-            const visibleItems = sectionNavQueryActive
+            const visibleItems = sectionNavQueryActive && !sectionMatches
               ? section.items.filter(matchesItemQuery)
               : section.items
             if (visibleItems.length === 0) return null
             const sortedItems = [...visibleItems].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-            const sectionLabel = section.labelKey ? t(section.labelKey, section.label) : section.label
             const sectionKey = `settings:${section.id}`
-            const open = openGroups[sectionKey] !== false
+            const open = sectionNavQueryActive ? true : openGroups[sectionKey] !== false
             const sortSectionItems = (items: typeof section.items = []) =>
               [...items].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
             const filterChildren = (children: typeof section.items | undefined) => {
@@ -1314,10 +1316,11 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
                     ) : null}
                     {mainGroups.map((g, gi) => {
                       const groupId = resolveGroupKey(g)
+                      const groupMatches = navQueryActive && matchesQuery(g.name)
                       const open = navQueryActive ? true : openGroups[groupId] !== false
                       const visibleItems = g.items.filter((item) => {
                         if (item.hidden === true) return false
-                        if (!navQueryActive) return true
+                        if (!navQueryActive || groupMatches) return true
                         if (matchesQuery(item.title)) return true
                         const itemChildren = (item.children ?? []).filter((c) => c.hidden !== true)
                         return itemChildren.some((c) => matchesQuery(c.title))
@@ -1741,6 +1744,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
             <RecordConflictBanner />
           </div>
           <ProgressTopBar t={t} completedAutoHideMs={progressCompletedAutoHideMs} />
+          <ClientBulkOperationSwitchGuard />
         </div>
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
@@ -1754,7 +1758,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
             context={injectionContext}
           />
           <div id="om-top-banners" className="mb-3 space-y-2 empty:hidden" />
-          <OrganizationScopeBoundary active={isOnSettingsPath}>
+          <OrganizationScopeBoundary active>
             <BackendRecordInjectionContextProvider setCurrentRecordInjectionContext={setCurrentRecordInjectionContext}>
               {children}
             </BackendRecordInjectionContextProvider>

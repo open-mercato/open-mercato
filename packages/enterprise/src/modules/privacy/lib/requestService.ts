@@ -885,12 +885,12 @@ export function createPrivacyRequestService(deps: {
     },
 
     async listStaffRequests(input: ListPrivacyRequestsInput) {
-      const where: Record<string, unknown> = { deletedAt: null }
+      const tenantId = input.actor.tenantId
+      if (!tenantId) {
+        return { items: [], total: 0, page: input.page, pageSize: input.pageSize, totalPages: 0 }
+      }
+      const where: Record<string, unknown> = { deletedAt: null, tenantId }
       if (!input.actor.isSuperAdmin || input.actor.isApiKey) {
-        if (!input.actor.tenantId) {
-          return { items: [], total: 0, page: input.page, pageSize: input.pageSize, totalPages: 0 }
-        }
-        where.tenantId = input.actor.tenantId
         if (input.actor.allowedOrganizationIds !== null) {
           if (input.actor.allowedOrganizationIds.length === 0) {
             return { items: [], total: 0, page: input.page, pageSize: input.pageSize, totalPages: 0 }
@@ -900,10 +900,7 @@ export function createPrivacyRequestService(deps: {
       }
 
       if (input.organizationId) {
-        assertActorScope(input.actor, {
-          tenantId: (where.tenantId as string | undefined) ?? input.actor.tenantId ?? '',
-          organizationId: input.organizationId,
-        })
+        assertActorScope(input.actor, { tenantId, organizationId: input.organizationId })
         where.organizationId = input.organizationId
       }
       if (input.state) where.state = input.state
@@ -928,7 +925,7 @@ export function createPrivacyRequestService(deps: {
           limit: input.pageSize,
           offset: (input.page - 1) * input.pageSize,
         },
-        { tenantId: input.actor.isSuperAdmin ? undefined : (input.actor.tenantId ?? undefined) },
+        { tenantId },
       )
       return {
         items: rows.map(serializeRequestListRow),

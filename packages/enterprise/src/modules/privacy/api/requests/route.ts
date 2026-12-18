@@ -24,18 +24,22 @@ export const metadata = {
 }
 
 export async function GET(req: Request) {
-  const resolved = await resolvePrivacyStaffRequest(req, ['privacy.requests.view'])
+  const parsed = privacyListQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
+  const resolved = await resolvePrivacyStaffRequest(req, ['privacy.requests.view'], {
+    useInboxOrganization: parsed.success && parsed.data.organizationId === undefined,
+  })
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
 
-  const parsed = privacyListQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
   }
+  if (!ctx.actor.tenantId) return privacyApiError('scope_forbidden', 403)
 
   try {
     const service = ctx.container.resolve('privacyRequestService') as PrivacyRequestService
     const query = parsed.data
+    const organizationId = query.organizationId ?? (ctx.actor.isApiKey ? undefined : ctx.actor.organizationId ?? undefined)
     const [result, capabilities] = await Promise.all([
       service.listStaffRequests({
         actor: ctx.actor,
@@ -45,12 +49,12 @@ export async function GET(req: Request) {
         state: query.state,
         right: query.right,
         source: query.source,
-        organizationId: query.organizationId,
+        organizationId,
         receivedFrom: query.receivedFrom,
         receivedTo: query.receivedTo,
       }),
       service.getDataExitCapabilities({
-        tenantId: ctx.actor.tenantId ?? '',
+        tenantId: ctx.actor.tenantId,
         organizationId: query.organizationId ?? ctx.actor.organizationId ?? null,
       }),
     ])
@@ -61,7 +65,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const resolved = await resolvePrivacyStaffRequest(req, ['privacy.requests.intake'])
+  const resolved = await resolvePrivacyStaffRequest(req, ['privacy.requests.intake'], { useInboxOrganization: true })
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
 
@@ -87,6 +91,14 @@ export async function POST(req: Request) {
       : parsed.data.organizationId !== undefined
         ? parsed.data.organizationId
         : (ctx.actor.organizationId ?? null)
+
+  if (
+    organizationId === null &&
+    parsed.data.organizationId !== null &&
+    parsed.data.tenantScopeWide !== true
+  ) {
+    return privacyApiError('scope_forbidden', 403)
+  }
 
   if (
     organizationId === null &&

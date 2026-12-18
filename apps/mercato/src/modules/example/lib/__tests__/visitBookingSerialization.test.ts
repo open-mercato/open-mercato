@@ -88,7 +88,7 @@ function lockingEntityManager(manager: AdvisoryLockManager, acquiredKeys: string
   let inTransaction = false
   let releases: Array<() => void> = []
   const em = {
-    fork: jest.fn(() => em),
+    fork: jest.fn<unknown, []>(),
     isInTransaction: () => inTransaction,
     begin: async () => {
       if (inTransaction) throw new Error('Nested transaction')
@@ -115,6 +115,7 @@ function lockingEntityManager(manager: AdvisoryLockManager, acquiredKeys: string
       releases = []
     },
   }
+  em.fork.mockReturnValue(em)
   return em
 }
 
@@ -550,19 +551,25 @@ describe('Visit booking command serialization', () => {
       expect(mockEvaluateVisitAvailability).not.toHaveBeenCalled()
     })
 
-    it('reads a governed interaction under the locks with the system availability subject', async () => {
+    it('resolves tenant decryption and system access for locked interaction and availability reads', async () => {
       const hook: AccessScopeQueryHook = {
         governs: (entityId) => entityId.startsWith('customers:'),
         decide: jest.fn(async (_entityId, subject) => subject.kind === 'system'
           ? { kind: 'unrestricted' as const }
           : { kind: 'deny' as const, reason: 'principal-cannot-see-row' }),
       }
+      const encryptionService = { decryptEntityPayload: jest.fn() }
       const container = {
-        resolve: (token: string) => token === 'accessScopeQueryHook' ? hook : visitContainer().resolve(token),
+        resolve: (token: string) => {
+          if (token === 'tenantEncryptionService') return encryptionService
+          return token === 'accessScopeQueryHook' ? hook : visitContainer().resolve(token)
+        },
       }
       const queriedHooks: unknown[] = []
+      const encryptionResolvers: unknown[] = []
       mockQuery.mockImplementation(async (entity: string, options: Record<string, unknown>, engineArgs: unknown[]) => {
         const resolveHook = engineArgs[3] as () => AccessScopeQueryHook | null
+        encryptionResolvers.push(engineArgs[2])
         queriedHooks.push(resolveHook())
         const access = await prepareQueryRowAccess(resolveHook(), entity, options as never)
         if (access?.rootDenied) return { items: [], total: 0 }
@@ -572,6 +579,7 @@ describe('Visit booking command serialization', () => {
         input: { staffUserIds: string[] }
         queryEngine: { constructorArgs: unknown[] }
       }) => {
+        encryptionResolvers.push(queryEngine.constructorArgs[2])
         queriedHooks.push((queryEngine.constructorArgs[3] as () => unknown)())
         return input.staffUserIds.map((id) => ({ type: 'staff', id, status: 'available', reasonKey: null }))
       })
@@ -590,6 +598,9 @@ describe('Visit booking command serialization', () => {
       )
       expect(hook.decide).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'principal' }))
       expect(mockEvaluateVisitAvailability).toHaveBeenCalledTimes(1)
+      for (const resolveEncryption of encryptionResolvers) {
+        expect(typeof resolveEncryption === 'function' && resolveEncryption()).toBe(encryptionService)
+      }
       expect(queriedHooks.length).toBeGreaterThanOrEqual(2)
       expect(queriedHooks.every((resolved) => resolved === hook)).toBe(true)
     })

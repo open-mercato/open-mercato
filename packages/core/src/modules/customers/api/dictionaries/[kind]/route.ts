@@ -19,6 +19,7 @@ import {
   resolveDictionaryEntrySortMode,
   sortDictionaryEntries,
 } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
+import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadRoleTypeUsageMap, resolveRoleTypeUsageKey } from '../../../lib/roleTypeUsage'
@@ -230,28 +231,44 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
     const organizationId = requireDictionaryOrganizationId(context, mappedKind)
     let body = postSchema.parse(await readJsonSafe(req, {}))
-    const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await runRouteMutationGuards({
-      container: context.container,
-      req,
-      auth: {
-        tenantId: context.tenantId,
-        organizationId,
-        userId: guardUserId,
-      },
-      input: {
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: '',
-        operation: 'create',
-        mutationPayload: body,
-      },
-      legacyOperation: 'create',
-    })
-    if (!guardResult.ok) {
-      return guardResult.response
+    const scope = { tenantId: context.tenantId, organizationId }
+    const resolveTarget = async (payload: typeof body) => {
+      const existing = await findOneWithDecryption(
+        context.em,
+        CustomerDictionaryEntry,
+        { ...scope, kind: mappedKind, normalizedValue: normalizeDictionaryValue(payload.value) },
+        { fields: ['id'] },
+        scope,
+      )
+      return {
+        operation: existing && !payload.createOnly ? 'update' : 'create',
+        resourceId: existing?.id ?? null,
+      } as const
     }
-    if (guardResult.modifiedPayload) {
-      body = postSchema.parse(guardResult.modifiedPayload)
+    const validate = (target: Awaited<ReturnType<typeof resolveTarget>>, payload: typeof body) =>
+      runRouteMutationGuards({
+        container: context.container,
+        req,
+        auth: { ...scope, userId: resolveDictionaryActorId(context.auth) },
+        input: { resourceKind: 'customers.dictionary_entry', ...target, mutationPayload: payload },
+        legacyOperation: 'create',
+        legacyValidationResourceId: '',
+      })
+
+    let target = await resolveTarget(body)
+    let guard = await validate(target, body)
+    for (let pass = 1; guard.ok && guard.modifiedPayload; pass++) {
+      body = postSchema.parse(guard.modifiedPayload)
+      const rewrittenTarget = await resolveTarget(body)
+      if (rewrittenTarget.operation === target.operation && rewrittenTarget.resourceId === target.resourceId) break
+      if (pass === 2) {
+        throw new CrudHttpError(409, { error: context.translate('customers.errors.dictionary_guard_target_changed') })
+      }
+      target = rewrittenTarget
+      guard = await validate(target, body)
+    }
+    if (!guard.ok) {
+      return guard.response
     }
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } =
@@ -266,6 +283,8 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
           icon: body.icon,
           behavior: body.behavior,
           ...(body.createOnly ? { createOnly: true } : {}),
+          expectedOperation: target.operation,
+          expectedEntryId: target.resourceId,
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
@@ -280,7 +299,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       organizationIds: [entry.organizationId],
     })
 
-    await guardResult.runAfterSuccess(entry.id)
+    await guard.runAfterSuccess(entry.id)
 
     const response = NextResponse.json(
       {

@@ -1,9 +1,37 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'messages:retention-prune',
+      name: 'Messages access token retention prune',
+      description: 'Prunes expired message access tokens on an installation-wide daily schedule.',
+      tables: ['message_access_tokens'],
+      envVars: ['OM_MESSAGES_MESSAGE_ACCESS_TOKENS_RETENTION_DAYS'],
+    },
+  ],
+  tenantPurge: {
+    message_access_tokens: {
+      kind: 'parent_links',
+      links: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }],
+    },
+    message_objects: {
+      kind: 'parent_links',
+      links: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }],
+    },
+    message_recipients: {
+      kind: 'parent_links',
+      links: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }],
+    },
+  },
   dataClasses: [
     {
       id: 'messages.messages',
+      retentionPolicy: {
+        mode: 'operational',
+        scheduleKeys: ['messages:retention-prune'],
+        reason: 'Message records follow the controller lifecycle. Expired message access tokens are pruned on schedule.',
+      },
       subjectKinds: ['auth:user', 'customers:person', 'customer_accounts:user'],
       identifierKinds: ['user_id', 'person_id', 'portal_user_id', 'email'],
       tables: [

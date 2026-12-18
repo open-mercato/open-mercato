@@ -11,6 +11,7 @@ import type {
   AvailabilityState,
 } from '@open-mercato/shared/lib/availability'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
+import type { MoneyInput } from '@open-mercato/shared/lib/money'
 import { CatalogProductPrice } from '@open-mercato/core/modules/catalog/data/entities'
 import { buildPriceRowFilter, resolvePriceVariantId } from '@open-mercato/core/modules/catalog/lib/pricing'
 import type { PriceRow, PricingContext } from '@open-mercato/core/modules/catalog/lib/pricing'
@@ -24,13 +25,14 @@ import type { SalesDocumentAmounts } from '@open-mercato/core/modules/sales/lib/
 import { Promotion } from '@open-mercato/promotions/modules/promotions/data/entities'
 
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
-import type { CartPromotionScope, CartStatus, CartTaxMode } from '../data/entities'
+import type { CartKind, CartLineUnitPriceOverrideBasis, CartPromotionScope, CartStatus, CartTaxMode } from '../data/entities'
 import { toCartLineSnapshot } from '../commands/lines'
 import type { CartLineSnapshot } from '../commands/lines'
 import type { CartMergeSummary } from '../commands/merge'
 import type { CartPriceChange } from './reprice'
 import { resolveCartWarningMessage } from './warningMessages'
 import { resolveCartCurrencyDecimalPlaces, resolvedPriceString } from './exactPricing'
+import { hasUnitPriceOverride, readUnitPriceOverride } from './unitPriceOverride'
 
 // Step 5.2 — PLAN.md's own plan-correction note: Step 4.5's `commands/cart.ts` deferred
 // building "the richer public `CartView` envelope (§10.1 ... that lands with the routes and
@@ -231,6 +233,20 @@ export type CartLineNextTierView = {
 export type CartLineView = CartLineSnapshot & {
   nextTier: CartLineNextTierView | null
   availabilityState: CartLineAvailabilityView
+  /** Admin detail only (`includeAdminLineFields`, §10.2, D-CA4a-2); never on the public §10.1 view. */
+  unitPriceOverride?: CartLineUnitPriceOverrideView | null
+}
+
+export type CartLineUnitPriceOverrideView = MoneyInput & { basis: CartLineUnitPriceOverrideBasis }
+
+function toUnitPriceOverrideView(line: CartLine, cart: Cart): CartLineUnitPriceOverrideView | null {
+  const override = readUnitPriceOverride(line)
+  if (!override) return null
+  return {
+    amount: override.amount,
+    currencyCode: line.unitPriceOverride?.currencyCode ?? cart.currencyCode,
+    basis: override.basis,
+  }
 }
 
 /**
@@ -423,6 +439,10 @@ export type BuildCartResponseEnvelopeParams = {
    * result already carries the derived summary, so this is passed through verbatim rather
    * than re-derived from anything this function would otherwise fetch. */
   mergeSummary?: MergeSummary
+  /** The cart role to read; `basket` (every `/current/*` caller) unless an admin route asks for a proposal. */
+  kind?: CartKind
+  /** Admin detail (§10.2): each line also carries `unitPriceOverride`. */
+  includeAdminLineFields?: boolean
 }
 
 /**
@@ -470,7 +490,7 @@ export async function buildCartResponseEnvelope(params: BuildCartResponseEnvelop
   const cart = await findOneWithDecryption(
     em,
     Cart,
-    { id: params.cartId, tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'basket' as const },
+    { id: params.cartId, tenantId: scope.tenantId, organizationId: scope.organizationId, kind: params.kind ?? 'basket' },
     {},
     scope,
   )
@@ -532,14 +552,20 @@ export async function buildCartResponseEnvelope(params: BuildCartResponseEnvelop
   for (const line of lines) {
     const rows = filterRowsForVariant(rowsByProduct.get(line.productId) ?? [], line.variantId ?? null)
     let nextTier: CartLineNextTierView | null = null
-    if (rows.length) {
+    // §4.2 (D-R5-19): an override line has no tier ladder, so `nextTier` stays null.
+    if (rows.length && !hasUnitPriceOverride(line)) {
       const context = buildBuyerPricingContext(cart, Number(line.quantity), now, currencyDecimalPlaces)
       const resolved = await buyerPricingService.resolveLinePrice(em, rows, context, scope)
       nextTier = buildNextTierView(resolved, cart)
     }
     const availabilityKey = availabilityItemKey({ catalogProductId: line.productId, catalogVariantId: line.variantId ?? null })
     const availabilityState = toCartLineAvailability(availabilityResult.byItem[availabilityKey] ?? null)
-    lineViews.push({ ...toCartLineSnapshot(line), nextTier, availabilityState })
+    lineViews.push({
+      ...toCartLineSnapshot(line),
+      nextTier,
+      availabilityState,
+      ...(params.includeAdminLineFields ? { unitPriceOverride: toUnitPriceOverrideView(line, cart) } : {}),
+    })
   }
 
   const lineCount = lineViews.length

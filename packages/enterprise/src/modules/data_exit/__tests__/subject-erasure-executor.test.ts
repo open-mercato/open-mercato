@@ -627,4 +627,251 @@ describe('subjectErasureExecutor and worker dispatch', () => {
     expect(executeErasure).toHaveBeenCalledTimes(1)
     expect(freeBytes).not.toHaveBeenCalled()
   })
+
+  it('refuses at pre-flight with coverage_unknown before any lock or write when an uncovered module or table appears', async () => {
+    const cleanRegistry = buildSubjectPrivacyRegistry(modules)
+    const uncoveredRegistry = buildSubjectPrivacyRegistry(
+      [...modules, { id: 'fixture_uncovered' }],
+      undefined,
+      {
+        activeTables: [
+          { tableName: 'sales_orders', moduleId: 'sales' },
+          { tableName: 'customer_entities', moduleId: 'customers' },
+          { tableName: 'customer_people', moduleId: 'customers' },
+          { tableName: 'fixture_uncovered_records', moduleId: 'fixture_uncovered' },
+        ],
+        requireOrmMetadata: true,
+      },
+    )
+    const lockSubject = jest.fn()
+    const applyMutation = jest.fn()
+    const beginEffects = jest.fn(async () => true)
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: {
+        eraseSubject: async (_req, opts) => {
+          if (!opts.dryRun) applyMutation('sales')
+          return { deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+        },
+      },
+      customersPrivacyHandler: {
+        lockSubject,
+        eraseSubject: async (_req, opts) => {
+          if (!opts.dryRun) applyMutation('customers')
+          return { deleted: 1, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+        },
+      },
+      searchPrivacyHandler: {
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [] }),
+      },
+    }
+
+    const queuedRun = await confirmedRun(makeRun({ erasurePolicy: 'strict' }), cleanRegistry, handlers, [personA])
+    const result = await executeSubjectErasure(
+      {
+        run: queuedRun,
+        subjectRequest: {
+          subjects: [personA],
+          identifiers: [{ kind: 'email', value: 'uncovered@example.com' }],
+        },
+        registry: uncoveredRegistry,
+      },
+      {
+        container: {} as any,
+        resolveHandler: (dc) => handlers[dc.handler] ?? null,
+        beginEffects,
+      },
+    )
+
+    expect(result.status).toBe('refused')
+    expect(result.errorCode).toBe('coverage_unknown')
+    expect(result.report).toBeNull()
+    expect(result.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          moduleId: 'fixture_uncovered',
+          table: 'fixture_uncovered_records',
+          reason: 'coverage_unknown',
+          canFallbackAnonymize: false,
+        }),
+      ]),
+    )
+    expect(result.scrubbedSubjectRequest?.identifiers).toEqual([])
+    expect(beginEffects).not.toHaveBeenCalled()
+    expect(lockSubject).not.toHaveBeenCalled()
+    expect(applyMutation).not.toHaveBeenCalled()
+  })
+
+  it('refuses a run with a missing or forged planHash before starting effects', async () => {
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const lockSubject = jest.fn()
+    const applyMutation = jest.fn()
+    const beginEffects = jest.fn(async () => true)
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: {
+        eraseSubject: async (_req, opts) => {
+          if (!opts.dryRun) applyMutation('sales')
+          return { deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+        },
+      },
+      customersPrivacyHandler: {
+        lockSubject,
+        eraseSubject: async (_req, opts) => {
+          if (!opts.dryRun) applyMutation('customers')
+          return { deleted: 1, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+        },
+      },
+      searchPrivacyHandler: {
+        postErase: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [] }),
+      },
+    }
+
+    for (const planHash of [null, 'forged-digest-value'] as const) {
+      const result = await executeSubjectErasure(
+        {
+          run: makeRun({ erasurePolicy: 'strict', planHash }),
+          subjectRequest: { subjects: [personA], identifiers: [] },
+          registry,
+        },
+        {
+          container: {} as any,
+          resolveHandler: (dc) => handlers[dc.handler] ?? null,
+          beginEffects,
+        },
+      )
+      expect(result.status).toBe('refused')
+      expect(result.errorCode).toBe('plan_stale')
+      expect(result.report).toBeNull()
+    }
+    expect(beginEffects).not.toHaveBeenCalled()
+    expect(lockSubject).not.toHaveBeenCalled()
+    expect(applyMutation).not.toHaveBeenCalled()
+  })
+
+  it('keeps resumed incomplete runs incomplete without new domain writes or certificate when coverage becomes unknown', async () => {
+    const uncoveredRegistry = buildSubjectPrivacyRegistry(
+      [...modules, { id: 'fixture_uncovered' }],
+      undefined,
+      {
+        activeTables: [
+          { tableName: 'sales_orders', moduleId: 'sales' },
+          { tableName: 'customer_entities', moduleId: 'customers' },
+          { tableName: 'customer_people', moduleId: 'customers' },
+          { tableName: 'fixture_uncovered_records', moduleId: 'fixture_uncovered' },
+        ],
+        requireOrmMetadata: true,
+      },
+    )
+
+    const lockSubject = jest.fn()
+    const domainWrite = jest.fn()
+    const postEraseSpy = jest.fn(async (ctx) => ({
+      deleted: ctx.deletedRefs.length,
+      anonymized: 0,
+      retained: [],
+      touched: [],
+      filesToDelete: [],
+    }))
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: { eraseSubject: domainWrite },
+      customersPrivacyHandler: { lockSubject, eraseSubject: domainWrite },
+      searchPrivacyHandler: { postErase: postEraseSpy },
+    }
+
+    const committedRef = { entityType: 'sales:sales_order', recordId: 'ord-1', organizationId: orgId }
+    const resumed = await executeSubjectErasure(
+      {
+        run: makeRun({ erasurePolicy: 'strict' }),
+        subjectRequest: { subjects: [personA], identifiers: [] },
+        registry: uncoveredRegistry,
+        existingCheckpoint: {
+          version: 1,
+          via: 'api',
+          effectsStarted: true,
+          domainEffectsCommitted: true,
+          lockedSubjects: [],
+          escalatedSubjects: [],
+          touchedRefs: [committedRef],
+          deletedRefs: [committedRef],
+          anonymizedRefs: [],
+          filesToDelete: [],
+          receiptWatermark: 1,
+          cleanupWatermark: 0,
+        },
+      },
+      {
+        container: {} as any,
+        resolveHandler: (dc) => handlers[dc.handler] ?? null,
+      },
+    )
+
+    expect(resumed.status).toBe('incomplete')
+    expect(resumed.errorCode).toBe('coverage_unknown')
+    expect(resumed.report).toBeNull()
+    expect(resumed.scrubbedSubjectRequest).toBeNull()
+    expect(resumed.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          moduleId: 'fixture_uncovered',
+          table: 'fixture_uncovered_records',
+          reason: 'coverage_unknown',
+          canFallbackAnonymize: false,
+        }),
+      ]),
+    )
+    expect(lockSubject).not.toHaveBeenCalled()
+    expect(domainWrite).not.toHaveBeenCalled()
+    // Cleanup still runs for already-committed refs with empty subjects
+    expect(postEraseSpy).toHaveBeenCalledTimes(1)
+    expect(postEraseSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ subjects: [], deletedRefs: [committedRef] }),
+      expect.objectContaining({ dryRun: false }),
+    )
+  })
+
+  it('executes subject erasure and post_erase cleanup when legacy callers omit SubjectPrivacyRegistry.subjectKinds', async () => {
+    const built = buildSubjectPrivacyRegistry(modules)
+    const { subjectKinds: _omitted, ...legacyRegistry } = built
+    const seenPostSubjects: unknown[] = []
+    const noopResult = { deleted: 1, anonymized: 0, retained: [], touched: [], filesToDelete: [] }
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: { eraseSubject: async () => ({ ...noopResult, deleted: 0 }) },
+      customersPrivacyHandler: { eraseSubject: async () => noopResult },
+      searchPrivacyHandler: {
+        postErase: async (ctx, options) => {
+          if (!options.dryRun) seenPostSubjects.push(...ctx.subjects)
+          return { deleted: 0, anonymized: 1, retained: [], touched: [], filesToDelete: [] }
+        },
+      },
+    }
+    const run = await confirmedRun(makeRun(), built, handlers, [personA])
+
+    await expect(
+      executeSubjectErasure(
+        {
+          run,
+          registry: legacyRegistry,
+          subjectRequest: { subjects: [{ kind: 'sales:sales_order', id: personA.id }], identifiers: [] },
+        },
+        {
+          container: {} as any,
+          resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null,
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    const result = await executeSubjectErasure(
+      {
+        run,
+        registry: legacyRegistry,
+        subjectRequest: { subjects: [personA], identifiers: [] },
+      },
+      {
+        container: {} as any,
+        resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null,
+      },
+    )
+
+    expect(result.status).toBe('completed')
+    expect(seenPostSubjects).toEqual([{ kind: personA.kind, id: personA.id }])
+  })
 })

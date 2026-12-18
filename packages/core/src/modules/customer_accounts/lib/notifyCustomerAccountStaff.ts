@@ -5,7 +5,9 @@ import { resolveNotificationService } from '@open-mercato/core/modules/notificat
 import { resolveNotificationActionHref } from '@open-mercato/core/modules/notifications/lib/safeHref'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CustomerUser } from '../data/entities'
 import { notificationTypes } from '../notifications'
+import { DOMAIN_OWNERSHIP_UNVERIFIED } from './domainMappingLifecycle'
 import { arePortalNotificationsAvailable } from './portalNotificationsAvailability'
 
 const logger = createLogger('customer_accounts').child({ component: 'staff-notifications' })
@@ -23,16 +25,30 @@ export async function notifyCustomerAccountStaff(
   type: StaffNotificationType,
 ): Promise<void> {
   if (!payload || typeof payload !== 'object') return
-  const { id, tenantId, organizationId, email, reason } = payload as Record<string, unknown>
+  const { id, tenantId, organizationId, email, reason, emailVerified } = payload as Record<string, unknown>
   if (typeof id !== 'string' || !id || typeof tenantId !== 'string' || !tenantId ||
       typeof organizationId !== 'string' || !organizationId) return
   if (ctx.tenantId !== tenantId || ctx.organizationId !== organizationId) return
 
   const isSignup = type === 'customer_accounts.user.signup'
   if (isSignup && (typeof email !== 'string' || !email)) return
+  // Public self-signups emit customer_accounts.user.created before email verification.
+  // Skip notifying staff until the email address is verified to prevent unauthenticated
+  // notification/email fan-out amplification.
+  if (isSignup && emailVerified === false) return
 
   try {
-    if (!arePortalNotificationsAvailable(ctx.resolve<EntityManager>('em'))) return
+    const em = ctx.resolve<EntityManager>('em')
+    if (!arePortalNotificationsAvailable(em)) return
+
+    if (isSignup && em.getMetadata?.().find(CustomerUser)) {
+      const existingUser = await em.findOne(
+        CustomerUser,
+        { id, tenantId, organizationId, deletedAt: null },
+        { fields: ['id', 'isActive', 'emailVerifiedAt'] },
+      )
+      if (existingUser && (!existingUser.isActive || !existingUser.emailVerifiedAt)) return
+    }
 
     const typeDefinition = notificationTypes.find((definition) => definition.type === type)
     if (!typeDefinition) throw new Error(`[internal] Customer account notification type is missing: ${type}`)
@@ -44,7 +60,7 @@ export async function notifyCustomerAccountStaff(
       groupKey: id,
       linkHref: resolveNotificationActionHref(typeDefinition.linkHref, encodeURIComponent(id)),
       bodyVariables: type === 'customer_accounts.domain_mapping.dns_failed'
-        ? { reason: typeof reason === 'string' ? reason : '' }
+        ? { reason: typeof reason === 'string' && reason !== DOMAIN_OWNERSHIP_UNVERIFIED ? reason : '' }
         : undefined,
     })
     const notificationService = resolveNotificationService(ctx.container ?? ctx)

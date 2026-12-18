@@ -30,3 +30,11 @@ export async function resolvePendingActionAlreadyResolvedMessage(): Promise<stri
   const { translate } = await resolveTranslations()
   return translate('ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody')
 }
+
+export async function resolvePendingActionExecutionFailedMessage(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate(
+    'ai_assistant.pendingActions.errors.execution_failed',
+    'The action was approved but failed while running.',
+  )
+}

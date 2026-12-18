@@ -7,6 +7,10 @@ import type {
   PrivacyDecisionCode,
   PrivacyIdentityAssuranceState,
   PrivacyIpAttribution,
+  PrivacyOperationKind,
+  PrivacyOperationStatus,
+  PrivacyOperationTriggerSource,
+  PrivacyPlanTokenStatus,
   PrivacyRecorderActorKind,
   PrivacyRequestSource,
   PrivacyRequestState,
@@ -309,4 +313,142 @@ export class PrivacyRequestEvent {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'privacy_governance_plans' })
+@Unique({ name: 'privacy_governance_plans_token_hash_unique', properties: ['tokenHash'] })
+@Index({ name: 'privacy_governance_plans_tenant_kind_expires_idx', properties: ['tenantId', 'kind', 'expiresAt'] })
+@Index({ name: 'privacy_governance_plans_actor_kind_idx', properties: ['actorUserId', 'kind', 'createdAt'] })
+export class PrivacyGovernancePlan {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'actorIsApiKey' | 'canApply' | 'status'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'token_hash', type: 'text' })
+  tokenHash!: string
+
+  @Property({ name: 'plan_digest', type: 'text' })
+  planDigest!: string
+
+  @Property({ type: 'text' })
+  kind!: PrivacyOperationKind
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'actor_user_id', type: 'text' })
+  actorUserId!: string
+
+  @Property({ name: 'actor_is_api_key', type: 'boolean', default: false })
+  actorIsApiKey: boolean = false
+
+  @Property({ name: 'policy_snapshot_json', type: 'jsonb' })
+  policySnapshotJson!: Record<string, unknown>
+
+  @Property({ name: 'target_deleted_at', type: Date, nullable: true })
+  targetDeletedAt?: Date | null
+
+  @Property({ name: 'confirmation_phrase', type: 'text', nullable: true })
+  confirmationPhrase?: string | null
+
+  @Property({ name: 'can_apply', type: 'boolean', default: true })
+  canApply: boolean = true
+
+  @Property({ type: 'text', default: 'active' })
+  status: PrivacyPlanTokenStatus = 'active'
+
+  @Property({ name: 'expires_at', type: Date })
+  expiresAt!: Date
+
+  @Property({ name: 'consumed_at', type: Date, nullable: true })
+  consumedAt?: Date | null
+
+  @Property({ name: 'consumed_operation_id', type: 'uuid', nullable: true })
+  consumedOperationId?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+@Entity({ tableName: 'privacy_governance_operations' })
+@Index({ name: 'privacy_governance_operations_tenant_kind_created_idx', properties: ['tenantId', 'kind', 'createdAt'] })
+@Index({ name: 'privacy_governance_operations_status_lease_idx', properties: ['status', 'leaseExpiresAt'] })
+@Index({
+  name: 'privacy_governance_operations_one_active_per_tenant_kind',
+  expression:
+    'create unique index "privacy_governance_operations_one_active_per_tenant_kind" on "privacy_governance_operations" ("tenant_id", "kind") where "status" in (\'queued\', \'running\')',
+})
+export class PrivacyGovernanceOperation {
+  [OptionalProps]?:
+    | 'createdAt'
+    | 'updatedAt'
+    | 'triggerSource'
+    | 'actorIsApiKey'
+    | 'attemptCount'
+    | 'countsJson'
+    | 'unresolvedStoresJson'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ type: 'text' })
+  kind!: PrivacyOperationKind
+
+  @Property({ name: 'trigger_source', type: 'text', default: 'manual_api' })
+  triggerSource: PrivacyOperationTriggerSource = 'manual_api'
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'actor_user_id', type: 'text', nullable: true })
+  actorUserId?: string | null
+
+  @Property({ name: 'actor_is_api_key', type: 'boolean', default: false })
+  actorIsApiKey: boolean = false
+
+  @Property({ name: 'plan_id', type: 'uuid', nullable: true })
+  planId?: string | null
+
+  @Property({ name: 'plan_digest', type: 'text' })
+  planDigest!: string
+
+  @Property({ type: 'text' })
+  status!: PrivacyOperationStatus
+
+  @Property({ name: 'lease_id', type: 'uuid', nullable: true })
+  leaseId?: string | null
+
+  @Property({ name: 'lease_expires_at', type: Date, nullable: true })
+  leaseExpiresAt?: Date | null
+
+  @Property({ name: 'attempt_count', type: 'integer', default: 0 })
+  attemptCount: number = 0
+
+  @Property({ name: 'counts_json', type: 'jsonb', defaultRaw: `'{}'::jsonb` })
+  countsJson: Record<string, unknown> = {}
+
+  @Property({ name: 'unresolved_stores_json', type: 'jsonb', defaultRaw: `'[]'::jsonb` })
+  unresolvedStoresJson: Array<Record<string, unknown>> = []
+
+  @Property({ name: 'policy_snapshot_json', type: 'jsonb', nullable: true })
+  policySnapshotJson?: Record<string, unknown> | null
+
+  @Property({ name: 'last_error_code', type: 'text', nullable: true })
+  lastErrorCode?: string | null
+
+  @Property({ name: 'started_at', type: Date, nullable: true })
+  startedAt?: Date | null
+
+  @Property({ name: 'completed_at', type: Date, nullable: true })
+  completedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }

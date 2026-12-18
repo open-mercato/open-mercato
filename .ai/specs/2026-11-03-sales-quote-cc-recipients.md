@@ -101,6 +101,8 @@ Nothing is removed, renamed or narrowed, so no deprecation bridge is needed. Req
 - UI: invalid pending text blocks the send and keeps the dialog open.
 - UI: Enter keeps rejected addresses editable, semicolons separate addresses, and reaching and leaving the limit preserves keyboard focus.
 - UI: reopening the dialog pre-fills the list.
+- UI: the exact #11002 two-separator sequence at zero delay preserves two chips and the third pending address, with no page or console errors.
+- Component: CC list, draft, and validation state live inside the mounted send dialog. Typing and committing tags do not rerender the surrounding document page. The page receives the validated recipients only when sending. `QuoteSendDialog.test.tsx` covers this boundary, Ctrl+Enter submission, invalid drafts, reopening, and limit/removal focus.
 
 Failed-copy and throwing-reporter behaviour is covered by `sales/api/__tests__/quotes.acceptance.test.ts`.
 
@@ -108,3 +110,5 @@ Failed-copy and throwing-reporter behaviour is covered by `sales/api/__tests__/q
 
 - 2026-11-03: Written with the implementation to record the additive contract.
 - 2026-11-26: Recorded the CC separator, validation, and keyboard focus fixes for #9555.
+
+- 2026-12-16: Isolated dialog CC state from document-page updates and added zero-delay controlled-parent and quote-route regressions for #11002.

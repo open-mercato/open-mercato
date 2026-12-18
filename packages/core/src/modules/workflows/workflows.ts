@@ -144,6 +144,7 @@ const checkoutDemo = defineWorkflow({
       stepType: 'USER_TASK',
       description: 'Collect customer shipping and contact information',
       userTaskConfig: {
+        assignedTo: '{{workflow.initiatedBy}}',
         formSchema: {
           type: 'object',
           properties: {
