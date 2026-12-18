@@ -177,7 +177,7 @@ const inventoryProfileValidationError = {
 
 const inventoryProfileTrackedStockError = {
   status: 409,
-  description: 'Lot or serial tracking would be turned off while the covered variants still hold lot- or serial-tracked stock (code `inventory_profile_has_tracked_stock`).',
+  description: 'The profile would be deleted, or its lot or serial tracking turned off, while the covered variants still hold lot- or serial-tracked stock (code `inventory_profile_has_tracked_stock`).',
   schema: z.object({ error: z.string(), code: z.literal('inventory_profile_has_tracked_stock') }),
 }
 

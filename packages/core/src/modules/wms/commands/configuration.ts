@@ -763,6 +763,8 @@ async function assertProfileChangeKeepsTrackedStock(
       `select id from catalog_product_variants
        where product_id = ? and organization_id = ? and tenant_id = ? and deleted_at is null`,
       [profile.catalogProductId, profile.organizationId, profile.tenantId],
+      'all',
+      em.getTransactionContext?.(),
     )
     const variantProfiles = variantRows.length
       ? await findWithDecryption(
