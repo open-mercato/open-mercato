@@ -405,6 +405,7 @@ describe('WmsReservationService.reserveInTransaction', () => {
 
     findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
       if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryBalance) return balance
       return null
     })
     findWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {

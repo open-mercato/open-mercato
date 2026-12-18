@@ -664,6 +664,7 @@ async function lockCandidateBalances(
     ensureTenantScope(ctx, balance.tenantId)
     ensureOrganizationScope(ctx, balance.organizationId)
     if (!isBalanceLocationReservable(balance)) continue
+    if (balance.location.deletedAt) continue
     reservable.push(balance)
   }
   return reservable
