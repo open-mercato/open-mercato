@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-18-ms365-delta-page-byte-budget",
+  "title": "MS365 delta/list page accumulates parsed messages with no byte bound",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/ms365-delta-page-byte-budget",
+  "stages": {
+    "diagnose": {
+      "status": "pending"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/channel-ms365 && npx jest src/modules/channel_ms365/lib/__tests__/adapter.test.ts -t 'page byte budget'",
+    "red": {
+      "state": "4095ed321d06",
+      "code": 1,
+      "at": "2026-12-18T22:56:45.019Z"
+    }
+  }
+}
