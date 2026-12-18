@@ -174,5 +174,37 @@ describe('shipping-service createShipment idempotency', () => {
     expect((second as { id: string }).id).not.toBe((first as { id: string }).id)
     expect(em._shipments.size).toBe(2)
     expect(em._claims.size).toBe(0)
+    for (const [adapterInput] of adapterCreateShipment.mock.calls as unknown as Array<[AnyRecord]>) {
+      expect(adapterInput).not.toHaveProperty('idempotencyKey')
+    }
+  })
+
+  test('forwards the idempotency key to the adapter', async () => {
+    const em = makeMockEm()
+    const service = createShippingCarrierService({ em: em as never, integrationCredentialsService: integrationCredentialsService as never })
+
+    await service.createShipment(buildInput({ idempotencyKey: 'idem-forward' }) as never)
+
+    expect(adapterCreateShipment).toHaveBeenCalledTimes(1)
+    expect(adapterCreateShipment).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: 'idem-forward' }))
+  })
+
+  test('a retry after the adapter throws reaches the adapter again with the same key', async () => {
+    const em = makeMockEm()
+    const service = createShippingCarrierService({ em: em as never, integrationCredentialsService: integrationCredentialsService as never })
+    const input = buildInput({ idempotencyKey: 'idem-retry' })
+    // The carrier created the shipment, then a follow-up call inside the adapter failed.
+    adapterCreateShipment.mockImplementationOnce(async () => {
+      throw new Error('carrier follow-up call failed')
+    })
+
+    await expect(service.createShipment(input as never)).rejects.toThrow('carrier follow-up call failed')
+    expect(em._claims.size).toBe(0)
+
+    await service.createShipment(input as never)
+
+    expect(adapterCreateShipment).toHaveBeenCalledTimes(2)
+    const keys = (adapterCreateShipment.mock.calls as unknown as Array<[AnyRecord]>).map(([adapterInput]) => adapterInput.idempotencyKey)
+    expect(keys).toEqual(['idem-retry', 'idem-retry'])
   })
 })

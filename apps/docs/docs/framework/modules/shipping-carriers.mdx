@@ -54,6 +54,10 @@ const myCarrier: ShippingAdapter = {
 }
 ```
 
+### Shipment idempotency
+
+When the caller sends an `idempotencyKey`, `createShipment` receives it as `input.idempotencyKey`. The service keeps a claim for the key and replays the stored shipment on a repeated request. If `createShipment` throws, the service releases the claim, so a retry calls the adapter again. An adapter that makes more than one carrier call per shipment (create, then buy or fetch the label) should use the key to make the remote create idempotent: send it as the carrier's idempotency header, or look up an existing shipment by reference before creating a new one.
+
 ## Unified shipment status
 
 | Status | Meaning |
