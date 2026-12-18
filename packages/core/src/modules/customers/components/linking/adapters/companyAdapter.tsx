@@ -32,7 +32,6 @@ type CompanyAdapterOptions = {
   confirmButtonLabel: string
   excludeLinkedPersonId?: string
   excludeIds?: string[]
-  organizationId?: string | null
   defaultAvatarIcon?: React.ReactNode
   pageSize?: number
   addNew?: LinkEntityAdapter<CompanyDetails>['addNew']
@@ -201,9 +200,6 @@ export function createCompanyLinkAdapter(
     }
     if (options.excludeLinkedPersonId) {
       params.set('excludeLinkedPersonId', options.excludeLinkedPersonId)
-    }
-    if (options.organizationId) {
-      params.set('exactOrganizationId', options.organizationId)
     }
     if (filterId && filterId !== 'all') {
       params.set('industry', filterId)

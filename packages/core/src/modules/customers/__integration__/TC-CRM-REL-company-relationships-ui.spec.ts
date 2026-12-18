@@ -18,7 +18,7 @@ import {
 } from './helpers/companyLinksFixtures'
 
 /**
- * TC-CRM-REL-002, 007, 008, 009 and 012 (UI): relationship types in settings and the
+ * TC-CRM-REL-002, 007, 008, 009, 012 and 013 (UI): relationship types in settings and the
  * Relationships tab on the v2 company page.
  * Spec: .ai/specs/2026-10-26-crm-company-relationships.md
  *
@@ -30,6 +30,27 @@ async function openRelationships(page: Page, companyId: string) {
   const section = page.getByTestId('company-links-section')
   await expect(section).toBeVisible({ timeout: 20_000 })
   return section
+}
+
+async function chooseRelationship(page: Page, options: { typeName: string; companyIs?: 'parent' | 'child'; relatedName: string }) {
+  const dialog = page.getByTestId('company-link-dialog')
+  await expect(dialog).toBeVisible({ timeout: 15_000 })
+  await dialog.getByTestId('company-link-type').click()
+  await page.getByRole('option', { name: options.typeName, exact: true }).click()
+  if (options.companyIs) {
+    const direction = dialog.getByTestId(`company-link-company-is-${options.companyIs}`)
+    await expect(direction, 'no direction is preselected').toHaveAttribute('data-state', 'unchecked')
+    await direction.click()
+  }
+  await dialog.getByRole('button', { name: /^Company(?:$|:)/ }).click()
+  await page.getByRole('combobox', { name: 'Company' }).fill(options.relatedName)
+  await page.getByRole('option', { name: options.relatedName, exact: true }).click()
+  return dialog
+}
+
+async function openRowAction(page: Page, row: ReturnType<Page['getByRole']>, action: string) {
+  await row.getByRole('button', { name: /Open actions/i }).click()
+  await page.getByRole('menuitem', { name: action }).click()
 }
 
 async function readParent(page: Page, token: string, id: string): Promise<string | null> {
@@ -62,19 +83,28 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
       await dialog.getByLabel('Name').press('ControlOrMeta+Enter')
       await expect(dialog).toBeHidden({ timeout: 15_000 })
 
-      const row = settings.locator('[data-testid^="company-link-type-row-"]', { hasText: name })
+      const row = settings.getByRole('row', { name: new RegExp(name) })
       await expect(row).toBeVisible({ timeout: 15_000 })
       await expect(row).toContainText('Franchisor / Franchisee')
 
-      await row.getByRole('button', { name: 'Edit' }).click()
+      await settings.getByRole('button', { name: 'Add relationship type' }).click()
+      const duplicateDialog = page.getByRole('dialog', { name: 'Add relationship type' })
+      await duplicateDialog.getByLabel('Name').fill(name)
+      await duplicateDialog.getByRole('button', { name: 'Save' }).click()
+      await expect(duplicateDialog.getByText('A relationship type with this name already exists.')).toBeVisible({ timeout: 15_000 })
+      await expect(duplicateDialog.getByLabel('Name')).toHaveAttribute('aria-invalid', 'true')
+      await duplicateDialog.getByRole('button', { name: 'Cancel' }).click()
+      await expect(duplicateDialog).toBeHidden({ timeout: 15_000 })
+
+      await openRowAction(page, row, 'Edit')
       const editDialog = page.getByRole('dialog', { name: 'Edit relationship type' })
       await editDialog.getByLabel('Name').fill(renamed)
       await editDialog.getByRole('button', { name: 'Save' }).click()
       await expect(editDialog).toBeHidden({ timeout: 15_000 })
-      const renamedRow = settings.locator('[data-testid^="company-link-type-row-"]', { hasText: renamed })
+      const renamedRow = settings.getByRole('row', { name: new RegExp(renamed) })
       await expect(renamedRow).toBeVisible({ timeout: 15_000 })
 
-      await renamedRow.getByRole('button', { name: 'Delete' }).click()
+      await openRowAction(page, renamedRow, 'Delete')
       await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
       await expect(renamedRow).toBeHidden({ timeout: 15_000 })
     } finally {
@@ -107,16 +137,16 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
       await login(page, 'admin')
       const section = await openRelationships(page, holding)
       await expect(section.getByText('No relationships yet')).toBeVisible({ timeout: 20_000 })
-      await expect(section.getByTestId('company-links-hierarchy-summary'), 'no parent and no children hides the hierarchy group').toHaveCount(0)
 
       await page.getByRole('button', { name: 'Add relationship' }).first().click()
-      const dialog = page.getByRole('dialog').filter({ hasText: 'Relate other companies to' })
-      await dialog.getByLabel('Search all companies…').fill(outletName)
-      await dialog.getByRole('button', { name: new RegExp(outletName) }).first().click()
-      await dialog.getByTestId('company-link-add-type').click()
-      await page.getByRole('option', { name: `QA Rel UI Franchise ${stamp}` }).click()
-      await dialog.getByTestId('company-link-add-role-child').click()
-      await dialog.getByRole('button', { name: 'Add relationship' }).click()
+      await expect(page.getByTestId('company-link-submit'), 'nothing can be saved before the choices are made').toBeDisabled()
+      const dialog = await chooseRelationship(page, {
+        typeName: `QA Rel UI Franchise ${stamp}`,
+        companyIs: 'parent',
+        relatedName: outletName,
+      })
+      await expect(dialog.getByTestId('company-link-summary')).toHaveText(`${holdingName} is the Franchisor of ${outletName}.`)
+      await dialog.getByTestId('company-link-submit').click()
       await expect(dialog).toBeHidden({ timeout: 15_000 })
 
       const outletRow = section.getByRole('row', { name: new RegExp(outletName) })
@@ -126,17 +156,17 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
       const hierarchy = await apiRequest(page.request, 'GET', `${COMPANIES_PATH}/${holding}/hierarchy`, { token })
       expect(await readJsonSafe<{ total?: number }>(hierarchy)).toMatchObject({ total: 0 })
 
-      await outletRow.getByRole('button', { name: /Open actions/i }).click()
-      await page.getByRole('menuitem', { name: 'Edit' }).click()
-      const editDialog = page.getByTestId('company-link-edit-dialog')
-      await editDialog.getByTestId('company-link-edit-role-parent').click()
+      await openRowAction(page, outletRow, 'Edit')
+      const editDialog = page.getByTestId('company-link-dialog')
+      await expect(editDialog.getByTestId('company-link-related-company')).toHaveText(outletName)
+      await editDialog.getByTestId('company-link-company-is-child').click()
+      await expect(editDialog.getByTestId('company-link-summary')).toHaveText(`${holdingName} is the Franchisee of ${outletName}.`)
       await editDialog.getByRole('button', { name: 'Save' }).click()
       await expect(editDialog).toBeHidden({ timeout: 15_000 })
       await expect(section.getByRole('row', { name: new RegExp(outletName) })).toContainText('Franchisor', { timeout: 15_000 })
       expect((await readLinks(page.request, token, outlet)).items[0]).toMatchObject({ role: 'child', label: 'Franchisee' })
 
-      await section.getByRole('row', { name: new RegExp(outletName) }).getByRole('button', { name: /Open actions/i }).click()
-      await page.getByRole('menuitem', { name: 'Remove' }).click()
+      await openRowAction(page, section.getByRole('row', { name: new RegExp(outletName) }), 'Remove')
       await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
       await expect(section.getByText('No relationships yet')).toBeVisible({ timeout: 15_000 })
       expect((await readLinks(page.request, token, holding)).total).toBe(0)
@@ -145,7 +175,7 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
     }
   })
 
-  test('TC-CRM-REL-012: the Relationships tab shows the corporate parent and children read-only', async ({ page }) => {
+  test('TC-CRM-REL-012: the Relationships tab starts with its own list and leaves the corporate hierarchy to its tab', async ({ page }) => {
     test.slow()
     const token = await getAuthToken(page.request, 'admin')
     const stamp = Date.now()
@@ -165,21 +195,55 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
       expect(await readParent(page, token, child as string)).toBe(parent)
 
       await login(page, 'admin')
-      const parentSection = await openRelationships(page, parent)
-      const parentSummary = parentSection.getByTestId('company-links-hierarchy-summary')
-      await expect(parentSummary).toBeVisible({ timeout: 20_000 })
-      await expect(parentSummary.getByRole('link', { name: childName })).toHaveAttribute(
-        'href',
-        `/backend/customers/companies-v2/${child}?tab=hierarchy`,
-      )
-      await expect(parentSummary.getByRole('button', { name: /add|edit|remove/i })).toHaveCount(0)
-
       const childSection = await openRelationships(page, child as string)
-      const childSummary = childSection.getByTestId('company-links-hierarchy-summary')
-      await expect(childSummary.getByRole('link', { name: parentName })).toBeVisible({ timeout: 20_000 })
-      await expect(childSection.getByText('No relationships yet')).toBeVisible()
+      await expect(childSection.getByText('No relationships yet')).toBeVisible({ timeout: 20_000 })
+      await expect(childSection.getByRole('link', { name: parentName }), 'the corporate parent is not repeated here').toHaveCount(0)
+      await expect(childSection.getByText('Corporate hierarchy')).toHaveCount(0)
+      expect((await readLinks(page.request, token, child as string)).total).toBe(0)
+      expect(await readParent(page, token, child as string)).toBe(parent)
     } finally {
       await deleteCompanies(page.request, token, companyIds)
+    }
+  })
+
+  test('TC-CRM-REL-013: a second parent is refused in the dialog and names the company that already has one', async ({ page }) => {
+    test.slow()
+    const token = await getAuthToken(page.request, 'admin')
+    const stamp = Date.now()
+    const outletName = `QA Rel UI Shop ${stamp}`
+    const firstName = `QA Rel UI Owner One ${stamp}`
+    const secondName = `QA Rel UI Owner Two ${stamp}`
+    const typeName = `QA Rel UI Chain ${stamp}`
+    const companyIds: Array<string | null> = []
+    const typeIds: Array<string | null> = []
+    try {
+      const outlet = await createCompany(page.request, token, outletName)
+      const first = await createCompany(page.request, token, firstName)
+      const second = await createCompany(page.request, token, secondName)
+      companyIds.push(outlet, first, second)
+      const chain = await createLinkType(page.request, token, {
+        name: typeName,
+        dependencyType: 'parent_child',
+        parentLabel: 'Franchisor',
+        childLabel: 'Franchisee',
+      })
+      typeIds.push(chain)
+      await createLink(page.request, token, { linkTypeId: chain, sourceCompanyId: first, targetCompanyId: outlet })
+
+      await login(page, 'admin')
+      const section = await openRelationships(page, outlet)
+      await expect(section.getByRole('row', { name: new RegExp(firstName) })).toBeVisible({ timeout: 20_000 })
+      await page.getByRole('button', { name: 'Add relationship' }).first().click()
+      const dialog = await chooseRelationship(page, { typeName, companyIs: 'child', relatedName: secondName })
+      await dialog.getByTestId('company-link-submit').click()
+      await expect(dialog.getByTestId('company-link-error')).toContainText(
+        `${outletName} already has a parent of this relationship type.`,
+        { timeout: 15_000 },
+      )
+      await expect(dialog, 'the dialog stays open with the reason').toBeVisible()
+      expect((await readLinks(page.request, token, outlet)).total).toBe(1)
+    } finally {
+      await cleanupRelationshipFixtures(page.request, token, { companyIds, typeIds })
     }
   })
 

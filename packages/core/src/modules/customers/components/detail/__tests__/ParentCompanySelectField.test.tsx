@@ -167,3 +167,15 @@ it('keeps an inactive company selectable and labels it inactive', async () => {
   fireEvent.click(screen.getByRole('option', { name: /Archived/ }))
   expect(props.onChange).toHaveBeenCalledWith('b', 'Archived')
 })
+
+it('uses the caller labels in place of the parent-company texts', async () => {
+  read.mockRejectedValue(new TypeError('offline'))
+  const labels = { label: 'Company', placeholder: 'Search companies…', loadError: 'Companies failed to load.', clear: 'Clear company' }
+  render(<ParentCompanySelectField {...props} value="b" displayName="Beta" labels={labels} />)
+  expect(screen.getByRole('button', { name: 'Company: Beta' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Clear company' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: /^Company/ }))
+  expect(screen.getByRole('combobox')).toHaveAttribute('placeholder', 'Search companies…')
+  expect(await screen.findByText('Companies failed to load.')).toBeVisible()
+  expect(screen.queryByText(/parent company/i)).toBeNull()
+})

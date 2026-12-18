@@ -568,8 +568,8 @@ export async function loadCompanyLinksView(
   const direction = query.sort === 'name-desc' ? -1 : 1
   const compareText = (left: string, right: string) => left.localeCompare(right, undefined, { sensitivity: 'base' })
   filtered.sort((left, right) =>
-    compareText(left.linkType.name, right.linkType.name)
-    || direction * compareText(left.relatedCompany.displayName, right.relatedCompany.displayName)
+    direction * compareText(left.relatedCompany.displayName, right.relatedCompany.displayName)
+    || compareText(left.linkType.name, right.linkType.name)
     || left.id.localeCompare(right.id),
   )
 

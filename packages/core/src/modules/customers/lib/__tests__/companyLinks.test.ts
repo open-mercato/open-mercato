@@ -480,12 +480,13 @@ describe('loadCompanyLinksView', () => {
     expect(filterReadable).toHaveBeenCalledTimes(1)
   })
 
-  it('sorts by type name, then related name in the requested direction, and searches case-insensitively', async () => {
+  it('sorts by related name in the requested direction, then type name, and searches case-insensitively', async () => {
     setupLinksView({
       links: [
         { id: 'link-1', linkTypeId: 'type-partner', sourceCompanyEntityId: VIEWED_ID, targetCompanyEntityId: 'company-b', updatedAt },
         { id: 'link-2', linkTypeId: 'type-partner', sourceCompanyEntityId: 'company-a', targetCompanyEntityId: VIEWED_ID, updatedAt },
-        { id: 'link-3', linkTypeId: 'type-franchise', sourceCompanyEntityId: VIEWED_ID, targetCompanyEntityId: 'company-c', updatedAt },
+        { id: 'link-3', linkTypeId: 'type-partner', sourceCompanyEntityId: 'company-c', targetCompanyEntityId: VIEWED_ID, updatedAt },
+        { id: 'link-4', linkTypeId: 'type-franchise', sourceCompanyEntityId: VIEWED_ID, targetCompanyEntityId: 'company-c', updatedAt },
       ],
       companies: [
         { id: 'company-a', displayName: 'alpha Corp' },
@@ -495,10 +496,12 @@ describe('loadCompanyLinksView', () => {
       types: [partner, franchise],
     })
     const ascending = await loadCompanyLinksView(em, SCOPE, VIEWED_ID, defaultQuery)
-    expect(ascending.items.map((item) => item.relatedCompany.displayName)).toEqual(['Gamma Ltd', 'alpha Corp', 'Beta Corp'])
-    expect(ascending.items[0]).toMatchObject({ role: 'child', label: 'Franchisee' })
+    expect(ascending.items.map((item) => item.relatedCompany.displayName)).toEqual(['alpha Corp', 'Beta Corp', 'Gamma Ltd', 'Gamma Ltd'])
+    expect(ascending.items.map((item) => item.linkType.name)).toEqual(['Partner', 'Partner', 'Franchise', 'Partner'])
+    expect(ascending.items[2]).toMatchObject({ role: 'child', label: 'Franchisee' })
     const descending = await loadCompanyLinksView(em, SCOPE, VIEWED_ID, { ...defaultQuery, sort: 'name-desc' })
-    expect(descending.items.map((item) => item.relatedCompany.displayName)).toEqual(['Gamma Ltd', 'Beta Corp', 'alpha Corp'])
+    expect(descending.items.map((item) => item.relatedCompany.displayName)).toEqual(['Gamma Ltd', 'Gamma Ltd', 'Beta Corp', 'alpha Corp'])
+    expect(descending.items.map((item) => item.linkType.name)).toEqual(['Franchise', 'Partner', 'Partner', 'Partner'])
     const searched = await loadCompanyLinksView(em, SCOPE, VIEWED_ID, { ...defaultQuery, search: '  CORP ' })
     expect(searched.items.map((item) => item.relatedCompany.displayName)).toEqual(['alpha Corp', 'Beta Corp'])
     expect(searched.total).toBe(2)

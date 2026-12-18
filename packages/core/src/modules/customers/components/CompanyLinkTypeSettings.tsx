@@ -1,13 +1,17 @@
 "use client"
 
 import * as React from 'react'
+import type { SortingState } from '@tanstack/react-table'
+import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { Tag } from '@open-mercato/ui/primitives/tag'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -18,7 +22,11 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { type CompanyLinkDependencyType, type CompanyLinkTypeOption } from './detail/companyLinkTypes'
+import {
+  COMPANY_LINK_TYPE_SETTINGS_ANCHOR,
+  type CompanyLinkDependencyType,
+  type CompanyLinkTypeOption,
+} from './detail/companyLinkTypes'
 import { COMPANY_LINK_TYPES_ENDPOINT, loadAllCompanyLinkTypes } from './detail/loadCompanyLinkTypes'
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; entry: CompanyLinkTypeOption }
@@ -31,17 +39,36 @@ type FormState = {
 }
 
 const EMPTY_FORM: FormState = { name: '', dependencyType: 'equal', parentLabel: '', childLabel: '' }
+const PAGE_SIZE = 50
+const DEFAULT_SORTING: SortingState = [{ id: 'name', desc: false }]
+const DUPLICATE_NAME_CODE = 'company_link_type_duplicate_name'
 
+function readErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : null
+}
+
+function compareTypes(left: CompanyLinkTypeOption, right: CompanyLinkTypeOption, columnId: string): number {
+  if (columnId === 'usageCount') return left.usageCount - right.usageCount
+  if (columnId === 'dependencyType') return left.dependencyType.localeCompare(right.dependencyType)
+  return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' })
+}
 
 export default function CompanyLinkTypeSettings(): React.ReactElement {
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const sectionRef = React.useRef<HTMLElement | null>(null)
   const [types, setTypes] = React.useState<CompanyLinkTypeOption[]>([])
   const [loading, setLoading] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [search, setSearch] = React.useState('')
+  const [sorting, setSorting] = React.useState<SortingState>(DEFAULT_SORTING)
+  const [page, setPage] = React.useState(1)
   const [dialog, setDialog] = React.useState<DialogState | null>(null)
   const [form, setForm] = React.useState<FormState>(EMPTY_FORM)
+  const [nameError, setNameError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -81,6 +108,11 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     void loadTypes()
   }, [loadTypes, scopeVersion])
 
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || window.location.hash !== `#${COMPANY_LINK_TYPE_SETTINGS_ANCHOR}`) return
+    sectionRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [])
+
   const reportError = React.useCallback(
     (error: unknown, fallback: string) => {
       if (surfaceRecordConflict(error, t, { onRefresh: () => void loadTypes() })) return
@@ -91,6 +123,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
 
   const openCreate = React.useCallback(() => {
     setForm(EMPTY_FORM)
+    setNameError(null)
     setDialog({ mode: 'create' })
   }, [])
 
@@ -101,6 +134,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       parentLabel: entry.parentLabel ?? '',
       childLabel: entry.childLabel ?? '',
     })
+    setNameError(null)
     setDialog({ mode: 'edit', entry })
   }, [])
 
@@ -121,6 +155,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         ? t('customers.companyLinkTypes.errors.createFailed', 'Failed to create the relationship type.')
         : t('customers.companyLinkTypes.errors.updateFailed', 'Failed to update the relationship type.')
     setSubmitting(true)
+    setNameError(null)
     try {
       await runMutation({
         operation: async () => {
@@ -148,6 +183,14 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       setDialog(null)
       await loadTypes()
     } catch (error) {
+      if (readErrorCode(error) === DUPLICATE_NAME_CODE) {
+        setNameError(
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : t('customers.companyLinkTypes.errors.duplicateName', 'A relationship type with this name already exists.'),
+        )
+        return
+      }
       reportError(error, failure)
     } finally {
       setSubmitting(false)
@@ -156,6 +199,19 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
 
   const handleDelete = React.useCallback(
     async (entry: CompanyLinkTypeOption) => {
+      if (entry.usageCount > 0) {
+        await confirm({
+          title: t('customers.companyLinkTypes.inUse.title', 'Relationship type is in use'),
+          text: t(
+            'customers.companyLinkTypes.inUse.text',
+            '"{{name}}" is used by {{count}} relationships. Remove them or change their type before deleting it.',
+            { name: entry.name, count: entry.usageCount },
+          ),
+          confirmText: false,
+          cancelText: t('customers.companyLinkTypes.inUse.close', 'Close'),
+        })
+        return
+      }
       const confirmed = await confirm({
         title: t('customers.companyLinkTypes.confirm.deleteTitle', 'Delete relationship type'),
         text: t('customers.companyLinkTypes.confirm.deleteText', 'Delete the relationship type "{{name}}"?', { name: entry.name }),
@@ -183,6 +239,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         await loadTypes()
       } catch (error) {
         reportError(error, failure)
+        await loadTypes()
       }
     },
     [confirm, loadTypes, mutationContext, reportError, runMutation, t],
@@ -195,73 +252,163 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     }
   }
 
+  const visibleTypes = React.useMemo(() => {
+    const term = search.trim().toLowerCase()
+    const matching = term
+      ? types.filter((entry) =>
+          [entry.name, entry.parentLabel ?? '', entry.childLabel ?? ''].some((text) => text.toLowerCase().includes(term)),
+        )
+      : types
+    const sort = sorting[0]
+    if (!sort) return matching
+    const direction = sort.desc ? -1 : 1
+    return [...matching].sort(
+      (left, right) => direction * compareTypes(left, right, sort.id) || left.name.localeCompare(right.name),
+    )
+  }, [search, sorting, types])
+
+  const totalPages = Math.max(1, Math.ceil(visibleTypes.length / PAGE_SIZE))
+  const currentPage = Math.min(page, totalPages)
+  const pageRows = React.useMemo(
+    () => visibleTypes.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [currentPage, visibleTypes],
+  )
+
+  const title = t('customers.companyLinkTypes.title', 'Company relationship types')
+  const dependencyLabels = React.useMemo<Record<CompanyLinkDependencyType, string>>(
+    () => ({
+      parent_child: t('customers.companyLinkTypes.dependency.parentChild', 'Parent → child'),
+      equal: t('customers.companyLinkTypes.dependency.equal', 'Equal'),
+    }),
+    [t],
+  )
+
+  const columns = React.useMemo<ColumnDef<CompanyLinkTypeOption>[]>(
+    () => [
+      {
+        accessorKey: 'name',
+        header: t('customers.companyLinkTypes.columns.name', 'Name'),
+        meta: { priority: 1, truncate: false },
+        cell: ({ row }) => (
+          <span className="block max-w-sm whitespace-normal break-words font-medium" data-testid={`company-link-type-row-${row.original.id}`}>
+            {row.original.name}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'dependencyType',
+        header: t('customers.companyLinkTypes.columns.dependency', 'Dependency'),
+        meta: { priority: 2 },
+        cell: ({ row }) => <span>{dependencyLabels[row.original.dependencyType]}</span>,
+      },
+      {
+        id: 'labels',
+        header: t('customers.companyLinkTypes.columns.labels', 'Labels'),
+        enableSorting: false,
+        meta: { priority: 3, truncate: false },
+        cell: ({ row }) =>
+          row.original.dependencyType === 'parent_child' ? (
+            <span className="block max-w-sm whitespace-normal break-words">
+              {row.original.parentLabel} / {row.original.childLabel}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          ),
+      },
+      {
+        accessorKey: 'usageCount',
+        header: t('customers.companyLinkTypes.columns.usage', 'In use'),
+        meta: { priority: 4 },
+        cell: ({ row }) => <span>{row.original.usageCount}</span>,
+      },
+    ],
+    [dependencyLabels, t],
+  )
+
   const lockedDependency = dialog?.mode === 'edit' && dialog.entry.usageCount > 0
 
   return (
-    <section className="space-y-4 rounded-lg border bg-background p-4" data-testid="company-link-type-settings">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h3 className="text-base font-semibold">{t('customers.companyLinkTypes.title', 'Company relationship types')}</h3>
-          <p className="text-sm text-muted-foreground">
-            {t('customers.companyLinkTypes.description', 'Define how companies can relate to each other, for example partners or franchisor and franchisee.')}
-          </p>
-        </div>
-        <Button size="sm" onClick={openCreate}>
-          {t('customers.companyLinkTypes.actions.create', 'Add relationship type')}
-        </Button>
+    <section
+      ref={sectionRef}
+      id={COMPANY_LINK_TYPE_SETTINGS_ANCHOR}
+      className="scroll-mt-24 rounded border bg-card text-card-foreground shadow-sm"
+      data-testid="company-link-type-settings"
+    >
+      <div className="space-y-1 border-b px-6 py-4">
+        <h2 className="text-lg font-medium">{title}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t('customers.companyLinkTypes.description', 'Define how companies can relate to each other, for example partners or franchisor and franchisee.')}
+        </p>
       </div>
-      {loading ? (
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner className="h-4 w-4" />
-          {t('customers.companyLinkTypes.loading', 'Loading relationship types…')}
-        </div>
-      ) : loadError ? (
-        <ErrorMessage
-          label={loadError}
-          action={(
-            <Button type="button" variant="outline" size="sm" onClick={() => void loadTypes()}>
-              {t('customers.companyLinks.retry', 'Retry')}
-            </Button>
-          )}
-        />
-      ) : types.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('customers.companyLinkTypes.empty', 'No relationship types yet.')}</p>
-      ) : (
-        <div className="divide-y divide-border rounded-md border">
-          {types.map((entry) => (
-            <div key={entry.id} className="flex items-center justify-between gap-3 px-3 py-2" data-testid={`company-link-type-row-${entry.id}`}>
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="text-sm font-medium">{entry.name}</span>
-                <Tag variant="neutral">
-                  {entry.dependencyType === 'parent_child'
-                    ? t('customers.companyLinkTypes.dependency.parentChild', 'Parent → child')
-                    : t('customers.companyLinkTypes.dependency.equal', 'Equal')}
-                </Tag>
-                {entry.dependencyType === 'parent_child' ? (
-                  <span className="text-xs text-muted-foreground">
-                    {entry.parentLabel} / {entry.childLabel}
-                  </span>
-                ) : null}
-                <span className="text-xs text-muted-foreground">
-                  {t('customers.companyLinkTypes.usage', 'Used by {{count}}', { count: entry.usageCount })}
-                </span>
-              </div>
-              <div className="flex items-center gap-1">
-                <Button variant="ghost" size="sm" onClick={() => openEdit(entry)}>
-                  {t('customers.companyLinkTypes.actions.edit', 'Edit')}
+      <div className="px-2 py-4 sm:px-4">
+        {loadError ? (
+          <ErrorMessage
+            label={loadError}
+            action={(
+              <Button type="button" variant="outline" size="sm" onClick={() => void loadTypes()}>
+                {t('customers.companyLinks.retry', 'Retry')}
+              </Button>
+            )}
+          />
+        ) : (
+          <div
+            role="region"
+            aria-label={title}
+            tabIndex={0}
+            className="w-full min-w-0 max-w-full overflow-x-auto focus-visible:outline-none focus-visible:shadow-focus"
+          >
+            <DataTable<CompanyLinkTypeOption>
+              title={title}
+              titleHeadingLevel={2}
+              actions={(
+                <Button size="sm" onClick={openCreate}>
+                  {t('customers.companyLinkTypes.actions.create', 'Add relationship type')}
                 </Button>
-                <Button
-                  variant="destructive-ghost"
-                  size="sm"
-                  onClick={() => void handleDelete(entry)}
-                >
-                  {t('customers.companyLinkTypes.actions.delete', 'Delete')}
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+              )}
+              columns={columns}
+              data={pageRows}
+              embedded
+              sortable
+              manualSorting
+              sorting={sorting}
+              onSortingChange={setSorting}
+              searchValue={search}
+              onSearchChange={(next) => {
+                setSearch(next)
+                setPage(1)
+              }}
+              searchPlaceholder={t('customers.companyLinkTypes.searchPlaceholder', 'Search relationship types…')}
+              isLoading={loading}
+              emptyState={(
+                <p className="py-10 text-center text-sm text-muted-foreground">
+                  {t('customers.companyLinkTypes.empty', 'No relationship types yet.')}
+                </p>
+              )}
+              pagination={{ page: currentPage, pageSize: PAGE_SIZE, total: visibleTypes.length, totalPages, onPageChange: setPage }}
+              refreshButton={{
+                label: t('customers.companyLinkTypes.actions.refresh', 'Refresh'),
+                onRefresh: () => void loadTypes(),
+                isRefreshing: loading,
+              }}
+              onRowClick={openEdit}
+              stickyActionsColumn
+              rowActions={(entry) => (
+                <RowActions
+                  items={[
+                    { id: 'edit', label: t('customers.companyLinkTypes.actions.edit', 'Edit'), onSelect: () => openEdit(entry) },
+                    {
+                      id: 'delete',
+                      label: t('customers.companyLinkTypes.actions.delete', 'Delete'),
+                      destructive: true,
+                      onSelect: () => void handleDelete(entry),
+                    },
+                  ]}
+                />
+              )}
+            />
+          </div>
+        )}
+      </div>
 
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open) setDialog(null) }}>
         <DialogContent onKeyDown={handleKeyDown}>
@@ -273,16 +420,21 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            <div className="space-y-2">
-              <Label htmlFor="company-link-type-name">{t('customers.companyLinkTypes.form.name', 'Name')}</Label>
+            <FormField
+              id="company-link-type-name"
+              label={t('customers.companyLinkTypes.form.name', 'Name')}
+              error={nameError ?? undefined}
+            >
               <Input
-                id="company-link-type-name"
                 value={form.name}
                 maxLength={150}
                 autoFocus
-                onChange={(event) => setForm((prev) => ({ ...prev, name: event.target.value }))}
+                onChange={(event) => {
+                  setNameError(null)
+                  setForm((prev) => ({ ...prev, name: event.target.value }))
+                }}
               />
-            </div>
+            </FormField>
             <div className="space-y-2">
               <Label>{t('customers.companyLinkTypes.form.dependencyType', 'Dependency')}</Label>
               <SegmentedControl
@@ -291,10 +443,8 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
                 aria-label={t('customers.companyLinkTypes.form.dependencyType', 'Dependency')}
                 onValueChange={(value) => setForm((prev) => ({ ...prev, dependencyType: value === 'parent_child' ? 'parent_child' : 'equal' }))}
               >
-                <SegmentedControlItem value="equal">{t('customers.companyLinkTypes.dependency.equal', 'Equal')}</SegmentedControlItem>
-                <SegmentedControlItem value="parent_child">
-                  {t('customers.companyLinkTypes.dependency.parentChild', 'Parent → child')}
-                </SegmentedControlItem>
+                <SegmentedControlItem value="equal">{dependencyLabels.equal}</SegmentedControlItem>
+                <SegmentedControlItem value="parent_child">{dependencyLabels.parent_child}</SegmentedControlItem>
               </SegmentedControl>
               {lockedDependency ? (
                 <p className="text-xs text-muted-foreground">

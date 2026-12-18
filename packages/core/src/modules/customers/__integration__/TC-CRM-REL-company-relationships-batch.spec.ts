@@ -52,9 +52,11 @@ test('TC-CRM-REL-011: search, type filter, totals and pages span more than one r
     expect(lastPage.items).toHaveLength(RELATED - 200)
     expect(lastPage.items[lastPage.items.length - 1]?.relatedCompany.displayName).toBe(`QA Rel Spoke 259 ${stamp}`)
 
+    expect(firstPage.items.slice(0, 2).map((item) => item.linkType.id), 'the related company name is the first sort key').toEqual([partner, supplier])
+
     const descending = await readLinks(request, token, hub, '?pageSize=1&sort=name-desc')
-    expect(descending.items[0]?.linkType.id, 'type name keeps ascending order').toBe(partner)
-    expect(descending.items[0]?.relatedCompany.displayName).toBe(`QA Rel Spoke 258 ${stamp}`)
+    expect(descending.items[0]?.relatedCompany.displayName).toBe(`QA Rel Spoke 259 ${stamp}`)
+    expect(descending.items[0]?.linkType.id).toBe(supplier)
 
     const exact = await readLinks(request, token, hub, `?search=${encodeURIComponent(`Spoke 259 ${stamp}`)}`)
     expect(exact.total).toBe(1)

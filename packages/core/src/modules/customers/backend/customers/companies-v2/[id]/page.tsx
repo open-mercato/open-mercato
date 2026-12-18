@@ -114,6 +114,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const { payload: chrome } = useBackendChrome()
   const grantedFeatures = chrome?.grantedFeatures
   const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canOpenCustomerSettings =
+    hasFeature(grantedFeatures, 'customers.settings.manage') && hasFeature(grantedFeatures, 'customers.people.view')
   const canEditCompany = canManageCompany && recordAccess.canEdit
   const vatAccess = [recordAccess, profileAccess].flatMap((access) => [access.levelOf('taxId'), access.levelOf('tax_id')])
   const vatLevel = vatAccess.includes('hidden') ? 'hidden' : vatAccess.includes('masked') ? 'masked'
@@ -687,8 +689,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     companyName={companyDisplayName}
                     companyOrganizationId={data.company.organizationId ?? null}
                     canManage={canEditCompany}
-                    hierarchyRefreshKey={companyRefreshKey}
-                    onOpenHierarchy={() => handleTabChange('hierarchy')}
+                    canOpenSettings={canOpenCustomerSettings}
                     onActionChange={setSectionAction}
                     onTotalChange={setRelationshipsCount}
                     runGuardedMutation={runMutationWithContext}

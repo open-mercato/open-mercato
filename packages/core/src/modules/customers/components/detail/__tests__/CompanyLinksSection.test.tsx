@@ -27,15 +27,14 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: (...args: unknown[]) => mockFlash(...args),
 }))
 
+const mockRaiseCrudError = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
-  raiseCrudError: jest.fn(async () => {
-    throw new Error('request failed')
-  }),
-  createCrudFormError: (message: string) => new Error(message),
+  raiseCrudError: (...args: unknown[]) => mockRaiseCrudError(...args),
 }))
 
+const mockSurfaceRecordConflict = jest.fn()
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
-  surfaceRecordConflict: () => false,
+  surfaceRecordConflict: (...args: unknown[]) => mockSurfaceRecordConflict(...args),
 }))
 
 const mockConfirm = jest.fn()
@@ -53,41 +52,87 @@ jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
   ErrorMessage: ({ label, action }: { label: string; action?: React.ReactNode }) => <div>{label}{action}</div>,
-  TabEmptyState: ({ title, description, actionLabel, onAction }: {
+  TabEmptyState: ({ title, description, actionLabel, onAction, children }: {
     title: string
     description?: string
     actionLabel?: string
     onAction?: () => void
+    children?: React.ReactNode
   }) => (
     <div data-testid="empty-state">
       <p>{title}</p>
       <p>{description}</p>
       {actionLabel ? <button type="button" onClick={onAction}>{actionLabel}</button> : null}
+      {children}
     </div>
   ),
 }))
 
-type MockColumn = { id?: string; accessorKey?: string; cell: (info: { row: { original: unknown } }) => React.ReactNode }
+type MockColumn = {
+  id?: string
+  accessorKey?: string
+  enableSorting?: boolean
+  cell: (info: { row: { original: unknown } }) => React.ReactNode
+}
+type CapturedTableProps = {
+  columns: MockColumn[]
+  sorting?: Array<{ id: string; desc: boolean }>
+  onSortingChange?: (next: Array<{ id: string; desc: boolean }>) => void
+  manualSorting?: boolean
+  stickyActionsColumn?: boolean
+}
+const mockTableProps: CapturedTableProps[] = []
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data, columns, rowActions }: {
+  DataTable: (props: CapturedTableProps & {
     data: Array<{ id: string }>
-    columns: MockColumn[]
+    toolbar?: React.ReactNode
     rowActions?: (row: unknown) => React.ReactNode
-  }) => (
-    <table>
-      <tbody>
-        {data.map((row) => (
-          <tr key={row.id} data-testid={`row-${row.id}`}>
-            {columns.map((column) => (
-              <td key={column.id ?? column.accessorKey}>{column.cell({ row: { original: row } })}</td>
+  }) => {
+    mockTableProps.push(props)
+    return (
+      <div>
+        {props.toolbar}
+        <table>
+          <tbody>
+            {props.data.map((row) => (
+              <tr key={row.id} data-testid={`row-${row.id}`}>
+                {props.columns.map((column) => (
+                  <td key={column.id ?? column.accessorKey} data-testid={`cell-${column.id ?? column.accessorKey}`}>
+                    {column.cell({ row: { original: row } })}
+                  </td>
+                ))}
+                <td>{props.rowActions ? props.rowActions(row) : null}</td>
+              </tr>
             ))}
-            <td>{rowActions ? rowActions(row) : null}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+          </tbody>
+        </table>
+      </div>
+    )
+  },
+}))
+
+jest.mock('@open-mercato/ui/backend/FilterBar', () => ({
+  FilterBar: ({ searchValue, onSearchChange, searchTrailing }: {
+    searchValue?: string
+    onSearchChange?: (value: string) => void
+    searchTrailing?: React.ReactNode
+  }) => (
+    <div>
+      <input aria-label="search" value={searchValue ?? ''} onChange={(event) => onSearchChange?.(event.target.value)} />
+      {searchTrailing}
+    </div>
   ),
+}))
+
+jest.mock('@open-mercato/ui/primitives/select', () => ({
+  Select: ({ value, onValueChange, children }: { value?: string; onValueChange?: (value: string) => void; children: React.ReactNode }) => (
+    <select data-testid="type-filter" value={value} onChange={(event) => onValueChange?.(event.target.value)}>{children}</select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
 }))
 
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({
@@ -100,38 +145,31 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
   ),
 }))
 
+type SubmitInput = {
+  type: CompanyLinkTypeOption
+  relatedRole: 'parent' | 'child'
+  relatedCompany: { id: string; displayName: string }
+}
 type CapturedLinkDialogProps = {
-  adapter: unknown
-  onConfirm: (input: {
-    addedIds: string[]
-    removedIds: string[]
-    nextSelectedIds: string[]
-    optionsById: Record<string, { id: string; label: string }>
-    linkSettings?: { linkTypeId: string | null; relatedRole: 'parent' | 'child' }
-  }) => Promise<void>
+  open: boolean
+  companyId: string
+  companyName: string
+  organizationId: string | null
+  link: { id: string } | null
+  types: CompanyLinkTypeOption[]
+  onOpenChange: (open: boolean) => void
+  onSubmit: (input: SubmitInput, link: unknown) => Promise<{ ok: boolean; message?: string }>
 }
 const mockLinkDialogProps: CapturedLinkDialogProps[] = []
-jest.mock('../../linking/LinkEntityDialog', () => ({
-  LinkEntityDialog: (props: CapturedLinkDialogProps) => {
+jest.mock('../CompanyLinkDialog', () => ({
+  ...jest.requireActual('../CompanyLinkDialog'),
+  CompanyLinkDialog: (props: CapturedLinkDialogProps) => {
     mockLinkDialogProps.push(props)
-    return null
+    return props.open ? <div data-testid="link-dialog" data-mode={props.link ? 'edit' : 'add'} /> : null
   },
 }))
 
-jest.mock('../../linking/adapters/companyAdapter', () => ({
-  createCompanyLinkAdapter: () => ({}),
-}))
-
-jest.mock('../CompanyLinksHierarchySummary', () => ({
-  CompanyLinksHierarchySummary: () => <div data-testid="hierarchy-summary" />,
-}))
-
-jest.mock('../CompanyLinkDialog', () => ({
-  ...jest.requireActual('../CompanyLinkDialog'),
-  CompanyLinkDialog: () => null,
-}))
-
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CompanyLinksSection } from '../CompanyLinksSection'
 import { buildCompanyLinkEndpoints } from '../CompanyLinkDialog'
@@ -164,14 +202,12 @@ function mockApi(options: { types: unknown[]; links: unknown[]; total?: number }
 }
 
 function renderSection(props: Partial<React.ComponentProps<typeof CompanyLinksSection>> = {}) {
-  return render(
-    <CompanyLinksSection companyId={COMPANY_ID} companyName="Self Co" canManage onOpenHierarchy={() => {}} {...props} />,
-  )
+  return render(<CompanyLinksSection companyId={COMPANY_ID} companyName="Self Co" canManage {...props} />)
 }
 
 function latestLinkDialogProps(): CapturedLinkDialogProps {
   const props = mockLinkDialogProps[mockLinkDialogProps.length - 1]
-  if (!props) throw new Error('LinkEntityDialog was not rendered')
+  if (!props) throw new Error('CompanyLinkDialog was not rendered')
   return props
 }
 
@@ -186,48 +222,127 @@ function linksRequestCount(): number {
 }
 
 const PARTNER_TYPE = { ...FRANCHISE_TYPE, id: 'type-partner', name: 'Partner', dependencyType: 'equal', parentLabel: null, childLabel: null }
-const OPTIONS_BY_ID = {
-  'company-a': { id: 'company-a', label: 'Alpha Co' },
-  'company-b': { id: 'company-b', label: 'Beta Co' },
+const PARTNER_ROW = {
+  ...CHILD_ROW,
+  id: 'link-2',
+  role: 'peer',
+  label: 'Partner',
+  linkType: { id: 'type-partner', name: 'Partner', dependencyType: 'equal', parentLabel: null, childLabel: null },
+  relatedCompany: { id: 'company-partner', displayName: 'Partner Co', deletedAt: null },
+}
+const ALPHA = { id: 'company-a', displayName: 'Alpha Co' }
+
+function latestTableProps(): CapturedTableProps {
+  const props = mockTableProps[mockTableProps.length - 1]
+  if (!props) throw new Error('DataTable was not rendered')
+  return props
+}
+
+function linksUrls(): string[] {
+  return mockReadApiResultOrThrow.mock.calls.map((call) => String(call[0])).filter((url) => url.includes('/links?'))
 }
 
 beforeEach(() => {
   jest.clearAllMocks()
   mockAppEventHandlers.length = 0
   mockLinkDialogProps.length = 0
+  mockTableProps.length = 0
   mockWithScopedApiRequestHeaders.mockImplementation(async (_headers: unknown, run: () => Promise<unknown>) => run())
   mockApiCall.mockResolvedValue({ ok: true, response: new Response('{}') })
+  mockRaiseCrudError.mockImplementation(async () => {
+    throw new Error('request failed')
+  })
+  mockSurfaceRecordConflict.mockReturnValue(false)
   mockConfirm.mockResolvedValue(true)
 })
 
 describe('CompanyLinksSection', () => {
-  it('renders each relationship with its label and a link to the related company', async () => {
-    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+  it('lists the company first and shows the type name only when it differs from the label', async () => {
+    mockApi({ types: [FRANCHISE_TYPE, PARTNER_TYPE], links: [CHILD_ROW, PARTNER_ROW] })
     const onTotalChange = jest.fn()
     renderSection({ onTotalChange })
     const link = await screen.findByRole('link', { name: 'Related Retail' })
     expect(link.getAttribute('href')).toBe('/backend/customers/companies-v2/company-related?tab=relationships')
-    const row = screen.getByTestId('row-link-1')
-    expect(row.textContent).toContain('Franchisee')
-    expect(row.textContent).toContain('Franchise')
-    expect(screen.getByTestId('hierarchy-summary')).toBeTruthy()
-    expect(onTotalChange).toHaveBeenCalledWith(1)
-    const linksUrl = mockReadApiResultOrThrow.mock.calls.map((call) => call[0] as string).find((url) => url.includes('/links?'))
-    expect(linksUrl).toBe(`/api/customers/companies/${COMPANY_ID}/links?page=1&pageSize=20`)
+    expect(latestTableProps().columns.map((column) => column.id)).toEqual(['relatedCompany', 'relationship'])
+    const directed = within(screen.getByTestId('row-link-1')).getByTestId('cell-relationship')
+    expect(directed.textContent).toBe('FranchiseeFranchise')
+    const equal = within(screen.getByTestId('row-link-2')).getByTestId('cell-relationship')
+    expect(equal.textContent).toBe('Partner')
+    expect(screen.queryByRole('heading')).toBeNull()
+    expect(onTotalChange).toHaveBeenCalledWith(2)
+    expect(linksUrls()[0]).toBe(`/api/customers/companies/${COMPANY_ID}/links?page=1&pageSize=20&sort=name-asc`)
+  })
+
+  it('sorts by company through the API and keeps row actions pinned', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    const table = latestTableProps()
+    expect(table.manualSorting).toBe(true)
+    expect(table.stickyActionsColumn).toBe(true)
+    expect(table.sorting).toEqual([{ id: 'relatedCompany', desc: false }])
+    expect(table.columns.map((column) => column.enableSorting)).toEqual([true, false])
+    act(() => table.onSortingChange?.([{ id: 'relatedCompany', desc: true }]))
+    await waitFor(() => expect(linksUrls().at(-1)).toContain('sort=name-desc'))
+  })
+
+  it('filters by type from an inline select only when there is more than one type', async () => {
+    mockApi({ types: [FRANCHISE_TYPE, PARTNER_TYPE], links: [CHILD_ROW] })
+    const first = renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.change(await screen.findByTestId('type-filter'), { target: { value: 'type-partner' } })
+    await waitFor(() => expect(linksUrls().at(-1)).toContain('linkTypeId=type-partner'))
+    fireEvent.change(screen.getByTestId('type-filter'), { target: { value: 'all' } })
+    await waitFor(() => expect(linksUrls().at(-1)).not.toContain('linkTypeId'))
+    first.unmount()
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    expect(screen.queryByTestId('type-filter')).toBeNull()
   })
 
   it('shows the empty state with an add action when types exist', async () => {
     mockApi({ types: [FRANCHISE_TYPE], links: [] })
     renderSection()
     expect(await screen.findByText('Record partners, franchise networks and other links between companies.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Add relationship' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Add relationship' }))
+    expect(screen.getByTestId('link-dialog').getAttribute('data-mode')).toBe('add')
   })
 
-  it('points to the settings and offers no add action when no types exist', async () => {
+  it('links to the settings when no types exist and the user can open them', async () => {
+    mockApi({ types: [], links: [] })
+    const onActionChange = jest.fn()
+    renderSection({ canOpenSettings: true, onActionChange })
+    expect(await screen.findByText('No relationship types are defined yet. Add one in the customer settings to start relating companies.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open customer settings' }).getAttribute('href')).toBe('/backend/config/customers#company-link-types')
+    expect(screen.queryByRole('button', { name: 'Add relationship' })).toBeNull()
+    expect(onActionChange.mock.calls.every((call) => call[0] === null)).toBe(true)
+  })
+
+  it('tells users without settings access to ask an administrator', async () => {
     mockApi({ types: [], links: [] })
     renderSection()
-    expect(await screen.findByText('Add a relationship type in the customer settings first.')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Add relationship' })).toBeNull()
+    expect(await screen.findByText('No relationship types are defined yet. Ask an administrator to add one in the customer settings.')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Open customer settings' })).toBeNull()
+  })
+
+  it('shows a retryable error instead of the missing-types hint when types fail to load', async () => {
+    let failTypes = true
+    mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/company-link-types')) {
+        if (failTypes) throw new Error('boom')
+        return { items: [FRANCHISE_TYPE] }
+      }
+      return { items: [], total: 0, page: 1, pageSize: 20, totalPages: 1 }
+    })
+    renderSection({ canOpenSettings: true })
+    const typesError = await screen.findByTestId('company-links-types-error')
+    expect(typesError.textContent).toContain('Failed to load relationship types.')
+    expect(screen.queryByTestId('empty-state')).toBeNull()
+    failTypes = false
+    fireEvent.click(within(typesError).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('button', { name: 'Add relationship' })).toBeTruthy()
+    expect(screen.queryByTestId('company-links-types-error')).toBeNull()
   })
 
   it('hides the add action and row actions without the manage permission', async () => {
@@ -241,13 +356,16 @@ describe('CompanyLinksSection', () => {
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   })
 
-  it('publishes an enabled add action once types load for a manager', async () => {
+  it('publishes the add action once types load for a manager and opens the add dialog', async () => {
     mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
     const onActionChange = jest.fn()
     renderSection({ onActionChange })
-    await waitFor(() =>
-      expect(onActionChange).toHaveBeenLastCalledWith(expect.objectContaining({ label: 'Add relationship', disabled: false })),
-    )
+    await waitFor(() => expect(onActionChange).toHaveBeenLastCalledWith(expect.objectContaining({ label: 'Add relationship' })))
+    const action = onActionChange.mock.calls.at(-1)?.[0] as { disabled?: boolean; onClick: () => void }
+    expect(action.disabled).toBeUndefined()
+    act(() => action.onClick())
+    expect(screen.getByTestId('link-dialog').getAttribute('data-mode')).toBe('add')
+    expect(latestLinkDialogProps()).toEqual(expect.objectContaining({ companyId: COMPANY_ID, companyName: 'Self Co', link: null }))
   })
 
   it('removes a relationship with a DELETE carrying the optimistic-lock header', async () => {
@@ -279,111 +397,118 @@ describe('CompanyLinksSection', () => {
   })
 })
 
-describe('CompanyLinksSection add flow', () => {
-  it('posts every selected company and reports successes and failures separately', async () => {
-    mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
-    mockApiCall
-      .mockResolvedValueOnce({ ok: false, response: new Response('{}', { status: 409 }) })
-      .mockResolvedValueOnce({ ok: true, response: new Response('{}') })
-    renderSection()
-    await screen.findByRole('link', { name: 'Related Retail' })
-    const requestsBefore = linksRequestCount()
-    await latestLinkDialogProps().onConfirm({
-      addedIds: ['company-a', 'company-b'],
-      removedIds: [],
-      nextSelectedIds: ['company-a', 'company-b'],
-      optionsById: OPTIONS_BY_ID,
-      linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
-    })
-    expect(mockApiCall).toHaveBeenCalledTimes(2)
-    expect(mockFlash).toHaveBeenCalledWith('Alpha Co: request failed', 'error')
-    expect(mockFlash).toHaveBeenCalledWith('Relationship added', 'success')
-    await waitFor(() => expect(linksRequestCount()).toBeGreaterThan(requestsBefore))
-  })
-
-  it('creates the relationship in the viewed company organization and offers only its types', async () => {
+describe('CompanyLinksSection add and edit', () => {
+  it('creates one relationship in the viewed company organization and offers only its types', async () => {
     const ownPartner = { ...PARTNER_TYPE, organizationId: 'org-company' }
     const foreignPartner = { ...PARTNER_TYPE, id: 'type-partner-foreign', organizationId: 'org-other' }
     mockApi({ types: [foreignPartner, ownPartner], links: [CHILD_ROW] })
-    renderSection({ companyOrganizationId: 'org-company' })
+    const runGuardedMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
+    renderSection({ companyOrganizationId: 'org-company', runGuardedMutation: runGuardedMutation as never })
     await screen.findByRole('link', { name: 'Related Retail' })
     expect(mockReadApiResultOrThrow.mock.calls.map((call) => String(call[0]))).toContain(
       '/api/customers/company-link-types?page=1&pageSize=100&organizationId=org-company',
     )
-    await waitFor(() =>
-      expect(latestLinkDialogProps().adapter).toEqual(expect.objectContaining({ initialLinkSettings: expect.objectContaining({ linkTypeId: 'type-partner' }) })),
+    await waitFor(() => expect(latestLinkDialogProps().types.map((type) => type.id)).toEqual(['type-partner']))
+    expect(latestLinkDialogProps().organizationId).toBe('org-company')
+    const requestsBefore = linksRequestCount()
+    const result = await latestLinkDialogProps().onSubmit(
+      { type: ownPartner as CompanyLinkTypeOption, relatedRole: 'child', relatedCompany: ALPHA },
+      null,
     )
-    await latestLinkDialogProps().onConfirm({
-      addedIds: ['company-a'],
-      removedIds: [],
-      nextSelectedIds: ['company-a'],
-      optionsById: OPTIONS_BY_ID,
-      linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
-    })
-    expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-links', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({ organizationId: 'org-company', linkTypeId: 'type-partner', sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-a' }),
-    }))
-    await expect(
-      latestLinkDialogProps().onConfirm({
-        addedIds: ['company-b'],
-        removedIds: [],
-        nextSelectedIds: ['company-b'],
-        optionsById: OPTIONS_BY_ID,
-        linkSettings: { linkTypeId: 'type-partner-foreign', relatedRole: 'parent' },
-      }),
-    ).rejects.toThrow()
+    expect(result).toEqual({ ok: true })
+    const body = { organizationId: 'org-company', linkTypeId: 'type-partner', sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-a' }
     expect(mockApiCall).toHaveBeenCalledTimes(1)
+    expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-links', expect.objectContaining({ method: 'POST', body: JSON.stringify(body) }))
+    expect(mockWithScopedApiRequestHeaders).not.toHaveBeenCalled()
+    expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), { action: 'create', ...body })
+    expect(mockFlash).toHaveBeenCalledWith('Relationship added', 'success')
+    await waitFor(() => expect(linksRequestCount()).toBeGreaterThan(requestsBefore))
   })
 
-  it('reports the success count when several companies are added', async () => {
-    mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
+  it('stores the related company as the parent when the viewed company is the child', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
-    await latestLinkDialogProps().onConfirm({
-      addedIds: ['company-a', 'company-b'],
-      removedIds: [],
-      nextSelectedIds: ['company-a', 'company-b'],
-      optionsById: OPTIONS_BY_ID,
-      linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
-    })
-    expect(mockFlash).toHaveBeenCalledWith('2 relationships added', 'success')
+    await latestLinkDialogProps().onSubmit(
+      { type: FRANCHISE_TYPE as CompanyLinkTypeOption, relatedRole: 'parent', relatedCompany: ALPHA },
+      null,
+    )
+    expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-links', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ linkTypeId: 'type-franchise', sourceCompanyId: 'company-a', targetCompanyId: COMPANY_ID }),
+    }))
   })
 
-  it('keeps the dialog open by rejecting when every company fails', async () => {
+  it('returns the failure to the dialog instead of a toast', async () => {
     mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
     mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
-    await expect(
-      latestLinkDialogProps().onConfirm({
-        addedIds: ['company-a', 'company-b'],
-        removedIds: [],
-        nextSelectedIds: ['company-a', 'company-b'],
-        optionsById: OPTIONS_BY_ID,
-        linkSettings: { linkTypeId: 'type-partner', relatedRole: 'parent' },
-      }),
-    ).rejects.toThrow('request failed')
-    expect(mockFlash).toHaveBeenCalledWith('Alpha Co: request failed', 'error')
-    expect(mockFlash).toHaveBeenCalledWith('Beta Co: request failed', 'error')
-    expect(mockFlash).not.toHaveBeenCalledWith(expect.anything(), 'success')
+    const requestsBefore = linksRequestCount()
+    const result = await latestLinkDialogProps().onSubmit(
+      { type: PARTNER_TYPE as CompanyLinkTypeOption, relatedRole: 'child', relatedCompany: ALPHA },
+      null,
+    )
+    expect(result).toEqual({ ok: false, message: 'request failed' })
+    expect(mockFlash).not.toHaveBeenCalled()
+    expect(linksRequestCount()).toBe(requestsBefore)
   })
 
-  it('rejects more than one parent before sending any request', async () => {
+  it.each([
+    ['parent', 'Self Co'],
+    ['child', 'Alpha Co'],
+  ] as const)('names the child company when it already has a parent (related company is the %s)', async (relatedRole, childName) => {
     mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    mockRaiseCrudError.mockImplementation(async () => {
+      throw Object.assign(new Error('This company already has a parent of this relationship type.'), { code: 'company_link_parent_exists' })
+    })
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
-    await expect(
-      latestLinkDialogProps().onConfirm({
-        addedIds: ['company-a', 'company-b'],
-        removedIds: [],
-        nextSelectedIds: ['company-a', 'company-b'],
-        optionsById: OPTIONS_BY_ID,
-        linkSettings: { linkTypeId: 'type-franchise', relatedRole: 'parent' },
-      }),
-    ).rejects.toThrow()
-    expect(mockApiCall).not.toHaveBeenCalled()
-    expect(mockFlash).toHaveBeenCalledWith('A company can have only one parent of this type. Select one company.', 'error')
+    const result = await latestLinkDialogProps().onSubmit(
+      { type: FRANCHISE_TYPE as CompanyLinkTypeOption, relatedRole, relatedCompany: ALPHA },
+      null,
+    )
+    expect(result).toEqual({ ok: false, message: `${childName} already has a parent of this relationship type.` })
+  })
+
+  it('updates a relationship with the optimistic-lock header and keeps the pair for equal types', async () => {
+    mockApi({ types: [FRANCHISE_TYPE, PARTNER_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(screen.getByTestId('link-dialog').getAttribute('data-mode')).toBe('edit')
+    const link = latestLinkDialogProps().link
+    expect(link).toEqual(expect.objectContaining({ id: 'link-1' }))
+    const related = { id: 'company-related', displayName: 'Related Retail' }
+    await latestLinkDialogProps().onSubmit({ type: FRANCHISE_TYPE as CompanyLinkTypeOption, relatedRole: 'child', relatedCompany: related }, link)
+    expect(mockWithScopedApiRequestHeaders.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: CHILD_ROW.updatedAt })
+    expect(mockApiCall).toHaveBeenLastCalledWith('/api/customers/company-links', expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ id: 'link-1', linkTypeId: 'type-franchise', sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-related' }),
+    }))
+    expect(mockFlash).toHaveBeenCalledWith('Relationship updated', 'success')
+    await latestLinkDialogProps().onSubmit({ type: PARTNER_TYPE as CompanyLinkTypeOption, relatedRole: 'child', relatedCompany: related }, link)
+    expect(mockApiCall).toHaveBeenLastCalledWith('/api/customers/company-links', expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ id: 'link-1', linkTypeId: 'type-partner' }),
+    }))
+  })
+
+  it('leaves a stale edit to the conflict bar without an inline message', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    mockSurfaceRecordConflict.mockReturnValue(true)
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const link = latestLinkDialogProps().link
+    const result = await latestLinkDialogProps().onSubmit(
+      { type: FRANCHISE_TYPE as CompanyLinkTypeOption, relatedRole: 'parent', relatedCompany: { id: 'company-related', displayName: 'Related Retail' } },
+      link,
+    )
+    expect(result).toEqual({ ok: false })
+    expect(mockFlash).not.toHaveBeenCalled()
   })
 })
 
@@ -400,19 +525,19 @@ describe('CompanyLinksSection live updates', () => {
     await waitFor(() => expect(linksRequestCount()).toBe(requestsBefore + 1))
   })
 
-  it('keeps the add dialog adapter stable when a reload returns the same types', async () => {
+  it('keeps the dialog types stable when a reload returns the same types', async () => {
     mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
-    await waitFor(() => expect(latestLinkDialogProps().adapter).toEqual(expect.objectContaining({ initialLinkSettings: expect.objectContaining({ linkTypeId: 'type-franchise' }) })))
-    const adapterBefore = latestLinkDialogProps().adapter
+    await waitFor(() => expect(latestLinkDialogProps().types.map((type) => type.id)).toEqual(['type-franchise']))
+    const typesBefore = latestLinkDialogProps().types
     const typeRequestsBefore = mockReadApiResultOrThrow.mock.calls.filter((call) => String(call[0]).startsWith('/api/customers/company-link-types')).length
     emitAppEvent({ sourceCompanyEntityId: COMPANY_ID, targetCompanyEntityId: 'company-y' })
     await waitFor(() =>
       expect(mockReadApiResultOrThrow.mock.calls.filter((call) => String(call[0]).startsWith('/api/customers/company-link-types')).length).toBeGreaterThan(typeRequestsBefore),
     )
     await waitFor(() => expect(screen.getByRole('link', { name: 'Related Retail' })).toBeTruthy())
-    expect(latestLinkDialogProps().adapter).toBe(adapterBefore)
+    expect(latestLinkDialogProps().types).toBe(typesBefore)
   })
 })
 

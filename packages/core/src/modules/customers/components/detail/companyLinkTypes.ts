@@ -1,5 +1,7 @@
 export type CompanyLinkDependencyType = 'parent_child' | 'equal'
 
+export const COMPANY_LINK_TYPE_SETTINGS_ANCHOR = 'company-link-types'
+
 export type CompanyLinkTypeOption = {
   id: string
   name: string

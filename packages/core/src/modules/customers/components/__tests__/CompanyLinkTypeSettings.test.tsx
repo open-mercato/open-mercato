@@ -22,22 +22,84 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   withScopedApiRequestHeaders: (...args: unknown[]) => mockWithScopedApiRequestHeaders(...args),
 }))
 
+const mockFlash = jest.fn()
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
-  flash: jest.fn(),
+  flash: (...args: unknown[]) => mockFlash(...args),
 }))
 
+const mockRaiseCrudError = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
-  raiseCrudError: jest.fn(async () => {
-    throw new Error('request failed')
-  }),
+  raiseCrudError: (...args: unknown[]) => mockRaiseCrudError(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   surfaceRecordConflict: () => false,
 }))
 
+const mockConfirm = jest.fn()
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
-  useConfirmDialog: () => ({ confirm: jest.fn(async () => true), ConfirmDialogElement: null }),
+  useConfirmDialog: () => ({ confirm: (...args: unknown[]) => mockConfirm(...args), ConfirmDialogElement: null }),
+}))
+
+type MockColumn = {
+  id?: string
+  accessorKey?: string
+  header?: string
+  enableSorting?: boolean
+  cell: (info: { row: { original: unknown } }) => React.ReactNode
+}
+type CapturedTableProps = {
+  title?: string
+  columns: MockColumn[]
+  sorting?: Array<{ id: string; desc: boolean }>
+  onSortingChange?: (next: Array<{ id: string; desc: boolean }>) => void
+  stickyActionsColumn?: boolean
+  refreshButton?: { label: string; onRefresh: () => void }
+}
+const mockTableProps: CapturedTableProps[] = []
+
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  DataTable: (props: CapturedTableProps & {
+    data: Array<{ id: string }>
+    actions?: React.ReactNode
+    emptyState?: React.ReactNode
+    isLoading?: boolean
+    searchValue?: string
+    onSearchChange?: (value: string) => void
+    rowActions?: (row: unknown) => React.ReactNode
+  }) => {
+    mockTableProps.push(props)
+    return (
+      <div>
+        <span data-testid="table-title">{props.title}</span>
+        {props.actions}
+        <input aria-label="search" value={props.searchValue ?? ''} onChange={(event) => props.onSearchChange?.(event.target.value)} />
+        {props.data.length === 0 && !props.isLoading ? props.emptyState : null}
+        <table>
+          <tbody>
+            {props.data.map((row) => (
+              <tr key={row.id} data-testid={`row-${row.id}`}>
+                {props.columns.map((column) => (
+                  <td key={column.id ?? column.accessorKey}>{column.cell({ row: { original: row } })}</td>
+                ))}
+                <td>{props.rowActions ? props.rowActions(row) : null}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  },
+}))
+
+jest.mock('@open-mercato/ui/backend/RowActions', () => ({
+  RowActions: ({ items }: { items: Array<{ id: string; label: string; onSelect: () => void }> }) => (
+    <span>
+      {items.map((item) => (
+        <button key={item.id} type="button" onClick={item.onSelect}>{item.label}</button>
+      ))}
+    </span>
+  ),
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -70,32 +132,81 @@ const FRANCHISE = {
   usageCount: 4,
 }
 
-function editButton(typeId: string): HTMLElement {
-  const row = screen.getByTestId(`company-link-type-row-${typeId}`)
-  const button = Array.from(row.querySelectorAll('button')).find((element) => element.textContent === 'Edit')
-  if (!button) throw new Error('[internal] edit button missing')
+function rowButton(typeId: string, label: string): HTMLElement {
+  const row = screen.getByTestId(`row-${typeId}`)
+  const button = Array.from(row.querySelectorAll('button')).find((element) => element.textContent === label)
+  if (!button) throw new Error(`[internal] ${label} button missing`)
   return button
+}
+
+function editButton(typeId: string): HTMLElement {
+  return rowButton(typeId, 'Edit')
+}
+
+function rowOrder(): string[] {
+  return Array.from(document.querySelectorAll('tr[data-testid^="row-"]')).map((row) => row.getAttribute('data-testid') ?? '')
+}
+
+function latestTableProps(): CapturedTableProps {
+  const props = mockTableProps[mockTableProps.length - 1]
+  if (!props) throw new Error('[internal] DataTable was not rendered')
+  return props
 }
 
 beforeEach(() => {
   jest.clearAllMocks()
   mockScopeVersion = 0
+  mockTableProps.length = 0
   mockReadApiResultOrThrow.mockResolvedValue({ items: [PARTNER, FRANCHISE] })
   mockApiCall.mockResolvedValue({ ok: true, response: new Response('{}') })
   mockWithScopedApiRequestHeaders.mockImplementation(async (_headers: unknown, run: () => Promise<unknown>) => run())
+  mockRaiseCrudError.mockImplementation(async () => {
+    throw new Error('request failed')
+  })
+  mockConfirm.mockResolvedValue(true)
 })
 
 describe('CompanyLinkTypeSettings', () => {
-  it('lists types with their dependency, labels and usage', async () => {
+  it('lists types in a sortable table with their dependency, labels and usage', async () => {
     render(<CompanyLinkTypeSettings />)
-    const franchiseRow = await screen.findByTestId('company-link-type-row-type-franchise')
+    await screen.findByTestId('company-link-type-row-type-franchise')
+    const franchiseRow = screen.getByTestId('row-type-franchise')
     expect(franchiseRow.textContent).toContain('Parent → child')
     expect(franchiseRow.textContent).toContain('Franchisor / Franchisee')
-    expect(franchiseRow.textContent).toContain('Used by 4')
-    const partnerRow = screen.getByTestId('company-link-type-row-type-partner')
+    expect(franchiseRow.textContent).toContain('4')
+    const partnerRow = screen.getByTestId('row-type-partner')
     expect(partnerRow.textContent).toContain('Equal')
     expect(partnerRow.textContent).not.toContain(' / ')
+    const table = latestTableProps()
+    expect(table.title).toBe('Company relationship types')
+    expect(table.columns.map((column) => column.header)).toEqual(['Name', 'Dependency', 'Labels', 'In use'])
+    expect(table.sorting).toEqual([{ id: 'name', desc: false }])
+    expect(table.stickyActionsColumn).toBe(true)
+    expect(table.refreshButton?.label).toBe('Refresh')
+    expect(rowOrder()).toEqual(['row-type-franchise', 'row-type-partner'])
     expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/customers/company-link-types?page=1&pageSize=100')
+  })
+
+  it('follows the structure of the sibling settings sections and is reachable by its anchor', async () => {
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-type-partner')
+    const section = screen.getByTestId('company-link-type-settings')
+    expect(section.getAttribute('id')).toBe('company-link-types')
+    expect(screen.getByRole('heading', { level: 2, name: 'Company relationship types' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Company relationship types' })).toBeTruthy()
+  })
+
+  it('searches and sorts the loaded types', async () => {
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-type-partner')
+    act(() => latestTableProps().onSortingChange?.([{ id: 'usageCount', desc: false }]))
+    expect(rowOrder()).toEqual(['row-type-partner', 'row-type-franchise'])
+    act(() => latestTableProps().onSortingChange?.([{ id: 'name', desc: true }]))
+    expect(rowOrder()).toEqual(['row-type-partner', 'row-type-franchise'])
+    fireEvent.change(screen.getByLabelText('search'), { target: { value: 'franchisee' } })
+    expect(rowOrder()).toEqual(['row-type-franchise'])
+    fireEvent.change(screen.getByLabelText('search'), { target: { value: 'nothing' } })
+    expect(screen.getByText('No relationship types yet.')).toBeTruthy()
   })
 
   it('shows a load error with a retry instead of the empty state', async () => {
@@ -185,5 +296,51 @@ describe('CompanyLinkTypeSettings', () => {
       method: 'PUT',
       body: JSON.stringify({ id: 'type-partner', name: 'Alliance', dependencyType: 'equal', parentLabel: null, childLabel: null }),
     }))
+  })
+
+  it('reports a duplicate name on the Name field and keeps the dialog open', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    mockRaiseCrudError.mockImplementation(async () => {
+      throw Object.assign(new Error('A relationship type with this name already exists.'), { code: 'company_link_type_duplicate_name' })
+    })
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-type-partner')
+    fireEvent.click(screen.getByRole('button', { name: 'Add relationship type' }))
+    const nameInput = await screen.findByLabelText('Name')
+    fireEvent.change(nameInput, { target: { value: 'Partner' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('A relationship type with this name already exists.')).toBeTruthy()
+    expect(screen.getByLabelText('Name').getAttribute('aria-invalid')).toBe('true')
+    expect(mockFlash).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Partner 2' } })
+    expect(screen.queryByText('A relationship type with this name already exists.')).toBeNull()
+  })
+
+  it('explains why a type in use cannot be deleted without asking for a confirmation', async () => {
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-type-franchise')
+    fireEvent.click(rowButton('type-franchise', 'Delete'))
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+    expect(mockConfirm).toHaveBeenCalledWith({
+      title: 'Relationship type is in use',
+      text: '"Franchise" is used by 4 relationships. Remove them or change their type before deleting it.',
+      confirmText: false,
+      cancelText: 'Close',
+    })
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('deletes an unused type after a confirmation with the optimistic-lock header', async () => {
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-type-partner')
+    fireEvent.click(rowButton('type-partner', 'Delete'))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
+    expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ variant: 'destructive', text: 'Delete the relationship type "Partner"?' }))
+    expect(mockWithScopedApiRequestHeaders.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: PARTNER.updatedAt })
+    expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-link-types', expect.objectContaining({
+      method: 'DELETE',
+      body: JSON.stringify({ id: 'type-partner' }),
+    }))
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Relationship type deleted', 'success'))
   })
 })
