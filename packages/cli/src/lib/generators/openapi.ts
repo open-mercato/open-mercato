@@ -462,7 +462,11 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
 ));
 `
 
-  // Plugin: stub next/* imports (not available outside Next.js app context)
+  // Plugin: stub next/* imports (not available outside Next.js app context).
+  // The stub is CommonJS on purpose: esbuild rejects a named import that an ESM
+  // stub does not declare (e.g. `ImageResponse` from `next/og`), and one such
+  // import would fail the whole bundle and drop the schemas of every route.
+  // A CommonJS stub accepts any named import, like the missing-package stub below.
   const stubNextPlugin = {
     name: 'stub-next',
     setup(build: any) {
@@ -473,14 +477,11 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
       build.onLoad({ filter: /.*/, namespace: 'next-stub' }, () => ({
         contents: [
           'const p = new Proxy(function(){}, {',
-          '  get(_, k) { return k === "__esModule" ? true : k === "default" ? p : p; },',
+          '  get() { return p; },',
           '  apply() { return p; },',
           '  construct() { return p; },',
           '});',
-          'export default p;',
-          'export const NextRequest = p, NextResponse = p, headers = p, cookies = p;',
-          'export const redirect = p, notFound = p, useRouter = p, usePathname = p;',
-          'export const useSearchParams = p, permanentRedirect = p, revalidatePath = p;',
+          'module.exports = p;',
         ].join('\n'),
         loader: 'js' as const,
       }))
@@ -656,7 +657,9 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
           if (!unique.has(key)) unique.set(key, e.location?.file ?? '')
         }
         for (const [text, file] of [...unique.entries()].slice(0, 10)) {
-          console.log(`[OpenAPI]   ${text}${file ? ` (${path.basename(file)})` : ''}`)
+          // esbuild reports the file relative to absWorkingDir; a basename alone
+          // ("route.ts") does not tell which of hundreds of route files failed.
+          console.log(`[OpenAPI]   ${text}${file ? ` (${file})` : ''}`)
         }
         if (unique.size > 10) console.log(`[OpenAPI]   ... and ${unique.size - 10} more`)
       }
