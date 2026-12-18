@@ -5,7 +5,6 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CheckoutSession,
   type CheckoutSessionChannel,
@@ -13,10 +12,9 @@ import {
   type CheckoutSessionStep,
 } from '../data/entities'
 import type { CheckoutSessionUpdateInput } from '../data/validators'
-import { emitCheckoutEvent } from '../events'
 import { assertCartCheckoutViewAvailable, canBuyerAccessCart, readCartCheckoutView } from '../lib/cartCheckoutView'
 import { assertCartReadyForCheckout } from '../lib/cartSessionConsistency'
-import { writeSessionEvent } from '../lib/sessionEvents'
+import { emitAfterCommit, writeSessionEvent, type PendingCheckoutEvent } from '../lib/sessionEvents'
 import { assertValidCheckoutSessionTransition } from '../lib/session-status-machine'
 import { validateStepMove } from '../lib/sessionSteps'
 import { generateCheckoutSessionToken } from '../lib/sessionToken'
@@ -33,11 +31,6 @@ const PROCEEDING_CART_STATUSES = new Set<string>(['active', 'abandoned', 'locked
 
 type SessionScope = { tenantId: string; organizationId: string }
 type CartSessionScope = SessionScope & { cartId: string }
-
-type PendingCheckoutEvent = {
-  eventId: 'checkout.session.created' | 'checkout.session.cancelled' | 'checkout.session.stepChanged'
-  payload: Record<string, unknown> & { sessionId: string }
-}
 
 /** §3.4 soft-dependency gate: no `cartService`, or none offering `getCheckoutView`, is `503`. */
 export function assertCartPeerAvailable(ctx: CommandRuntimeContext): void {
@@ -69,20 +62,6 @@ function isUniqueViolation(error: unknown): boolean {
   return candidate.code === '23505'
     || candidate.cause?.code === '23505'
     || candidate.name === 'UniqueConstraintViolationException'
-}
-
-async function emitAfterCommit(events: PendingCheckoutEvent[]): Promise<void> {
-  for (const event of events) {
-    try {
-      await emitCheckoutEvent(event.eventId, event.payload)
-    } catch (error) {
-      reportTelemetryError(error, {
-        module: 'checkout',
-        code: 'checkout.session_event_emit_failed',
-        attributes: { eventId: event.eventId, sessionId: event.payload.sessionId },
-      })
-    }
-  }
 }
 
 /** The cart's sessions that §9.0 decides on: the live ones, the unresolved cancellation, the pending conversion. */

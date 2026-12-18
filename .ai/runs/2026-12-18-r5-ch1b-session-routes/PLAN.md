@@ -21,8 +21,8 @@
 | 1 | 1.3 | Session view and step rules (lib/sessionSteps.ts, lib/sessionView.ts) | inline | done | 283a4e3a2f |
 | 1 | 1.4 | Session-route plumbing: cart-token read, resolveCurrentSession, §9.2 mapper, schema limits, rate-limit keyOverride and configs, i18n | inline | done | e9c8097a84 |
 | 1 | 1.5 | Buyer routes: POST /sessions, GET/PATCH /current, /step, /cancel | inline | done | af64ec01d4 |
-| 2 | 2.1 | Staff routes: GET /sessions and GET /sessions/:id | inline | done | pending |
-| 2 | 2.2 | Expiry worker expire-checkout-sessions | inline | todo | — |
+| 2 | 2.1 | Staff routes: GET /sessions and GET /sessions/:id | inline | done | 56e5377587 |
+| 2 | 2.2 | Expiry worker expire-checkout-sessions | inline | done | pending |
 | 2 | 2.3 | Real-PostgreSQL expiry suite and test:pg-integration regex | inline | todo | — |
 | 2 | 2.4 | Schedules for every tenant: ensureCheckoutSessionSchedules, setup.ts, checkout.register-schedules upgrade action | inline | todo | — |
 | 2 | 2.5 | Integration specs TC-CHKT-053…056, upgrade-notes fragment, spec changelog | inline | todo | — |

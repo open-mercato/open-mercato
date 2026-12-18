@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CheckoutSessionEvent } from '../data/entities'
+import { emitCheckoutEvent } from '../events'
 
 const PII_KEY_PATTERN = /email|phone|address|firstname|lastname|name|card|cvv|secret|token|password|ip\b|user_agent|useragent/i
 
@@ -54,6 +56,7 @@ export type SessionEventKind =
   | 'failure'
   | 'session_created'
   | 'session_canceled'
+  | 'session_expired'
 
 export type SessionEventActor = 'buyer' | 'system' | 'merchant' | 'agent'
 
@@ -79,4 +82,28 @@ export async function writeSessionEvent(
   })
   em.persist(event)
   await em.flush()
+}
+
+export type PendingCheckoutEvent = {
+  eventId:
+    | 'checkout.session.created'
+    | 'checkout.session.cancelled'
+    | 'checkout.session.stepChanged'
+    | 'checkout.session.expired'
+  payload: Record<string, unknown> & { sessionId: string }
+}
+
+/** Emits events collected inside a transaction once it committed; a failed emit is reported, never thrown. */
+export async function emitAfterCommit(events: PendingCheckoutEvent[]): Promise<void> {
+  for (const event of events) {
+    try {
+      await emitCheckoutEvent(event.eventId, event.payload)
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: 'checkout',
+        code: 'checkout.session_event_emit_failed',
+        attributes: { eventId: event.eventId, sessionId: event.payload.sessionId },
+      })
+    }
+  }
 }
