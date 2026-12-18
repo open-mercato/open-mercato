@@ -19,8 +19,8 @@
 | 1 | 1.2 | wms: shared gate lock helper, lockOrderDemandInTransaction and findReservationsByIds | inline | done | 15bb4751ab |
 | 1 | 1.3 | wms: convertInTransaction with covering claims, partial release and key rebuild | inline | done | 277a9cd4ca |
 | 1 | 1.4 | availability: commit schema, committed event, stock-lost notification type, i18n and docs registry | inline | done | cfdafe5635 |
-| 1 | 1.5 | availability: stock-lost notification helper | inline | done | — |
-| 2 | 2.1 | availability: availability.commit with recovery and the terminal stock_lost status | inline | todo | — |
+| 1 | 1.5 | availability: stock-lost notification helper | inline | done | 573ae1bbf7 |
+| 2 | 2.1 | availability: availability.commit with recovery and the terminal stock_lost status | inline | done | — |
 | 2 | 2.2 | wms: real-Postgres standalone conversion racing the order reserve | dispatch:capable | todo | — |
 | 2 | 2.3 | availability: real-Postgres commit suites (restored concurrency cases, commit.integration) | dispatch:capable | todo | — |
 | 2 | 2.4 | availability: real-Postgres confirmed-first conversion suite | dispatch:capable | todo | — |
@@ -68,6 +68,10 @@ Add `availability.commit`: it converts a checkout hold's `wms` rows into order r
 13. **RL-2.** PG suites are `*.integration.test.ts` on testcontainers gated by `OM_PG_INTEGRATION=1`; no `test:pg-concurrency`, no `*.pg.test.ts`, no `OM_AVAILABILITY_PG_URL`, no `ci.yml` change.
 14. **Deleted catalog variant (from #13000).** `reserveInTransaction`'s `lockCatalogVariantForStockWrite` throws a raw `409 insufficient_stock` inside the recovery re-gate; `commit` surfaces that error, the recovery rolls back and the hold keeps its status (no `stock_lost`). Recorded in one test; the gate is not changed (spec §4.1 wants a structured shortfall: candidate W2b or issue).
 15. **Issues.** #8940 item 4 is void on main (no conversion ever ran, nothing to backfill). #9398 item 1 (double hold when the order row is in another warehouse) fixed with a PG regression. #9183 scenario 4: availability/wms half here, checkout half in CH4.
+16. **Recovery shortfall after a `not_convertible` row (2.1).** The rollback restores the hold's intact `'checkout'` rows (4c6b841453, "intact holds stay held") while the hold becomes `stock_lost`. Those rows keep their `expires_at`; nothing in AV2b releases them, and the spec says the sweep and drift never touch a `stock_lost` hold. Flagged for AV3 (drift (d)) in the PR body.
+17. **`stock_lost` CAS loser (2.1).** When the re-read hold is `committed` or `stock_lost` the stored result is returned; any other status answers `409 commit_conflict` (the spec names only the terminal replay).
+18. **`optionalRequires` (1.5).** `yarn check:module-coupling --fail` reported availability → notifications and availability → sales (the order link), so `index.ts` declares `optionalRequires: ['notifications', 'sales']` with capability labels in five locales, and the link is omitted when `sales` is disabled.
+19. **Docs registry (1.4).** Per the coordinator's note for wave 6, the count follows what main actually has (96 + 1 = 97) and the `customer_groups` row is left to #13081; the docs registry test stays red on that pre-existing row only.
 
 ## Audit findings for this step (resolved in the spec on 2026-11-19)
 
@@ -113,7 +117,7 @@ Source: `.ai/analysis/pre-implement-2026-08-14-availability-contract-release-5.m
 - **Size.** Estimate ~950 code lines; R2 split line ~1.6k. Re-measured at the checkpoint.
 - **Identity map.** A CAS through `nativeUpdate` does not refresh the loaded hold; every re-read after a CAS uses `refresh: true`.
 - **Open PRs.** #13074 (archived locations in reserve and the gate) touches the gate code factored into the shared helper; #13055 edits the availability spec (§4.4); both conflict mechanically. Not touched.
-- **notification-delivery.mdx.** Main's registry count is 95 while the registry has 96 types (#13000); #13081 is open. If it is still open at the gate, its `customer_groups` row is added in a gate-fix step.
+- **notification-delivery.mdx.** Main's registry count is 95 while the registry has 96 types (#13000); #13081 is open. Count set to 97; the `customer_groups` row stays with #13081 (difference 19).
 - **Docker.** PG suites need testcontainers; without Docker the PR body says CI is their first run.
 
 ## External References
