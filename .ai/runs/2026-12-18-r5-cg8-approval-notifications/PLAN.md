@@ -26,7 +26,7 @@
 | 2 | 2.3 | Real-Postgres approval e-mail ledger suite | inline | done | pending |
 | 2 | 2.4 | Playwright TC-CGRP-038 decided e-mails | inline | done | pending |
 | 3 | 3.1 | Docs: notification registry row, purchase-approvals user guide, env comment and upgrade note | inline | done | pending |
-| 3 | 3.2 | Spec changelog: CG8 implemented | inline | todo | — |
+| 3 | 3.2 | Spec changelog: CG8 implemented | inline | done | pending |
 
 ## Goal
 
@@ -80,6 +80,8 @@ Paths relative to `packages/customer-groups/src/modules/customer_groups/`:
 13. **Privacy and data exit** (D-CG8-2 A): the ledger table joins `customer_groups.purchase_approvals`; the handler counts and deletes the portal user's ledger rows (`recipient_key = subject id`, scoped by tenant and, when set, organization; no write on dry run). Data exit adds `customer_groups:customer_purchase_approval_email_delivery` without `recipient_key`.
 14. **Notification entry** keeps literal objects; `groupKey` `customer_groups.approval.requested:{approvalId}`; `sourceEntityType` `customer_groups:customer_purchase_approval` (reference: `customer_groups:purchase_approval`, not the entity id).
 15. **Tests beyond the reference:** a real-Postgres ledger suite and Playwright TC-CGRP-038 (decided e-mails through both decide routes, the switch). The requested channels cannot be driven over HTTP until CA7.
+17. **`optionalRequires` label** (coupling check reported `R1:customer_groups:customers`): `customers` added with the label key and texts CG4 (#13134) uses, so the two PRs merge without a conflict (caller instruction, RL-48), instead of the card's "Company link on purchase-approval notifications".
+18. **Amount form:** the event snapshot carries the canonical decimal (`snapshotMoney` → `toFixed()`), so a stored `500.00` shows as `500 USD`; `179.9982` stays exact. Same form in the notification and both e-mails.
 16. **Docs:** the notification registry row; a user-guide page for the three config keys (deferred here by CG6); the `.env.example` comment; the upgrade-notes fragment.
 
 ## Audit findings (spec-level audit `.ai/analysis/pre-implement-2026-08-14-customer-groups-and-b2b-terms-release-5.md`)
