@@ -75,6 +75,7 @@ import {
   inventoryReservationCrudIndexer,
   isUniqueConstraintError,
   loadEffectiveProfileForVariant,
+  lockCatalogVariantForStockWrite,
   resolveScope,
   runInTransaction,
   setNumeric,
@@ -900,6 +901,9 @@ export class WmsReservationService {
         const remainingDemand = Math.max(0, input.requiredQuantity - alreadyReserved)
         effectiveQuantity = Math.min(input.quantity, remainingDemand)
         if (effectiveQuantity <= 0.000001) return null
+      }
+      if (!(await lockCatalogVariantForStockWrite(innerTrx, scope, input.catalogVariantId))) {
+        throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
       const balances = lockedBalances ?? await listCandidateBalances(innerTrx, ctx, input, scope)

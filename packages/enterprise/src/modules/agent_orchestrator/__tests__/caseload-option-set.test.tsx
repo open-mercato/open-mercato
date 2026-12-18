@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import en from '../i18n/en.json'
 import { ProposalOptionList } from '../components/ProposalOptionList'
 import { proposalCaseStatus, PROPOSAL_CASE_STATUS_VARIANT } from '../components/proposalCaseStatus'
@@ -94,10 +94,10 @@ function proposalRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function mockDetailApi(row: Record<string, unknown>) {
+function mockDetailApi(row: Record<string, unknown>, input?: unknown) {
   ;(readApiResultOrThrow as jest.Mock).mockImplementation(async (url: string) => {
     if (url.startsWith('/api/agent_orchestrator/proposals')) return { items: [row] }
-    if (url.startsWith('/api/agent_orchestrator/runs')) return { items: [{ id: RUN_ID, agent_id: 'deal_advisor' }] }
+    if (url.startsWith('/api/agent_orchestrator/runs')) return { items: [{ id: RUN_ID, agent_id: 'deal_advisor', input }] }
     return { items: [] }
   })
 }
@@ -187,6 +187,19 @@ describe('proposalCaseStatus — none_proposed is not an approval', () => {
     expect(PROPOSAL_CASE_STATUS_VARIANT.noneProposed).not.toBe(PROPOSAL_CASE_STATUS_VARIANT.approved)
     expect(PROPOSAL_CASE_STATUS_VARIANT.unknown).toBe('neutral')
   })
+})
+
+it('shows the scoped deal title in the standalone proposal facts', async () => {
+  const dealId = '12345678-2222-4222-8222-222222222222'
+  mockDetailApi(proposalRow(), { deal_id: dealId })
+  jest.mocked(apiCall).mockResolvedValueOnce({
+    ok: true, status: 200, result: { items: [{ id: dealId, title: 'Renewal opportunity' }] },
+    response: {} as Response, cacheStatus: null,
+  })
+
+  renderWithProviders(<ProposalDetailPage params={{ proposalId: PROPOSAL_ID }} />, { dict })
+
+  expect((await screen.findByText('Renewal opportunity')).getAttribute('title')).toBe(`Renewal opportunity (${dealId})`)
 })
 
 describe('Caseload proposal detail — selecting and approving one option', () => {

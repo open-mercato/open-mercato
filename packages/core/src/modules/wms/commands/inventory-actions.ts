@@ -94,6 +94,7 @@ import {
   inventoryReservationCrudIndexer,
   isUniqueConstraintError,
   loadEffectiveProfileForVariant,
+  lockCatalogVariantForStockWrite,
   requireId,
   requireWarehouse,
   resolveScope,
@@ -421,10 +422,12 @@ async function upsertBalanceBucket(
   input: BalanceBucketInput,
   moveSource?: InventoryBalance,
   beforeCreate?: () => Promise<void>,
-): Promise<{ balance: InventoryBalance; created: boolean }> {
+): Promise<{ balance: InventoryBalance; created: boolean; catalogVariantPresent: boolean }> {
+  const catalogVariantPresent = await lockCatalogVariantForStockWrite(em, scope, input.catalogVariantId)
   const existing = await lockBalanceBucket(em, scope, input)
-  if (existing) return { balance: existing, created: false }
-  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true }
+  if (existing) return { balance: existing, created: false, catalogVariantPresent }
+  if (!moveSource && !catalogVariantPresent) await throwMissingStockVariant()
+  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true, catalogVariantPresent }
 }
 
 async function createBalanceBucket(
@@ -455,6 +458,11 @@ async function createBalanceBucket(
   em.persist(balance)
   await em.flush()
   return balance
+}
+
+async function throwMissingStockVariant(): Promise<never> {
+  const { t } = await resolveTranslations()
+  throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
 }
 
 async function enforceTrackingForNewBucket(
@@ -858,7 +866,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         lotId: input.lotId,
         serialNumber: input.serialNumber,
       }
-      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, bucket, undefined, () =>
+      const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, bucket, undefined, () =>
         enforceTrackingForNewBucket(trx, ctx, scope, bucket),
       )
       const delta = input.delta
@@ -908,6 +916,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         }
       }
       if (delta > 0) {
+        if (!catalogVariantPresent) await throwMissingStockVariant()
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
@@ -1039,7 +1048,7 @@ export async function applyInventoryReceiveInTransaction(
   }
   const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
-  const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+  const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
@@ -1097,6 +1106,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  if (!catalogVariantPresent) await throwMissingStockVariant()
   assertLocationAcceptsStock(location)
   enforceInventoryTrackingRequirements(profile, {
     lotId: resolvedLotId ?? null,
@@ -1455,6 +1465,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
+      const catalogVariantPresent = await lockCatalogVariantForStockWrite(trx, scope, input.catalogVariantId)
       const bucket: BalanceBucketInput = {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
@@ -1549,6 +1560,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         throw new CrudHttpError(422, { error: 'auto_adjust_required' })
       }
       if (delta > 0) {
+        if (!catalogVariantPresent) await throwMissingStockVariant()
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
