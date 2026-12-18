@@ -96,6 +96,13 @@ describe('CLI output redaction', () => {
       .toBe('connect postgres://owner:****@db:5432/app refused')
   })
 
+  it('redacts known values and URI passwords in the same diagnostic', () => {
+    const text = 'connect fixture://owner:demo-value@db.example.test/app refused'
+
+    expect(redactCliText(text, [], { API_KEY: 'fixture' }))
+      .toBe('connect ****://owner:****@db.example.test/app refused')
+  })
+
   it.each(['redis', 'rediss'])('redacts empty-user %s URI passwords while retaining diagnostic targets', (scheme) => {
     expect(redactCliText(`connect ${scheme}://:fixture%3Auri%40password@cache:6379/0 refused`, [], {}))
       .toBe(`connect ${scheme}://:****@cache:6379/0 refused`)
@@ -107,7 +114,7 @@ describe('CLI output redaction', () => {
     expect(redactCliText(text, [], {})).toBe(text)
   })
 
-  it('replaces longer secrets first and ignores empty values', () => {
+  it('redacts overlapping secrets and ignores empty values', () => {
     expect(redactCliText('prefix-value prefix', ['--token=', '--token', 'prefix'], { API_KEY: 'prefix-value', PASSWORD: '' }))
       .toBe('**** ****')
   })

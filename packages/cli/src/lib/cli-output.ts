@@ -39,9 +39,25 @@ export function redactCliText(
     if (equalsIndex >= 0 && isSecretOption(argument, additionalSecretOptions)) secrets.push(argument.slice(equalsIndex + 1))
   })
 
-  let redacted = text
-  for (const secret of [...new Set(secrets)].filter(Boolean).sort((left, right) => right.length - left.length)) {
-    redacted = redacted.split(secret).join(REDACTED)
+  const passwordPattern = /(\b[a-z][a-z\d+.-]*:\/\/[^\s/:@]*:)([^\s/@]+)@/gi
+  const ranges = Array.from(text.matchAll(passwordPattern), (match) => {
+    const start = match.index + match[1].length
+    return { start, end: start + match[2].length }
+  })
+
+  for (const secret of new Set(secrets.filter(Boolean))) {
+    let start = text.indexOf(secret)
+    while (start >= 0) {
+      ranges.push({ start, end: start + secret.length })
+      start = text.indexOf(secret, start + 1)
+    }
   }
-  return redacted.replace(/(\b[a-z][a-z\d+.-]*:\/\/[^\s/:@]*:)[^\s/@]+@/gi, `$1${REDACTED}@`)
+
+  let redacted = ''
+  let cursor = 0
+  for (const { start, end } of ranges.sort((left, right) => left.start - right.start)) {
+    if (start >= cursor) redacted += text.slice(cursor, start) + REDACTED
+    cursor = Math.max(cursor, end)
+  }
+  return redacted + text.slice(cursor)
 }
