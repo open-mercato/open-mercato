@@ -142,7 +142,7 @@ describe('wms inventory profile tracked-stock guard', () => {
 
   it('refuses to delete a lot-tracked profile while its variant holds stock in a lot', async () => {
     const profile = buildProfile()
-    const store = createStore([profile], [buildBalance()])
+    const store = createStore([profile], [buildBalance({ quantityOnHand: '0', quantityReserved: '5' })])
 
     expectTrackedStockConflict(await run('wms.inventoryProfiles.delete', { id: PROFILE_ID }, store))
     expect(profile.deletedAt).toBeNull()
@@ -160,7 +160,7 @@ describe('wms inventory profile tracked-stock guard', () => {
 
   it('refuses to turn off serial tracking while its variant holds serialized stock', async () => {
     const profile = buildProfile({ trackLot: false, trackSerial: true })
-    const store = createStore([profile], [buildBalance({ lot: null, serialNumber: 'SN-1' })])
+    const store = createStore([profile], [buildBalance({ lot: null, serialNumber: 'SN-1', quantityOnHand: '0', quantityAllocated: '1' })])
 
     expectTrackedStockConflict(await run('wms.inventoryProfiles.update', { id: PROFILE_ID, trackSerial: false }, store))
     expect(profile.trackSerial).toBe(true)
