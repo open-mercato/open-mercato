@@ -56,6 +56,53 @@ export function safeStringify(value: unknown) {
   }
 }
 
+function toCamelSegment(segment: string): string {
+  return segment.replace(/[-_]+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase())
+}
+
+function deriveCommandAuditKeys(commandId: string): string[] {
+  const trimmed = commandId.trim()
+  if (!trimmed) return []
+  const parts = trimmed.split('.').filter(Boolean)
+  const candidates: string[] = []
+  const pushUnique = (key: string) => {
+    if (key && !candidates.includes(key)) candidates.push(key)
+  }
+  if (parts.length >= 2) {
+    const [mod, ...rest] = parts
+    pushUnique(`${mod}.audit.${rest.join('.')}`)
+    pushUnique(`${mod}.audit.${rest.map(toCamelSegment).join('.')}`)
+    if (parts.length >= 3 && parts[1] === parts[0]) {
+      const tail = parts.slice(2)
+      pushUnique(`${mod}.audit.${tail.join('.')}`)
+      pushUnique(`${mod}.audit.${tail.map(toCamelSegment).join('.')}`)
+    }
+  }
+  pushUnique(trimmed)
+  return candidates
+}
+
+export function formatActionLabel(
+  item: { actionLabel?: string | null; commandId: string },
+  t?: TranslateFn,
+): string {
+  const rawLabel = typeof item.actionLabel === 'string' ? item.actionLabel.trim() : ''
+  const commandId = typeof item.commandId === 'string' ? item.commandId.trim() : ''
+  if (t) {
+    if (rawLabel) {
+      const translated = t(rawLabel, rawLabel)
+      if (translated && translated !== rawLabel) return translated
+    }
+    if ((!rawLabel || rawLabel === commandId) && commandId) {
+      for (const candidate of deriveCommandAuditKeys(commandId)) {
+        const translated = t(candidate, candidate)
+        if (translated && translated !== candidate) return translated
+      }
+    }
+  }
+  return rawLabel || commandId
+}
+
 export function formatResourceKind(resourceKind: string | null, t?: TranslateFn) {
   const prefix = auditLabelPrefix(resourceKind)
   return prefix && t && resourceKind ? t(`${prefix}.label`, resourceKind) : resourceKind

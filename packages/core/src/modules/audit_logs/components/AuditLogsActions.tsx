@@ -1,6 +1,6 @@
 'use client'
 
-import { formatResource } from '../lib/display-helpers'
+import { formatActionLabel, formatResource } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -94,7 +94,7 @@ export function AuditLogsActions({
   const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && !item.strippedAt && item.executionState === 'done'), [actionItems])
   const noneLabel = t('audit_logs.common.none')
   const describeAction = React.useCallback((item: ActionLogItem) => ({
-    action: t(item.actionLabel || item.commandId),
+    action: formatActionLabel(item, t),
     record: auditRecordName(item) || formatResource(item, noneLabel),
   }), [t, noneLabel])
   const latestPerResource = React.useMemo(() => {
@@ -181,7 +181,7 @@ export function AuditLogsActions({
         const summary = auditChangeSummary(item, t)
         return (
           <div className="max-w-72">
-            <div>{item.actionLabel || item.commandId}</div>
+            <div>{formatActionLabel(item, t)}</div>
             <div className="truncate text-xs text-muted-foreground" title={summary}>{summary}</div>
           </div>
         )

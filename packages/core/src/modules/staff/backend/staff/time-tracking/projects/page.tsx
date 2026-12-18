@@ -249,6 +249,8 @@ export default function TimesheetProjectsPage() {
   const [isLoading, setIsLoading] = React.useState(true)
   const [isRefreshing, setIsRefreshing] = React.useState(false)
   const hasLoadedOnceRef = React.useRef(false)
+  const projectsRequestIdRef = React.useRef(0)
+  const kpisRequestIdRef = React.useRef(0)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [kpis, setKpis] = React.useState<KpisResponse | null>(null)
   const [isLoadingKpis, setIsLoadingKpis] = React.useState(true)
@@ -448,82 +450,108 @@ export default function TimesheetProjectsPage() {
     if (tabId === 'active' || tabId === 'on_hold' || tabId === 'completed') return tabId
     return null
   }
-  const mineFromTab = (tabId: string): boolean => tabId === 'mine' || !isPmRole
+  const mineFromTab = (tabId: string): boolean => tabId === 'mine'
 
-  const loadKpis = React.useCallback(async () => {
-    setIsLoadingKpis(true)
-    try {
-      const payload = await readApiResultOrThrow<KpisResponse>(
-        '/api/staff/timesheets/projects/kpis',
-        undefined,
-        {
-          errorMessage: labels.errors.load,
-          fallback: null as unknown as KpisResponse,
-        },
-      )
-      setKpis(payload)
-    } catch {
-      setKpis(null)
-    } finally {
-      setIsLoadingKpis(false)
-    }
-  }, [labels.errors.load])
-
-  const loadProjects = React.useCallback(async () => {
-    if (hasLoadedOnceRef.current) {
-      setIsRefreshing(true)
-    } else {
-      setIsLoading(true)
-    }
-    try {
-      const params = new URLSearchParams({
-        page: String(page),
-        pageSize: String(PAGE_SIZE),
-        include: INCLUDE_FIELDS,
-      })
-      const sort = sorting[0]
-      if (sort?.id) {
-        params.set('sortField', sort.id)
-        params.set('sortDir', sort.desc ? 'desc' : 'asc')
+  const loadKpis = React.useCallback(
+    async (signal?: AbortSignal) => {
+      const requestId = ++kpisRequestIdRef.current
+      setIsLoadingKpis(true)
+      try {
+        const payload = await readApiResultOrThrow<KpisResponse>(
+          '/api/staff/timesheets/projects/kpis',
+          signal ? { signal } : undefined,
+          {
+            errorMessage: labels.errors.load,
+            fallback: null as unknown as KpisResponse,
+          },
+        )
+        if (signal?.aborted || requestId !== kpisRequestIdRef.current) return
+        setKpis(payload)
+      } catch {
+        if (signal?.aborted || requestId !== kpisRequestIdRef.current) return
+        setKpis(null)
+      } finally {
+        if (!signal?.aborted && requestId === kpisRequestIdRef.current) {
+          setIsLoadingKpis(false)
+        }
       }
-      if (search.trim()) params.set('q', search.trim())
-      const tabStatus = statusFromTab(activeTab)
-      if (tabStatus) params.set('status', tabStatus)
-      else if (typeof filterValues.status === 'string' && filterValues.status.length > 0) {
-        params.set('status', filterValues.status)
-      }
-      if (mineFromTab(activeTab)) params.set('mine', '1')
+    },
+    [labels.errors.load],
+  )
 
-      const payload = await readApiResultOrThrow<ProjectsResponse>(
-        `/api/staff/timesheets/time-projects?${params.toString()}`,
-        undefined,
-        { errorMessage: labels.errors.load, fallback: { items: [], total: 0, totalPages: 1 } },
-      )
-      const items = Array.isArray(payload.items) ? payload.items : []
-      setRows(items.map(mapApiProject))
-      setTotal(typeof payload.total === 'number' ? payload.total : items.length)
-      setTotalIsCapped(payload.totalIsCapped === true)
-      setTotalPages(
-        typeof payload.totalPages === 'number'
-          ? payload.totalPages
-          : Math.max(1, Math.ceil(items.length / PAGE_SIZE)),
-      )
-    } catch (error) {
-      logger.error('staff.timesheets.projects.list', { err: error })
-      flash(labels.errors.load, 'error')
-    } finally {
-      setIsLoading(false)
-      setIsRefreshing(false)
-      hasLoadedOnceRef.current = true
-    }
-  }, [labels.errors.load, page, search, sorting, filterValues.status, activeTab, isPmRole])
+  const loadProjects = React.useCallback(
+    async (signal?: AbortSignal) => {
+      const requestId = ++projectsRequestIdRef.current
+      if (hasLoadedOnceRef.current) {
+        setIsRefreshing(true)
+      } else {
+        setIsLoading(true)
+      }
+      try {
+        const params = new URLSearchParams({
+          page: String(page),
+          pageSize: String(PAGE_SIZE),
+          include: INCLUDE_FIELDS,
+        })
+        const sort = sorting[0]
+        if (sort?.id) {
+          params.set('sortField', sort.id)
+          params.set('sortDir', sort.desc ? 'desc' : 'asc')
+        }
+        if (search.trim()) params.set('q', search.trim())
+        const tabStatus = statusFromTab(activeTab)
+        if (tabStatus) params.set('status', tabStatus)
+        else if (typeof filterValues.status === 'string' && filterValues.status.length > 0) {
+          params.set('status', filterValues.status)
+        }
+        if (mineFromTab(activeTab)) params.set('mine', '1')
+
+        const payload = await readApiResultOrThrow<ProjectsResponse>(
+          `/api/staff/timesheets/time-projects?${params.toString()}`,
+          signal ? { signal } : undefined,
+          { errorMessage: labels.errors.load, fallback: { items: [], total: 0, totalPages: 1 } },
+        )
+        if (signal?.aborted || requestId !== projectsRequestIdRef.current) return
+        const items = Array.isArray(payload.items) ? payload.items : []
+        setRows(items.map(mapApiProject))
+        setTotal(typeof payload.total === 'number' ? payload.total : items.length)
+        setTotalIsCapped(payload.totalIsCapped === true)
+        setTotalPages(
+          typeof payload.totalPages === 'number'
+            ? payload.totalPages
+            : Math.max(1, Math.ceil(items.length / PAGE_SIZE)),
+        )
+      } catch (error) {
+        if (signal?.aborted || requestId !== projectsRequestIdRef.current) return
+        logger.error('staff.timesheets.projects.list', { err: error })
+        flash(labels.errors.load, 'error')
+      } finally {
+        if (!signal?.aborted && requestId === projectsRequestIdRef.current) {
+          setIsLoading(false)
+          setIsRefreshing(false)
+          hasLoadedOnceRef.current = true
+        }
+      }
+    },
+    [labels.errors.load, page, search, sorting, filterValues.status, activeTab],
+  )
 
   React.useEffect(() => {
-    void loadKpis()
+    const controller = new AbortController()
+    void loadKpis(controller.signal)
+    return () => {
+      kpisRequestIdRef.current += 1
+      controller.abort()
+    }
   }, [loadKpis, scopeVersion, reloadToken])
 
   React.useEffect(() => {
-    void loadProjects()
+    const controller = new AbortController()
+    void loadProjects(controller.signal)
+    return () => {
+      projectsRequestIdRef.current += 1
+      controller.abort()
+    }
   }, [loadProjects, scopeVersion, reloadToken])
 
   React.useEffect(() => {

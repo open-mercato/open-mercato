@@ -13,6 +13,10 @@ const logger = createLogger('customer_groups').child({ component: 'GroupPickerFi
 
 type RemoteGroup = Record<string, unknown>
 
+type LookupState =
+  | { id: string; status: 'found'; group: RemoteGroup }
+  | { id: string; status: 'unknown' }
+
 function pickString(item: RemoteGroup, ...keys: string[]): string {
   for (const key of keys) {
     const value = item[key]
@@ -44,7 +48,7 @@ function mapGroup(item: RemoteGroup, t: TranslateFn): ComboboxOption | null {
   }
 }
 
-async function loadGroups(query: string | undefined, pageSize: string, t: TranslateFn): Promise<ComboboxOption[]> {
+async function loadGroupItems(query: string | undefined, pageSize: string): Promise<RemoteGroup[]> {
   try {
     const params = new URLSearchParams({ pageSize, sortField: 'priority', sortDir: 'asc' })
     const trimmed = (query ?? '').trim()
@@ -54,10 +58,7 @@ async function loadGroups(query: string | undefined, pageSize: string, t: Transl
       undefined,
       { fallback: { items: [] } },
     )
-    const items = Array.isArray(payload.items) ? payload.items : []
-    return items
-      .map((item) => mapGroup(item, t))
-      .filter((option): option is ComboboxOption => option !== null)
+    return Array.isArray(payload.items) ? payload.items : []
   } catch (err) {
     logger.error('customer_groups.groupPicker.load failed', { err })
     return []
@@ -85,33 +86,90 @@ async function lookupGroup(id: string): Promise<RemoteGroup | null> {
  * picker sourced from `/api/customer_groups/customer-groups`.
  *
  * A stored value that does not resolve to any group is never silently hidden —
- * it renders an explicit "Unknown group (<uuid>)" chip alongside the picker so
- * the gap stays visible (spec §7.3: "it is not hidden").
+ * it renders a translated label in the picker alongside an explicit
+ * "Unknown group (<uuid>)" chip so the gap stays visible (spec §7.3: "it is not hidden")
+ * and can be cleared cleanly.
  */
-export function GroupPickerField({ value, onChange, disabled, clearable }: CustomFieldProps & { clearable?: boolean }) {
+export function GroupPickerField({
+  value,
+  onChange,
+  disabled,
+  clearable = true,
+}: CustomFieldProps & { clearable?: boolean }) {
   const t = useT()
   const labelId = React.useId()
   const currentId = typeof value === 'string' ? value.trim() : ''
-  const [unknownId, setUnknownId] = React.useState<string | null>(null)
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [lookupState, setLookupState] = React.useState<LookupState | null>(null)
+  const knownGroupsRef = React.useRef<Map<string, RemoteGroup>>(new Map())
+
+  const cachedGroup =
+    currentId && lookupState?.id !== currentId
+      ? knownGroupsRef.current.get(currentId) ?? null
+      : null
+  const isResolving = Boolean(currentId) && lookupState?.id !== currentId && !cachedGroup
 
   React.useEffect(() => {
     let cancelled = false
     if (!currentId) {
-      setUnknownId(null)
-      setIsLoading(false)
+      setLookupState(null)
       return
     }
-    setIsLoading(true)
+    const cached = knownGroupsRef.current.get(currentId)
+    if (cached) {
+      setLookupState({ id: currentId, status: 'found', group: cached })
+      return
+    }
     lookupGroup(currentId).then((group) => {
       if (cancelled) return
-      setUnknownId(group ? null : currentId)
-      setIsLoading(false)
+      if (group) {
+        knownGroupsRef.current.set(currentId, group)
+        setLookupState({ id: currentId, status: 'found', group })
+      } else {
+        setLookupState({ id: currentId, status: 'unknown' })
+      }
     })
     return () => {
       cancelled = true
     }
   }, [currentId])
+
+  const loadSuggestions = React.useCallback(async (query?: string): Promise<ComboboxOption[]> => {
+    const items = await loadGroupItems(query, '20')
+    const options: ComboboxOption[] = []
+    for (const item of items) {
+      const option = mapGroup(item, t)
+      if (!option) continue
+      knownGroupsRef.current.set(option.value, item)
+      options.push(option)
+    }
+    return options
+  }, [t])
+
+  const unknownId =
+    currentId && lookupState?.id === currentId && lookupState.status === 'unknown'
+      ? currentId
+      : null
+
+  const unknownGroupLabel = t(
+    'customer_groups.widgets.groupPicker.unknownGroupLabel',
+    'Deleted or unknown group',
+  )
+
+  const seedOptions = React.useMemo<ComboboxOption[] | undefined>(() => {
+    if (!currentId || isResolving) return undefined
+    const resolvedGroup =
+      lookupState?.id === currentId && lookupState.status === 'found'
+        ? lookupState.group
+        : cachedGroup
+    if (resolvedGroup) {
+      const mapped = mapGroup(resolvedGroup, t)
+      if (mapped) return [mapped]
+    }
+    if (unknownId) {
+      return [{ value: unknownId, label: unknownGroupLabel }]
+    }
+    return undefined
+  }, [cachedGroup, currentId, isResolving, lookupState, t, unknownGroupLabel, unknownId])
 
   return (
     <div className="space-y-2" data-crud-field-id="customerGroupId" role="group" aria-labelledby={labelId}>
@@ -119,17 +177,14 @@ export function GroupPickerField({ value, onChange, disabled, clearable }: Custo
         {t('customer_groups.widgets.groupPicker.label', 'Customer group')}
       </Label>
       <ComboboxInput
-        value={currentId}
+        value={isResolving ? '' : currentId}
         onChange={(next) => onChange(next || null)}
-        disabled={disabled || isLoading}
+        disabled={disabled || isResolving}
         allowCustomValues={false}
         clearable={clearable}
         placeholder={t('customer_groups.widgets.groupPicker.placeholder', 'Search customer groups…')}
-        loadSuggestions={(query) => loadGroups(query, '20', t)}
-        resolveLabel={async (id) => {
-          const group = await lookupGroup(id)
-          return group ? mapGroup(group, t)?.label ?? id : id
-        }}
+        seedOptions={seedOptions}
+        loadSuggestions={loadSuggestions}
       />
       {unknownId ? (
         <Tag variant="error" dot>
