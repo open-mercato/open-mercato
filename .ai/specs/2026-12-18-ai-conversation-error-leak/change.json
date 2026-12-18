@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-ai-conversation-error-leak",
+  "title": "AI conversation routes return raw internal error messages to the client",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/ai-conversation-error-leak",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:25:41.882Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/ai-assistant && npx jest src/modules/ai_assistant/api/ai/conversations/__tests__/internal-error-response.test.ts",
+    "red": {
+      "state": "2058b9b84d0d",
+      "code": 1,
+      "at": "2026-12-18T23:25:17.330Z"
+    }
+  }
+}
