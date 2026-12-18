@@ -47,6 +47,16 @@ const BASE_PROFILE = {
   updatedAt: new Date('2026-04-15T00:00:00.000Z'),
 }
 
+const VARIANT_PROFILE_INPUT = {
+  tenantId: TENANT,
+  organizationId: ORG,
+  catalogProductId: PRODUCT_ID,
+  catalogVariantId: VARIANT_ID,
+  defaultUom: 'pcs',
+  defaultStrategy: 'fifo',
+  trackLot: false,
+}
+
 const BASE_BALANCE = {
   id: '88888888-8888-4888-8888-888888888888',
   catalogVariantId: VARIANT_ID,
@@ -81,6 +91,7 @@ function matches(record: object, filter: Filter): boolean {
 }
 
 function createStore(profiles: Profile[], balances: Balance[], productVariantIds: string[] = [VARIANT_ID]) {
+  const flush = jest.fn(async () => undefined)
   const em = {
     findOne: jest.fn(async (entity: unknown, filter: Filter) => {
       if (entity === ProductInventoryProfile) return profiles.find((profile) => matches(profile, filter)) ?? null
@@ -91,13 +102,13 @@ function createStore(profiles: Profile[], balances: Balance[], productVariantIds
       if (entity === ProductInventoryProfile) return profiles.filter((profile) => matches(profile, filter))
       throw new Error('unexpected entity')
     }),
-    execute: jest.fn(async () => productVariantIds.map((id) => ({ id }))),
+    execute: jest.fn(async (_sql: string, _params: unknown[]) => productVariantIds.map((id) => ({ id }))),
     getConnection: () => ({
-      execute: jest.fn(async () => [{ id: PRODUCT_ID }]),
+      execute: jest.fn(async () => [{ id: PRODUCT_ID, product_id: PRODUCT_ID }]),
     }),
-    flush: jest.fn(async () => undefined),
-    persist: jest.fn(),
-    create: jest.fn(),
+    flush,
+    persist: jest.fn(() => ({ flush })),
+    create: jest.fn((_entity: unknown, data: object) => ({ id: PROFILE_ID, ...data })),
   }
   const ctx = {
     auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
@@ -193,6 +204,7 @@ describe('wms inventory profile tracked-stock guard', () => {
 
     expectTrackedStockConflict(await run('wms.inventoryProfiles.delete', { id: PRODUCT_PROFILE_ID }, store))
     expect(productProfile.deletedAt).toBeNull()
+    expect(store.em.execute).toHaveBeenCalledWith(expect.stringContaining('catalog_product_variants'), [PRODUCT_ID, ORG, TENANT])
   })
 
   it('ignores lot stock of variants that have their own profile when deleting a product-level profile', async () => {
@@ -201,6 +213,48 @@ describe('wms inventory profile tracked-stock guard', () => {
     const store = createStore([productProfile, variantProfile], [buildBalance()])
 
     expect(await run('wms.inventoryProfiles.delete', { id: PRODUCT_PROFILE_ID }, store)).toEqual({ profileId: PRODUCT_PROFILE_ID })
+  })
+
+  it('refuses to create a variant profile without lot tracking over a lot-tracking product-level profile while the variant holds stock in a lot', async () => {
+    const productProfile = buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null })
+    const store = createStore([productProfile], [buildBalance()])
+
+    expectTrackedStockConflict(await run('wms.inventoryProfiles.create', VARIANT_PROFILE_INPUT, store))
+    expect(store.em.create).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the variant holds only untracked stock', buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null }), buildBalance({ lot: null })],
+    ['the product-level profile does not track lots', buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null, trackLot: false }), buildBalance()],
+  ])('creates a variant profile without lot tracking when %s', async (_label, productProfile, balance) => {
+    const store = createStore([productProfile], [balance])
+
+    expect(await run('wms.inventoryProfiles.create', VARIANT_PROFILE_INPUT, store)).toEqual({ profileId: PROFILE_ID })
+    expect(store.em.flush).toHaveBeenCalled()
+  })
+
+  it('refuses to undo deleting a variant profile without lot tracking over a lot-tracking product-level profile while the variant holds stock in a lot', async () => {
+    const productProfile = buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null })
+    const deletedProfile = buildProfile({ trackLot: false, deletedAt: new Date('2026-04-16T00:00:00.000Z') })
+    const store = createStore([productProfile, deletedProfile], [buildBalance()])
+
+    const failure = await handler('wms.inventoryProfiles.delete')
+      .undo({ logEntry: { commandPayload: { undo: { before: { ...deletedProfile, deletedAt: null } } } }, ctx: store.ctx })
+      .catch((error: unknown) => error)
+
+    expectTrackedStockConflict(failure)
+    expect(deletedProfile.deletedAt).toBeInstanceOf(Date)
+  })
+
+  it.each([
+    ['wms.inventoryProfiles.create', { after: { ...BASE_PROFILE } }],
+    ['wms.inventoryProfiles.update', { before: { ...BASE_PROFILE, trackLot: false } }],
+  ])('still undoes %s while the variant holds only untracked stock', async (id, undo) => {
+    const profile = buildProfile()
+    const store = createStore([profile], [buildBalance({ lot: null })])
+
+    await handler(id).undo({ logEntry: { commandPayload: { undo } }, ctx: store.ctx })
+    expect(store.em.flush).toHaveBeenCalled()
   })
 
   it('refuses to undo a profile creation while its variant holds stock in a lot', async () => {

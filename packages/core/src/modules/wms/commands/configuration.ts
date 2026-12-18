@@ -734,9 +734,36 @@ async function assertLotHasNoStock(em: EntityManager, lot: Pick<InventoryLot, 'i
   })
 }
 
+type TrackingProfile = Pick<
+  ProductInventoryProfile,
+  'tenantId' | 'organizationId' | 'catalogProductId' | 'catalogVariantId' | 'trackLot' | 'trackSerial'
+>
+
+async function findProductLevelProfile(em: EntityManager, profile: TrackingProfile) {
+  const scope = { tenantId: profile.tenantId, organizationId: profile.organizationId }
+  return findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    { ...scope, catalogProductId: profile.catalogProductId, catalogVariantId: null, deletedAt: null },
+    undefined,
+    scope,
+  )
+}
+
+async function assertVariantProfileKeepsTrackedStock(em: EntityManager, profile: TrackingProfile): Promise<void> {
+  if (!profile.catalogVariantId) return
+  const productProfile = await findProductLevelProfile(em, profile)
+  if (!productProfile) return
+  await assertProfileChangeKeepsTrackedStock(
+    em,
+    { ...profile, trackLot: productProfile.trackLot, trackSerial: productProfile.trackSerial },
+    { trackLot: profile.trackLot, trackSerial: profile.trackSerial },
+  )
+}
+
 async function assertProfileChangeKeepsTrackedStock(
   em: EntityManager,
-  profile: Pick<ProductInventoryProfile, 'tenantId' | 'organizationId' | 'catalogProductId' | 'catalogVariantId' | 'trackLot' | 'trackSerial'>,
+  profile: TrackingProfile,
   next: { trackLot: boolean; trackSerial: boolean } | null,
 ): Promise<void> {
   let dropsLot = profile.trackLot && !next?.trackLot
@@ -746,13 +773,7 @@ async function assertProfileChangeKeepsTrackedStock(
   let catalogVariantIds: string[]
   if (profile.catalogVariantId) {
     if (!next) {
-      const productProfile = await findOneWithDecryption(
-        em,
-        ProductInventoryProfile,
-        { ...scope, catalogProductId: profile.catalogProductId, catalogVariantId: null, deletedAt: null },
-        undefined,
-        scope,
-      )
+      const productProfile = await findProductLevelProfile(em, profile)
       if (productProfile?.trackLot) dropsLot = false
       if (productProfile?.trackSerial) dropsSerial = false
       if (!dropsLot && !dropsSerial) return
@@ -2231,6 +2252,12 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
     await ensureVariantBelongsToProduct(em, parsed)
     await ensureProfileUniqueness(em, parsed)
+    await assertVariantProfileKeepsTrackedStock(em, {
+      ...parsed,
+      catalogVariantId: parsed.catalogVariantId ?? null,
+      trackLot: parsed.trackLot ?? false,
+      trackSerial: parsed.trackSerial ?? false,
+    })
     const profile = em.create(ProductInventoryProfile, {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
@@ -2362,6 +2389,8 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     await validateRestoredInventoryProfileProduct(em, before, record)
     if (record && !record.deletedAt) {
       await assertProfileChangeKeepsTrackedStock(em, record, { trackLot: before.trackLot, trackSerial: before.trackSerial })
+    } else {
+      await assertVariantProfileKeepsTrackedStock(em, before)
     }
     if (!record) {
       const restored = em.create(ProductInventoryProfile, {
@@ -2429,6 +2458,7 @@ const deleteProductInventoryProfileCommand: CommandHandler<{ id?: string }, { pr
       scope,
     )
     await validateRestoredInventoryProfileProduct(em, before, record)
+    if (!record || record.deletedAt) await assertVariantProfileKeepsTrackedStock(em, before)
     if (!record) {
       const restored = em.create(ProductInventoryProfile, {
         id: before.id,
