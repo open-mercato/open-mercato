@@ -195,19 +195,12 @@ test('TC-WMS-11148 rejects a reservation for a warehouse outside the operation s
   let warehouseDeleted: boolean | undefined
 
   try {
-<<<<<<< HEAD
-    productId = await createProductFixture(request, adminToken, {
-      title: `TC-WMS-11148 Product ${suffix}`, sku: `TCW11148-P-${suffix}`,
-    })
-    const catalogVariantId = await createVariantFixture(request, adminToken, {
-=======
     productId = await createForeignFixture('/api/catalog/products', {
       title: `TC-WMS-11148 Product ${suffix}`,
       sku: `TCW11148-P-${suffix}`,
       description: 'Catalog fixture for the inventory created in the foreign organization.',
     })
     const catalogVariantId = await createForeignFixture('/api/catalog/variants', {
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       productId, name: `TC-WMS-11148 Variant ${suffix}`, sku: `TCW11148-V-${suffix}`,
       isDefault: false, isActive: true,
     })
