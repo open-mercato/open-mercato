@@ -10,8 +10,12 @@ jest.mock('next/link', () => {
   return MockLink
 })
 
+let mockInjectedMenuItem = false
+
 jest.mock('../injection/InjectionSpot', () => ({
-  InjectionSpot: () => null,
+  InjectionSpot: () => mockInjectedMenuItem
+    ? <button type="button" role="menuitem">Guided tours</button>
+    : null,
 }))
 
 jest.mock('../injection/useInjectedMenuItems', () => ({
@@ -27,6 +31,18 @@ jest.mock('@open-mercato/ui/theme', () => ({
 import { ProfileDropdown } from '../ProfileDropdown'
 
 describe('ProfileDropdown', () => {
+  it('closes after selecting a rendered profile-menu widget', () => {
+    mockInjectedMenuItem = true
+    try {
+      renderWithProviders(<ProfileDropdown email="user@example.com" />)
+      fireEvent.click(screen.getByTestId('profile-dropdown-trigger'))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Guided tours' }))
+      expect(screen.queryByTestId('profile-dropdown')).not.toBeInTheDocument()
+    } finally {
+      mockInjectedMenuItem = false
+    }
+  })
+
   it('does not render the menu until the trigger is clicked', () => {
     renderWithProviders(<ProfileDropdown email="user@example.com" />)
     expect(screen.queryByTestId('profile-dropdown')).not.toBeInTheDocument()

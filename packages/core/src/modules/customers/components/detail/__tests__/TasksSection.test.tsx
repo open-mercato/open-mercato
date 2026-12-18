@@ -344,6 +344,20 @@ describe('TasksSection', () => {
     expect(screen.getByText('Legacy follow up')).toBeInTheDocument()
   })
 
+  it.each([false, true])('roundtrips an old untitled task through edit without losing its description (canonical=%s)', (useCanonicalInteractions) => {
+    const task = { ...sampleTask, title: null, description: 'Follow up call\nDiscuss pricing', status: 'done', isDone: true }
+    usePersonTasksMock.mockReturnValue({ ...usePersonTasksMock(), tasks: [task] })
+    useInteractionsMock.mockReturnValue({ ...useInteractionsMock(), interactions: [task] })
+    renderWithProviders(<TasksSection entityId="customer-1" initialTasks={[]} useCanonicalInteractions={useCanonicalInteractions}
+      emptyLabel="No date" addActionLabel="Create task" emptyState={{ title: 'No tasks yet', actionLabel: 'Create task' }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const { initialValues } = taskDialogMock.mock.calls.at(-1)[0]
+    expect(initialValues).toMatchObject({ title: 'Follow up call', description: task.description, is_done: true })
+    expect(buildTaskSubmitPayload(initialValues, (key, fallback) => fallback ?? key).base).toMatchObject({
+      title: 'Follow up call', description: task.description, is_done: true,
+    })
+  })
+
   it.each(['canceled', 'in_progress', 'waiting'])('uses the rich editor for native %s tasks in compatibility mode', (status) => {
     usePersonTasksMock.mockReturnValue({
       ...usePersonTasksMock(),

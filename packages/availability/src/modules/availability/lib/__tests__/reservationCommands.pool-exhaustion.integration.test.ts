@@ -21,6 +21,7 @@ import { WmsReservationService } from '@open-mercato/core/modules/wms/lib/wmsRes
 import { AvailabilityPolicy, AvailabilityReservation } from '../../data/entities'
 import { createPolicyResolutionService } from '../policyResolution'
 import type { ReserveAvailabilityResult } from '../reservationCommands'
+import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant } from './reservationCatalogFixture'
 import '../../commands/reservations'
 
 type RecordedEvent = { eventId: string; payload: Record<string, unknown> }
@@ -135,6 +136,7 @@ describeWithPostgres('availability.reserve with a connection pool sized to its c
       quantityReserved: '0',
       quantityAllocated: '0',
     })
+    await seedCatalogVariant(em, scope, catalogProductId, catalogVariantId)
     em.create(ProductInventoryProfile, {
       ...scope,
       catalogProductId,
@@ -205,6 +207,7 @@ describeWithPostgres('availability.reserve with a connection pool sized to its c
       driverOptions: { connectionTimeoutMillis: CONNECTION_ACQUIRE_TIMEOUT_MS },
     })) as TestOrm
     await orm.schema.create()
+    await orm.em.fork().execute(CATALOG_VARIANTS_TABLE_SQL)
     availabilityProviderRegistry.register({ id: 'wms', getAvailability: async () => ({ byItem: {} }) })
     container = buildContainer()
   }, 180_000)
