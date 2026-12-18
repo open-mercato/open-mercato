@@ -71,7 +71,7 @@ Add `availability.commit`: it converts a checkout hold's `wms` rows into order r
 16. **Recovery shortfall after a `not_convertible` row (2.1).** The rollback restores the hold's intact `'checkout'` rows (4c6b841453, "intact holds stay held") while the hold becomes `stock_lost`. Those rows keep their `expires_at`; nothing in AV2b releases them, and the spec says the sweep and drift never touch a `stock_lost` hold. Flagged for AV3 (drift (d)) in the PR body.
 17. **`stock_lost` CAS loser (2.1).** When the re-read hold is `committed` or `stock_lost` the stored result is returned; any other status answers `409 commit_conflict` (the spec names only the terminal replay).
 18. **`optionalRequires` (1.5).** `yarn check:module-coupling --fail` reported availability → notifications and availability → sales (the order link), so `index.ts` declares `optionalRequires: ['notifications', 'sales']` with capability labels in five locales, and the link is omitted when `sales` is disabled.
-19. **Docs registry (1.4).** Per the coordinator's note for wave 6, the count follows what main actually has (96 + 1 = 97) and the `customer_groups` row is left to #13081; the docs registry test stays red on that pre-existing row only.
+19. **Docs registry (1.4).** The count follows what main has (96 + 1 = 97). Main gained the `customer_groups` row on 2026-12-18 (84ccb99d0f); after merging it the count conflict resolved to 97 and the docs registry test is green.
 
 ## Audit findings for this step (resolved in the spec on 2026-11-19)
 

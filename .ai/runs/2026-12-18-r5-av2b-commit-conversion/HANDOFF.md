@@ -1,28 +1,26 @@
 # Handoff — 2026-12-18-r5-av2b-commit-conversion
 
-**Last updated:** 2026-12-18T10:16:51Z
+**Last updated:** 2026-12-18T13:16:38Z
 **Branch:** feat/r5-av2b-commit-conversion
-**PR:** #13108 (draft)
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** 573ae1bbf7
+**PR:** #13108
+**Current phase/step:** all Steps done; final gate run; code review next
+**Last code commit:** 380451c07a (merge of origin/main: f110ed4e64)
 
 ## What just happened
-- 1.1 spec amendments (AV2b-D1, lock order, recovery locks, notification rules, D-R5-AV2 superseded).
-- 1.2 wms `lockGateWarehouses` helper shared by the gate, `lockOrderDemandInTransaction`, `findReservationsByIds`.
-- 1.3 wms `convertInTransaction` (covering claims, partial release, `|converted|<id>` suffix, hold id in key).
-- 1.4 commit schema, `availability.reservation.committed`, notification type, i18n x5 + compat mirrors, docs registry row (count 97).
-- 1.5 `notifyStockLostAfterPayment` helper; `optionalRequires: ['notifications', 'sales']` with labels.
-- Checkpoint 1 green (see checkpoint-1-checks.md); docs registry test red only for the pre-existing customer_groups gap (#13081).
+- Phase 1 (1.1–1.5): spec amendments, wms lock helper, `lockOrderDemandInTransaction`, `findReservationsByIds`, `convertInTransaction`, commit schema, event, notification type, i18n, docs row, notification helper.
+- Phase 2 (2.1–2.5): `availability.commit` with recovery and `stock_lost`; core PG case (standalone conversion vs order reserve); availability PG suites `reservationCommands.commit.integration.test.ts` and `confirmedFirstConversion.integration.test.ts`, commit cases restored in the concurrency suite; upgrade notes and spec changelog.
+- Merged origin/main (84ccb99d0f); docs count conflict resolved to 97; the docs registry test is green.
+- Final gate green apart from pre-existing or load-related failures (final-gate-checks.md).
 
 ## Next concrete action
-- Step 2.1: `commitAvailability` + `availability.commit` command in lib/reservationCommands.ts and commands/reservations.ts.
+- `om-auto-review-pr 13108 --autofix`; fixes land as `X.Y-review-fix` Steps.
 
 ## Blockers / open questions
-- none
+- none. Left for AV3: leftover `checkout` rows of a `stock_lost` hold after a `not_convertible` recovery (PLAN difference 16).
 
 ## Environment caveats
 - Dev runtime runnable: not needed (no UI)
-- Browser / UI checks: skipped — no UI change
+- Browser / UI checks: skipped, no UI change; QA items are in the PR body
 - Database/migration state: clean (no migration); PG suites run only on testcontainers
 
 ## Worktree

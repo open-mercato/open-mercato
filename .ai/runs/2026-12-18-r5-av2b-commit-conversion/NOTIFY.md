@@ -12,3 +12,7 @@
 - Steps 1.1–1.5 landed (1e6844c4f0, 15bb4751ab, 277a9cd4ca, cfdafe5635, 573ae1bbf7). Targeted checks green; see checkpoint-1-checks.md.
 - Decision: availability declares `optionalRequires: ['notifications', 'sales']` (module-coupling R1); the notification link is omitted when sales is disabled.
 - Docs registry test: red only for the pre-existing customer_groups row (#13081 open).
+
+## 2026-12-18T13:16:26Z — final gate
+- Steps 2.1–2.5 landed (b4b2269e8c, e452a5d82e, 79d9bd2206, d1102a942a, 380451c07a); origin/main merged (f110ed4e64), docs count conflict resolved to 97, docs registry test now green.
+- Final gate on f110ed4e64: green except pre-existing/load-related failures (bc-guard CPU cap, Polish-locale tests, promotions P95, bwrap sandbox tests); build:app needed the 16 GB heap. See final-gate-checks.md.
