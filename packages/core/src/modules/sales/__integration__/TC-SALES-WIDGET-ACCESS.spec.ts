@@ -47,6 +47,7 @@ for (const { document, visibleWidget, hiddenWidget, deniedDocument } of widgetCa
 }
 
 test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document grants', async ({ request }) => {
+  const fixtureFrom = new Date().toISOString()
   const superadminToken = await getAuthToken(request, 'superadmin')
   const homeFeatures = [...widgetGrants, 'sales.orders.view', 'sales.quotes.view']
   const actor = await createMultiOrgAdmin(request, { label: 'sales-widget-organizations', features: homeFeatures })
@@ -107,8 +108,14 @@ test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document gra
       }
     }
     const allOptions = { token, selectedOrgId: '__all__' }
+    const widgetQuery = new URLSearchParams({
+      limit: '20',
+      datePeriod: 'custom',
+      customFrom: fixtureFrom,
+      customTo: new Date(Date.now() + 60_000).toISOString(),
+    })
     for (const [kind, path] of [['orders', orders], ['quotes', quotes]] as const) {
-      const response = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, allOptions)
+      const response = await apiRequestWithSelectedOrg(request, 'GET', `${path}?${widgetQuery.toString()}`, allOptions)
       expect(response.status()).toBe(200)
       const body = await readJsonSafe<{ items: Array<{ id: string }> }>(response)
       const ids = body?.items.map((item) => item.id) ?? []
