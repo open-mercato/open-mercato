@@ -10045,6 +10045,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "approval_requirement": {
+          "name": "approval_requirement",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "billing_address_id": {
           "name": "billing_address_id",
           "type": "uuid",
