@@ -543,6 +543,33 @@ describe('sweepAbandonedCarts', () => {
     }
   })
 
+  it('reports a failed line count and still releases and emits with lineCount null', async () => {
+    const stale = makeCart({ id: 'stale-count-fails-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const em = makeEm([stale], [], [makeCartLine({ cartId: 'stale-count-fails-1' })], [
+      makeCartPromotionApplication({ cartId: 'stale-count-fails-1', codeId: 'code-1' }),
+    ])
+    const countError = new Error('line read timed out')
+    const originalFind = em.find.getMockImplementation()!
+    em.find.mockImplementation(async (...args: Parameters<typeof originalFind>) => {
+      if (args[0] === CartLine) throw countError
+      return originalFind(...args)
+    })
+    const codeService = makeCodeService()
+    const telemetry = withTelemetryReporter()
+
+    try {
+      const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+      expect(result).toEqual({ transitioned: 1 })
+      expect(codeService.releaseCode).toHaveBeenCalledTimes(1)
+      expect(emitMock).toHaveBeenCalledTimes(1)
+      expect((emitMock.mock.calls[0][1] as Record<string, unknown>).lineCount).toBeNull()
+      expect(telemetry.reportError).toHaveBeenCalledWith(countError, { module: 'cart', code: 'cart.abandoned_line_count_failed' })
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
   it('reads no code ids and releases nothing without options.codeService', async () => {
     const stale = makeCart({ id: 'stale-no-service-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
     const em = makeEm([stale], [], [], [makeCartPromotionApplication({ cartId: 'stale-no-service-1', codeId: 'code-1' })])

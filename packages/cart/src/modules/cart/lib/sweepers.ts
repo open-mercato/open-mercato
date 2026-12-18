@@ -125,21 +125,38 @@ async function loadPageCodeIds(
   }
 }
 
-async function countLinesByCartId(em: EntityManager, scope: CartSweepScope, cartIds: string[]): Promise<Map<string, number>> {
+/**
+ * Live line count per cart, in one query. Best effort, because the page already transitioned: a failed read
+ * is logged and reported and answers `null`, so the page's events still fire with `lineCount: null`.
+ */
+async function countLinesByCartId(
+  em: EntityManager,
+  scope: CartSweepScope,
+  cartIds: string[],
+): Promise<Map<string, number> | null> {
   const lineCountByCartId = new Map<string, number>()
   if (cartIds.length === 0) return lineCountByCartId
-  const lines = (await findWithDecryption(
-    em,
-    CartLine,
-    { cartId: { $in: cartIds }, tenantId: scope.tenantId, deletedAt: null },
-    { fields: ['id', 'cartId'] },
-    { tenantId: scope.tenantId },
-  )) as CartLine[]
-  for (const line of lines) lineCountByCartId.set(line.cartId, (lineCountByCartId.get(line.cartId) ?? 0) + 1)
-  return lineCountByCartId
+  try {
+    const lines = (await findWithDecryption(
+      em,
+      CartLine,
+      { cartId: { $in: cartIds }, tenantId: scope.tenantId, deletedAt: null },
+      { fields: ['id', 'cartId'] },
+      { tenantId: scope.tenantId },
+    )) as CartLine[]
+    for (const line of lines) lineCountByCartId.set(line.cartId, (lineCountByCartId.get(line.cartId) ?? 0) + 1)
+    return lineCountByCartId
+  } catch (error) {
+    logger.warn('cart:mark-abandoned failed to count the lines of a swept page', {
+      cartIds,
+      error: error instanceof Error ? error.message : error,
+    })
+    reportTelemetryError(error, { module: 'cart', code: 'cart.abandoned_line_count_failed' })
+    return null
+  }
 }
 
-function buildAbandonedPayload(cart: Cart, lineCount: number): Record<string, unknown> {
+function buildAbandonedPayload(cart: Cart, lineCount: number | null): Record<string, unknown> {
   return {
     cartId: cart.id,
     tenantId: cart.tenantId,
@@ -245,7 +262,7 @@ export async function sweepAbandonedCarts(
       if (codeService) await releaseCodeIds(em, codeService, cart, codeIdsByCartId.get(cart.id) ?? [], 'cart:mark-abandoned')
       await emitCartLifecycleEvent(
         'cart.cart.abandoned',
-        buildAbandonedPayload(cart, lineCountByCartId.get(cart.id) ?? 0),
+        buildAbandonedPayload(cart, lineCountByCartId ? lineCountByCartId.get(cart.id) ?? 0 : null),
         { tenantId: cart.tenantId, organizationId: cart.organizationId },
         'cart:mark-abandoned',
       )

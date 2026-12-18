@@ -31,8 +31,8 @@ export default async function handle(job: QueuedJob<CartSweepTickPayload>, ctx: 
   }
 
   const em = (ctx.resolve('em') as EntityManager).fork()
-  const codeService = ctx.resolve<CartCodeServiceLike>('promotionCodeService')
   try {
+    const codeService = ctx.resolve<CartCodeServiceLike>('promotionCodeService')
     const result = await sweepExpiredCarts(em, { tenantId }, new Date(), { codeService })
     if (result.transitioned > 0) {
       logger.info('cart:expire swept carts', { tenantId, transitioned: result.transitioned })
