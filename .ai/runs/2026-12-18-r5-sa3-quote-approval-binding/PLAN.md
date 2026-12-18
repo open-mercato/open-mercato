@@ -20,8 +20,8 @@
 | 1 | 1.1 | Spec amendments: checkout §8.6 and §21, customer-groups §5.6 and §18 | inline | done | 375f63bfa5 |
 | 1 | 1.2 | Schema: SalesQuote.approvalRequirement, migration, snapshot | inline | done | 8ac84612b2 |
 | 1 | 1.3 | lib/quoteApprovalRequirement.ts and lib/quoteApprovalLookup.ts with unit tests | inline | done | aec67dc7e4 |
-| 1 | 1.4 | sales.quotes.create binds the requirement; update strips the claim; snapshot, restore, redo and duplicate | inline | done | pending |
-| 2 | 2.1 | The gate in POST /api/sales/quotes/accept: 409 quote_requires_approval, OpenAPI, i18n | inline | todo | — |
+| 1 | 1.4 | sales.quotes.create binds the requirement; update strips the claim; snapshot, restore, redo and duplicate | inline | done | 5508a1fc44 |
+| 2 | 2.1 | The gate in POST /api/sales/quotes/accept: 409 quote_requires_approval, OpenAPI, i18n | inline | done | pending |
 | 2 | 2.2 | Public quote page shows the server's refusal message | inline | todo | — |
 | 2 | 2.3 | Playwright spec TC-SALES-R5-SA3 | inline | todo | — |
 | 2 | 2.4 | Upgrade-note fragment | inline | todo | — |

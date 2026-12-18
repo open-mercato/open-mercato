@@ -23,6 +23,8 @@ import { resolveEffectiveTenantId } from '../../../lib/publicQuoteTenantScope'
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { evaluateQuoteApprovalGate, extractPendingApprovalClaim } from '../../../lib/quoteApprovalRequirement'
+import { createQuoteApprovalLookup } from '../../../lib/quoteApprovalLookup'
 
 const logger = createLogger('sales')
 
@@ -133,6 +135,29 @@ export async function POST(req: Request) {
         })
       }
 
+      // The verdict lives only in the protected column, written by a trusted creator. A
+      // quote flagged only through `metadata` predates it and fails closed. The approval is
+      // re-read through this locked transaction, so a 409 rolls back with the quote `sent`.
+      const legacyMetadataRequiresApproval = extractPendingApprovalClaim(quote.metadata)?.required === true
+      const gate = await evaluateQuoteApprovalGate({
+        rawRequirement: quote.approvalRequirement ?? (legacyMetadataRequiresApproval ? { legacyUnboundRequirement: true } : null),
+        quote,
+        lookupApproval: createQuoteApprovalLookup(
+          container,
+          { tenantId: quote.tenantId, organizationId: quote.organizationId },
+          trx,
+        ),
+      })
+      if (gate === 'unsatisfied') {
+        throw new CrudHttpError(409, {
+          error: translate(
+            'sales.quotes.accept.requiresApproval',
+            'This quote needs approval for its current total before it can be accepted. Please contact the seller.',
+          ),
+          code: 'quote_requires_approval',
+        })
+      }
+
       quote.status = 'confirmed'
       quote.statusEntryId = await resolveStatusEntryIdByValue(trx, {
         tenantId: quote.tenantId,
@@ -232,6 +257,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid or expired quote', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Cross-site request rejected', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Quote not found', schema: z.object({ error: z.string() }) },
+        {
+          status: 409,
+          description: 'The quote requires an approval that no longer covers it',
+          schema: z.object({ error: z.string(), code: z.literal('quote_requires_approval') }),
+        },
         {
           status: 422,
           description: 'Recurring quote has no lines or its start date has passed',
