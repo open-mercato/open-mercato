@@ -7,7 +7,7 @@ jest.mock('../../../notifications/lib/notificationService', () => ({
 
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { SalesOrder } from '../../data/entities'
-import { applyOrderStatusTransitionState, notifyStaffOfCreatedOrder } from '../orderStatusTransition'
+import { applyOrderStatusTransitionState, notifyStaffOfCreatedOrder } from '../orderLifecycleEvents'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 

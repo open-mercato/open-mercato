@@ -26,6 +26,7 @@
 | 2 | 2.4 | Real-Postgres proofs: fence races, replay, 503, scope, migration | inline | done | 204988b121 |
 | 2 | 2.5 | Playwright API spec TC-SALES-R5-SA4c | inline | done | f7e2e2741d |
 | 2 | 2.6 | Upgrade note fragment and spec changelog entry | inline | done | 0b795d5ccf |
+| 3 | 3.1-review-fix | Move the transition helpers into lib/orderLifecycleEvents.ts (Enterprise Contribution Guard: no new non-test core module files) | inline | done | 1bf6ad9ea9 |
 
 ## Goal
 
@@ -36,7 +37,7 @@
 - `commands/documents.ts`: `expectedStatusEntryId` in `documentUpdateFieldsSchema` (not an edit), quote rejection, the fence/replay/503 in `updateOrderCommand`, the transition helper in update/create/`restoreOrderGraph`, `suppressStaffNotification` in `createOrderCommand`, the notification block moved to a helper, snapshot fields.
 - `data/validators.ts`: `suppressStaffNotification` on `orderCreateSchema`, omitted from `orderUpdateSchema`.
 - `data/entities.ts` `SalesOrder`: `cancellationTransitionId`, `staffNotificationDeferred`; migration + snapshot (two columns only); `data-exit.ts`.
-- `lib/orderStatusTransition.ts` (new): `applyOrderStatusTransitionState`, `notifyStaffOfCreatedOrder`.
+- `lib/orderLifecycleEvents.ts`: `applyOrderStatusTransitionState`, `notifyStaffOfCreatedOrder` (first added as `lib/orderStatusTransition.ts`; moved in review-fix 3.1, see Decisions).
 - `lib/orderLifecycleEvents.ts`: `transitionId`, `requireCancelledEnqueue`, `emitOrderCancelledReplay`.
 - `commands/payments.ts`, `commands/shipments.ts`: the helper at the four `documentStatusEntryId` writes.
 - `api/documents/factory.ts`: OpenAPI.
@@ -98,7 +99,7 @@
 
 - Step 1.6: the enqueue-only options are typed with `@open-mercato/events/types` `EmitOptions` (which declares `deliverInline`) instead of widening the shared module-emitter `EmitOptions`.
 - Pre-commit template drift: `.husky/pre-commit` runs `template:sync:fix`, which would pull main's pre-existing drift (`packages/create-app/template/src/modules/example/__integration__/TC-EXAMPLE-015-specialized-registries.spec.ts`) into every commit; that file is `skip-worktree` in this worktree and stays out of the PR.
-- `notifyStaffOfCreatedOrder` lives in `lib/orderStatusTransition.ts` next to the pure helper, so `commands/payments.ts` and `commands/shipments.ts` can call it without importing `commands/documents.ts`.
+- `applyOrderStatusTransitionState` and `notifyStaffOfCreatedOrder` live in `lib/orderLifecycleEvents.ts`, so `commands/payments.ts` and `commands/shipments.ts` can call them without importing `commands/documents.ts`. They were first added as a new `lib/orderStatusTransition.ts`; the Enterprise Contribution Guard blocks new non-test files under `packages/core/src/modules/` for non-core-team authors, so review-fix 3.1 moved them into the existing file.
 
 ## Risks
 
