@@ -37,4 +37,4 @@ Searched: `grep -n "fetchAndNormalize\|out.push" packages/channel-*/src/modules/
 - THEN `importHistory` returns what it has with `hasMore: true` and the next call continues the same page without re-fetching the consumed messages
 
 ## Follow-ups
-- Gmail `fetchAndNormalize` accumulates a whole history page of decoded raw messages with no aggregate byte bound: FOLLOWUP_GMAIL
+- Gmail `fetchAndNormalize` accumulates a whole history page of decoded raw messages with no aggregate byte bound: https://github.com/open-mercato/open-mercato/issues/13189
