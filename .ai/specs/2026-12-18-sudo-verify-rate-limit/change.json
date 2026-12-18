@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-sudo-verify-rate-limit",
+  "title": "Sudo step-up verification allows unlimited password guessing",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/sudo-verify-rate-limit",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:20:51.740Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/enterprise && npx jest src/modules/security/api/sudo/__tests__/verify-rate-limit.route.test.ts",
+    "red": {
+      "state": "070ba6440bcd",
+      "code": 1,
+      "at": "2026-12-18T23:18:57.574Z"
+    }
+  }
+}
