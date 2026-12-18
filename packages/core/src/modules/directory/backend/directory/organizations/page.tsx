@@ -105,7 +105,11 @@ export default function DirectoryOrganizationsPage() {
     return params.toString()
   }, [page, status, search])
 
+<<<<<<< HEAD
   const { data, isLoading } = useQuery<OrganizationsResponse>({
+=======
+  const { data, isLoading, isError, isFetching, refetch } = useQuery<OrganizationsResponse>({
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
     queryKey: ['directory-organizations', queryParams, scopeVersion],
     queryFn: async () => {
       return readApiResultOrThrow<OrganizationsResponse>(
@@ -295,6 +299,11 @@ export default function DirectoryOrganizationsPage() {
           )}
           pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
           isLoading={isLoading}
+          refreshButton={isError ? {
+            onRefresh: () => { void refetch() },
+            label: t('directory.organizations.list.actions.retry', 'Retry'),
+            isRefreshing: isFetching,
+          } : undefined}
         />
       </PageBody>
       {ConfirmDialogElement}

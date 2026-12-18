@@ -243,12 +243,19 @@ export class CustomerInvitationService {
       scope: { tenantId: string; organizationId: string },
       transactionEm?: EntityManager,
     ) => Promise<boolean>,
+    beforeConsume?: (tenantId: string) => Promise<void>,
   ): Promise<{ user: CustomerUser; invitation: CustomerUserInvitation } | null> {
     const invitation = await this.findByToken(token)
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
 
+<<<<<<< HEAD
     const passwordHash = await hash(password, BCRYPT_COST)
+=======
+    await beforeConsume?.(invitation.tenantId)
+
+    const passwordHash = await getPasswordHasher().hash(password)
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
     try {
       const result = await this.em.transactional(async (transactionEm) => {
         const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }

@@ -12,6 +12,7 @@ import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_a
 import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -39,10 +40,22 @@ export async function POST(req: Request) {
   const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
+<<<<<<< HEAD
   const result = await customerTokenService.verifyEmailToken(parsed.data.token, 'magic_link')
   if (!result) {
     return NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
   }
+=======
+    const result = await em.transactional(async (tx) => {
+      const identity = await customerTokenService.verifyEmailToken(
+        parsed.data.token, 'magic_link', tenantId, tx,
+        (resolvedTenantId) => requireCustomerPortalEnabled(container, resolvedTenantId),
+      )
+      if (!identity) return null
+      return { account: await verifyCustomerEmail(tx, identity, customerSessionService) }
+    })
+    if (!result) return null
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 
   const user = await customerUserService.findById(result.userId, result.tenantId)
   if (!user || !user.isActive) {
@@ -130,7 +143,12 @@ const methodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
     { status: 401, description: 'Account not found', schema: errorSchema },
+<<<<<<< HEAD
     { status: 403, description: 'Request was submitted cross-site', schema: errorSchema },
+=======
+    { status: 403, description: 'Customer portal is disabled or request was submitted cross-site', schema: errorSchema },
+    { status: 503, description: 'Second-factor check or session issuance is temporarily unavailable', schema: errorSchema },
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
   ],
 }
 

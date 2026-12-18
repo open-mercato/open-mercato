@@ -9,6 +9,11 @@ import { CustomerSessionService } from '@open-mercato/core/modules/customer_acco
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
+=======
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
+import { emitCustomerEmailVerified, verifyCustomerEmail } from '../../lib/verifyCustomerEmail'
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -30,10 +35,29 @@ export async function POST(req: Request) {
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
 
+<<<<<<< HEAD
   const result = await customerTokenService.verifyPasswordResetToken(parsed.data.token)
   if (!result) {
     return NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
   }
+=======
+    const em = container.resolve('em') as EntityManager
+    const result = await em.transactional(async (tx) => {
+      const identity = await customerTokenService.verifyPasswordResetToken(
+        parsed.data.token, tenantId, tx,
+        (resolvedTenantId) => requireCustomerPortalEnabled(container, resolvedTenantId),
+      )
+      if (!identity) return null
+      return verifyCustomerEmail(tx, identity, customerSessionService, {
+        password: parsed.data.password,
+        users: customerUserService,
+        reset: true,
+      })
+    })
+    if (!result) return null
+    const { user, newlyVerified } = result
+    if (newlyVerified) await emitCustomerEmailVerified(user)
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 
   const user = await customerUserService.findById(result.userId, result.tenantId)
   if (!user) {
@@ -78,6 +102,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Password reset successful', schema: successSchema },
   ],
   errors: [
+    { status: 403, description: 'Customer portal is disabled', schema: errorSchema },
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
   ],
 }
