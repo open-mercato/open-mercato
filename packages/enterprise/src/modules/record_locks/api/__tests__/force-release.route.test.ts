@@ -1,6 +1,8 @@
 import { POST } from '@open-mercato/enterprise/modules/record_locks/api/force-release/route'
 import { resolveRecordLocksApiContext } from '@open-mercato/enterprise/modules/record_locks/api/utils'
+import { recordLockForceReleaseResponseSchema } from '@open-mercato/enterprise/modules/record_locks/data/validators'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 jest.mock('@open-mercato/enterprise/modules/record_locks/api/utils', () => {
   const actual = jest.requireActual('@open-mercato/enterprise/modules/record_locks/api/utils')
@@ -12,6 +14,10 @@ jest.mock('@open-mercato/enterprise/modules/record_locks/api/utils', () => {
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -145,11 +151,86 @@ describe('record_locks force-release route', () => {
 
     expect(response.status).toBe(200)
     const body = await response.json()
-    expect(body.lock.lockedByUserId).toBeUndefined()
+    expect(recordLockForceReleaseResponseSchema.parse(body)).toBeDefined()
+    expect(body.lock.lockedByUserId).toBe(OWNER_ID)
     expect(body.lock.lockedByIp).toBeNull()
     expect(body.lock.lockedByName).toBeNull()
     expect(body.lock.lockedByEmail).toBe('al**@exam**.com')
     expect(body.lock.participants[0].lockedByIp).toBeUndefined()
     expect(body.lock.participants[0].lockedByEmail).toBe('al**@exam**.com')
+  })
+
+  test('returns 200 with redacted lock and reports error when post-release user lookup fails', async () => {
+    const lookupError = new Error('KMS unavailable')
+    jest.mocked(findWithDecryption).mockRejectedValue(lookupError)
+    const forceRelease = jest.fn().mockResolvedValue({
+      ok: true,
+      released: true,
+      lock: {
+        id: '50000000-0000-4000-8000-000000000001',
+        resourceKind: 'sales.quote',
+        resourceId: RESOURCE_ID,
+        token: null,
+        strategy: 'pessimistic',
+        status: 'active',
+        lockedByUserId: OWNER_ID,
+        lockedByName: 'Alice Smith',
+        lockedByEmail: 'alice.smith@example.com',
+        lockedByIp: '10.0.0.5',
+        baseActionLogId: null,
+        lockedAt: '2026-12-18T10:00:00.000Z',
+        lastHeartbeatAt: '2026-12-18T10:00:00.000Z',
+        expiresAt: '2026-12-18T10:05:00.000Z',
+        participants: [{
+          userId: OWNER_ID,
+          lockedByName: 'Alice Smith',
+          lockedByEmail: 'alice.smith@example.com',
+          lockedByIp: '10.0.0.5',
+          lockedAt: '2026-12-18T10:00:00.000Z',
+          lastHeartbeatAt: '2026-12-18T10:00:00.000Z',
+          expiresAt: '2026-12-18T10:05:00.000Z',
+        }],
+        activeParticipantCount: 1,
+      },
+    })
+    jest.mocked(resolveRecordLocksApiContext).mockResolvedValue(
+      makeContext({ recordLockService: { forceRelease } }) as never,
+    )
+
+    const response = await POST(makeRequest({ resourceKind: 'sales.quote', resourceId: RESOURCE_ID }))
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(recordLockForceReleaseResponseSchema.parse(body)).toBeDefined()
+    expect(body.ok).toBe(true)
+    expect(body.released).toBe(true)
+    expect(body.lock.lockedByUserId).toBe(OWNER_ID)
+    expect(body.lock.lockedByIp).toBeNull()
+    expect(body.lock.lockedByName).toBeNull()
+    expect(body.lock.lockedByEmail).toBeNull()
+    expect(body.lock.participants[0].lockedByIp).toBeUndefined()
+    expect(body.lock.participants[0].lockedByName).toBeUndefined()
+    expect(body.lock.participants[0].lockedByEmail).toBeUndefined()
+    expect(reportTelemetryError).toHaveBeenCalledWith(lookupError, {
+      module: 'record_locks',
+      code: 'record_locks.force_release.redaction_lookup_failed',
+      attributes: {
+        resourceKind: 'sales.quote',
+        resourceId: RESOURCE_ID,
+      },
+    })
+  })
+
+  test('skips user lookup when force release succeeds with no queued lock', async () => {
+    const forceRelease = jest.fn().mockResolvedValue({ ok: true, released: true, lock: null })
+    const ctx = makeContext({ recordLockService: { forceRelease } })
+    jest.mocked(resolveRecordLocksApiContext).mockResolvedValue(ctx as never)
+
+    const response = await POST(makeRequest({ resourceKind: 'sales.quote', resourceId: RESOURCE_ID }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true, released: true, lock: null })
+    expect(ctx.container.resolve).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
   })
 })

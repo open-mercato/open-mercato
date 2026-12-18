@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   recordLockErrorSchema,
   recordLockReleaseResponseSchema,
   recordLockReleaseSchema,
 } from '../../data/validators'
-import { resolveRecordLocksApiContext } from '../utils'
+import { jsonError, resolveRecordLocksApiContext } from '../utils'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['record_locks.view'] },
@@ -15,7 +16,8 @@ export async function POST(req: Request) {
   const ctxOrResponse = await resolveRecordLocksApiContext(req)
   if (ctxOrResponse instanceof Response) return ctxOrResponse
   if (ctxOrResponse.hasReadScope === false) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    const { translate } = await resolveTranslations()
+    return jsonError(translate('api.errors.forbidden', 'Forbidden'), 403)
   }
 
   const body = await req.json().catch(() => ({}))

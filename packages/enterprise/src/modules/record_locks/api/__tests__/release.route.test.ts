@@ -1,8 +1,18 @@
 import { POST } from '@open-mercato/enterprise/modules/record_locks/api/release/route'
 import { resolveRecordLocksApiContext } from '@open-mercato/enterprise/modules/record_locks/api/utils'
 
-jest.mock('@open-mercato/enterprise/modules/record_locks/api/utils', () => ({
-  resolveRecordLocksApiContext: jest.fn(),
+jest.mock('@open-mercato/enterprise/modules/record_locks/api/utils', () => {
+  const actual = jest.requireActual('@open-mercato/enterprise/modules/record_locks/api/utils')
+  return {
+    ...actual,
+    resolveRecordLocksApiContext: jest.fn(),
+  }
+})
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string) => key,
+  })),
 }))
 
 function makeRequest(body: unknown) {
@@ -40,6 +50,7 @@ describe('record_locks release route', () => {
     )
 
     expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'api.errors.forbidden' })
     expect(release).not.toHaveBeenCalled()
   })
 

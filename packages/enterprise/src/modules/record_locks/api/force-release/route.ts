@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   recordLockErrorSchema,
   recordLockForceReleaseResponseSchema,
@@ -9,6 +10,7 @@ import {
 import {
   recordLockNotFoundResponse,
   redactLockPersonalData,
+  redactLockPersonalDataSync,
   resolveRecordLocksApiContext,
   type RedactableLockPayload,
 } from '../utils'
@@ -48,12 +50,27 @@ export async function POST(req: Request) {
     )
   }
 
-  // Isolate user lookup from any request-scoped EM state when redacting queue metadata.
-  const em = ctxOrResponse.container.resolve<EntityManager>('em').fork()
-  const lock = await redactLockPersonalData(em, result.lock as RedactableLockPayload | null, {
-    tenantId: ctxOrResponse.auth.tenantId,
-    organizationId: ctxOrResponse.organizationId ?? null,
-  })
+  let lock: RedactableLockPayload | null = null
+  if (result.lock) {
+    try {
+      // Isolate user lookup from any request-scoped EM state when redacting queue metadata.
+      const em = ctxOrResponse.container.resolve<EntityManager>('em').fork()
+      lock = await redactLockPersonalData(em, result.lock as RedactableLockPayload, {
+        tenantId: ctxOrResponse.auth.tenantId,
+        organizationId: ctxOrResponse.organizationId ?? null,
+      })
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: 'record_locks',
+        code: 'record_locks.force_release.redaction_lookup_failed',
+        attributes: {
+          resourceKind: parsed.data.resourceKind,
+          resourceId: parsed.data.resourceId,
+        },
+      })
+      lock = redactLockPersonalDataSync(result.lock as RedactableLockPayload)
+    }
+  }
   return NextResponse.json({ ok: true, released: true, lock })
 }
 

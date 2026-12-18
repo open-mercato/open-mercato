@@ -96,6 +96,30 @@ function maskEmail(email: string | null | undefined): string | null {
   return `${local.slice(0, Math.min(2, local.length))}**@${domainName.slice(0, Math.min(4, domainName.length))}**${domainSuffix}`
 }
 
+export function redactLockPersonalDataSync(
+  lock: RedactableLockPayload | null | undefined,
+  userById: ReadonlyMap<string, { email?: string | null }> = new Map(),
+): RedactableLockPayload | null {
+  if (!lock) return null
+  const participants = (lock.participants ?? []).map((participant) => {
+    const { lockedByIp, lockedByName, lockedByEmail, ...rest } = participant
+    const maskedEmail = maskEmail(userById.get(participant.userId)?.email ?? null)
+    return { ...rest, ...(maskedEmail ? { lockedByEmail: maskedEmail } : {}) }
+  })
+  const { lockedByIp, lockedByName, lockedByEmail, ...rest } = lock
+  const maskedOwnerEmail = maskEmail(
+    typeof lock.lockedByUserId === 'string' ? (userById.get(lock.lockedByUserId)?.email ?? null) : null,
+  )
+  return {
+    ...rest,
+    lockedByIp: null,
+    lockedByName: null,
+    lockedByEmail: maskedOwnerEmail,
+    participants,
+    activeParticipantCount: lock.activeParticipantCount ?? participants.length,
+  }
+}
+
 export async function redactLockPersonalData(
   em: EntityManager,
   lock: RedactableLockPayload | null | undefined,
@@ -120,21 +144,7 @@ export async function redactLockPersonalData(
     }, { fields: ['id', 'email'] }, scope)
     : []
   const userById = new Map(users.map((user) => [user.id, user]))
-  const participants = (lock.participants ?? []).map((participant) => {
-    const { lockedByIp, lockedByName, lockedByEmail, ...rest } = participant
-    const maskedEmail = maskEmail(userById.get(participant.userId)?.email ?? null)
-    return { ...rest, ...(maskedEmail ? { lockedByEmail: maskedEmail } : {}) }
-  })
-  const { lockedByIp, lockedByName, lockedByEmail, lockedByUserId, ...rest } = lock
-  const maskedOwnerEmail = maskEmail(lockedByUserId ? (userById.get(lockedByUserId)?.email ?? null) : null)
-  return {
-    ...rest,
-    lockedByIp: null,
-    lockedByName: null,
-    lockedByEmail: maskedOwnerEmail,
-    participants,
-    activeParticipantCount: lock.activeParticipantCount ?? participants.length,
-  }
+  return redactLockPersonalDataSync(lock, userById)
 }
 
 export async function recordLockNotFoundResponse() {
