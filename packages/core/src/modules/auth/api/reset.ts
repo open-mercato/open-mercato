@@ -19,6 +19,7 @@ import { z } from 'zod'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import { readBoundedAuthForm } from '@open-mercato/core/modules/auth/lib/boundedForm'
 import { mapSecurityEmailUrlError, toSecurityEmailUrl } from '@open-mercato/shared/lib/url'
 import { withTenantHintUrl } from '@open-mercato/core/modules/auth/lib/tenantHint'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -39,7 +40,9 @@ const resetIpRateLimitConfig = readEndpointRateLimitConfig('RESET_IP', {
 // validation via requestPasswordResetSchema
 
 export async function POST(req: Request) {
-  const form = await req.formData()
+  const bounded = await readBoundedAuthForm(req)
+  if (!bounded.ok) return bounded.response
+  const { form } = bounded
   const email = String(form.get('email') ?? '')
   // Rate limit — two layers, both checked before validation and DB work
   const { error: rateLimitError } = await checkAuthRateLimit({
@@ -198,6 +201,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Reset request accepted', schema: passwordResetResponseSchema },
       ],
       errors: [
+        { status: 413, description: 'Request body exceeds the 16 KiB limit', schema: passwordResetErrorSchema },
         { status: 400, description: 'Invalid request origin', schema: passwordResetErrorSchema },
         { status: 429, description: 'Too many password reset requests', schema: rateLimitErrorSchema },
         { status: 500, description: 'Password reset email origin is not configured', schema: passwordResetErrorSchema },
