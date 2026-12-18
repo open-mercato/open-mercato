@@ -26,8 +26,16 @@ import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
+<<<<<<< HEAD
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
+=======
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
+import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { redactCliArgs, redactCliText } from './lib/cli-output'
+import { parseReinstallRedisConnection, resetRedisForReinstall } from './lib/redis-reinstall-reset'
+>>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
@@ -316,18 +324,10 @@ const SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND = new Map<string, string[]>([
   ['seeds:load', ['--key']],
 ])
 
-function redactSensitiveModuleCliArgs(args: string[], commandKey: string): string[] {
+function getSensitiveModuleCliOptions(commandKey: string): ReadonlySet<string> {
   const sensitive = new Set(SENSITIVE_MODULE_CLI_OPTIONS)
   for (const option of SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND.get(commandKey) ?? []) sensitive.add(option)
-  return args.map((argument, index) => {
-    const separatorIndex = argument.indexOf('=')
-    if (separatorIndex > 0) {
-      const option = argument.slice(0, separatorIndex)
-      if (sensitive.has(option)) return `${option}=****`
-    }
-    if (index > 0 && sensitive.has(args[index - 1]!)) return '****'
-    return argument
-  })
+  return sensitive
 }
 
 function formatInitFailureMessage(error: unknown): string {
@@ -1720,26 +1720,30 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         }
       }
 
-      const adminPasswordOverride = derivedSecrets.adminPassword
-      const employeePasswordOverride = derivedSecrets.employeePassword
-      const createdUsers: Array<{ label: string; icon: string; email: string }> = []
-      const createdPasswords = new Map<string, string>()
-      const pushUser = (label: string, icon: string, value: string | null, passwordValue: string) => {
+      const createdUsers: Array<{ label: string; icon: string; email: string; password: string }> = []
+      const pushUser = (label: string, icon: string, value: string | null, password: string) => {
         if (!value) return
         if (createdUsers.some((entry) => entry.email.toLowerCase() === value.toLowerCase())) return
-        createdUsers.push({ label, icon, email: value })
-        createdPasswords.set(value.toLowerCase(), passwordValue)
+        createdUsers.push({ label, icon, email: value, password })
       }
       pushUser('Superadmin', '👑', email, password)
       if (!skipDemoUsers) {
+<<<<<<< HEAD
         pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
         pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
+=======
+        pushUser('Admin', '🧰', adminEmailDerived, derivedSecrets.adminPassword ?? password)
+        pushUser('Employee', '👷', employeeEmailDerived, derivedSecrets.employeePassword ?? password)
+>>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
       }
+      console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
+      const integrationMode = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
+<<<<<<< HEAD
 <<<<<<< HEAD
           password: createdPasswords.get(entry.email.toLowerCase()) ?? password,
 =======
@@ -1747,6 +1751,13 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             ? '[redacted]'
             : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
 >>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+=======
+          password: integrationMode
+            ? '[redacted]'
+            : isProduction
+              ? entry.email.toLowerCase() === email.toLowerCase() ? resolveInitSuperadminDisplayPassword(entry.password) : '****'
+              : entry.password,
+>>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
@@ -1758,7 +1769,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
       return 0
     } catch (error: unknown) {
-      console.error('❌ Initialization failed:', formatInitFailureMessage(error))
+      console.error('❌ Initialization failed:', redactCliText(formatInitFailureMessage(error), parts))
       return 1
     } finally {
       await initializationSession?.close().catch(() => undefined)
@@ -3302,12 +3313,14 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput
   if (!quietCommandWrapper) console.log('')
   const started = Date.now()
+  const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
   if (!quietCommandWrapper) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
-    const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
-    console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
+    const loggedArgs = redactCliArgs(rest, sensitiveOptions)
+      .map((argument, index) => argument === rest[index] ? commandArgs[index]! : argument)
+    console.log(`🚀 Running ${modName}:${cmdName} ${redactCliText(loggedArgs.join(' '), [], {})}`)
   }
   try {
     const commandExitCode = await runWithCapturedExitCode(async () => {
@@ -3318,8 +3331,13 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       console.log(`⏱️ Done in ${ms}ms`)
     }
     return commandExitCode
-  } catch (e: any) {
-    const message = formatCliFailureMessage(modName, cmdName, e)
+  } catch (error: unknown) {
+    const message = redactCliText(
+      formatCliFailureMessage(modName, cmdName, error),
+      rest,
+      process.env,
+      sensitiveOptions,
+    )
     if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS === 'json') {
       process.stderr.write(JSON.stringify({
         schemaVersion: 1,
