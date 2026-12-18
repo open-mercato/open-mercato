@@ -22,7 +22,7 @@
 | 1 | 1.4 | Approval e-mail recipients with organization scope and decryption guard | inline | done | `c139b287f6` |
 | 1 | 1.5 | Approval e-mails, template, switch, locale key and ledger writes | inline | done | `63f296326f` |
 | 2 | 2.1 | In-app approval.requested notification with the company link | inline | done | pending |
-| 2 | 2.2 | Approval notification subscribers with the pending re-check | inline | todo | — |
+| 2 | 2.2 | Approval notification subscribers with the pending re-check | inline | done | pending |
 | 2 | 2.3 | Real-Postgres approval e-mail ledger suite | inline | todo | — |
 | 2 | 2.4 | Playwright TC-CGRP-038 decided e-mails | inline | todo | — |
 | 3 | 3.1 | Docs: notification registry row, purchase-approvals user guide, env comment and upgrade note | inline | todo | — |
