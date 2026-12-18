@@ -155,12 +155,13 @@ export async function evaluateAttachmentAccess(input: {
   context?: AttachmentAccessContext | null
   em?: EntityManager
   requireAuthForPublic?: boolean
+  commitBoundary?: boolean
   requirePrivateReadFeature?: boolean
   requireParentEntityAccess?: boolean
   requireAllParentEntities?: boolean
   allowOrganizationLogoRender?: boolean
 }): Promise<AttachmentAccessResult> {
-  const { auth, attachment, partition, action, context, em } = input
+  const { auth, attachment, partition, action, context, em, commitBoundary } = input
   const baseline = checkAttachmentAccess(auth, attachment as Attachment, partition as AttachmentPartition, { requireAuthForPublic: input.requireAuthForPublic })
   if (!baseline.ok) return { ok: false, status: baseline.status === 401 ? 401 : 403, reason: 'scope', protected: false }
   const deny = (status: 401 | 403 | 404 | 504, reason: string, resolverId?: string): AttachmentAccessResult => {
@@ -226,7 +227,7 @@ export async function evaluateAttachmentAccess(input: {
     }
     try {
       const raw = await withinBudget(() => resolver.resolve(Object.freeze({
-        action, subject,
+        action, subject, commitBoundary,
         attachment: Object.freeze({
           id: attachment.id, entityId: attachment.entityId, recordId: attachment.recordId,
           partitionCode: attachment.partitionCode, tenantId: attachment.tenantId,

@@ -53,18 +53,25 @@ function createService(
     loadAcl: jest.fn(),
   } as any
 
+  const service = new RecordLockService({
+    em,
+    moduleConfigService,
+    resolveAuditHistory: () => auditHistory ? {
+      findLatestResourceHistory: async () => null,
+      findLatestActorHistory: async () => null,
+      findResourceHistoryById: async () => null,
+      ...auditHistory,
+    } : undefined,
+    rbacService,
+  })
+  const canReadTarget = jest.spyOn(service, 'canReadTarget').mockResolvedValue(true)
+  jest.spyOn(service, 'filterTargetReaders').mockImplementation(async (input, ids) => {
+    const allowed = await Promise.all(ids.map(async (userId) => await service.canReadTarget({ ...input, userId }) ? userId : null))
+    return allowed.filter((userId): userId is string => userId !== null)
+  })
   return {
-    service: new RecordLockService({
-      em,
-      moduleConfigService,
-      resolveAuditHistory: () => auditHistory ? {
-        findLatestResourceHistory: async () => null,
-        findLatestActorHistory: async () => null,
-        findResourceHistoryById: async () => null,
-        ...auditHistory,
-      } : undefined,
-      rbacService,
-    }),
+    service,
+    canReadTarget,
     em,
     moduleConfigService,
     rbacService,
@@ -700,6 +707,22 @@ describe('RecordLockService.acquire', () => {
     jest.clearAllMocks()
   })
 
+  test.each(['optimistic', 'pessimistic'] as const)('denies unreadable targets before accessing %s lock state', async (strategy) => {
+    const { service, em, moduleConfigService, canReadTarget } = createService({ ...DEFAULT_SETTINGS, strategy })
+    canReadTarget.mockResolvedValue(false)
+    const { tenantId, organizationId, resourceKind, resourceId, lockedByUserId } = buildLock()
+
+    await expect(service.acquire({ tenantId, organizationId, resourceKind, resourceId, userId: lockedByUserId }))
+      .resolves.toMatchObject({ ok: false, status: 404, code: 'record_not_found', lock: null })
+
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(emitRecordLocksEvent).not.toHaveBeenCalled()
+  })
+
   test('allows optimistic participant join when another user is already active', async () => {
     const { service, em } = createService({
       ...DEFAULT_SETTINGS,
@@ -1155,7 +1178,11 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     filterIds: [authorizedOrganizationId],
   }
 
-  test('uses exact-null first and restricts tenant-level notification fallback to the authorized organizations', async () => {
+  test.each([
+    ['readable target', true, true],
+    ['unreadable target', true, false],
+    ['unknown audit organization', false, false],
+  ])('checks recipient access in the exact audit organization after fallback (%s)', async (_scenario, scopeFound, canRead) => {
     const log: AuditHistoryEntry = {
       id: '80000000-0000-4000-8000-000000000555',
       actorUserId: mutation.userId,
@@ -1167,9 +1194,11 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     const history = {
       findLatestResourceHistory: jest.fn().mockResolvedValue(null),
       findLatestActorHistory: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(log),
+      findResourceHistoryById: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(scopeFound ? log : null),
     }
-    const { service, em } = createService(DEFAULT_SETTINGS, history)
+    const { service, em, canReadTarget } = createService(DEFAULT_SETTINGS, history)
     em.find.mockResolvedValueOnce([]).mockResolvedValueOnce([buildLock({ lockedByUserId: recipient })])
+    canReadTarget.mockResolvedValue(canRead)
 
     await service.emitIncomingChangesNotificationAfterMutation({
       ...mutation, organizationId: null, organizationScope: authorizedTenantScope,
@@ -1183,9 +1212,27 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     expect(history.findLatestResourceHistory).toHaveBeenNthCalledWith(2, fallback)
     expect(history.findLatestActorHistory).toHaveBeenNthCalledWith(1, exact, mutation.userId)
     expect(history.findLatestActorHistory).toHaveBeenNthCalledWith(2, fallback, mutation.userId)
+    expect(history.findResourceHistoryById).toHaveBeenNthCalledWith(1, exact, log.id)
+    expect(history.findResourceHistoryById).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      organization: { mode: 'exact', organizationId: authorizedOrganizationId },
+    }), log.id)
+    if (!scopeFound) {
+      expect(canReadTarget).not.toHaveBeenCalled()
+      expect(emitRecordLocksEvent).not.toHaveBeenCalled()
+      return
+    }
+    expect(canReadTarget).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: authorizedOrganizationId,
+      userId: recipient,
+    }))
+    if (!canRead) {
+      expect(emitRecordLocksEvent).not.toHaveBeenCalled()
+      return
+    }
     expect(emitRecordLocksEvent).toHaveBeenCalledWith(
       'record_locks.incoming_changes.available',
       expect.objectContaining({
+        organizationId: authorizedOrganizationId,
         recipientUserIds: [recipient],
         incomingActionLogId: log.id,
         changedFields: 'Display Name',
@@ -1193,6 +1240,28 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
       }),
       { tenantId: null, organizationId: null },
     )
+  })
+
+  test('suppresses incoming changes for an unreadable target discovered by lock fallback', async () => {
+    const { service, em, canReadTarget } = createService()
+    const lock = buildLock({ expiresAt: new Date(Date.now() + 60_000) })
+    em.find.mockResolvedValueOnce([]).mockResolvedValueOnce([lock])
+    canReadTarget.mockResolvedValue(false)
+
+    await service.emitIncomingChangesNotificationAfterMutation({
+      tenantId: lock.tenantId,
+      organizationId: '70000000-0000-4000-8000-000000000777',
+      userId: '90000000-0000-4000-8000-000000000001',
+      resourceKind: lock.resourceKind,
+      resourceId: lock.resourceId,
+      method: 'PUT',
+    })
+
+    expect(canReadTarget).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: '70000000-0000-4000-8000-000000000777',
+      userId: lock.lockedByUserId,
+    }))
+    expect(emitRecordLocksEvent).not.toHaveBeenCalled()
   })
 
   test.each<[string, string | null, OrganizationScope | undefined]>([
@@ -1343,6 +1412,18 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
 describe('RecordLockService.heartbeat', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  test('does not renew an existing session after target access is revoked', async () => {
+    const { service, em, canReadTarget } = createService()
+    canReadTarget.mockResolvedValue(false)
+    const { token, tenantId, organizationId, resourceKind, resourceId, lockedByUserId } = buildLock()
+
+    await expect(service.heartbeat({ token, tenantId, organizationId, resourceKind, resourceId, userId: lockedByUserId }))
+      .resolves.toEqual({ ok: true, expiresAt: null })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   test('refreshes heartbeat and expiration for active owned lock', async () => {
