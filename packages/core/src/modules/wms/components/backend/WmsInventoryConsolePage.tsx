@@ -32,6 +32,7 @@ import {
   inventoryReferenceTypeLabel,
   inventoryReservationSourceTypeLabel,
   inventoryReservationStatusLabel,
+  resolveInventoryReservationDisplayStatus,
 } from '../../lib/inventoryDisplayUi'
 import { parseInventoryQuantity } from '../../lib/inventoryMutationUi'
 import { ReservationNotActiveError } from '../../lib/reservationMutationError'
@@ -96,6 +97,7 @@ type InventoryReservationRow = {
   source_id?: string | null
   source_label?: string | null
   status?: string | null
+  allocation_state?: string | null
 }
 
 type InventoryMovementRow = {
@@ -143,6 +145,7 @@ const movementStatusMap: Record<string, StatusBadgeVariant> = {
 
 const reservationStatusMap: Record<string, StatusBadgeVariant> = {
   active: 'info',
+  allocated: 'success',
   released: 'neutral',
   fulfilled: 'success',
 }
@@ -841,7 +844,9 @@ export function InventoryReservationsSection({
           return
         }
         flash(t('wms.backend.inventory.allocate.errors.submit', 'Failed to allocate reservation.'), 'error')
+        return
       }
+      await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
     },
     [access.organizationId, access.tenantId, allocateMutationContext, queryClient, runAllocateMutation, t],
   )
@@ -912,9 +917,9 @@ export function InventoryReservationsSection({
           'wms.backend.inventory.reservations.columns.status',
           'Status',
         ),
-        enableSorting: true,
+        enableSorting: false,
         cell: ({ row }) => {
-          const status = row.original.status?.trim()
+          const status = resolveInventoryReservationDisplayStatus(row.original)
           if (!status) return '—'
           return (
             <StatusBadge variant={reservationStatusMap[status] ?? 'neutral'} dot>
@@ -932,7 +937,7 @@ export function InventoryReservationsSection({
       const status = (row.status ?? '').trim().toLowerCase()
       const isSystemOnlySource = row.source_type?.trim() === 'checkout'
       const items = []
-      if (access.canAllocate && status === 'active' && !isSystemOnlySource) {
+      if (access.canAllocate && status === 'active' && row.allocation_state === 'reserved' && !isSystemOnlySource) {
         items.push({
           id: 'allocate',
           label: t('wms.backend.inventory.reservations.actions.allocate', 'Allocate'),

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createProductFixture,
   createVariantFixture,
@@ -20,6 +21,12 @@ import {
   postAction,
   toNumber,
 } from './helpers/wmsFixtures'
+import {
+  ensureEnglishLocale,
+  inventoryConsoleSection,
+  openInventoryConsoleRowAction,
+  WMS_INVENTORY_ROW_ACTION_LABELS,
+} from './helpers/wmsUi'
 
 export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog'],
@@ -150,7 +157,7 @@ test.describe('TC-WMS-019: Cycle count and reservation allocation', () => {
     }
   })
 
-  test('should allocate an existing reservation and move quantity from reserved to allocated', async ({ request }) => {
+  test('should allocate from the reservations list and move quantity from reserved to allocated', async ({ page, request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -254,17 +261,33 @@ test.describe('TC-WMS-019: Cycle count and reservation allocation', () => {
       const reservationId = reserveResult.reservationId ?? null
       expect(reservationId).toBeTruthy()
 
-      const allocateResult = await postAction<{
-        ok?: boolean
-        allocationState?: 'allocated'
-      }>(request, adminToken, '/api/wms/inventory/allocate', {
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        reservationId,
-      })
+      await login(page, 'admin')
+      await ensureEnglishLocale(page)
+      const filters = new URLSearchParams({ warehouseId, catalogVariantId: variantId })
+      await page.goto(`/backend/wms/reservations?${filters}`)
 
-      expect(allocateResult.ok).toBe(true)
-      expect(allocateResult.allocationState).toBe('allocated')
+      const variantSku = `TCW19-AV-${suffix}`
+      const section = inventoryConsoleSection(page, 'reservations')
+      const row = section.getByRole('row').filter({ hasText: variantSku })
+      await expect(row.getByText('Active', { exact: true })).toBeVisible()
+      const [allocationResponse] = await Promise.all([
+        page.waitForResponse((response) =>
+          new URL(response.url()).pathname === '/api/wms/inventory/allocate' && response.request().method() === 'POST',
+        ),
+        openInventoryConsoleRowAction(page, 'reservations', variantSku, /^Allocate$/, { search: false }),
+      ])
+      expect(allocationResponse.ok()).toBe(true)
+
+      await expect(row.getByText('Allocated', { exact: true })).toBeVisible()
+      await row.getByRole('button', { name: WMS_INVENTORY_ROW_ACTION_LABELS.openActions }).press('Enter')
+      const actions = page.getByRole('menu')
+      await expect(actions.getByRole('menuitem', { name: 'Release', exact: true })).toBeVisible()
+      await expect(actions.getByRole('menuitem', { name: 'Allocate', exact: true })).toHaveCount(0)
+      await test.info().attach('allocated-reservation-actions', {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      })
+      await page.keyboard.press('Escape')
 
       const reservations = await fetchReservations(request, adminToken, {
         warehouseId,
@@ -274,6 +297,8 @@ test.describe('TC-WMS-019: Cycle count and reservation allocation', () => {
       })
       expect(reservations).toHaveLength(1)
       expect(reservations[0]?.status).toBe('active')
+      expect(reservations[0]?.allocation_state).toBe('allocated')
+      expect(reservations[0]).not.toHaveProperty('metadata')
 
       const balance = await fetchBalance(request, adminToken, warehouseId, variantId)
       expect(balance).toBeTruthy()
@@ -281,6 +306,10 @@ test.describe('TC-WMS-019: Cycle count and reservation allocation', () => {
       expect(toNumber(balance?.quantity_reserved)).toBe(0)
       expect(toNumber(balance?.quantity_allocated)).toBe(3)
       expect(balance?.quantity_available).toBe(2)
+
+      await page.goto(`/backend/wms/inventory?${filters}`)
+      const inventoryRow = inventoryConsoleSection(page, 'reservations').getByRole('row').filter({ hasText: variantSku })
+      await expect(inventoryRow.getByText('Allocated', { exact: true })).toBeVisible()
     } finally {
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
