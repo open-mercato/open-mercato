@@ -89,9 +89,15 @@
 - A redo replays the logged input, fence included; a redo whose fence no longer matches answers `409`.
 - An order created as `confirmed` with `suppressStaffNotification` is notified at create (that is its first confirmation).
 - The undo snapshot carries both columns; `restoreOrderGraph` writes them only when it recreates a deleted order, `applyOrderSnapshot` leaves them alone.
+- Ambient transactions: when `sales.orders.update` runs inside a caller's transaction (`ctx.transactionLifetime`), its em fork joins the outer transaction, so the awaited enqueue of a fenced cancel happens before the outer commit. Checkout's fenced calls run standalone (§7.3); no new mode was added.
+- `createModuleEvents` emit returns silently when no event bus is registered; a fenced cancel then answers `200` without an enqueue. Every app registers the bus, so this edge stays as is.
+- `data-exit.ts`: the data-exit guard passes with or without the two columns; both were added to `sales:sales_order` allowFields so an export stays complete.
+- The `503` retry contract: the caller retries the same request (expected `draft`); the order is then cancelled, so the fence replays the event and answers `409 canceled`. The OpenAPI 503 description says so.
 
 ## Decisions
 
+- Step 1.6: the enqueue-only options are typed with `@open-mercato/events/types` `EmitOptions` (which declares `deliverInline`) instead of widening the shared module-emitter `EmitOptions`.
+- Pre-commit template drift: `.husky/pre-commit` runs `template:sync:fix`, which would pull main's pre-existing drift (`packages/create-app/template/src/modules/example/__integration__/TC-EXAMPLE-015-specialized-registries.spec.ts`) into every commit; that file is `skip-worktree` in this worktree and stays out of the PR.
 - `notifyStaffOfCreatedOrder` lives in `lib/orderStatusTransition.ts` next to the pure helper, so `commands/payments.ts` and `commands/shipments.ts` can call it without importing `commands/documents.ts`.
 
 ## Risks
