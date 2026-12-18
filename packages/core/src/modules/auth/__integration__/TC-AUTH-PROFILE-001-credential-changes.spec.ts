@@ -78,7 +78,13 @@ profileTest.describe('TC-AUTH-PROFILE-001: Self-service credentials in the brows
 
     if (account.securityEnabled) {
       await expect(page).toHaveURL(/\/backend\/profile\/security$/)
-      await expect(page.getByRole('heading', { name: 'Change password', exact: true })).toBeVisible()
+      const passwordDialog = page.getByRole('dialog', { name: 'Change password', exact: true })
+      const openPasswordDialog = page.getByRole('button', { name: 'Change password', exact: true })
+      await expect(async () => {
+        await openPasswordDialog.click()
+        await expect(passwordDialog).toBeVisible({ timeout: 2_000 })
+      }).toPass()
+      await expect(passwordDialog.getByRole('heading', { name: 'Change password', exact: true })).toBeVisible()
       return
     }
 
