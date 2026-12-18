@@ -1,22 +1,22 @@
 # Handoff — 2026-12-18-r5-ca5-cart-abandonment-codes
 
-**Last updated:** 2026-12-18T13:16:13Z
+**Last updated:** 2026-12-18T13:30:18Z
 **Branch:** feat/r5-ca5-cart-abandonment-codes
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit pending)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13129 (draft)
+**Current phase/step:** all Steps done; final gate next
+**Last commit:** 62ea537912 — docs(cart): upgrade note and spec rev 10.16 for slice CA5
 
 ## What just happened
-- Run folder and plan written; prerequisites (CA4a, CA3, promotions releaseCode/promotionCodeService, tryResolve, reportTelemetryError, CA0b harness) verified on origin/main 9dfad48fdc.
+- Steps 1.1–2.2 landed; checkpoint 1 green (cart unit + real-PG, core compat, coupling, money).
 
 ## Next concrete action
-- Step 1.1: lib/sweepers.ts K9 payload, batched reads, release before emit, with unit tests.
+- Final gate (validation.commands), then om-auto-review-pr --autofix.
 
 ## Blockers / open questions
-- none (D-CA5-1 = A recorded 2026-12-18)
+- none
 
 ## Environment caveats
-- Dev runtime runnable: unknown (other wave-6 runs share the machine)
+- Dev runtime runnable: not started (other wave-6 runs share the machine)
 - Browser / UI checks: skipped — no UI in this card
 - Database/migration state: clean — no migration
 
