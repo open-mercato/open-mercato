@@ -91,10 +91,13 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
 }))
 
 const mockResolveOrganizationScope = jest.fn()
+const mockResolveAuthorizedOrganizationId = jest.fn()
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn((args: unknown) => mockResolveAuthorizedOrganizationId(args)),
 }))
 
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { GET, POST } from '@open-mercato/core/modules/customer_accounts/api/admin/users'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -107,6 +110,9 @@ mockResolveOrganizationScope.mockImplementation(async () => ({
   allowedIds: null,
   tenantId,
 }))
+mockResolveAuthorizedOrganizationId.mockImplementation(async (args?: { auth?: Parameters<typeof resolveActiveOrganizationId>[0] }) =>
+  resolveActiveOrganizationId(args?.auth),
+)
 
 const roleAlpha = {
   id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -680,10 +686,7 @@ describe('admin /api/customer_accounts/admin/users — POST role validation', ()
     const res = await POST(req)
 
     expect(res.status).toBe(201)
-    const companyUpdate = mockEmNativeUpdate.mock.calls.find(
-      (call) => (call[2] as any)?.customerEntityId === ownedCompanyId,
-    )
-    expect(companyUpdate).toBeDefined()
+    expect(mockEmPersist).toHaveBeenCalledWith(expect.objectContaining({ customerEntityId: ownedCompanyId }))
   })
 })
 

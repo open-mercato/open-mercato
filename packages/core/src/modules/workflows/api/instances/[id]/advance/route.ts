@@ -9,6 +9,7 @@
  * - Manual approval flows
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -23,6 +24,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { WorkflowInstance } from '../../../../data/entities'
 import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
 import type * as TransitionHandler from '../../../../lib/transition-handler'
+import { localizeRuntimeErrorMessage, mergeFailureDetails } from '../../../../lib/workflow-failure-message'
 import { z } from 'zod'
 import {
   workflowsTag,
@@ -296,11 +298,31 @@ export async function POST(request: NextRequest, context: RouteContext) {
         execContext
       )
 
-      if (!transitionResult.success) {
+      const recovered =
+        !transitionResult.success && transitionResult.stepExecutionFailed
+          ? await applyExecutedStepFailure(
+              workflowExecutor,
+              transaction,
+              container,
+              instance,
+              transitionResult,
+              execContext,
+              selectedTransition,
+            )
+          : false
+
+      if (!transitionResult.success && !recovered) {
+        const { translate } = await resolveTranslations()
+        const failureDetails = mergeFailureDetails(transitionResult.details, transitionResult.errorCode)
         return NextResponse.json(
           {
             error: 'Transition failed',
-            reason: transitionResult.error || 'Unknown error',
+            reason: localizeRuntimeErrorMessage(
+              transitionResult.error || 'Unknown error',
+              transitionResult.details,
+              translate,
+            ),
+            ...(failureDetails !== undefined ? { details: failureDetails } : {}),
           },
           { status: 400 }
         )
@@ -345,21 +367,44 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error advancing workflow', { err: error })
 
-    if (error instanceof Error) {
-      return NextResponse.json(
-        {
-          error: 'Failed to advance workflow',
-          message: error.message,
-        },
-        { status: 500 }
-      )
-    }
-
-    return NextResponse.json(
-      { error: 'Failed to advance workflow' },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.instance_advance_failed',
+      body: (message) => ({
+        error: 'Failed to advance workflow',
+        ...(error instanceof Error ? { message } : {}),
+      }),
+    })
   }
+}
+
+/**
+ * The transition advanced the cursor and the target step failed on entry, so
+ * the run now sits at a failed step. Apply the engine's failure contract (error
+ * route, handler step, failure-queue park, else FAILED) exactly as the executor
+ * loop and every out-of-band resume do. The recovery route evaluates against
+ * the instance's latest context (the transition already stored its activity
+ * outputs), keeping this request's user and trigger data. Returns true when an
+ * authored recovery moved the run on, so the caller continues it like a
+ * successful advance.
+ */
+async function applyExecutedStepFailure(
+  workflowExecutor: typeof WorkflowExecutor,
+  em: EntityManager,
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  instance: WorkflowInstance,
+  transitionResult: TransitionHandler.TransitionExecutionResult,
+  execContext: TransitionHandler.TransitionExecutionContext,
+  selectedTransition: { fromStepId: string; toStepId: string },
+): Promise<boolean> {
+  const failure = await workflowExecutor.handleTransitionFailure(em, container, instance, transitionResult, {
+    evalContext: { ...execContext, workflowContext: instance.context || {} },
+    fromStepId: selectedTransition.fromStepId,
+    toStepId: selectedTransition.toStepId,
+    source: 'manual-advance',
+  })
+  return failure.kind === 'errorRouted' || failure.kind === 'errorHandlerStarted'
 }
 
 export const metadata = {

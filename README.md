@@ -12,7 +12,7 @@ Open Mercato is an open-source TypeScript framework on Next.js and PostgreSQL. I
 npx create-mercato-app my-app
 ```
 
-**No terminal?** [Open Mercato Cloud](https://openmercatocloud.com/) gives you the same app in the browser, with Claude Code, Codex and Cezar already inside (account required).
+**Want a guided walkthrough?** [Book a demo](https://www.openmercato.com/book-demo?source=github) and tell the Open Mercato team what you want to build.
 
 **Prefer to delegate?** Paste this line into Claude Code, Codex or Cursor:
 
@@ -23,7 +23,7 @@ Read https://raw.githubusercontent.com/open-mercato/open-mercato/main/README.md 
 > [!NOTE]
 > **For AI coding agents.** To build an app, scaffold it with `npx create-mercato-app <name> --preset <classic|empty|crm|wms> --agents all --init-git` (or a comma-separated list of `claude-code`, `codex`, `cursor`, `github-copilot`) and never clone this repository unless the human wants to change Open Mercato Core. If the request is ambiguous, such as "install this repo", ask that one question first. After scaffolding, the app's own `AGENTS.md` takes over and every task starts with `om-help`. Work one stage at a time: ask the **You decide** question and offer the bold default, do **Run**, confirm every **Done when** box. Stop at every "You decide" and at the spec's Open Questions.
 
-<p align="center"><a href="#get-started">Quick start</a> · <a href="#no-terminal-open-mercato-cloud">Cloud</a> · <a href="#start-the-coding-agent">Cezar</a> · <a href="#build-and-publish-a-module">Modules</a> · <a href="https://docs.openmercato.com/">Docs</a> · <a href="#learn-docs-and-videos">Tutorials and videos</a> · <a href="https://discord.gg/f4qwPtJ3qA">Discord</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
+<p align="center"><a href="#get-started">Quick start</a> · <a href="https://www.openmercato.com/book-demo?source=github">Book a demo</a> · <a href="#start-the-coding-agent">Cezar</a> · <a href="#build-and-publish-a-module">Modules</a> · <a href="https://docs.openmercato.com/">Docs</a> · <a href="#learn-docs-and-videos">Tutorials and videos</a> · <a href="https://discord.gg/f4qwPtJ3qA">Discord</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 
 <p align="center"><img src="./.github/readme/tour.gif" alt="Kaldi & Co., a fictional coffee roaster built on Open Mercato: customers, orders, warehouse, roast batches" width="100%" /></p>
 <p align="center"><sub>Kaldi & Co. is a fictional specialty coffee roaster in Lisbon. The screens on this page are from the app built with the four stages below, with the roaster's own demo data loaded through the API.</sub></p>
@@ -46,7 +46,7 @@ Pick your row. Everyone who builds an app goes through the same four stages, and
 
 | You are | Start with | Then |
 |---|---|---|
-| A business owner without a terminal | [Open Mercato Cloud](#no-terminal-open-mercato-cloud) | the **In the Cloud** line of each stage, or a [Certified Partner Agency](#community-and-support) |
+| A business owner without a terminal | [Book a demo](https://www.openmercato.com/book-demo?source=github) | a walkthrough of your workflow, or a [Certified Partner Agency](#community-and-support) |
 | A developer | [Minute 10](#minute-10-a-running-back-office) in your terminal | Hour 1, Day 1, Month 1 |
 | An AI coding agent | the note at the top of this page | every stage in order, stopping at each **You decide** |
 | A module author | [Build and publish a module](#build-and-publish-a-module) | [create-mercato-module](https://github.com/open-mercato/create-mercato-module), then list it in [Open Mercato Modules](https://modules.openmercato.com/submit) |
@@ -54,7 +54,7 @@ Pick your row. Everyone who builds an app goes through the same four stages, and
 
 ### No terminal: Open Mercato Cloud
 
-[Open Mercato Cloud](https://openmercatocloud.com/) is a hosted trial workspace (Beta) with the app already initialised. Inside you get:
+Open Mercato Cloud is a hosted trial workspace (Beta) with the app already initialised. Inside you get:
 
 - the templates **crm**, **classic** or **empty**, demo users, a **View as** role switcher and a live preview;
 - VS Code in the browser and a web terminal;
@@ -62,7 +62,7 @@ Pick your row. Everyone who builds an app goes through the same four stages, and
 - **Cezar**, preinstalled as the **AI Coding Agent** tab (Beta): the default way to drive the agent here;
 - PostgreSQL and Redis. There is no Docker inside, and it is not production hosting.
 
-Keep your work: run `gh auth login` in the web terminal, then use **Create repository** and **Create PR** in the portal, or **Export sandbox** (a tar with your workspace and a database dump). If sign-up says "Email registration is currently closed", you are on the waitlist. Watch the [Open Mercato Cloud tour](https://www.youtube.com/watch?v=0jdlGSlZusI), or follow the [video course for non-developers built on the sandbox (Polish only)](https://help.openmercatocloud.com/pl/).
+Keep your work: run `gh auth login` in the web terminal, then use **Create repository** and **Create PR** in the portal, or **Export sandbox** (a tar with your workspace and a database dump). Watch the [Open Mercato Cloud tour](https://www.youtube.com/watch?v=0jdlGSlZusI), or follow the [video course for non-developers built on the sandbox (Polish only)](https://help.openmercatocloud.com/pl/).
 
 ### Minute 10: a running back office
 
@@ -96,7 +96,7 @@ Docker only runs the services for you. Without it, run them yourself; only Postg
 
 A plain `npx create-mercato-app my-app` asks these questions plus Git init (its agent default is Claude Code). Without a terminal it silently picks classic, claude-code and no git, so agents always pass the flags and run `yarn setup` in the background; it picks services without prompting. If Docker is unavailable, follow [Without Docker](#without-docker), or offer Open Mercato Cloud. To keep mise after this terminal closes, add `eval "$(~/.local/bin/mise activate zsh)"` (or `bash`) to your shell profile. Pushing to GitHub is optional and comes later, in [Day 1](#day-1-the-missing-20-as-a-module).
 
-**In the Cloud:** [sign in or request access](https://app.openmercatocloud.com/signup) (registration may be closed, see the [waitlist note](#no-terminal-open-mercato-cloud)), create a sandbox from the **classic** template, wait until it shows Running, then click **Open app**.
+**In the Cloud:** [Book a demo](https://www.openmercato.com/book-demo?source=github) for a guided session. If you already have a workspace, open your **classic** sandbox, wait until it shows Running, then click **Open app**.
 
 **Done when**
 

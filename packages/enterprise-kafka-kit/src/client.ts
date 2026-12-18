@@ -45,6 +45,10 @@ export type KafkaClientBaseConfig = {
   onNeedsRevalidation?: () => void
 }
 
+export type KafkaOptionalClusterBaseConfig = Omit<KafkaClientBaseConfig, 'expectedClusterId'> & {
+  expectedClusterId?: string
+}
+
 export function attachClusterIdentityGuard(
   client: Base,
   expectedClusterId: string,
@@ -171,7 +175,7 @@ export function attachClusterIdentityGuard(
   }
 }
 
-async function buildBaseOptions(config: KafkaClientBaseConfig) {
+async function buildBaseOptions(config: KafkaOptionalClusterBaseConfig) {
   const context: KafkaErrorContext = {
     packageName: config.packageName,
     queueName: config.queueName,
@@ -287,6 +291,83 @@ export async function createKafkaConsumer(config: KafkaConsumerConfig): Promise<
     config.onClusterMismatch,
     config.onNeedsRevalidation,
   )
+  return { consumer, guard }
+}
+
+/**
+ * Best-effort low-latency producer (`acks: 1`, `idempotent: false`) for live
+ * browser event fan-out. Never used for durable job queues.
+ */
+export async function createKafkaBroadcastProducer(config: KafkaOptionalClusterBaseConfig): Promise<{
+  producer: Producer<string, Buffer, string, string>
+  guard?: ClusterIdentityGuard
+}> {
+  const base = await buildBaseOptions(config)
+  const {
+    Producer: ProducerClass,
+    ProduceAcks,
+    CompressionAlgorithms,
+    stringSerializers,
+  } = await loadKafkaSdk()
+  const producerOptions: ProducerOptions<string, Buffer, string, string> = {
+    ...base,
+    idempotent: false,
+    acks: ProduceAcks.LEADER,
+    compression: CompressionAlgorithms.NONE,
+    autocreateTopics: false,
+    retries: 0,
+    serializers: {
+      key: stringSerializers.key,
+      headerKey: stringSerializers.headerKey,
+      headerValue: stringSerializers.headerValue,
+    },
+  }
+  const producer = new ProducerClass<string, Buffer, string, string>(producerOptions)
+  const guard = config.expectedClusterId
+    ? attachClusterIdentityGuard(
+        producer,
+        config.expectedClusterId,
+        { packageName: config.packageName, queueName: config.queueName },
+        config.onClusterMismatch,
+        config.onNeedsRevalidation,
+      )
+    : undefined
+  return { producer, guard }
+}
+
+/**
+ * Direct-fetch consumer client for group-less manual partition assignment.
+ * Callers must use only `metadata()`, `listOffsets()`, and `fetch()` — never
+ * `joinGroup()`, `consume()`, or `commit()` — so zero broker consumer groups
+ * are created.
+ */
+export async function createKafkaDirectFetchConsumer(config: KafkaOptionalClusterBaseConfig): Promise<{
+  consumer: Consumer<string, Buffer, string, string>
+  guard?: ClusterIdentityGuard
+}> {
+  const base = await buildBaseOptions(config)
+  const { Consumer: ConsumerClass, stringDeserializers } = await loadKafkaSdk()
+  const consumerOptions: ConsumerOptions<string, Buffer, string, string> = {
+    ...base,
+    groupId: `${config.clientId}-manual-unused`,
+    autocommit: false,
+    retries: 0,
+    deserializers: {
+      key: stringDeserializers.key,
+      headerKey: stringDeserializers.headerKey,
+      headerValue: stringDeserializers.headerValue,
+    },
+  }
+  const consumer = new ConsumerClass<string, Buffer, string, string>(consumerOptions)
+  const guard = config.expectedClusterId
+    ? attachClusterIdentityGuard(
+        consumer,
+        config.expectedClusterId,
+        { packageName: config.packageName, queueName: config.queueName },
+        config.onClusterMismatch,
+        config.onNeedsRevalidation,
+      )
+    : undefined
   return { consumer, guard }
 }
 

@@ -1,5 +1,6 @@
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { parseInventoryQuantity } from './inventoryMutationUi'
+import { getActiveDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-store'
 
 export type InventoryDisplayTranslator = TranslateFn
 
@@ -15,10 +16,21 @@ const MOVEMENT_TYPE_FALLBACKS: Record<string, string> = {
   ship: 'Ship',
 }
 
+const LOCATION_TYPE_FALLBACKS: Record<string, string> = {
+  zone: 'Zone',
+  aisle: 'Aisle',
+  rack: 'Rack',
+  bin: 'Bin',
+  slot: 'Slot',
+  dock: 'Dock',
+  staging: 'Staging',
+}
+
 const RESERVATION_SOURCE_TYPE_FALLBACKS: Record<string, string> = {
   order: 'Sales order',
   transfer: 'Transfer',
   manual: 'Manual',
+  checkout: 'Checkout',
 }
 
 const REFERENCE_TYPE_FALLBACKS: Record<string, string> = {
@@ -86,8 +98,10 @@ export function createInventoryDateTimeFormatter(
     hour: '2-digit',
     minute: '2-digit',
   },
+  /** The configured display timezone; the runtime zone when none is configured. */
+  timeZone: string | null = getActiveDateLocaleSettings().timeZone,
 ): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat(locale, options)
+  return new Intl.DateTimeFormat(locale, timeZone ? { ...options, timeZone } : options)
 }
 
 export function formatInventoryDateTime(
@@ -106,6 +120,18 @@ export function inventoryMovementTypeLabel(type: string, t: InventoryDisplayTran
   return t(
     `wms.backend.dashboard.activity.types.${normalized}`,
     MOVEMENT_TYPE_FALLBACKS[normalized] ?? normalized,
+  )
+}
+
+export function inventoryLocationTypeLabel(
+  type: string | null | undefined,
+  t: InventoryDisplayTranslator,
+): string {
+  const normalized = type?.trim() ?? ''
+  if (!normalized) return '—'
+  return t(
+    `wms.backend.location.types.${normalized}`,
+    LOCATION_TYPE_FALLBACKS[normalized] ?? normalized,
   )
 }
 

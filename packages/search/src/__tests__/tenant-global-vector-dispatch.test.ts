@@ -36,7 +36,7 @@ jest.mock('@open-mercato/shared/lib/indexers/error-log', () => ({
 }))
 
 jest.mock('../modules/search/lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn(async () => null),
+  resolveEmbeddingRuntimeConfig: jest.fn(async () => ({ config: null, source: 'env' })),
 }))
 
 /**

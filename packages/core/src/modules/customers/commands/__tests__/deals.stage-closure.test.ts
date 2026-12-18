@@ -102,7 +102,7 @@ const STAGES = [
   buildStage(LOCALIZED_WON_STAGE_ID, 'Wygrana', 3),
 ]
 
-function setup(deal: CustomerDeal) {
+function setup(deal: CustomerDeal, options: { vocabulary?: Record<'won' | 'lost' | 'closed', string[]> } = {}) {
   const pipeline = {
     id: PIPELINE_ID,
     organizationId: ORG_ID,
@@ -146,6 +146,17 @@ function setup(deal: CustomerDeal) {
     flushOrmEntityChanges: jest.fn(async () => { queue.length = 0 }),
   }
   const eventBus = { emitEvent: jest.fn(async () => {}) }
+  // Without a module config service the command uses the built-in status vocabulary.
+  const moduleConfigService = options.vocabulary
+    ? {
+        getRecord: jest.fn(async () => ({
+          source: 'tenant',
+          tenantId: TENANT_ID,
+          value: options.vocabulary,
+          updatedAt: null,
+        })),
+      }
+    : undefined
 
   const ctx: CommandRuntimeContext = {
     container: {
@@ -153,6 +164,7 @@ function setup(deal: CustomerDeal) {
         if (token === 'em') return em
         if (token === 'dataEngine') return dataEngine
         if (token === 'eventBus') return eventBus
+        if (token === 'moduleConfigService') return moduleConfigService
         throw new Error(`Unexpected dependency: ${token}`)
       },
     } as any,
@@ -231,7 +243,19 @@ describe('customers.deals.update — a stage move into a won/lost stage closes t
     expect(closureEvents(eventBus)).toEqual(['customers.deal.lost'])
   })
 
-  it('does not close the deal when the stage label is not a known won/lost label', async () => {
+  it('closes the deal when the stage label is one of the tenant\'s won status aliases', async () => {
+    const deal = buildDeal()
+    const { ctx, eventBus } = setup(deal, {
+      vocabulary: { won: ['wygrana'], lost: ['przegrana'], closed: ['closed'] },
+    })
+    await updateHandler().execute!({ id: DEAL_ID, pipelineStageId: LOCALIZED_WON_STAGE_ID }, ctx)
+    expect(deal.pipelineStageId).toBe(LOCALIZED_WON_STAGE_ID)
+    expect(deal.status).toBe('wygrana')
+    expect(deal.closureOutcome).toBe('won')
+    expect(closureEvents(eventBus)).toEqual(['customers.deal.won'])
+  })
+
+  it('does not close the deal when the stage label is neither a known won/lost label nor a status alias', async () => {
     const deal = buildDeal()
     const { ctx, eventBus } = setup(deal)
     await updateHandler().execute!({ id: DEAL_ID, pipelineStageId: LOCALIZED_WON_STAGE_ID }, ctx)

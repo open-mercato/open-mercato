@@ -5,6 +5,8 @@ import * as React from 'react'
 import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import PortalUserMfaSectionWidget from '../widget.client'
 import widget from '../widget'
 import { injectionTable } from '../../../injection-table'
@@ -196,5 +198,34 @@ describe('portal user MFA section widget', () => {
 
     await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Sudo challenge cancelled.', 'error'))
     expect(mockApiCallOrThrow).not.toHaveBeenCalled()
+  })
+
+  it('formats method lastUsedAt using tenant DateLocaleSettings', async () => {
+    const settings: ResolvedDateLocaleSettings = {
+      locale: 'en-GB',
+      dateFormat: 'dd.MM.yyyy',
+      dateTimeFormat: "yyyy-MM-dd HH:mm 'MFA-W'",
+      timeFormat: 'HH:mm',
+      timeZone: 'Pacific/Kiritimati',
+      firstDayOfWeek: 1,
+    }
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        ...enrolledStatus,
+        methods: [{ type: 'totp', label: 'Work phone', lastUsedAt: '2026-07-12T22:30:00.000Z' }],
+      },
+    })
+
+    render(
+      <I18nProvider locale="en" dict={{}}>
+        <DateLocaleSettingsProvider value={settings}>
+          <PortalUserMfaSectionWidget context={{ customerUserId: CUSTOMER_USER_ID, tenantId: 't', organizationId: 'o' }} />
+        </DateLocaleSettingsProvider>
+      </I18nProvider>,
+    )
+
+    expect(await screen.findByText(/2026-07-13 12:30 MFA-W/)).toBeInTheDocument()
   })
 })

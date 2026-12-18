@@ -1,3 +1,5 @@
+import { LockMode } from '@mikro-orm/core'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -186,75 +188,57 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     }
   }
 
-  // `display_name` is encrypted at rest, and `nativeUpdate` skips the flush hooks the
-  // tenant-encryption subscriber relies on, so persisting it below would write plaintext PII
-  // into a ciphertext column (#3837). Route it through the service, which writes it via the
-  // managed entity. Runs before the `nativeUpdate` so the explicit `updated_at` below stays
-  // the value this response reports back as the optimistic-lock version.
-  if (parsed.data.displayName !== undefined) {
-    const customerUserService = container.resolve('customerUserService') as CustomerUserService
-    await customerUserService.updateProfile(user, { displayName: parsed.data.displayName })
-  }
-
-  // Always bump updated_at so the optimistic-lock version advances on every save.
-  // `nativeUpdate` bypasses MikroORM's `onUpdate` hook, so set it explicitly — without
-  // this the version never changes and concurrent edits cannot be detected (#2055).
-  const nextUpdatedAt = new Date()
-  const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
-  if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
-  if (parsed.data.lockedUntil !== undefined) updates.lockedUntil = parsed.data.lockedUntil ? new Date(parsed.data.lockedUntil) : null
-  if (personEntityId !== undefined && personEntityId !== user.personEntityId) updates.personEntityId = personEntityId
-  if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
-
-  await em.nativeUpdate(CustomerUser, {
-    id: user.id,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
-  }, updates)
-
-  let rolesChanged = false
-  if (parsed.data.roleIds !== undefined) {
-    const requestedRoleIds = parsed.data.roleIds
-    // Scope role resolution to the caller's organization too — CustomerRole is
-    // org-scoped, so a tenant-only filter would let an admin link roles from
-    // another org in the same tenant (#2693).
-    const validRoles = requestedRoleIds.length > 0
+  const requestedRoleIds = parsed.data.roleIds
+  const result = await em.transactional(async (tx) => {
+    const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
+    const validRoles = requestedRoleIds?.length
       ? await findWithDecryption(
-          em,
+          tx,
           CustomerRole,
-          {
-            id: { $in: requestedRoleIds } as any,
-            tenantId: auth.tenantId,
-            organizationId: auth.orgId,
-            deletedAt: null,
-          } as any,
-          undefined,
-          { tenantId: auth.tenantId, organizationId: auth.orgId },
+          { ...scope, id: { $in: requestedRoleIds }, deletedAt: null },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
+          scope,
         )
       : []
-    if (validRoles.length !== requestedRoleIds.length) {
+    if (requestedRoleIds && validRoles.length !== requestedRoleIds.length) {
       const foundIds = new Set(validRoles.map((role) => role.id))
       const missingId = requestedRoleIds.find((roleId) => !foundIds.has(roleId))
       return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
     }
 
-    await em.nativeDelete(CustomerUserRole, { user: user.id } as Record<string, unknown>)
-
-    for (const role of validRoles) {
-      const userRole = em.create(CustomerUserRole, {
-        user,
-        role,
-        createdAt: new Date(),
-      } as any)
-      em.persist(userRole)
+    // Display name writes use the managed entity so the encryption subscriber runs (#3837).
+    if (parsed.data.displayName !== undefined) {
+      const customerUserService = container.resolve('customerUserService') as CustomerUserService
+      await customerUserService.updateProfile(user, { displayName: parsed.data.displayName })
     }
-    await em.flush()
-    rolesChanged = true
-  }
 
-  if (rolesChanged) {
+    const nextUpdatedAt = new Date()
+    const updates: Record<string, unknown> = { updatedAt: nextUpdatedAt }
+    if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive
+    if (parsed.data.lockedUntil !== undefined) updates.lockedUntil = parsed.data.lockedUntil ? new Date(parsed.data.lockedUntil) : null
+    if (personEntityId !== undefined && personEntityId !== user.personEntityId) updates.personEntityId = personEntityId
+    if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
+
+    await tx.nativeUpdate(CustomerUser, { ...scope, id: user.id }, updates)
+
+    if (requestedRoleIds !== undefined) {
+      await tx.nativeDelete(CustomerUserRole, { user: user.id })
+      for (const role of validRoles) {
+        tx.persist(tx.create(CustomerUserRole, {
+          user,
+          role,
+          createdAt: new Date(),
+        }))
+      }
+      await tx.flush()
+    }
+    return nextUpdatedAt
+  })
+  if (result instanceof Response) return result
+
+  if (requestedRoleIds !== undefined) {
     const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
-    await customerRbacService.invalidateUserCache(user.id)
+    await customerRbacService.invalidateUserCache(user.id, user.tenantId)
   }
 
   void emitCustomerAccountsEvent('customer_accounts.user.updated', {
@@ -264,9 +248,9 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     tenantId: user.tenantId,
     organizationId: user.organizationId,
     updatedBy: auth.sub,
-  }).catch(() => undefined)
+  }, organizationEventScope(user)).catch(() => undefined)
 
-  return NextResponse.json({ ok: true, updatedAt: nextUpdatedAt.toISOString() })
+  return NextResponse.json({ ok: true, updatedAt: result.toISOString() })
 }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
@@ -311,12 +295,16 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+  const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService | null | undefined
 
   await customerUserService.softDelete(user.id, {
     tenantId: user.tenantId,
     organizationId: user.organizationId,
   })
   await customerSessionService.revokeAllUserSessions(user.id)
+  if (customerRbacService && typeof customerRbacService.invalidateUserCache === 'function') {
+    await customerRbacService.invalidateUserCache(user.id)
+  }
 
   void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
     id: user.id,
@@ -324,7 +312,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     tenantId: user.tenantId,
     organizationId: user.organizationId,
     deletedBy: auth.sub,
-  }).catch(() => undefined)
+  }, organizationEventScope(user)).catch(() => undefined)
 
   return NextResponse.json({ ok: true })
 }
@@ -382,7 +370,7 @@ const putMethodDoc: OpenApiMethodDoc = {
 
 const deleteMethodDoc: OpenApiMethodDoc = {
   summary: 'Delete customer user (admin)',
-  description: 'Soft deletes a customer user and revokes all their active sessions.',
+  description: 'Anonymizes and soft deletes a customer user and revokes all their active sessions.',
   tags: ['Customer Accounts Admin'],
   responses: [{ status: 200, description: 'User deleted', schema: successSchema }],
   errors: [

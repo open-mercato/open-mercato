@@ -1,3 +1,5 @@
+import { formatDisplayDateTime, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'] as const
 
 export const CHART_SERIES_VARS = [
@@ -67,14 +69,12 @@ export function formatSharePercent(sharePercent: number | null | undefined, loca
   })}%`
 }
 
-export function formatSnapshotTimestamp(iso: string | null | undefined, locale?: string): string {
-  if (!iso) return '—'
-  const parsed = new Date(iso)
-  if (Number.isNaN(parsed.getTime())) return '—'
-  return parsed.toLocaleString(locale, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  })
+export function formatSnapshotTimestamp(
+  iso: string | null | undefined,
+  locale?: string,
+  settings?: DisplaySettings,
+): string {
+  return formatDisplayDateTime(iso, locale, settings) ?? '—'
 }
 
 export function formatAgeLabel(ageSeconds: number): { value: number; unit: 'seconds' | 'minutes' } {

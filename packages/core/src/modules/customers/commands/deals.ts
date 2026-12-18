@@ -37,6 +37,7 @@ import {
 import {
   commandScopeWhere,
   type CommandScopeWhere,
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   requireCustomerEntity,
@@ -64,7 +65,8 @@ import {
   type DealClosureOutcome,
   type PipelineStageSnapshot,
 } from '../lib/closureStage'
-import { DEAL_STATUS_LOST, DEAL_STATUS_WIN, canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+import { canonicalDealStatus, isClosedDealStatus, type DealStatusVocabulary } from '../lib/dealStatus'
+import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { findDefaultPipelineStage } from '../lib/dictionaryDefaults'
 import { dealReopenFeatures, isDealClosedForReopen } from '../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../lib/effectiveDealPipelineStage'
@@ -157,14 +159,14 @@ async function resolveRestorablePipelineStageId(
   return stage ? pipelineStageId : null
 }
 
-function resolveRequestedClosureOutcome(input: DealUpdateInput): DealClosureOutcome | null {
+function resolveRequestedClosureOutcome(input: DealUpdateInput, vocabulary: DealStatusVocabulary): DealClosureOutcome | null {
   if (input.closureOutcome === 'won' || input.closureOutcome === 'lost') {
     return input.closureOutcome
   }
   // `win` / `lost` are what the UI closure flows persist; `won` / `lost` are the
   // spellings the AI stage tool persists (`loose` before 0.7.1). Both must derive the same
   // closure outcome so every closed deal lands in the pipeline's terminal stage (#5107).
-  return dealClosureOutcomeFromStatus(input.status)
+  return dealClosureOutcomeFromStatus(input.status, vocabulary)
 }
 
 async function resolvePipelineStageValue(
@@ -657,8 +659,10 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     const parsed = withExactAmounts(parsedInput, rawInput, ['valueAmount'] as const)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, parsed.tenantId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const createdByUserId = resolveCreatorUserId(ctx, { tenantId: parsed.tenantId })
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     let deal!: CustomerDeal
@@ -703,7 +707,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
           tenantId: parsed.tenantId,
           title: parsed.title,
           description: parsed.description ?? null,
-          status: parsed.status ?? 'open',
+          status: canonicalDealStatus(parsed.status ?? 'open', vocabulary),
           pipelineStage: pipelineStageValue,
           pipelineId: pipelineAssignment.pipelineId,
           pipelineStageId: pipelineAssignment.pipelineStageId,
@@ -916,6 +920,7 @@ const updateDealCommand = {
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
 
+    const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, record.tenantId)
     let previousStatus = record.status
     let previousPipelineStageId = record.pipelineStageId ?? null
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
@@ -971,7 +976,7 @@ const updateDealCommand = {
               current: record.updatedAt,
               request: ctx.request ?? null,
             })
-            if (!isDealClosedForReopen(record)) {
+            if (!isDealClosedForReopen(record, vocabulary)) {
               throw conflict(translate('customers.deals.reopen.alreadyOpen', 'The deal is already open.'))
             }
             reopenPipelineId = record.pipelineId ?? (await resolveEffectivePipelineStage(em, record, scope))?.pipelineId ?? null
@@ -983,7 +988,7 @@ const updateDealCommand = {
             await ctx.beforeTransactionalWrite?.(em, reopen)
           }
 
-          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
+          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed, vocabulary)
           const requestedPipelineId = reopen
             ? reopenPipelineId
             : parsed.pipelineId !== undefined ? parsed.pipelineId ?? null : record.pipelineId ?? null
@@ -992,6 +997,7 @@ const updateDealCommand = {
               ? await loadClosurePipelineStageSnapshot(em, {
                 pipelineId: requestedPipelineId,
                 closureOutcome: requestedClosureOutcome,
+                vocabulary,
                 tenantId: record.tenantId,
                 organizationId: record.organizationId,
               })
@@ -1011,7 +1017,7 @@ const updateDealCommand = {
               ? await loadPipelineStageSnapshot(em, requestedPipelineStageId, record.tenantId, record.organizationId, reopen ? LockMode.PESSIMISTIC_READ : undefined)
               : null
           )
-          if (reopen && nextStageSnapshot && isTerminalPipelineOutcomeLabel(nextStageSnapshot.label)) {
+          if (reopen && nextStageSnapshot && isTerminalPipelineOutcomeLabel(nextStageSnapshot.label, vocabulary)) {
             const { translate } = await resolveTranslations()
             throw badRequest(translate('customers.deals.reopen.invalidStage', 'Choose an open stage in this deal’s pipeline.'))
           }
@@ -1051,17 +1057,17 @@ const updateDealCommand = {
           // deal forms always send, does not. A save that echoes the current stage closes nothing.
           const statusChanged =
             parsed.status !== undefined &&
-            canonicalDealStatus(parsed.status ?? '') !== canonicalDealStatus(record.status ?? '')
+            canonicalDealStatus(parsed.status ?? '', vocabulary) !== canonicalDealStatus(record.status ?? '', vocabulary)
           stageClosureOutcome =
             !reopen && enteredStageId && nextStageSnapshot &&
             !statusChanged && parsed.closureOutcome === undefined
-              ? closureOutcomeFromPipelineStageLabel(nextStageSnapshot.label)
+              ? closureOutcomeFromPipelineStageLabel(nextStageSnapshot.label, vocabulary)
               : null
         },
         () => {
           if (parsed.title !== undefined) record.title = parsed.title
           if (parsed.description !== undefined) record.description = parsed.description ?? null
-          if (parsed.status !== undefined) record.status = parsed.status ?? record.status
+          if (parsed.status !== undefined) record.status = canonicalDealStatus(parsed.status ?? record.status, vocabulary)
           if (requestedPipelineStageValue !== undefined) record.pipelineStage = requestedPipelineStageValue
           if (reopen || parsed.pipelineId !== undefined || (pipelineStageAssignmentChanged && nextStageSnapshot)) {
             record.pipelineId = nextPipelineAssignment.pipelineId
@@ -1095,7 +1101,7 @@ const updateDealCommand = {
             // Canonicalize first: `dealClosureOutcomeFromStatus` above already matches
             // case-insensitively, so matching `closed` exactly would let `Closed` through
             // this guard and null the operator's loss notes.
-            !isClosedDealStatus(canonicalDealStatus(parsed.status)) &&
+            !isClosedDealStatus(canonicalDealStatus(parsed.status, vocabulary), vocabulary) &&
             record.closureOutcome !== null
           ) {
             record.closureOutcome = null
@@ -1103,7 +1109,7 @@ const updateDealCommand = {
             if (parsed.lossNotes === undefined) record.lossNotes = null
           }
           if (stageClosureOutcome) {
-            record.status = stageClosureOutcome === 'won' ? DEAL_STATUS_WIN : DEAL_STATUS_LOST
+            record.status = canonicalDealStatus(stageClosureOutcome, vocabulary)
             record.closureOutcome = stageClosureOutcome
           }
           if (parsed.lossReasonId !== undefined) record.lossReasonId = parsed.lossReasonId ?? null
@@ -1171,10 +1177,10 @@ const updateDealCommand = {
     // null-scoped event before trigger matching.
     const newStatus = record.status
     // `loose` stays mapped here for deals written before the 0.7.1 rename.
-    const normalizedStatus = newStatus === 'win' ? 'won' : newStatus === 'loose' ? 'lost' : newStatus
+    const normalizedStatus = dealClosureOutcomeFromStatus(newStatus, vocabulary)
     // Compare outcomes, not spellings: rewriting a stored `won` / `loose` to its canonical
     // form is not a new closure and must not rerun the closure subscribers.
-    const outcomeChanged = dealClosureOutcomeFromStatus(previousStatus) !== normalizedStatus
+    const outcomeChanged = dealClosureOutcomeFromStatus(previousStatus, vocabulary) !== normalizedStatus
     if (outcomeChanged && (normalizedStatus === 'won' || normalizedStatus === 'lost')) {
       const closureEvent = normalizedStatus === 'won' ? 'customers.deal.won' : 'customers.deal.lost'
       try {

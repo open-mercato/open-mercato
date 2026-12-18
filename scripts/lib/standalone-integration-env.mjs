@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { assertStandaloneIntegrationEnvironment } from './standalone-integration-contract.mjs'
@@ -12,7 +13,7 @@ export function createStandaloneIntegrationEnvironment({ appDir, repoRoot, baseU
     JWT_SECRET: 'ci-standalone-test-jwt-secret-32-chars-min',
     OM_SECURITY_MFA_SETUP_SECRET: 'ci-standalone-test-mfa-setup-secret',
     OM_INIT_SUPERADMIN_PASSWORD: 'StandaloneSmokeTest-Only-1!',
-    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'ci-standalone-test-fallback-key',
+    TENANT_DATA_ENCRYPTION_FALLBACK_KEY: process.env.OM_STANDALONE_TEST_ENCRYPTION_KEY ?? randomBytes(32).toString('hex'),
     NODE_ENV: 'test',
     OM_TEST_MODE: '1',
     OM_TEST_AUTH_RATE_LIMIT_MODE: 'opt-in',

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Guided tour embedded host fixture</title>
+    <style>
+      html, body { margin: 0; height: 100%; }
+      iframe { border: 0; width: 100%; height: 100%; }
+    </style>
+  </head>
+  <body>
+    <iframe id="app" title="Open Mercato"></iframe>
+    <script>
+      (function () {
+        var appUrl = "__APP_URL__";
+        var appOrigin = new URL(appUrl).origin;
+        var iframe = document.getElementById('app');
+        var messages = [];
+        var counter = 0;
+
+        window.addEventListener('message', function (event) {
+          if (event.source !== iframe.contentWindow) return;
+          messages.push({ origin: event.origin, data: event.data });
+        });
+
+        function nextId() {
+          counter += 1;
+          return 'host-' + Date.now().toString(36) + '-' + counter;
+        }
+
+        function send(type, payload, id) {
+          var messageId = id || nextId();
+          iframe.contentWindow.postMessage(
+            { protocol: 'om-guided-tour', v: 1, id: messageId, type: type, payload: payload || {} },
+            appOrigin
+          );
+          return messageId;
+        }
+
+        function find(type, fromIndex, replyTo) {
+          for (var index = fromIndex; index < messages.length; index += 1) {
+            var data = messages[index].data;
+            if (!data || data.type !== type) continue;
+            if (replyTo !== undefined && data.replyTo !== replyTo) continue;
+            return data;
+          }
+          return null;
+        }
+
+        function sleep(ms) {
+          return new Promise(function (resolve) { setTimeout(resolve, ms); });
+        }
+
+        window.__tourHost = {
+          appOrigin: appOrigin,
+          send: send,
+          count: function () { return messages.length; },
+          all: function () { return messages.slice(); },
+          reload: function () { iframe.src = appUrl; },
+          waitFor: async function (type, fromIndex, timeoutMs, replyTo) {
+            var deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+              var found = find(type, fromIndex, replyTo);
+              if (found) return found;
+              await sleep(100);
+            }
+            return null;
+          },
+          handshake: async function (fromIndex, timeoutMs) {
+            var deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+              try { send('tour.hello', { hostVersion: 'fixture-1' }); } catch (error) { /* frame not ready */ }
+              var found = find('tour.ready', fromIndex);
+              if (found) return found;
+              await sleep(400);
+            }
+            return null;
+          },
+        };
+
+        iframe.src = appUrl;
+      })();
+    </script>
+  </body>
+</html>

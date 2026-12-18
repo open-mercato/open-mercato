@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { VectorIndexService } from '@open-mercato/search/vector'
-import { reindexEntity } from '@open-mercato/core/modules/query_index/lib/reindexer'
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { E } from '#generated/entities.ids.generated'
 
 type ModuleId = keyof typeof E
@@ -29,9 +29,11 @@ export async function reindexModules(
   modules: ModuleId[],
   options: ReindexModulesOptions = {},
 ): Promise<void> {
+  if (!isModuleEnabled('query_index')) return
   const entityIds = moduleEntityIds(modules)
   if (!entityIds.length) return
 
+  const { reindexEntity } = await import('@open-mercato/core/modules/query_index/lib/reindexer')
   for (const entityType of entityIds) {
     options.onEntityStart?.(entityType)
     await reindexEntity(em, {

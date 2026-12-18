@@ -283,7 +283,9 @@ describe.each<Kind>(['person', 'company'])('customers %s audit snapshots', (kind
       snapshotBefore: before,
       snapshotAfter: renamed,
     })
-    expect(log?.payload).toEqual({ undo: { before: prepared.before, after } })
+    expect(log?.payload).toEqual({
+      undo: { before: prepared.before, after, ...(kind === 'company' ? { taxChange: null } : {}) },
+    })
     for (const snapshot of [prepared.before, after, log?.snapshotBefore, log?.snapshotAfter]) {
       for (const key of ['addresses', 'comments', 'activities', 'todos', 'interactions', 'companies']) {
         expect(snapshot).not.toHaveProperty(key)
