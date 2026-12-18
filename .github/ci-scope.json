@@ -100,11 +100,7 @@
         "@open-mercato/promotions"
       ],
       "modules": {
-<<<<<<< HEAD
-        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "workflows"]
-=======
         "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"]
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       },
       "paths": [
         "package.json",
