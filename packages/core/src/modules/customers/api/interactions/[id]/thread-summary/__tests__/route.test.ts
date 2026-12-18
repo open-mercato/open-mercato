@@ -550,6 +550,7 @@ describe('POST /api/customers/interactions/[id]/thread-summary — thread member
 
     expect(status).toBe(200)
     expect(body).toEqual({ ok: false, reason: 'failed' })
+    expect(mockLoggerInfo).toHaveBeenCalledWith(expect.any(String), { reason: 'too_large', interactionId: INTERACTION_ID })
     expect(harness.findSummary).not.toHaveBeenCalled()
     expectNoGeneration()
   })

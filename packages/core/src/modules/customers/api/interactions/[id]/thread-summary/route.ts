@@ -194,7 +194,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   })
   if (!membership.ok) {
     if (membership.reason === 'not_found') return notFound()
-    return refusal(membership.reason === 'too_large' ? 'failed' : 'unavailable')
+    if (membership.reason === 'too_large') {
+      logger.info('Email thread summary skipped: thread has too many links', { reason: 'too_large', interactionId: id })
+      return refusal('failed')
+    }
+    return refusal('unavailable')
   }
   if (membership.window.length === 0) return refusal('empty')
 

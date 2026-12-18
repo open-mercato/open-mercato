@@ -108,7 +108,10 @@ function resolveStaffKey(
  * header line of the prompt, so they are flattened to one line and capped.
  */
 function flattenHeaderValue(value: string | null | undefined, cap: number): string | null {
-  const flattened = (value ?? '').replace(/\s+/g, ' ').trim()
+  const flattened = (value ?? '')
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/[\s\u0085\u001c-\u001e]+/g, ' ')
+    .trim()
   if (flattened.length === 0) return null
   return capWholeCodePoints(flattened, cap)
 }
