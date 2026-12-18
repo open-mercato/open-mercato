@@ -324,6 +324,47 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     expect(state.reservations[0].status).toBe('active')
   })
 
+  it('reserves only from live locations when older stock sits in an archived location', async () => {
+    const fixture = await seedFixture('10')
+    const em = activeOrm().em.fork()
+    const archivedLocation = await em.findOneOrFail(WarehouseLocation, { id: fixture.locationId })
+    archivedLocation.deletedAt = new Date()
+    const liveLocation = em.create(WarehouseLocation, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: em.getReference(Warehouse, fixture.warehouseId),
+      code: 'BIN-2',
+      type: 'bin',
+    })
+    const liveBalance = em.create(InventoryBalance, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: em.getReference(Warehouse, fixture.warehouseId),
+      location: liveLocation,
+      catalogVariantId: fixture.catalogVariantId,
+      quantityOnHand: '3',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+      createdAt: new Date(Date.now() + 60_000),
+    })
+    await em.flush()
+
+    await activeOrm().em.fork().transactional(async (trx) => {
+      await service.reserveInTransaction(trx as EntityManager, buildContext(fixture), buildReserveInput(fixture, 3))
+    })
+    await expect(
+      activeOrm().em.fork().transactional(async (trx) => {
+        await service.reserveInTransaction(trx as EntityManager, buildContext(fixture), buildReserveInput(fixture, 1))
+      }),
+    ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+
+    const readEm = activeOrm().em.fork()
+    const archivedBalance = await readEm.findOneOrFail(InventoryBalance, { id: fixture.balanceId })
+    const reservedLiveBalance = await readEm.findOneOrFail(InventoryBalance, { id: liveBalance.id })
+    expect(Number(archivedBalance.quantityReserved)).toBe(0)
+    expect(Number(reservedLiveBalance.quantityReserved)).toBe(3)
+  })
+
   it('writes no reservation and no balance change when the caller transaction of a reserve rolls back', async () => {
     const fixture = await seedFixture('10')
 
