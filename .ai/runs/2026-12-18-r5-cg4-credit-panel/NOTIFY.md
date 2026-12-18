@@ -17,3 +17,9 @@
 - Resumed at Step 1.4 on 0d448ccb5e (worktree reused; HEAD equals the pushed head). Claim run r5-cg4-continue-20261218-155936-5bcb98ed.
 - Decision (owner, plan §7.3 RL-48, option b): declare `customers` in `optionalRequires` of `customer_groups` with the capability label `customer_groups.optionalRequires.customers` (5 locales + compat copies); the company link renders only when `useModuleEnabled('customers') === true`, otherwise the notice text alone. No baseline entry, no move into `injection-table.ts`. `yarn check:module-coupling --fail`: 0 new blocking pairs.
 - BACKWARD_COMPATIBILITY.md: an added `optionalRequires` value is additive (ModuleInfo shape unchanged); noted in the upgrade-notes fragment.
+
+## 2026-12-18T16:58:42Z — checkpoints 1 and 2
+- Checkpoint 1 (Phase 1 close): targeted validation green (checkpoint-1-checks.md).
+- Checkpoint 2: TC-CGRP-037 4/4 on the ephemeral environment after two harness fixes (GDPR notice at 390 px, mobile Details/Activity switch); TC-CGRP-018/033/035/036 green.
+- Decision: the adjust POST keeps `apiCallOrThrow` with a justified `om-ds/require-loading-state` disable (CrudForm owns the pending state), following `forms/ui/public/PublicFormRunnerPage.tsx`.
+- Follow-up docs issue #13144 (RL-44).
