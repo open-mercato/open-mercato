@@ -25,7 +25,7 @@
 | 2 | 2.3 | availability: real-Postgres commit suites (restored concurrency cases, commit.integration) | dispatch:capable | done | 79d9bd2206 |
 | 2 | 2.4 | availability: real-Postgres confirmed-first conversion suite | dispatch:capable | done | d1102a942a |
 | 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | done | 380451c07a |
-| 2 | 2.6-review-fix | Review: recovery CASes the hold before any wms row; lowercase orderId | inline | done | — |
+| 2 | 2.6-review-fix | Review: recovery CASes the hold before any wms row; lowercase orderId | inline | done | c0d0a0fe00 |
 
 Steps 1.1–2.1 and 2.5 carry one design (lock order, conversion, CAS state machine, deferral) that an executor would have to re-derive, so they run inline. The three real-Postgres steps are self-contained test ports with a complete brief, so they go to executors one at a time (sequential, never in parallel with a gate).
 

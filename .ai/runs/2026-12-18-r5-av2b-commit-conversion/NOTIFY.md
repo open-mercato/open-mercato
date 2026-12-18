@@ -16,3 +16,7 @@
 ## 2026-12-18T13:16:26Z — final gate
 - Steps 2.1–2.5 landed (b4b2269e8c, e452a5d82e, 79d9bd2206, d1102a942a, 380451c07a); origin/main merged (f110ed4e64), docs count conflict resolved to 97, docs registry test now green.
 - Final gate on f110ed4e64: green except pre-existing/load-related failures (bc-guard CPU cap, Polish-locale tests, promotions P95, bwrap sandbox tests); build:app needed the 16 GB heap. See final-gate-checks.md.
+
+## 2026-12-18T13:27:48Z — run complete
+- om-auto-review-pr --autofix: one major (recovery locked wms rows before the hold row; deadlock with release) and one minor (uppercase orderId replay) fixed in c0d0a0fe00; balance-order residual recorded for AV3. Review posted as COMMENT (self-approval blocked).
+- PR flipped to ready, left in `review`: https://github.com/open-mercato/open-mercato/pull/13108
