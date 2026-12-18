@@ -46,6 +46,8 @@ const CUSTOMER_GROUP_ASSORTMENT_SCOPE_ALLOWED_PATHS = [
  * - Unreviewed keys and recursive `allOf` entries inside
  *   `customer_group_terms.assortment_scope`.
  *
+ * Undo snapshots belong to the audit log; its Data Exit adapter owns their export classification.
+ *
  * External files audit:
  * - `customer_groups` owns no out-of-database files, attachments, or external
  *   object sources.

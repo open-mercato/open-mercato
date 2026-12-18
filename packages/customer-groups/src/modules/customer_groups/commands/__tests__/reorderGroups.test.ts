@@ -68,6 +68,7 @@ function makeCtx(em: ReturnType<typeof makeEm>, tenantId: string) {
     container: {
       resolve: jest.fn((name: string) => {
         if (name === 'em') return { fork: () => em }
+        if (name === 'dataEngine') return undefined
         throw new Error(`unexpected resolve: ${name}`)
       }),
     },
@@ -169,16 +170,16 @@ describe('reorderCustomerGroupsCommand', () => {
     expect(groups.find((group) => group.id === GROUP_B)!.updatedAt).toEqual(new Date('2026-01-01T00:00:00.000Z'))
   })
 
-  it('is reversible: replaying the previous order restores the exact previous priorities', async () => {
-    const groups = [makeGroup({ id: GROUP_A, priority: 10 }), makeGroup({ id: GROUP_B, priority: 20 })]
+  it('undoes a reorder, restoring exact priorities even when the write renumbered them', async () => {
+    const groups = [makeGroup({ id: GROUP_A, priority: 5 }), makeGroup({ id: GROUP_B, priority: 17 })]
     const em = makeEm(groups)
-    const ctx = makeCtx(em, TENANT_ID)
-
-    await reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_B, GROUP_A] }, ctx as never)
-    await reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_A, GROUP_B] }, ctx as never)
-
-    expect(groups.find((group) => group.id === GROUP_A)!.priority).toBe(10)
-    expect(groups.find((group) => group.id === GROUP_B)!.priority).toBe(20)
+    const ctx = makeCtx(em, TENANT_ID) as never
+    const input = { tenantId: TENANT_ID, ids: [GROUP_B, GROUP_A] }
+    const result = await reorderCustomerGroupsCommand.execute(input, ctx)
+    expect(groups.map(({ priority }) => priority)).toEqual([20, 10])
+    const log = await reorderCustomerGroupsCommand.buildLog!({ input, ctx, result, snapshots: {} })
+    await reorderCustomerGroupsCommand.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } })
+    expect(groups.map(({ priority }) => priority)).toEqual([5, 17])
     for (const snapshot of em.flushedPriorities) assertNoDuplicatePriorities(snapshot)
   })
 

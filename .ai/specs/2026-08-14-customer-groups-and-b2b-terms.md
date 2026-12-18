@@ -1219,12 +1219,10 @@ transaction and refreshes the affected caches and indexes. A conflicting later
 write or an out-of-scope record prevents replay. The organization-restricted
 membership list uses the existing bounded customer join.
 
-## Progress
+#### Follow-up implementation progress
 
-### Phase 1 — Audit and undo
-
-- [ ] 1.1 Route group and membership CRUD writes through commands and cover execute and undo.
-- [ ] 1.2 Route terms saves through a command and make reorder undoable.
+- [x] 1.1 Route group and membership CRUD writes through commands and cover execute and undo.
+- [x] 1.2 Route terms saves through a command and make reorder undoable.
 - [ ] 1.3 Verify the existing bounded membership list and cover API writes and undo from the action log.
 
 ## 15) Open Questions
@@ -1386,6 +1384,12 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 ---
 
 ## 18) Changelog
+
+### 2026-12-18 (Customer-group write audit, #6728)
+
+- Group and membership mutations, terms saves, and group reordering record the operation in the action log. The response includes the standard operation header. Replaying a write requires the current manage feature and tenant and customer-organization scope.
+- Undo restores the previous default, the group-delete cascade, and exact original priorities. Cache and query-index refreshes follow a successful commit.
+- Integration coverage. `TC-CGRP-037` exercises the write endpoints, reads the corresponding entries through the action-log API, and uses the same undo endpoint as the admin action-log UI. `TC-CGRP-027` covers the organization-restricted list without a customer filter.
 
 ### 2026-12-17 (Release 5 re-landing step CG3b implemented, #12952)
 

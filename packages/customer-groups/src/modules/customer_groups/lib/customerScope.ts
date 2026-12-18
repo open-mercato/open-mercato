@@ -38,7 +38,8 @@ export async function findCustomerInScope(
 ): Promise<CustomerInScope | null> {
   const organizationIds = scope.organizationIds
   if (Array.isArray(organizationIds) && organizationIds.length === 0) return null
-  if (!(await isCustomerTablePresent(em))) return null
+  const transaction = em.getTransactionContext()
+  if (!(await isCustomerTablePresent(em, transaction))) return null
   const params: string[] = [customerId, scope.tenantId]
   let sql = `select organization_id from ${CUSTOMER_TABLE} where id = ? and tenant_id = ?`
   if (!options.includeDeleted) sql += ' and deleted_at is null'
@@ -47,7 +48,7 @@ export async function findCustomerInScope(
     params.push(...organizationIds)
   }
   sql += ' limit 1'
-  const rows = await em.getConnection().execute(sql, params)
+  const rows = await em.getConnection().execute(sql, params, 'all', transaction)
   if (!Array.isArray(rows) || rows.length === 0) return null
   const row = rows[0] as { organization_id?: unknown } | null | undefined
   const organizationId = row && typeof row.organization_id === 'string' ? row.organization_id : null
