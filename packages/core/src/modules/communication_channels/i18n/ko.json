@@ -300,5 +300,8 @@
   "communication_channels.status.error": "오류",
   "communication_channels.status.inactive": "비활성",
   "communication_channels.status.requiresReauth": "재연결 필요",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "진단 정보 삭제",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "조직이 없는 배달을 포함하여 이 테넌트 전체에서 완료된 시스템 이메일의 과거 진단 정보를 삭제합니다. 대기 중인 배달은 유지됩니다.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "완료된 시스템 이메일의 과거 진단 정보가 삭제되었습니다.",
   "notifications.categories.communication_channels": "커뮤니케이션"
 }

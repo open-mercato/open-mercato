@@ -1244,14 +1244,13 @@
         "empty": []
       },
       "wms": {
-        "count": 48,
+        "count": 41,
         "identical": [
           "wms.backend.asns.columns.status",
           "wms.backend.asns.detail.untitled",
           "wms.backend.config.locations.columns.status",
           "wms.backend.config.warehouses.columns.status",
           "wms.backend.dashboard.activity.titles.generic",
-          "wms.backend.inventory.balances.empty.importCsv",
           "wms.backend.inventory.import.columns.delta",
           "wms.backend.inventory.import.columns.status",
           "wms.backend.inventory.import.mapping.fields.catalogVariantId",
@@ -1265,17 +1264,11 @@
           "wms.backend.inventory.import.mapping.fields.warehouseId",
           "wms.backend.inventory.import.mapping.status",
           "wms.backend.inventory.import.upload.format",
-          "wms.backend.inventory.move.reasons.transfer",
-          "wms.backend.inventory.receive.referenceTypes.transfer",
-          "wms.backend.inventory.referenceTypes.transfer",
           "wms.backend.inventory.reservations.columns.status",
-          "wms.backend.inventory.reserve.sourceType.transfer",
-          "wms.backend.inventory.sourceTypes.transfer",
           "wms.backend.location.items.columns.status",
           "wms.backend.lot.activity.titles.generic",
           "wms.backend.lot.distribution.columns.status",
           "wms.backend.lots.columns.status",
-          "wms.backend.lots.empty.importCsv",
           "wms.backend.putaway.columns.status",
           "wms.backend.sku.distribution.columns.status"
         ],

@@ -100,7 +100,7 @@ function mockApi(resolveBalances: BalanceResolver) {
   apiCallMock.mockImplementation(async (url: string) => {
     const [path, query = ''] = url.split('?')
     const params = new URLSearchParams(query)
-    if (path === '/api/catalog/variants') return page([{ id: variantId, sku: 'SKU-1', name: 'Widget' }])
+    if (path === '/api/wms/catalog-variant-labels') return page([{ id: variantId, sku: 'SKU-1', name: 'Widget' }])
     if (path === '/api/wms/warehouses') {
       return page([
         { id: 'wh-1', name: 'Main' },

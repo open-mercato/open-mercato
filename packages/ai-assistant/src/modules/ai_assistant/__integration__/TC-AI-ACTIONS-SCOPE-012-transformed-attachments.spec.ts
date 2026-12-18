@@ -4,6 +4,7 @@ import path from 'node:path'
 import { Client } from 'pg'
 import { z } from 'zod'
 import { register } from 'tsx/esm/api'
+import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { didBootstrapRegistrationsFail } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -16,6 +17,7 @@ export const integrationMeta = { dependsOnModules: ['catalog', 'attachments'] }
 test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage before confirmation writes', async ({ request }) => {
   expect(['1', 'true']).toContain(process.env.OM_INTEGRATION_TEST)
   expect(process.env.DATABASE_URL).toBeTruthy()
+  installNextSubpathResolveHook()
   const unregister = register()
   try {
     const [

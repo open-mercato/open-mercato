@@ -203,6 +203,14 @@ Existing attachment URLs and response schemas are stable. Clients that previousl
 
 Verification covers the three record kinds, missing or invalid owners, module registration, and the scoped database lookup. Existing attachment runner tests cover required-resolver enforcement before storage access.
 
+### Generic upload `create` action (2026-11-07, #8891)
+
+`POST /api/attachments` extends this same framework with a new `AttachmentAccessAction` member, `'create'`, evaluated against the normalized primary owner and every assignment right after the upload's partition is resolved — before any quota reservation or storage write — and re-evaluated with a fresh subject/resolver cache at the commit boundary (inside the persisting transaction, right before the attachment row is flushed), so a share revoked or an owner archived while storage/OCR ran still denies before anything commits. Documents' resolver treats `create` like `reassign`/`delete` (requires `canEdit`, not just `canView`). The route also keeps the separate customer and sales-order permission check from #12327 (`assertUploadOwnerAccess`); the two checks are independent and both must pass. Every registered resolver without an explicit `actions` list also evaluates `create`: Customers applies its read check (only deals see a change, since #12327's manage check already gates contacts) and Messages requires sender or recipient access.
+
+This is the same Emergency Security Exception shape as the original #6726/#6829 rollout above: the vulnerable surface is the write path itself, and the only bridge — a flag or opt-in that keeps accepting an upload against an owner the caller cannot edit — is exactly the retained branch the exception exists to refuse. Steps 4 and 5 apply: this section, the security-exception record `upgrade-notes/security-exceptions/2026-11-07-attachment-upload-owner-access.md`, and the upgrade fragment `upgrade-notes/unreleased/2026-11-07-attachment-upload-owner-access.md`, which carries both the client migration (a previously-successful upload against an uneditable `documents:document` now answers `404`) and the module-author migration (resolvers with an explicit `actions` array should add `'create'`).
+
+**Outstanding: named maintainer acknowledgment.** Unlike the original #6726/#6829 rollout — acknowledged by @haxiorz on 2026-10-29, recorded above — this `create` tightening has not yet been signed off by a human maintainer. Per Exception rule 5, an automated review cannot clear it: a maintainer must comment approval naming this change (#8891) before merge, the same way @haxiorz's linked comment closed the original rollout. No merge is authorized on this surface until that acknowledgment is recorded here and in that security-exception record (`waiver_by`).
+
 ## 📝 Risks & Impact Review
 
 | Failure | Severity / mitigation / residual risk |
@@ -285,4 +293,5 @@ Fault/disabled-registry tests may use controlled registry real-route fixtures; l
 
 - 2026-10-29: Record @haxiorz’s explicit Emergency Security Exception waiver and migration acknowledgment; preserve independent review, QA and CI gates.
 
+- 2026-11-07: Extended Migration & Backward Compatibility for #8891's new `create` action on the generic upload route and its commit-boundary recheck; recorded that this narrower tightening still needs its own named maintainer acknowledgment (not yet granted) before merge.
 - 2026-12-08: Documented private parent authorization, scoped polymorphic owner lookup and migration for #11942.

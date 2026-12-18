@@ -48,7 +48,7 @@ export const attachmentAccessResolvers: AttachmentAccessResolver[] = [
     targetEntity: SYNC_EXCEL_ATTACHMENT_ENTITY_ID,
     async resolve(input) {
       const requiredFeatures =
-        input.action === 'delete' || input.action === 'reassign'
+        input.action === 'delete' || input.action === 'reassign' || input.action === 'create'
           ? ['sync_excel.run']
           : ['sync_excel.view']
       if (
