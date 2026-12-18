@@ -17,6 +17,7 @@ const apiCallOrThrowMock = jest.fn()
 const readApiResultOrThrowMock = jest.fn()
 const confirmMock = jest.fn()
 const runMutationMock = jest.fn(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
+let mockScopeVersion = 0
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
@@ -36,7 +37,7 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeVersion: () => 0,
+  useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -94,12 +95,16 @@ jest.mock('@open-mercato/core/modules/dictionaries/components/DictionaryTable', 
         {firstEntry ? (
           <>
             <span>{`${translations.title}-label-${String(firstEntry.label)}`}</span>
-            <button type="button" onClick={() => onEdit?.(firstEntry)}>
-              {`edit-${translations.title}`}
-            </button>
-            <button type="button" onClick={() => onDelete?.(firstEntry)}>
-              {`delete-${translations.title}`}
-            </button>
+            {canManage ? (
+              <>
+                <button type="button" onClick={() => onEdit?.(firstEntry)}>
+                  {`edit-${translations.title}`}
+                </button>
+                <button type="button" onClick={() => onDelete?.(firstEntry)}>
+                  {`delete-${translations.title}`}
+                </button>
+              </>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -113,6 +118,7 @@ describe('DictionarySettings', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockScopeVersion = 0
     window.location.hash = originalHash
     confirmMock.mockResolvedValue(false)
     readApiResultOrThrowMock.mockImplementation(async (path: string) => {
@@ -208,6 +214,20 @@ describe('DictionarySettings', () => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
     })
     expect(scrollIntoView.mock.contexts).toContain(target)
+  })
+
+  it('drops the previous organization entries and their actions when the reload for a new organization fails', async () => {
+    readApiResultOrThrowMock.mockImplementation(async (path: string) => path === '/api/customers/dictionaries/statuses?labels=base'
+      ? { items: [{ id: 'status-1', value: 'active', label: 'Active' }] }
+      : { items: [] })
+    const view = renderWithProviders(<DictionarySettings />)
+    expect(await screen.findByRole('button', { name: 'edit-Statuses' })).toBeTruthy()
+    readApiResultOrThrowMock.mockRejectedValue(new Error('[internal] reload failed'))
+    mockScopeVersion = 1
+    view.rerender(<DictionarySettings />)
+    await waitFor(() => expect(screen.queryByText('Statuses-label-Active')).toBeNull())
+    expect(screen.queryByRole('button', { name: 'edit-Statuses' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'delete-Statuses' })).toBeNull()
   })
 
   it('routes a confirmed dictionary delete through the guarded mutation runner', async () => {

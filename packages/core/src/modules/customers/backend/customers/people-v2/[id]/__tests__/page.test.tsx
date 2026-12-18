@@ -2,10 +2,11 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { SectionAction } from '../../../../../components/detail/types'
+import type { ContactPointParentChange } from '../../../../../components/detail/contactPointsFlow'
 import PersonDetailV2Page from '../page'
 
 const readApiResultOrThrowMock = jest.fn()
@@ -23,9 +24,12 @@ let mockGrantedFeatures: string[] = []
 let activeTabParam: string | null = 'changelog'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
 let taskActionChange: ((action: SectionAction | null) => void) | undefined
+let contactPointParentChange: ((change: ContactPointParentChange) => Promise<void>) | undefined
+let mockIsMobile = false
+const crudFormLifecycle = { mounts: 0, unmounts: 0 }
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
   useSearchParams: () => ({ get: (key: string) => (key === 'tab' ? activeTabParam : null) }),
   usePathname: () => '/backend/customers/people-v2/test',
 }))
@@ -50,9 +54,17 @@ jest.mock('@open-mercato/ui/primitives/button', () => ({
   Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props}>{children}</button>,
 }))
 
+jest.mock('@open-mercato/ui/hooks/useIsMobile', () => ({
+  useIsMobile: () => mockIsMobile,
+}))
+
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: Record<string, unknown>) => {
     crudFormPropsCapture.current = props
+    React.useEffect(() => {
+      crudFormLifecycle.mounts += 1
+      return () => { crudFormLifecycle.unmounts += 1 }
+    }, [])
     return <div>form</div>
   },
 }))
@@ -132,7 +144,7 @@ jest.mock('../../../../../components/detail/PersonEmailThreadsTab', () => ({
 jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
   PERSON_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/PersonDetailTabs')>('../../../../../components/detail/PersonDetailTabs').PERSON_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activities' || tab === 'companies' || tab === 'tasks' || tab === 'deals' || tab === 'files' || tab === 'changelog' || tab === 'addresses') {
+    if (tab === 'activities' || tab === 'companies' || tab === 'tasks' || tab === 'deals' || tab === 'files' || tab === 'changelog' || tab === 'addresses' || tab === 'contact-points') {
       return tab
     }
     return 'activities'
@@ -152,6 +164,13 @@ jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
   }) => {
     personDetailTabsPropsCapture.current = { activeTab, injectedTabs, hiddenTabIds, sectionAction }
     return <div>{children}</div>
+  },
+}))
+
+jest.mock('../../../../../components/detail/ContactPointsSection', () => ({
+  ContactPointsSection: ({ onParentVersionChanged }: { onParentVersionChanged: (change: ContactPointParentChange) => Promise<void> }) => {
+    contactPointParentChange = onParentVersionChanged
+    return <div>contact-points</div>
   },
 }))
 
@@ -207,6 +226,9 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 describe('PersonDetailV2Page', () => {
   beforeEach(() => {
     activeTabParam = 'changelog'
+    mockIsMobile = false
+    crudFormLifecycle.mounts = 0
+    crudFormLifecycle.unmounts = 0
     mockGrantedFeatures = ['customers.*', 'audit_logs.view_self']
     injectedTabWidgets = []
     taskActionChange = undefined
@@ -227,6 +249,63 @@ describe('PersonDetailV2Page', () => {
       companies: [],
       interactionMode: 'legacy',
     })
+  })
+
+  it.each<[string, ContactPointParentChange]>([
+    ['promotion', { source: 'write', entityUpdatedAt: '2026-12-08T00:00:01.000Z', projectionChanged: ['email'] }],
+    ['own reconciliation', {
+      source: 'reconcile', previousEntityUpdatedAt: '2026-12-08T00:00:00.000Z', entityUpdatedAt: '2026-12-08T00:00:01.000Z',
+      projection: { email: 'old@example.org', phone: null },
+    }],
+  ])('reports a failed contact-point reload and still applies the dirty draft decision after a %s', async (scenario, change) => {
+    activeTabParam = 'contact-points'
+    contactPointParentChange = undefined
+    crudFormPropsCapture.current = null
+    const flashMock = jest.requireMock('@open-mercato/ui/backend/FlashMessages').flash as jest.Mock
+    flashMock.mockClear()
+    readApiResultOrThrowMock.mockResolvedValueOnce({
+      person: { id: 'person-123', displayName: 'Jane Doe', updatedAt: '2026-12-08T00:00:00.000Z', primaryEmail: 'old@example.org' },
+      profile: null, customFields: {}, tags: [], todos: [], deals: [], interactions: [], activities: [], companies: [], interactionMode: 'legacy',
+    })
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+    await waitFor(() => expect(contactPointParentChange).toBeDefined())
+    await waitFor(() => expect(crudFormPropsCapture.current?.onDirtyChange).toBeDefined())
+    const reload = Promise.withResolvers<never>()
+    readApiResultOrThrowMock.mockReturnValueOnce(reload.promise)
+    let pending!: Promise<void>
+    act(() => {
+      pending = contactPointParentChange!(change)
+    })
+    act(() => {
+      (crudFormPropsCapture.current?.onDirtyChange as (dirty: boolean) => void)(true)
+    })
+    await act(async () => {
+      reload.reject(new Error('Reload failed'))
+      await pending
+    })
+    expect(flashMock).toHaveBeenCalledWith('Reload failed', 'error')
+    if (scenario === 'promotion') {
+      expect(screen.getByText('customers.contactPoints.projectionChanged')).toBeInTheDocument()
+      expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe('2026-12-08T00:00:00.000Z')
+    } else {
+      expect(screen.queryByText('customers.contactPoints.projectionChanged')).toBeNull()
+      expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe('2026-12-08T00:00:01.000Z')
+    }
+  })
+
+  it('keeps one person form mounted and hidden while the mobile activity zone is shown', async () => {
+    mockIsMobile = true
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+    await waitFor(() => expect(screen.getByText('form')).toBeVisible())
+    expect(screen.queryByText('changelog')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowRight' })
+    await waitFor(() => expect(screen.getByText('changelog')).toBeInTheDocument())
+    expect(screen.getAllByText('form')).toHaveLength(1)
+    expect(screen.getByText('form')).not.toBeVisible()
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowLeft' })
+    await waitFor(() => expect(screen.getByText('form')).toBeVisible())
+    expect(screen.queryByText('changelog')).toBeNull()
+    expect(crudFormLifecycle).toEqual({ mounts: 1, unmounts: 0 })
   })
 
   it('renders the shared changelog tab on the person v2 page', async () => {

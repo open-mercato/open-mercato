@@ -5,6 +5,7 @@ import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { readCoverageSnapshots, primeColumnCache, type ColumnCheck } from '../lib/coverage'
+import { isQueryIndexExcludedEntityType } from '../lib/excluded-entity-types'
 
 export const metadata = { event: 'query_index.coverage.warmup', persistent: false }
 
@@ -42,6 +43,7 @@ function resolveWarmupStaggerMs(): number {
 
 function getEntityIdList(): string[] {
   return flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+    .filter((entityId) => !isQueryIndexExcludedEntityType(entityId))
 }
 
 // Durable staleness check against `entity_index_coverage.refreshed_at`. The in-memory

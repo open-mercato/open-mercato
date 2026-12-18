@@ -20,6 +20,7 @@ import {
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+import { isQueryIndexExcludedEntityType } from '../lib/excluded-entity-types'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['query_index.status.view'] },
@@ -93,6 +94,7 @@ export async function GET(req: Request) {
   const forceRefresh = url.searchParams.has('refresh') && url.searchParams.get('refresh') !== '0'
 
   const generatedIds = flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+    .filter((entityId) => !isQueryIndexExcludedEntityType(entityId))
   const generated = generatedIds.map((entityId) => ({ entityId, label: entityId }))
 
   const byId = new Map<string, { entityId: string; label: string }>()
