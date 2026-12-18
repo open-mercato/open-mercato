@@ -238,11 +238,7 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-<<<<<<< HEAD
-    { id: locationId, deletedAt: null },
-=======
     { id: locationId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     undefined,
     resolvedScope,
   )
@@ -465,14 +461,11 @@ type BalanceBucketInput = {
 
 const BALANCE_BUCKET_CREATE_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
-function balanceBucketCreateLockKey(input: BalanceBucketInput): string {
+function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): string {
   return [
     'wms:inventory-balance-bucket',
-<<<<<<< HEAD
-=======
     scope.tenantId.toLowerCase(),
     scope.organizationId.toLowerCase(),
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -488,27 +481,9 @@ async function upsertBalanceBucket(
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await findExactBalanceForUpdate(em, scope, input)
   if (existing) return { balance: existing, created: false }
-<<<<<<< HEAD
-  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(input)])
+  await em.execute(BALANCE_BUCKET_CREATE_LOCK_SQL, [balanceBucketCreateLockKey(scope, input)])
   const createdConcurrently = await findExactBalanceForUpdate(em, scope, input)
   if (createdConcurrently) return { balance: createdConcurrently, created: false }
-=======
-  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true }
-}
-
-async function createBalanceBucket(
-  em: EntityManager,
-  scope: Scope,
-  input: BalanceBucketInput,
-  moveSource?: InventoryBalance,
-  beforeCreate?: () => Promise<void>,
-): Promise<InventoryBalance> {
-  if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
-    const { t } = await resolveTranslations()
-    throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
-  }
-  if (beforeCreate) await beforeCreate()
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
