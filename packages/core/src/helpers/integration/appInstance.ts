@@ -12,6 +12,7 @@ export type IsolatedAppInstance = {
 export type IsolatedAppInstanceOptions = {
   /** Extra environment for this instance only, layered over the integration runtime's own. */
   env: Record<string, string>
+  onOutput?: (chunk: string) => void
   /**
    * Path polled until it answers 200. Prefer a static asset when a spec needs the first request it
    * makes to be the first one that loads app code (e.g. to prove an API route bootstraps a setting on
@@ -136,7 +137,9 @@ export async function startIsolatedAppInstance(options: IsolatedAppInstanceOptio
 
   let output = ''
   const appendOutput = (chunk: Buffer) => {
-    output = (output + chunk.toString()).slice(-OUTPUT_TAIL_LIMIT)
+    const text = chunk.toString()
+    output = (output + text).slice(-OUTPUT_TAIL_LIMIT)
+    options.onOutput?.(text)
   }
 
   const child = spawn(process.execPath, [nextBin, 'start', '--port', String(port), '--hostname', '127.0.0.1'], {
