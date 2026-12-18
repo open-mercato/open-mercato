@@ -1,8 +1,9 @@
 ---
+pr: 13163
 spec: .ai/specs/2026-12-18-crm-email-thread-summary.md
 ---
 
-## CRM: AI summary and sentiment of an email thread — new feature `customers.email.summarize`, granted to `employee`
+## CRM: AI summary and sentiment of an email thread — new feature `customers.email.summarize`, granted to `employee` (#13163)
 
 **Read this before running `yarn mercato auth sync-role-acls`.** The new feature
 `customers.email.summarize` lets a user send the text of an email thread they can read to the tenant's

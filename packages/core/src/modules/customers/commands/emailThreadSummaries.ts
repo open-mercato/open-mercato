@@ -32,7 +32,7 @@ export type EmailThreadSummaryCreateResult = {
 }
 
 const POSTGRES_UNIQUE_VIOLATION = '23505'
-const CONTENTION_CODES: ReadonlySet<string> = new Set(['40001', '40P01', '55P03', '25P02'])
+const CONTENTION_CODES: ReadonlySet<string> = new Set(['40001', '40P01', '55P03'])
 
 function readErrorCode(error: unknown): string | null {
   if (typeof error !== 'object' || error === null) return null

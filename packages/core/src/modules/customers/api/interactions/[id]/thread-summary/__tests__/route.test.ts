@@ -414,6 +414,16 @@ describe('POST /api/customers/interactions/[id]/thread-summary — caller checks
     expect(mockCreateRequestContainer).not.toHaveBeenCalled()
   })
 
+  it('uses the auth the API dispatcher already verified instead of reading the request again', async () => {
+    const response = await POST(request(), {
+      params: Promise.resolve({ id: INTERACTION_ID }),
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID } as never,
+    })
+
+    expect(response.status).toBe(200)
+    expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
+  })
+
   it('answers 403 for an API key before reading anything', async () => {
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'api_key:1', tenantId: TENANT_ID, orgId: ORGANIZATION_ID, isApiKey: true })
 
@@ -533,6 +543,17 @@ describe('POST /api/customers/interactions/[id]/thread-summary — anchor readab
 })
 
 describe('POST /api/customers/interactions/[id]/thread-summary — thread membership', () => {
+  it('answers failed when the thread has too many links to resolve its membership', async () => {
+    mockResolveEmailThreadMembership.mockResolvedValue({ ok: false, reason: 'too_large' })
+
+    const { status, body } = await callRoute()
+
+    expect(status).toBe(200)
+    expect(body).toEqual({ ok: false, reason: 'failed' })
+    expect(harness.findSummary).not.toHaveBeenCalled()
+    expectNoGeneration()
+  })
+
   it('answers unavailable when the messages thread reader is not registered', async () => {
     harness = buildHarness({ withThreadReader: false })
     mockResolveEmailThreadMembership.mockImplementation(

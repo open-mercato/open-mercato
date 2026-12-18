@@ -522,6 +522,7 @@ export async function isMessageOnPersonEmailHistory(
 const THREAD_READER_LIMIT = 200
 const THREAD_MESSAGE_CHUNK = 50
 const THREAD_LINK_BATCH = 500
+const THREAD_LINK_SCAN_CAP = 2000
 
 /** Structural view of the messages-owned `messageThreadReader` DI port. */
 export type EmailThreadMessageReader = {
@@ -542,7 +543,7 @@ export type EmailThreadWindowEntry = {
 
 export type EmailThreadMembership =
   | { ok: true; threadKey: string; window: EmailThreadWindowEntry[] }
-  | { ok: false; reason: 'unavailable' | 'not_found' }
+  | { ok: false; reason: 'unavailable' | 'not_found' | 'too_large' }
 
 export type ResolveEmailThreadMembershipOptions = {
   /** The clicked email interaction. Its own readability is the caller's check. */
@@ -619,9 +620,10 @@ export async function resolveEmailThreadMembership(
       em,
       'MessageChannelLink' as never,
       { messageId: { $in: messages.map((message) => message.id) }, tenantId, organizationId } as never,
-      { fields: ['id', 'messageId'], disableIdentityMap: true } as never,
+      { fields: ['id', 'messageId'], limit: THREAD_LINK_SCAN_CAP + 1, disableIdentityMap: true } as never,
       dscope,
     )) as JsonRecord[]
+    if (links.length > THREAD_LINK_SCAN_CAP) return { ok: false, reason: 'too_large' }
     const messageIdByLinkId = new Map<string, string>()
     for (const link of links) {
       if (typeof link.id === 'string' && typeof link.messageId === 'string') {

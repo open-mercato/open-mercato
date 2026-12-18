@@ -629,6 +629,19 @@ describe('resolveEmailThreadMembership', () => {
       ])
     })
 
+    it('answers too_large instead of reading an unbounded number of links for one chunk of the thread', async () => {
+      const thread = buildThread(3)
+      const extraLinks = Array.from({ length: 2001 }, (_unused, index) => ({
+        id: `bulk-link-${index}`,
+        messageId: thread.messages[0].id,
+      }))
+      mockReads({ links: [...thread.links, ...extraLinks], interactions: thread.interactions })
+      const { options } = buildOptions({ threadReader: buildReader(thread.messages).reader })
+
+      await expect(resolveEmailThreadMembership(em, options)).resolves.toEqual({ ok: false, reason: 'too_large' })
+      expect(readsOf(CustomerInteraction)).toHaveLength(0)
+    })
+
     it('requests id projections only, so no email content is decrypted on the cache-hit path', async () => {
       const thread = buildThread(60)
       const interactions = thread.interactions.filter((_interaction, index) => index % 10 === 0)
@@ -640,7 +653,7 @@ describe('resolveEmailThreadMembership', () => {
       expect(linkReads).toHaveLength(2)
       expect(interactionReads).toHaveLength(2)
       for (const read of linkReads) {
-        expect(read.options).toEqual({ fields: ['id', 'messageId'], disableIdentityMap: true })
+        expect(read.options).toEqual({ fields: ['id', 'messageId'], limit: 2001, disableIdentityMap: true })
       }
       for (const read of interactionReads) {
         expect(read.options).toEqual({
@@ -832,13 +845,13 @@ describe('loadEmailThreadWindowMessages', () => {
         'Messages, oldest first:',
         '',
         '[outbound, Team member 1, 2026-12-01T10:00:00.000Z]',
-        'Ada: here is our offer.',
+        '> Ada: here is our offer.',
         '',
         '[inbound, Alice Client <alice@client.example>, 2026-12-02T10:00:00.000Z]',
-        'Alice: can you lower the price?',
+        '> Alice: can you lower the price?',
         '',
         '[outbound, Team member 2, 2026-12-03T10:00:00.000Z]',
-        'Ben: attached is the revised offer.',
+        '> Ben: attached is the revised offer.',
       ].join('\n'),
     )
   })

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { E } from '#generated/entities.ids.generated'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -79,7 +79,7 @@ const errorResponseSchema = z.object({ error: z.string() })
 
 type RefusalReason = z.infer<typeof refusalReasonSchema>
 
-type RouteContext = { params: Promise<{ id: string }> | { id: string } }
+type RouteContext = { params: Promise<{ id: string }> | { id: string }; auth?: AuthContext }
 
 type AnchorInteraction = Pick<
   CustomerInteraction,
@@ -126,7 +126,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return NextResponse.json({ error: 'Invalid interaction id' }, { status: 400 })
   }
 
-  const auth = await getAuthFromRequest(req)
+  const auth = context.auth !== undefined ? context.auth : await getAuthFromRequest(req)
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -192,7 +192,10 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     filterReadableInteractionIds: (ids) => recordAccess.filterIds(E.customers.customer_interaction, ids),
     windowSize: EMAIL_THREAD_SUMMARY_WINDOW_SIZE,
   })
-  if (!membership.ok) return membership.reason === 'not_found' ? notFound() : refusal('unavailable')
+  if (!membership.ok) {
+    if (membership.reason === 'not_found') return notFound()
+    return refusal(membership.reason === 'too_large' ? 'failed' : 'unavailable')
+  }
   if (membership.window.length === 0) return refusal('empty')
 
   const messageSetDigest = computeMessageSetDigest(membership.window)

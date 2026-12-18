@@ -287,13 +287,25 @@ describe('customers.email_thread_summaries.create — database errors', () => {
     expect(result).not.toHaveProperty('reason')
   })
 
-  it.each(['40001', '40P01', '55P03', '25P02'])('answers stale for the contention code %s', async (code) => {
+  it.each(['40001', '40P01', '55P03'])('answers stale for the contention code %s', async (code) => {
     const harness = buildHarness()
     harness.forkedEm.transactional.mockRejectedValueOnce(postgresError(code, 'contention'))
 
     const result = await execute(harness)
 
     expect(result).toEqual({ id: null, inserted: false, reason: 'stale' })
+  })
+
+  it('rethrows an aborted transaction as a store failure, so it reaches error reporting', async () => {
+    const harness = buildHarness()
+    harness.forkedEm.transactional.mockRejectedValueOnce(postgresError('25P02', 'current transaction is aborted'))
+
+    const rejection = await captureRejection(execute(harness))
+
+    expect(rejection).toBeInstanceOf(Error)
+    const failure = rejection as Error & { code?: string }
+    expect(failure.message).toBe('[internal] email_thread_summary_insert_failed')
+    expect(failure.code).toBe('25P02')
   })
 
   it('rethrows any other failure as a fixed internal error that carries only the code', async () => {
