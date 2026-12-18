@@ -32,6 +32,7 @@ test.describe('TC-WF-7891: Work Inbox row actions menu', () => {
         suffix: '-7891-row-actions',
         stepName,
         userTaskConfig: {
+          assignedToRoles: ['admin'],
           priority: 'high',
           formSchema: { properties: { approved: { type: 'boolean' } } },
         },

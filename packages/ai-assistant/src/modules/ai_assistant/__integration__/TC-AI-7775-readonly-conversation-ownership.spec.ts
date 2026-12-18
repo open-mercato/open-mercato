@@ -61,15 +61,19 @@ test.describe('TC-AI-7775: read-only AI conversation ownership enforcement', () 
       expect(listedAdminConv?.isOwner, 'other user conversation has isOwner=false in GET list').toBe(false)
       expect(listedSuperConv?.isOwner, 'caller own conversation has isOwner=true in GET list').toBe(true)
 
-      // Direct POST /api/ai_assistant/ai/chat by non-owner is refused before running the agent.
-      const chatRes = await apiRequest(request, 'POST', CHAT, {
-        token: superadminToken,
-        data: {
-          agentId,
-          conversationId: adminConvId,
-          messages: [{ role: 'user', content: 'Unauthorized reply attempt' }],
+      // Direct POST /api/ai_assistant/ai/chat?agent=... by non-owner is refused before running the agent.
+      const chatRes = await apiRequest(
+        request,
+        'POST',
+        `${CHAT}?agent=${encodeURIComponent(agentId)}`,
+        {
+          token: superadminToken,
+          data: {
+            conversationId: adminConvId,
+            messages: [{ role: 'user', content: 'Unauthorized reply attempt' }],
+          },
         },
-      })
+      )
       expect(chatRes.status(), 'non-owner write is rejected with 403').toBe(403)
       const chatBody = await readJsonSafe<{ code?: string }>(chatRes)
       expect(chatBody?.code).toBe('conversation_read_only')
@@ -92,95 +96,114 @@ test.describe('TC-AI-7775: read-only AI conversation ownership enforcement', () 
     const transcriptHold = new Promise<void>((resolve) => {
       releaseTranscript = resolve
     })
+    let markTranscriptRequested!: () => void
+    const transcriptRequested = new Promise<void>((resolve) => {
+      markTranscriptRequested = resolve
+    })
     let chatPostCalls = 0
 
-    await login(page, 'superadmin')
+    try {
+      await login(page, 'superadmin')
 
-    await page.route('**/api/ai_assistant/health', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ healthy: true }) }),
-    )
-    await page.route('**/api/ai_assistant/ai/agents', (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          agents: [
-            {
-              id: agentId,
-              moduleId: 'customers',
-              label: 'Account assistant',
-              description: 'Helps with customer accounts.',
-              executionMode: 'chat',
-              mutationPolicy: 'read-only',
-              allowedTools: [],
-              requiredFeatures: [],
-              acceptedMediaTypes: [],
-              hasOutputSchema: false,
-            },
-          ],
-          total: 1,
-          aiConfigured: true,
+      await page.route('**/api/ai_assistant/health', (route) =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ healthy: true }) }),
+      )
+      await page.route('**/api/ai_assistant/ai/agents', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            agents: [
+              {
+                id: agentId,
+                moduleId: 'customers',
+                label: 'Account assistant',
+                description: 'Helps with customer accounts.',
+                executionMode: 'chat',
+                mutationPolicy: 'read-only',
+                allowedTools: [],
+                requiredFeatures: [],
+                acceptedMediaTypes: [],
+                hasOutputSchema: false,
+              },
+            ],
+            total: 1,
+            aiConfigured: true,
+          }),
         }),
-      }),
-    )
-    await page.route(`**/api/ai_assistant/ai/conversations/${convId}**`, async (route) => {
-      const url = route.request().url()
-      // First request is the launcher's pre-check; subsequent request is useAiChat transcript hydration.
-      if (url.includes('limit=')) {
-        await transcriptHold
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          conversation: {
-            conversationId: convId,
-            agentId,
-            title: 'Admin shared chat',
-            status: 'open',
-            visibility: 'shared',
-            pageContext: null,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            lastMessageAt: null,
-            importedFromLocalAt: null,
-            isOwner: false,
-          },
-          messages: [
-            {
-              id: randomUUID(),
-              role: 'user',
-              content: 'Hello from owner',
+      )
+      await page.route(
+        (url) => url.pathname === '/api/ai_assistant/ai/conversations',
+        (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ items: [], nextCursor: null, nextPageToken: null }),
+          }),
+      )
+      await page.route(`**/api/ai_assistant/ai/conversations/${convId}**`, async (route) => {
+        const url = route.request().url()
+        // First request is the launcher's pre-check; subsequent request is useAiChat transcript hydration.
+        if (url.includes('limit=')) {
+          markTranscriptRequested()
+          await transcriptHold
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            conversation: {
+              conversationId: convId,
+              agentId,
+              title: 'Admin shared chat',
+              status: 'open',
+              visibility: 'shared',
+              pageContext: null,
               createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+              lastMessageAt: null,
+              importedFromLocalAt: null,
+              isOwner: false,
             },
-          ],
-          nextCursor: null,
-        }),
+            messages: [
+              {
+                id: randomUUID(),
+                role: 'user',
+                content: 'Hello from owner',
+                createdAt: new Date().toISOString(),
+              },
+            ],
+            nextCursor: null,
+          }),
+        })
       })
-    })
-    await page.route('**/api/ai_assistant/ai/chat', async (route) => {
-      chatPostCalls += 1
-      await route.fulfill({
-        status: 403,
-        contentType: 'application/json',
-        body: JSON.stringify({ error: 'Read-only conversation', code: 'conversation_read_only' }),
+      await page.route('**/api/ai_assistant/ai/chat**', async (route) => {
+        chatPostCalls += 1
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Read-only conversation', code: 'conversation_read_only' }),
+        })
       })
-    })
 
-    await page.goto(`/backend?openAiConversation=${encodeURIComponent(convId)}`, {
-      waitUntil: 'domcontentloaded',
-    })
+      await page.goto(`/backend?openAiConversation=${encodeURIComponent(convId)}`, {
+        waitUntil: 'domcontentloaded',
+      })
 
-    const sheet = page.locator('[data-ai-launcher-sheet]')
-    await expect(sheet).toBeVisible({ timeout: 15_000 })
+      const sheet = page.locator('[data-ai-launcher-sheet]')
+      await expect(sheet).toBeVisible({ timeout: 15_000 })
+      await transcriptRequested
 
-    // While transcript hydration is still pending, the composer MUST NOT be rendered.
-    await expect(sheet.locator('#ai-chat-composer')).toHaveCount(0)
+      // While transcript hydration is still pending, the composer MUST NOT be rendered.
+      await expect(sheet.locator('#ai-chat-composer')).toHaveCount(0)
 
-    // Release hydration and verify the read-only notice renders while composer stays absent.
-    releaseTranscript()
-    await expect(sheet.locator('[data-ai-chat-read-only-notice]')).toBeVisible({ timeout: 15_000 })
-    await expect(sheet.locator('#ai-chat-composer')).toHaveCount(0)
-    expect(chatPostCalls, 'no chat message was dispatched').toBe(0)
+      // Release hydration and verify the read-only notice renders while composer stays absent.
+      releaseTranscript()
+      await expect(sheet.locator('[data-ai-chat-read-only-notice]')).toBeVisible({ timeout: 15_000 })
+      await expect(sheet.locator('#ai-chat-composer')).toHaveCount(0)
+      expect(chatPostCalls, 'no chat message was dispatched').toBe(0)
+    } finally {
+      releaseTranscript()
+    }
   })
 })

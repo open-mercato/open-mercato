@@ -433,14 +433,17 @@ describe('<AiChatSessionsProvider> — ai_assistant availability gate', () => {
       )
     })
 
+    // Ownership flags stay in memory only and must not be written into the
+    // user-agnostic localStorage bucket (prevents leaking `isOwner: true`
+    // across account switches in the same browser).
     const persisted = JSON.parse(window.localStorage.getItem(scopedKey('T1', 'O1'))!) as {
       data: { sessions: Array<{ conversationId: string; isOwner?: boolean }> }
     }
     expect(
       persisted.data.sessions.find((s) => s.conversationId === 'conv-other')?.isOwner,
-    ).toBe(false)
+    ).toBeUndefined()
     expect(
       persisted.data.sessions.find((s) => s.conversationId === 'conv-mine')?.isOwner,
-    ).toBe(true)
+    ).toBeUndefined()
   })
 })

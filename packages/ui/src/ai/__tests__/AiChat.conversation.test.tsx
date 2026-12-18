@@ -31,7 +31,7 @@ if (typeof (globalThis as unknown as { ReadableStream?: unknown }).ReadableStrea
 }
 
 import * as React from 'react'
-import { act, cleanup, fireEvent, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-transport', () => ({
@@ -45,9 +45,13 @@ jest.mock('../../backend/utils/api', () => ({
   apiFetch: jest.fn(),
 }))
 
+jest.mock('../useAiAssistantAvailable', () => ({
+  useAiAssistantAvailable: () => true,
+}))
+
 import { apiFetch } from '../../backend/utils/api'
 import { AiChat } from '../AiChat'
-import { AiChatSessionsProvider } from '../AiChatSessions'
+import { AiChatSessionsProvider, useAiChatSessions } from '../AiChatSessions'
 
 const dict = {
   'ai_assistant.chat.composerLabel': 'Message composer',
@@ -366,50 +370,224 @@ describe('<AiChat> read-only ownership guards (issue #7775)', () => {
 
   it('never renders the composer on mount and rejects sends when the session has isOwner: false', async () => {
     const fetchMock = apiFetch as unknown as jest.Mock
-    window.localStorage.setItem(
-      'om-ai-chat-sessions-v1:no-tenant:no-org',
-      JSON.stringify({
-        v: 1,
-        data: {
-          sessions: [
-            {
-              id: 'sess-shared-1',
-              agentId: 'customers.account_assistant',
-              conversationId: 'conv-shared-readonly',
-              createdAt: 1,
-              lastUsedAt: 1,
-              status: 'open',
-              isOwner: false,
-            },
-          ],
-          activeByAgent: { 'customers.account_assistant': 'sess-shared-1' },
-        },
-      }),
-    )
+    const originalFetch = globalThis.fetch
+    fetchMock.mockImplementation(async (input: string) => {
+      if (input.includes('/api/ai_assistant/health')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ healthy: true }),
+          text: async () => JSON.stringify({ healthy: true }),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => '{}',
+      }
+    })
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/ai_assistant/health')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ healthy: true }),
+        } as unknown as Response
+      }
+      if (url.includes('/api/ai_assistant/ai/conversations?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            items: [
+              {
+                conversationId: 'conv-shared-readonly',
+                agentId: 'customers.account_assistant',
+                title: 'Shared conversation',
+                status: 'open',
+                visibility: 'shared',
+                pageContext: null,
+                createdAt: '2026-05-18T10:00:00.000Z',
+                updatedAt: '2026-05-18T10:00:00.000Z',
+                lastMessageAt: '2026-05-18T10:00:00.000Z',
+                importedFromLocalAt: null,
+                isOwner: false,
+              },
+            ],
+            nextCursor: null,
+          }),
+        } as unknown as Response
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          conversation: {
+            conversationId: 'conv-shared-readonly',
+            agentId: 'customers.account_assistant',
+            title: 'Shared conversation',
+            status: 'open',
+            visibility: 'shared',
+            pageContext: null,
+            createdAt: '2026-05-18T10:00:00.000Z',
+            updatedAt: '2026-05-18T10:00:00.000Z',
+            lastMessageAt: '2026-05-18T10:00:00.000Z',
+            importedFromLocalAt: null,
+            isOwner: false,
+          },
+          messages: [],
+          nextCursor: null,
+        }),
+      } as unknown as Response
+    }) as unknown as typeof fetch
 
-    renderWithProviders(
-      <AiChatSessionsProvider>
+    function SessionTabHarness() {
+      const { getOpenSessions } = useAiChatSessions()
+      const sessions = getOpenSessions('customers.account_assistant')
+      const [openedId, setOpenedId] = React.useState<string | null>(null)
+      return (
+        <div>
+          {sessions.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setOpenedId(s.conversationId)}
+            >
+              Open {s.conversationId}
+            </button>
+          ))}
+          {openedId ? (
+            <AiChat
+              key={openedId}
+              agent="customers.account_assistant"
+              conversationId={openedId}
+              suggestions={[{ label: 'Try prompt', prompt: 'Try prompt' }]}
+            />
+          ) : null}
+        </div>
+      )
+    }
+
+    try {
+      renderWithProviders(
+        <AiChatSessionsProvider>
+          <SessionTabHarness />
+        </AiChatSessionsProvider>,
+        { dict },
+      )
+
+      const tabBtn = await screen.findByRole('button', { name: 'Open conv-shared-readonly' })
+      await act(async () => {
+        tabBtn.click()
+      })
+
+      // Composer is withheld immediately on first render — no flash, no suggestions, read-only notice shown.
+      expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+      expect(screen.queryByText('Try prompt')).not.toBeInTheDocument()
+      expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
+
+      // Even a programmatic send event is rejected (no POST to /api/ai_assistant/ai/chat).
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('om-ai-chat-fix-request', { detail: { message: 'Injected reply' } }),
+        )
+      })
+      const chatCalls = fetchMock.mock.calls.filter(
+        (call) => typeof call[0] === 'string' && call[0].includes('/api/ai_assistant/ai/chat'),
+      )
+      expect(chatCalls).toHaveLength(0)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('synchronously hides the composer when conversationId switches in place without remounting', async () => {
+    const originalFetch = globalThis.fetch
+    let resolveSecondTranscript: ((value: Response) => void) | null = null
+    globalThis.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('conv-owned-1')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            conversation: {
+              conversationId: 'conv-owned-1',
+              agentId: 'customers.account_assistant',
+              title: 'Owned',
+              status: 'open',
+              visibility: 'private',
+              pageContext: null,
+              createdAt: '2026-05-18T10:00:00.000Z',
+              updatedAt: '2026-05-18T10:00:00.000Z',
+              lastMessageAt: null,
+              importedFromLocalAt: null,
+              isOwner: true,
+            },
+            messages: [],
+            nextCursor: null,
+          }),
+        } as unknown as Response)
+      }
+      return new Promise<Response>((resolve) => {
+        resolveSecondTranscript = resolve
+      })
+    }) as unknown as typeof fetch
+
+    try {
+      const { rerender } = renderWithProviders(
         <AiChat
           agent="customers.account_assistant"
-          conversationId="conv-shared-readonly"
-          suggestions={[{ label: 'Try prompt', prompt: 'Try prompt' }]}
-        />
-      </AiChatSessionsProvider>,
-      { dict },
-    )
-
-    // Composer is withheld immediately on first render — no flash, no suggestions, read-only notice shown.
-    expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
-    expect(screen.queryByText('Try prompt')).not.toBeInTheDocument()
-    expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
-
-    // Even a programmatic send event is rejected.
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent('om-ai-chat-fix-request', { detail: { message: 'Injected reply' } }),
+          conversationId="conv-owned-1"
+          persistKey="in-place-switch-test"
+        />,
+        { dict },
       )
-    })
-    expect(fetchMock).not.toHaveBeenCalled()
+
+      await waitFor(() => {
+        expect(screen.getByLabelText('Message composer')).toBeInTheDocument()
+      })
+
+      // Switch conversationId in place (no React key change): composer disappears immediately while hydrating.
+      rerender(
+        <AiChat
+          agent="customers.account_assistant"
+          conversationId="conv-shared-2"
+          persistKey="in-place-switch-test"
+        />,
+      )
+      expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+
+      await act(async () => {
+        resolveSecondTranscript?.({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            conversation: {
+              conversationId: 'conv-shared-2',
+              agentId: 'customers.account_assistant',
+              title: 'Shared 2',
+              status: 'open',
+              visibility: 'shared',
+              pageContext: null,
+              createdAt: '2026-05-18T10:00:00.000Z',
+              updatedAt: '2026-05-18T10:00:00.000Z',
+              lastMessageAt: null,
+              importedFromLocalAt: null,
+              isOwner: false,
+            },
+            messages: [],
+            nextCursor: null,
+          }),
+        } as unknown as Response)
+      })
+      expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 
   it('withholds the composer and blocks sends while ownership is hydrating until server resolves isOwner: false', async () => {

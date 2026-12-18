@@ -980,23 +980,65 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
   const shouldHydrateFromServer = Boolean(
     persistKey || persisted?.conversationId === effectiveConversationId,
   )
-  const [isOwner, setIsOwner] = React.useState<boolean | null>(normalizedInitialIsOwner)
-  const [isHydratingOwnership, setIsHydratingOwnership] = React.useState<boolean>(() => {
-    const hasFetch = typeof (globalThis as { fetch?: unknown }).fetch === 'function'
-    return shouldHydrateFromServer && normalizedInitialIsOwner === null && hasFetch
-  })
+  const hasFetchGlobal = typeof (globalThis as { fetch?: unknown }).fetch === 'function'
+  const [ownershipState, setOwnershipState] = React.useState<{
+    conversationId: string
+    isOwner: boolean | null
+    isHydrating: boolean
+  }>(() => ({
+    conversationId: effectiveConversationId,
+    isOwner: normalizedInitialIsOwner,
+    isHydrating: shouldHydrateFromServer && normalizedInitialIsOwner === null && hasFetchGlobal,
+  }))
+  const isOwnerForCurrent =
+    ownershipState.conversationId === effectiveConversationId
+      ? ownershipState.isOwner
+      : normalizedInitialIsOwner
+  const isHydratingForCurrent =
+    ownershipState.conversationId === effectiveConversationId
+      ? ownershipState.isHydrating
+      : shouldHydrateFromServer && normalizedInitialIsOwner === null && hasFetchGlobal
+  const isOwner = isOwnerForCurrent
+  const isHydratingOwnership = isHydratingForCurrent
+  const setIsOwner = React.useCallback(
+    (next: boolean | null) => {
+      setOwnershipState((prev) => ({
+        conversationId: effectiveConversationId,
+        isOwner: next,
+        isHydrating:
+          prev.conversationId === effectiveConversationId ? prev.isHydrating : false,
+      }))
+    },
+    [effectiveConversationId],
+  )
+  const setIsHydratingOwnership = React.useCallback(
+    (next: boolean) => {
+      setOwnershipState((prev) => ({
+        conversationId: effectiveConversationId,
+        isOwner:
+          prev.conversationId === effectiveConversationId
+            ? prev.isOwner
+            : normalizedInitialIsOwner,
+        isHydrating: next,
+      }))
+    },
+    [effectiveConversationId, normalizedInitialIsOwner],
+  )
   const isOwnerRef = React.useRef<boolean | null>(isOwner)
   const isHydratingOwnershipRef = React.useRef<boolean>(isHydratingOwnership)
   isOwnerRef.current = isOwner
   isHydratingOwnershipRef.current = isHydratingOwnership
 
-  const prevConversationIdRef = React.useRef<string>(effectiveConversationId)
   React.useEffect(() => {
-    if (prevConversationIdRef.current === effectiveConversationId) return
-    prevConversationIdRef.current = effectiveConversationId
-    isOwnerRef.current = normalizedInitialIsOwner
-    setIsOwner(normalizedInitialIsOwner)
-  }, [effectiveConversationId, normalizedInitialIsOwner])
+    setOwnershipState((prev) => {
+      if (prev.conversationId === effectiveConversationId) return prev
+      return {
+        conversationId: effectiveConversationId,
+        isOwner: normalizedInitialIsOwner,
+        isHydrating: shouldHydrateFromServer && normalizedInitialIsOwner === null && hasFetchGlobal,
+      }
+    })
+  }, [effectiveConversationId, hasFetchGlobal, normalizedInitialIsOwner, shouldHydrateFromServer])
 
   React.useEffect(() => {
     if (normalizedInitialIsOwner === null) return
@@ -1008,7 +1050,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
       isHydratingOwnershipRef.current = false
       setIsHydratingOwnership(false)
     }
-  }, [normalizedInitialIsOwner])
+  }, [normalizedInitialIsOwner, setIsHydratingOwnership, setIsOwner])
 
   React.useEffect(() => {
     if (!shouldHydrateFromServer) {

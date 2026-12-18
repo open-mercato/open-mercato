@@ -151,11 +151,11 @@ export function readPersisted(storageKey: string): AiChatSessionsState {
         .map((entry) => {
           const value = entry as unknown as Record<string, unknown>
           const candidate = value.name
-          const isOwner = typeof value.isOwner === 'boolean' ? value.isOwner : undefined
+          const { isOwner: _omittedIsOwner, ...rest } = entry
+          void _omittedIsOwner
           return {
-            ...entry,
+            ...rest,
             name: typeof candidate === 'string' ? candidate : undefined,
-            isOwner,
           }
         })
     : []
@@ -172,7 +172,17 @@ export function readPersisted(storageKey: string): AiChatSessionsState {
 }
 
 export function writePersisted(storageKey: string, state: AiChatSessionsState): void {
-  writeVersionedPreference(storageKey, AI_CHAT_SESSIONS_VERSION, state)
+  // Keep `isOwner` in memory only — the storage key is tenant/org scoped (not
+  // per-user), so persisting ownership flags across account switches in the
+  // same browser would let a different user briefly inherit `isOwner: true`.
+  const sanitized: AiChatSessionsState = {
+    ...state,
+    sessions: state.sessions.map(({ isOwner: _omittedIsOwner, ...rest }) => {
+      void _omittedIsOwner
+      return rest
+    }),
+  }
+  writeVersionedPreference(storageKey, AI_CHAT_SESSIONS_VERSION, sanitized)
 }
 
 function serverConversationToSession(

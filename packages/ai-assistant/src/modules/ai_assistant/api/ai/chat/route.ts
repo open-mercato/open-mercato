@@ -187,7 +187,11 @@ export const openApi: OpenApiRouteDoc = {
             '`baseurl_not_allowlisted` (the requested or selected saved base URL is outside the allowlist).',
         },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
+        {
+          status: 403,
+          description:
+            'Caller lacks agent-level or tool-level required features, or attempted to post to a conversation owned by another user (`code: "conversation_read_only"`).',
+        },
         { status: 404, description: 'Unknown agent id.' },
         { status: 409, description: 'Agent/tool/execution-mode policy violation.' },
         { status: 500, description: 'Internal runtime failure.' },

@@ -26,8 +26,13 @@ test.describe('TC-DS-12225: design system screens overview preview padding', () 
 
         const frames = page.locator('[data-slot="screen-frame"]')
         await expect(frames.first()).toBeVisible({ timeout: 30_000 })
+        await expect
+          .poll(() => frames.count(), {
+            message: 'all five screen overview cards render ScreenFrame',
+            timeout: 15_000,
+          })
+          .toBeGreaterThanOrEqual(5)
         const count = await frames.count()
-        expect(count, 'all five screen overview cards render ScreenFrame').toBeGreaterThanOrEqual(5)
 
         for (let i = 0; i < count; i += 1) {
           const frame = frames.nth(i)

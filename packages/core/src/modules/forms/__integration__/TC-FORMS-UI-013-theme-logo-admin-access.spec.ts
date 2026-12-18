@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  apiRequest,
+  getAuthToken,
+  withCredentialIsolatedRequest,
+} from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   createFormFixture,
@@ -30,23 +34,21 @@ test.describe('TC-FORMS-UI-013: form theme logo visible for non-superadmin admin
 
     const stamp = `${Date.now()}-${randomUUID().slice(0, 8)}`
     let adminToken: string | null = null
+    let superadminToken: string | null = null
     let formId: string | null = null
+    let assetId: string | null = null
 
     try {
       adminToken = await getAuthToken(request, 'admin')
-      const superadminToken = await getAuthToken(request, 'superadmin')
+      superadminToken = await getAuthToken(request, 'superadmin')
       const form = await createFormFixture(request, adminToken, { name: `QA Logo ${stamp}` })
       formId = form.id
 
       await login(page, 'admin')
       await page.goto(`/backend/forms/${encodeURIComponent(formId)}`, { waitUntil: 'domcontentloaded' })
 
-      const appearanceTab = page.getByRole('tab', { name: /appearance/i }).first()
-      await expect(appearanceTab).toBeVisible({ timeout: 30_000 })
-      await appearanceTab.click()
-
       const uploadButton = page.getByRole('button', { name: /upload logo/i })
-      await expect(uploadButton).toBeVisible({ timeout: 15_000 })
+      await expect(uploadButton).toBeVisible({ timeout: 30_000 })
 
       const uploadResponsePromise = page.waitForResponse(
         (res) =>
@@ -65,7 +67,7 @@ test.describe('TC-FORMS-UI-013: form theme logo visible for non-superadmin admin
       expect(uploadResponse.status(), 'theme-logo upload succeeds with 201').toBe(201)
       const uploadBody = (await uploadResponse.json()) as { assetId?: string }
       expect(uploadBody.assetId, 'theme-logo response returns assetId').toBeTruthy()
-      const assetId = uploadBody.assetId!
+      assetId = uploadBody.assetId!
 
       // API verification across non-superadmin admin, superadmin, and unauthenticated visitor.
       const imagePath = `/api/attachments/image/${encodeURIComponent(assetId)}?width=480&cropType=contain`
@@ -81,7 +83,9 @@ test.describe('TC-FORMS-UI-013: form theme logo visible for non-superadmin admin
       const superImgRes = await apiRequest(request, 'GET', imagePath, { token: superadminToken })
       expect(superImgRes.status(), 'superadmin receives 200 on image route').toBe(200)
 
-      const anonImgRes = await request.get(imagePath)
+      const anonImgRes = await withCredentialIsolatedRequest((anonRequest) =>
+        anonRequest.get(imagePath),
+      )
       expect(anonImgRes.status(), 'unauthenticated visitor receives 200 on image route').toBe(200)
 
       // Editor Appearance panel renders the loaded logo image alongside Replace/Remove buttons.
@@ -117,6 +121,18 @@ test.describe('TC-FORMS-UI-013: form theme logo visible for non-superadmin admin
         )
         .toBe(true)
     } finally {
+      if (superadminToken && assetId) {
+        try {
+          await apiRequest(
+            request,
+            'DELETE',
+            `/api/attachments?id=${encodeURIComponent(assetId)}`,
+            { token: superadminToken },
+          )
+        } catch {
+          // Best-effort cleanup of global logo attachment
+        }
+      }
       await deleteFormIfExists(request, adminToken, formId)
     }
   })
