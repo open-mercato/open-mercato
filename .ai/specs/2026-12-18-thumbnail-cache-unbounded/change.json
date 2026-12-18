@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-thumbnail-cache-unbounded",
+  "title": "Thumbnail cache grows without bound per attachment",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/thumbnail-cache-unbounded",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:07:46.134Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/attachments/lib/__tests__/thumbnailCache.test.ts",
+    "red": {
+      "state": "badc6b048a72",
+      "code": 1,
+      "at": "2026-12-18T22:07:13.238Z"
+    }
+  }
+}
