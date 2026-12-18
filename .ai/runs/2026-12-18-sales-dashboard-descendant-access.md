@@ -45,6 +45,6 @@ No contract surface changes: denied descendant reads violate the existing featur
 
 ### Phase 2: Prove and publish
 
-- [ ] 2.1 Run three actual native API rounds
+- [x] 2.1 Run three actual native API rounds — 40156b6231; three consecutive 5/5, zero retries/skips/flakes; 16.010s / 15.622s / 15.702s; compiled 62s, TypeScript 115s, app build 184s. Earlier failed fixtures and zero-test freshness refusal remain separately attributed.
 - [ ] 2.2 Review new fix and publish current evidence
 - [ ] 2.3 Clean resources and release own claim
