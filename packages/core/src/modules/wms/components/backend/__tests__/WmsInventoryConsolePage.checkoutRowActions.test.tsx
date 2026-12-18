@@ -109,8 +109,8 @@ describe('WMS inventory console row actions on checkout reservations', () => {
     apiCallMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/wms/inventory/reservations')) {
         return page([
-          { id: 'res-checkout', catalog_variant_id: 'var-1', quantity: 2, source_type: 'checkout', source_id: 'session-1', status: 'active' },
-          { id: 'res-manual', catalog_variant_id: 'var-1', quantity: 3, source_type: 'manual', source_id: 'manual-1', status: 'active' },
+          { id: 'res-checkout', catalog_variant_id: 'var-1', quantity: 2, source_type: 'checkout', source_id: 'session-1', status: 'active', allocation_state: 'reserved' },
+          { id: 'res-manual', catalog_variant_id: 'var-1', quantity: 3, source_type: 'manual', source_id: 'manual-1', status: 'active', allocation_state: 'reserved' },
         ])
       }
       return page([])

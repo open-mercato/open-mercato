@@ -37,7 +37,7 @@ jest.mock('@open-mercato/ui/backend/injection/mutationEvents', () => ({
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
 jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args) }),
-  useQuery: () => ({ data: { items: [{ id: 'reservation-1', status: 'active' }], total: 1, totalPages: 1 } }),
+  useQuery: () => ({ data: { items: [{ id: 'reservation-1', status: 'active', allocation_state: 'reserved' }], total: 1, totalPages: 1 } }),
 }))
 jest.mock('@open-mercato/ui/primitives/select', () => ({
   Select: ({ onValueChange }: { onValueChange: (value: string) => void }) => (
