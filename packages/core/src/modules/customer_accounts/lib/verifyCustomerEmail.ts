@@ -34,7 +34,7 @@ export async function verifyCustomerEmail(
   }
 
   const scope = { id: user.id, tenantId, organizationId: user.organizationId }
-  if (options) {
+  if (options && (isPendingSignup || !newlyVerified || options.reset)) {
     await options.users.updatePassword(user, options.password, em)
   }
   if (newlyVerified) {

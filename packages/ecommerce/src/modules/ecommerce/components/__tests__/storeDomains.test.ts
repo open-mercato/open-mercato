@@ -1,3 +1,4 @@
+import { DOMAIN_OWNERSHIP_UNVERIFIED } from '@open-mercato/core/modules/customer_accounts/lib/domainMappingLifecycle'
 import { describeDomainFailureReason } from '../storeDomains'
 
 describe('describeDomainFailureReason', () => {
@@ -26,6 +27,11 @@ describe('describeDomainFailureReason', () => {
       'A record points to 1.2.3.4 but apex-domain registration is not enabled on this deployment',
       'ecommerce.backend.store.domains.failure.apexNotEnabled',
       { actual: '1.2.3.4' },
+    ],
+    [
+      DOMAIN_OWNERSHIP_UNVERIFIED,
+      'ecommerce.backend.store.domains.failure.ownershipUnverified',
+      {},
     ],
   ])('maps %s to a translation key', (reason, key, params) => {
     expect(describeDomainFailureReason(reason)).toEqual(expect.objectContaining({ key, params }))

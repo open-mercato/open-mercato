@@ -17,7 +17,8 @@ import {
   expectNoConflictBanner,
 } from '@open-mercato/core/modules/core/__integration__/helpers/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/modules/core/__integration__/helpers/ui'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 /**
@@ -319,6 +320,16 @@ test.describe('TC-LOCK-OSS-044: workflows definition + custom-entity optimistic-
       }
       if (entityCreated) {
         await apiRequest(page.request, 'DELETE', '/api/entities/entities', { token, data: { entityId } }).catch(() => {})
+      }
+      if (recordId) {
+        const { tenantId, organizationId } = getTokenContext(token)
+        await withClient(async (client) => {
+          const removed = await client.query(
+            'DELETE FROM custom_entities_storage WHERE tenant_id = $1 AND organization_id = $2 AND entity_type = $3 AND entity_id = $4',
+            [tenantId, organizationId, entityId, recordId],
+          )
+          expect(removed.rowCount, 'Remove the soft-deleted document before the full tenant GDPR export').toBe(1)
+        })
       }
     }
   })

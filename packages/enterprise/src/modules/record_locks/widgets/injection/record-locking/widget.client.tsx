@@ -751,7 +751,16 @@ export default function RecordLockingWidget({
     if (hasAnotherOwnerForForm()) return
     const current = getRecordLockFormState(formId)
     if (current?.conflict) return
-    if (!current?.lock?.token || !current.resourceKind || !current.resourceId) {
+    const activeOwner = ownerKey ? getRecordLockOwnerMap().get(ownerKey) : undefined
+    const handedOffToAnotherOwnerForSameRecord = Boolean(
+      activeOwner && activeOwner.instanceId !== instanceId,
+    )
+    if (
+      !current?.lock?.token
+      || !current.resourceKind
+      || !current.resourceId
+      || handedOffToAnotherOwnerForSameRecord
+    ) {
       clearRecordLockFormState(formId)
       return
     }
@@ -764,7 +773,7 @@ export default function RecordLockingWidget({
       logger.warn('Failed to release lock while demoting owner', { err: error })
     })
     clearRecordLockFormState(formId)
-  }, [formId, hasAnotherOwnerForForm, isPrimaryInstance])
+  }, [formId, hasAnotherOwnerForForm, instanceId, isPrimaryInstance, ownerKey])
 
   React.useEffect(() => {
     setMounted(true)
