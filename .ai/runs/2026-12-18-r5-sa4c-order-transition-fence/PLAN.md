@@ -16,7 +16,7 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec amendment: §14a rows 3 and 26, upgrade step 1, §16 cross-module sales row | inline | done | 9fb99833b7 |
 | 1 | 1.2 | Schema: expectedStatusEntryId and suppressStaffNotification inputs, two sales_orders columns, migration, snapshot, data-exit | inline | done | 6f70fd7608 |
-| 1 | 1.3 | Order status transition helper and the staff notification helper | inline | todo | — |
+| 1 | 1.3 | Order status transition helper and the staff notification helper | inline | done | 9fe6cc0944 |
 | 1 | 1.4 | Lifecycle events: transitionId, the enqueue-only cancel mode and the cancellation replay | inline | todo | — |
 | 1 | 1.5 | Fenced sales.orders.update: 409 order_status_conflict, replay, 503 order_event_not_enqueued | inline | todo | — |
 | 2 | 2.1 | suppressStaffNotification on create, transition state on create and undo restore | inline | todo | — |
