@@ -348,6 +348,8 @@
   "access_scopes.notifications.recordAssigned.title": "Se te ha asignado un registro",
   "access_scopes.notifications.recordShared.body": "Abre el registro para ver lo que se ha compartido.",
   "access_scopes.notifications.recordShared.title": "Se ha compartido un registro contigo",
+  "access_scopes.optionalRequires.customers": "Alcance del embudo de ventas, reglas de relación y uso compartido de registros para oportunidades del CRM",
+  "access_scopes.optionalRequires.notifications": "Notificaciones cuando se comparte o asigna un registro",
   "access_scopes.quickFilters.label": "Asignación",
   "access_scopes.quickFilters.mine": "Míos",
   "access_scopes.quickFilters.reports": "Mis subordinados",

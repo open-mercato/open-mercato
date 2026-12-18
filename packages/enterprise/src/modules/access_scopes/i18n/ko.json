@@ -348,6 +348,8 @@
   "access_scopes.notifications.recordAssigned.title": "레코드가 배정되었습니다",
   "access_scopes.notifications.recordShared.body": "레코드를 열어 공유된 내용을 확인하세요.",
   "access_scopes.notifications.recordShared.title": "레코드가 공유되었습니다",
+  "access_scopes.optionalRequires.customers": "CRM 거래의 영업 파이프라인 범위, 관계 규칙 및 레코드 공유",
+  "access_scopes.optionalRequires.notifications": "레코드가 공유되거나 할당될 때 알림",
   "access_scopes.quickFilters.label": "담당",
   "access_scopes.quickFilters.mine": "내 항목",
   "access_scopes.quickFilters.reports": "내 부하 직원",

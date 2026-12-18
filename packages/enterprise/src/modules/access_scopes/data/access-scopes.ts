@@ -18,6 +18,7 @@ const DEAL_CHILDREN = [
 ] as const
 
 export const accessScopes: AccessScopeDeclarations = {
+  requiredModules: ['customers'],
   dimensions: [
     defineDimension({
       code: SALES_PIPELINE_DIMENSION,

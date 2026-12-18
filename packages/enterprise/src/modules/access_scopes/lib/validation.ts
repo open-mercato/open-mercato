@@ -471,7 +471,12 @@ export function validateAccessScopeDeclarations(
   const issues: AccessScopeDeclarationIssue[] = []
   const report: IssueSink = (moduleId, code, message, entityId) => issues.push({ moduleId, code, message, ...(entityId ? { entityId } : {}) })
   const wellFormed = entries.filter((entry) => {
-    if (isNonEmptyString(entry?.moduleId) && entry.declarations && typeof entry.declarations === 'object') return true
+    if (isNonEmptyString(entry?.moduleId) && entry.declarations && typeof entry.declarations === 'object') {
+      const requiredModules = entry.declarations.requiredModules
+      if (requiredModules === undefined || isStringList(requiredModules)) return true
+      report(entry.moduleId, 'invalid_entry', 'requiredModules must be a list of module ids')
+      return false
+    }
     report(isNonEmptyString(entry?.moduleId) ? entry.moduleId : 'unknown', 'invalid_entry', 'Declaration entry needs a moduleId and a declarations object')
     return false
   })

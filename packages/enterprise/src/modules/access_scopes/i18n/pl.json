@@ -348,6 +348,8 @@
   "access_scopes.notifications.recordAssigned.title": "Przypisano Ci rekord",
   "access_scopes.notifications.recordShared.body": "Otwórz rekord, aby zobaczyć, co zostało udostępnione.",
   "access_scopes.notifications.recordShared.title": "Udostępniono Ci rekord",
+  "access_scopes.optionalRequires.customers": "Zakres lejka sprzedaży, reguły relacji i udostępnianie rekordów dla szans sprzedaży CRM",
+  "access_scopes.optionalRequires.notifications": "Powiadomienia o udostępnieniu lub przypisaniu rekordu",
   "access_scopes.quickFilters.label": "Przypisanie",
   "access_scopes.quickFilters.mine": "Moje",
   "access_scopes.quickFilters.reports": "Moi podwładni",

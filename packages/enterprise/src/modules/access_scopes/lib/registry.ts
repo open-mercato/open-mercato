@@ -127,8 +127,17 @@ function buildRegistry(entries: readonly AccessScopeDeclarationEntry[]): AccessS
   })
 }
 
-export function registerAccessScopeDeclarationEntries(entries: readonly AccessScopeDeclarationEntry[]): void {
+function hasRequiredModules(entry: AccessScopeDeclarationEntry, enabledModuleIds: ReadonlySet<string> | null): boolean {
+  const requiredModules = entry?.declarations?.requiredModules
+  if (!enabledModuleIds || !Array.isArray(requiredModules)) return true
+  return requiredModules.every((moduleId) => enabledModuleIds.has(moduleId))
+}
+
+export function registerAccessScopeDeclarationEntries(allEntries: readonly AccessScopeDeclarationEntry[]): void {
   writeState({ registry: invalidRegistry, entries: [], metadataChecked: true })
+  const modules = tryGetModules()
+  const enabledModuleIds = modules ? new Set(modules.map((moduleEntry) => moduleEntry.id)) : null
+  const entries = allEntries.filter((entry) => hasRequiredModules(entry, enabledModuleIds))
   const issues = validateAccessScopeDeclarations(entries)
   if (issues.length > 0) {
     const formatted = formatAccessScopeDeclarationIssues(issues)

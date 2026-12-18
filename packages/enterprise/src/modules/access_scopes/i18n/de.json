@@ -348,6 +348,8 @@
   "access_scopes.notifications.recordAssigned.title": "Ihnen wurde ein Datensatz zugewiesen",
   "access_scopes.notifications.recordShared.body": "Öffnen Sie den Datensatz, um zu sehen, was freigegeben wurde.",
   "access_scopes.notifications.recordShared.title": "Ein Datensatz wurde für Sie freigegeben",
+  "access_scopes.optionalRequires.customers": "Vertriebspipeline-Bereich, Beziehungsregeln und Datensatzfreigabe für CRM-Deals",
+  "access_scopes.optionalRequires.notifications": "Benachrichtigungen, wenn ein Datensatz freigegeben oder zugewiesen wird",
   "access_scopes.quickFilters.label": "Zuständigkeit",
   "access_scopes.quickFilters.mine": "Meine",
   "access_scopes.quickFilters.reports": "Meine Mitarbeitenden",

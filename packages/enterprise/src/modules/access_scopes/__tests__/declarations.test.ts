@@ -306,6 +306,35 @@ describe('access scope registry', () => {
     expect(accessScopeRegistryDenialFor('example:deal')).toBeNull()
   })
 
+  test('skips declarations whose required modules are disabled', () => {
+    const globals = globalThis as Record<string, unknown>
+    const key = '__openMercatoModulesRegistry__'
+    const previous = globals[key]
+    globals[key] = [{ id: 'access_scopes' }]
+    try {
+      registerAccessScopeDeclarationEntries([entry({ ...validDeclarations, requiredModules: ['example'] })])
+      expect(getAccessScopeRegistry().entities.size).toBe(0)
+      globals[key] = [{ id: 'access_scopes' }, { id: 'example' }]
+      registerAccessScopeDeclarationEntries([entry({ ...validDeclarations, requiredModules: ['example'] })])
+      expect(getAccessScopeRegistry().entities.has('example:deal')).toBe(true)
+    } finally {
+      globals[key] = previous
+    }
+  })
+
+  test('keeps declarations with required modules when the module registry is not loaded', () => {
+    registerAccessScopeDeclarationEntries([entry({ ...validDeclarations, requiredModules: ['example'] })])
+    expect(getAccessScopeRegistry().entities.has('example:deal')).toBe(true)
+  })
+
+  test('rejects a malformed requiredModules list', () => {
+    expect(codes({ ...validDeclarations, requiredModules: [''] })).toContain('invalid_entry')
+  })
+
+  test('the built-in declarations require the customers module', () => {
+    expect(accessScopes.requiredModules).toEqual(['customers'])
+  })
+
   test('a failed bootstrap makes every entity fail closed', () => {
     registerAccessScopeDeclarationEntries([entry(validDeclarations)])
     const globals = globalThis as Record<string, unknown>

@@ -7,6 +7,8 @@ export const metadata: ModuleInfo = {
   description: 'Per-feature company scope, data restrictions, relationship rules, record sharing and field access.',
   author: 'Open Mercato Team',
   license: 'Proprietary',
+  requires: ['audit_logs', 'dictionaries'],
+  optionalRequires: ['customers', 'notifications'],
 }
 
 export { features } from './acl'

@@ -98,6 +98,7 @@ export type AccessScopeCommandDeclaration = {
 }
 
 export type AccessScopeDeclarations = {
+  requiredModules?: readonly string[]
   dimensions?: readonly AccessScopeDimension[]
   bindings?: readonly AccessScopeBinding[]
   routes?: readonly AccessScopeRouteDeclaration[]
