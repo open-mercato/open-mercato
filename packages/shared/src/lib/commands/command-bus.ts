@@ -1802,7 +1802,7 @@ export class CommandBus {
   }
 
   private async resolveUserFeaturesForInterceptors(ctx: CommandRuntimeContext): Promise<string[]> {
-    if (!ctx.auth) return []
+    if (!ctx.auth?.sub) return []
     type RbacLike = {
       getGrantedFeatures: (
         userId: string,
