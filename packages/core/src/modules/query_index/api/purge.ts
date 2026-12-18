@@ -53,7 +53,14 @@ export async function POST(req: Request) {
 
   if (guardResult.modifiedPayload) {
     const guarded = queryIndexPurgeRequestSchema.safeParse(guardResult.modifiedPayload)
-    if (!guarded.success) return missingEntityTypeError()
+    if (!guarded.success) {
+      const guardedEntityType = guardResult.modifiedPayload.entityType
+      if (guardedEntityType === undefined || guardedEntityType === null || guardedEntityType === '') {
+        return missingEntityTypeError()
+      }
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('query_index.errors.invalidEntityType', 'Invalid entityType') }, { status: 400 })
+    }
     if (guarded.data.entityType !== entityType) {
       const { translate } = await resolveTranslations()
       return NextResponse.json({

@@ -10,7 +10,7 @@ const mockGuard = jest.fn(async (input: MutationGuardInput) => ({
 }))
 const mockSend = jest.fn(async () => ({ ok: true, messageId: 'message', threadId: 'thread' }))
 const mockExecute = jest.fn(async () => ({ result: { shareId: 'share', changed: true } }))
-const mockEmit = jest.fn(async () => {})
+const mockEmit = jest.fn(async (..._args: unknown[]) => {})
 const mockLog = jest.fn(async (..._args: unknown[]) => {})
 const mockFind = jest.fn()
 const mockParentVisible = jest.fn(async (..._args: unknown[]) => true)
@@ -147,6 +147,26 @@ it('rejects invalid purge targets without emitting', async () => {
   expect(response.status).toBe(400)
   expect(await response.json()).toEqual({ error: 'query_index.errors.missingEntityType' })
   expect(mockEmit).not.toHaveBeenCalled()
+})
+
+it('rejects provided-invalid numeric purge targets with localized validation copy and no side effects', async () => {
+  mockRewrite = { entityType: 42 }
+  const response = await purge(request({ entityType: 'customers:person' }))
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: 'query_index.errors.invalidEntityType' })
+  expect(mockEmit).not.toHaveBeenCalled()
+  expect(mockLog).not.toHaveBeenCalled()
+  expect(mockAfterSuccess).not.toHaveBeenCalled()
+})
+
+it.each([undefined, null])('keeps missing purge target copy for a guarded %p value without side effects', async (entityType) => {
+  mockRewrite = { entityType }
+  const response = await purge(request({ entityType: 'customers:person' }))
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: 'query_index.errors.missingEntityType' })
+  expect(mockEmit).not.toHaveBeenCalled()
+  expect(mockLog).not.toHaveBeenCalled()
+  expect(mockAfterSuccess).not.toHaveBeenCalled()
 })
 
 it('translates invalid batch rewrites and preserves field errors', async () => {
