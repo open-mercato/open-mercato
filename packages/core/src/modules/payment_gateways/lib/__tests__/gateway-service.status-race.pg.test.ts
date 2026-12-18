@@ -494,7 +494,14 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       const first = await capture
       expect(first).toMatchObject({ status: 'captured', capturedAmountExact: '100' })
       expect(first).not.toHaveProperty('__reconciliationRequired')
+<<<<<<< HEAD
       await expect(captureWithOperation(txn, operationId)).resolves.toEqual(first)
+=======
+      expect(first).not.toHaveProperty('__paymentReconciliation')
+      const replay = await captureWithOperation(txn, operationId)
+      expect(replay).toEqual(first)
+      expect(replay).not.toHaveProperty('__paymentReconciliation')
+>>>>>>> 31efdfd2cb (fix(platform,ui): bundle 8 privacy, email diagnostics, mutation-guard, workflow, content, and UI fixes (#12983))
       expect(readSession(txn.providerSessionId).captureKeys).toHaveLength(1)
       expect(await readTransaction(txn.id)).toMatchObject({ unifiedStatus: 'failed', capturedAmount: '100' })
       expect(await readOperations(txn.id)).toEqual([
