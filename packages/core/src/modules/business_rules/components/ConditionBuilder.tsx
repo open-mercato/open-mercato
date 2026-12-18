@@ -2,10 +2,12 @@
 
 import * as React from 'react'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { Plus, Code } from 'lucide-react'
-import { ConditionGroup } from './ConditionGroup'
-import type { GroupCondition, ConditionExpression } from './utils/conditionValidation'
-import { validateConditionExpression } from './utils/conditionValidation'
+import { Textarea } from '@open-mercato/ui/primitives/textarea'
+import { Plus, Sparkles } from 'lucide-react'
+import { ConditionGroup, GroupJoinToggle } from './ConditionGroup'
+import type { GroupCondition } from './utils/conditionValidation'
+import { isGroupCondition, validateConditionExpression } from './utils/conditionValidation'
+import { describeConditionExpression } from './utils/conditionSummary'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 
@@ -15,7 +17,16 @@ export type ConditionBuilderProps = {
   entityType?: string
   maxDepth?: number
   error?: string
+  /** Enables the editable JSON mode next to the visual builder. */
   showJsonPreview?: boolean
+}
+
+type BuilderMode = 'builder' | 'json'
+
+const EMPTY_GROUP: GroupCondition = { operator: 'AND', rules: [] }
+
+function stringifyCondition(value: GroupCondition | null | undefined): string {
+  return value && value.rules?.length ? JSON.stringify(value, null, 2) : ''
 }
 
 export function ConditionBuilder({
@@ -28,24 +39,21 @@ export function ConditionBuilder({
 }: ConditionBuilderProps) {
   const t = useT()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
-  const [showDebug, setShowDebug] = React.useState(false)
+  const [mode, setMode] = React.useState<BuilderMode>('builder')
+  const [jsonDraft, setJsonDraft] = React.useState('')
+  const [jsonError, setJsonError] = React.useState<string | null>(null)
+
+  const hasRules = !!value && Array.isArray(value.rules) && value.rules.length > 0
+  const root: GroupCondition = value && Array.isArray(value.rules) ? value : EMPTY_GROUP
+
+  const validation = React.useMemo(() => {
+    return value ? validateConditionExpression(value, 0, maxDepth, t) : { valid: true, errors: [] }
+  }, [value, maxDepth, t])
+
+  const summary = React.useMemo(() => describeConditionExpression(value, t), [value, t])
 
   const handleInitialize = () => {
-    const initialGroup: GroupCondition = {
-      operator: 'AND',
-      rules: [
-        {
-          field: '',
-          operator: '=',
-          value: null,
-        },
-      ],
-    }
-    onChangeAction(initialGroup)
-  }
-
-  const handleChange = (updatedGroup: GroupCondition) => {
-    onChangeAction(updatedGroup)
+    onChangeAction({ operator: 'AND', rules: [{ field: '', operator: '=', value: null }] })
   }
 
   const handleClear = async () => {
@@ -53,114 +61,164 @@ export function ConditionBuilder({
       title: t('business_rules.components.conditionBuilder.confirm.clearAll'),
       variant: 'destructive',
     })
-    if (confirmed) {
-      onChangeAction({
-        operator: 'AND',
-        rules: [],
-      })
-    }
+    if (!confirmed) return
+    onChangeAction({ operator: 'AND', rules: [] })
+    setJsonDraft('')
+    setJsonError(null)
   }
 
-  // Validate current value (memoized to avoid expensive re-computation)
-  const validation = React.useMemo(() => {
-    return value ? validateConditionExpression(value, 0, 5, t) : { valid: true, errors: [] }
-  }, [value, t])
+  const openJson = () => {
+    setJsonDraft(stringifyCondition(value))
+    setJsonError(null)
+    setMode('json')
+  }
+
+  const applyJson = (text: string) => {
+    setJsonDraft(text)
+    if (!text.trim()) {
+      setJsonError(null)
+      onChangeAction({ operator: 'AND', rules: [] })
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      setJsonError(t('business_rules.components.conditionBuilder.json.invalidJson'))
+      return
+    }
+    if (!isGroupCondition(parsed)) {
+      setJsonError(t('business_rules.components.conditionBuilder.json.invalidShape'))
+      return
+    }
+    setJsonError(null)
+    onChangeAction(parsed)
+  }
 
   return (
     <div className="space-y-3">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-medium text-foreground">
             {t('business_rules.components.conditionBuilder.title')}
           </h3>
-          {value && value.rules && value.rules.length > 0 && (
+          {hasRules && (
             <span className="text-xs text-muted-foreground">
-              ({t('business_rules.components.conditionBuilder.ruleCount', { count: value.rules.length })})
+              ({t(
+                root.rules.length === 1
+                  ? 'business_rules.components.conditionBuilder.ruleCount'
+                  : 'business_rules.components.conditionBuilder.ruleCount_plural',
+                { count: root.rules.length },
+              )})
             </span>
           )}
         </div>
-
-        {/* Debug Toggle */}
-        {showJsonPreview && value && (
-          <button
-            type="button"
-            onClick={() => setShowDebug(!showDebug)}
-            className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-            title={t('business_rules.components.conditionBuilder.jsonPreview.toggle')}
-          >
-            <Code className="w-3 h-3" />
-            {showDebug
-              ? t('business_rules.components.conditionBuilder.jsonPreview.hide')
-              : t('business_rules.components.conditionBuilder.jsonPreview.show')
-            }
-          </button>
-        )}
+        <div className="flex flex-wrap gap-2">
+          {showJsonPreview && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === 'builder' ? 'default' : 'outline'}
+                aria-pressed={mode === 'builder'}
+                onClick={() => setMode('builder')}
+              >
+                {t('business_rules.components.conditionBuilder.mode.builder')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === 'json' ? 'default' : 'outline'}
+                aria-pressed={mode === 'json'}
+                onClick={openJson}
+              >
+                {t('business_rules.components.conditionBuilder.mode.json')}
+              </Button>
+            </>
+          )}
+          {hasRules && (
+            <Button type="button" size="sm" variant="ghost" onClick={handleClear}>
+              {t('business_rules.components.conditionBuilder.clearAll')}
+            </Button>
+          )}
+        </div>
       </div>
 
-      {/* Empty State */}
-      {!value || !value.rules || value.rules.length === 0 ? (
-        <div className="flex flex-col items-center justify-center p-8 border-2 border-dashed border-border rounded-lg bg-muted">
-          <p className="text-sm text-muted-foreground mb-4">
+      {mode === 'json' ? (
+        <div className="space-y-2">
+          <Textarea
+            value={jsonDraft}
+            rows={12}
+            className="font-mono text-xs"
+            aria-label={t('business_rules.components.conditionBuilder.mode.json')}
+            aria-invalid={jsonError ? true : undefined}
+            placeholder={t('business_rules.components.conditionBuilder.json.placeholder')}
+            onChange={(event) => applyJson(event.target.value)}
+          />
+          {jsonError && <p className="text-sm text-status-error-text">{jsonError}</p>}
+        </div>
+      ) : !hasRules ? (
+        <div className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-border bg-muted p-8">
+          <p className="mb-4 text-sm text-muted-foreground">
             {t('business_rules.components.conditionBuilder.emptyMessage')}
           </p>
           <Button type="button" onClick={handleInitialize} variant="outline" size="sm">
-            <Plus className="w-4 h-4 mr-2" />
+            <Plus className="size-4" aria-hidden="true" />
             {t('business_rules.components.conditionBuilder.addFirstCondition')}
           </Button>
         </div>
       ) : (
-        <>
-          {/* Condition Tree */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-medium text-foreground">
+              {t('business_rules.components.conditionBuilder.matchWhen')}
+            </span>
+            <GroupJoinToggle value={root.operator} onChange={(operator) => onChangeAction({ ...root, operator })} />
+            <span className="text-muted-foreground">
+              {t('business_rules.components.conditionBuilder.ofTheseAreTrue')}
+            </span>
+          </div>
+          {summary && (
+            <div
+              className="flex items-start gap-2 rounded-lg border border-status-info-border bg-status-info-bg px-3 py-2 text-sm text-status-info-text"
+              data-testid="business-rules-condition-summary"
+            >
+              <Sparkles className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>{summary}</span>
+            </div>
+          )}
           <ConditionGroup
-            group={value}
-            onChange={handleChange}
+            group={root}
+            onChange={onChangeAction}
             depth={0}
             maxDepth={maxDepth}
             entityType={entityType}
           />
-
-          {/* Clear Button */}
-          <div className="flex justify-end">
-            <Button type="button" onClick={handleClear} variant="outline" size="sm" className="text-status-error-text">
-              {t('business_rules.components.conditionBuilder.clearAll')}
-            </Button>
-          </div>
-        </>
+        </div>
       )}
 
-      {/* Validation Errors */}
       {!validation.valid && (
-        <div className="p-3 bg-status-error-bg border border-status-error-border rounded">
-          <p className="text-sm font-medium text-status-error-text mb-1">
+        <div className="rounded border border-status-error-border bg-status-error-bg p-3">
+          <p className="mb-1 text-sm font-medium text-status-error-text">
             {t('business_rules.components.conditionBuilder.validationErrors')}
           </p>
-          <ul className="list-disc list-inside space-y-0.5">
-            {validation.errors.map((err, index) => (
+          <ul className="list-inside list-disc space-y-0.5">
+            {validation.errors.map((validationError, index) => (
               <li key={index} className="text-xs text-status-error-text">
-                {err}
+                {validationError}
               </li>
             ))}
           </ul>
         </div>
       )}
 
-      {/* External Error */}
       {error && (
-        <div className="p-3 bg-status-error-bg border border-status-error-border rounded">
+        <div className="rounded border border-status-error-border bg-status-error-bg p-3">
           <p className="text-sm text-status-error-text">{error}</p>
         </div>
       )}
 
-      {/* JSON Preview */}
-      {showDebug && value && (
-        <div className="p-3 bg-zinc-900 dark:bg-zinc-950 rounded text-xs font-mono overflow-x-auto border border-border">
-          <pre className="text-zinc-100">{JSON.stringify(value, null, 2)}</pre>
-        </div>
-      )}
-
-      {/* Help Text */}
-      <div className="text-xs text-muted-foreground space-y-1">
+      <div className="space-y-1 text-xs text-muted-foreground">
         <p>
           <strong>{t('business_rules.components.conditionBuilder.help.fieldPaths')}</strong>{' '}
           {t('business_rules.components.conditionBuilder.help.fieldPathsDescription')}
