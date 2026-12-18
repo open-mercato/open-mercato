@@ -163,6 +163,34 @@ describe('PriceDetailDrawer after retiring the override in force', () => {
 })
 
 describe('PriceDetailDrawer retire', () => {
+  it('keeps the newly opened model history and prefill when a previous model retires', async () => {
+    let finishRetire = () => {}
+    const retirement = new Promise<void>((resolve) => { finishRetire = resolve })
+    const onChanged = jest.fn()
+    const onAddVersion = jest.fn()
+    const nextVersion = { ...version('override-y', 'override', '3', null), model: 'gpt-y' }
+    const nextItem = { ...catalogItem(nextVersion.id, 'override'), model: 'gpt-y', key: 'openai/gpt-y' }
+    mockApiCall.mockResolvedValueOnce(historyResponse([version(OVERRIDE_ID, 'override', '0.25', null)]))
+    mockApiCall.mockResolvedValueOnce(historyResponse([nextVersion]))
+    mockApiCall.mockResolvedValueOnce(historyResponse([version(OVERRIDE_ID, 'override', '0.25', '2026-12-13T10:00:00.000Z')]))
+    mockDeleteCrud.mockReturnValue(retirement)
+    const props = { canManage: true, onOpenChange: jest.fn(), onAddVersion, onChanged }
+    const { rerender } = renderWithProviders(<PriceDetailDrawer item={catalogItem(OVERRIDE_ID, 'override')} {...props} />, { dict })
+
+    fireEvent.click(await screen.findByRole('button', { name: dict['agent_orchestrator.pricing.retire'] }))
+    rerender(<PriceDetailDrawer item={nextItem} {...props} />)
+    await screen.findByText('in $3.00 · out $2.00')
+    expect(screen.getByRole('button', { name: dict['agent_orchestrator.pricing.retire'] })).toHaveProperty('disabled', false)
+    await act(() => { finishRetire() })
+
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('in $0.25 · out $2.00')).toBeNull()
+    expect(screen.getByText('in $3.00 · out $2.00')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: dict['agent_orchestrator.pricing.addVersion'] }))
+    expect(onAddVersion).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-y', rules: nextVersion.rules }))
+  })
+
   it('sends the version it retires as the optimistic-lock version', async () => {
     mockApiCall.mockResolvedValue(historyResponse([version(OVERRIDE_ID, 'override', '0.25', null)]))
     mockDeleteCrud.mockResolvedValue({ ok: true })

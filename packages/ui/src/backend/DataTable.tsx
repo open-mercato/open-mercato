@@ -1210,6 +1210,7 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
   const disabled = Boolean(config.disabled)
   const hasSections = sections.length > 0
   const [open, setOpen] = React.useState(false)
+  const [exporting, setExporting] = React.useState(false)
   const [menuOffsetX, setMenuOffsetX] = React.useState(0)
   const buttonRef = React.useRef<HTMLButtonElement>(null)
   const menuRef = React.useRef<HTMLDivElement>(null)
@@ -1262,6 +1263,10 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
   if (!hasSections) return null
 
   const handleSelect = async (section: ResolvedExportSection, format: DataTableExportFormat) => {
+    if (exporting) return
+    setOpen(false)
+    setExporting(true)
+    const failureMessage = t('ui.dataTable.export.failed', 'Could not export the data. Please try again.')
     try {
       if (section.prepare) {
         const preparedResult = await section.prepare(format)
@@ -1281,21 +1286,30 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
         const href = section.getUrl(format)
         if (!href || typeof window === 'undefined') return
         const url = new URL(href, window.location.href)
-        if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/') || url.searchParams.get('format') !== format) {
+        const isFullCrudExport = url.origin === window.location.origin
+          && url.pathname.startsWith('/api/')
+          && url.searchParams.get('exportScope') === 'full'
+          && url.searchParams.get('all') === 'true'
+          && url.searchParams.get('format') === format
+        if (!isFullCrudExport) {
           window.open(href, '_blank', 'noopener,noreferrer')
           return
         }
-        const { ok, status, result, response } = await apiCall<{ code?: string }>(url, { mode: 'same-origin' }, {
+        const { ok, status, result, response } = await apiCall<{ code?: string }>(url, { mode: 'same-origin', redirect: 'manual' }, {
           parse: async (source) => {
             if (source.status === 422) return readJsonSafe<{ code?: string }>(source, null)
             void source.body?.cancel().catch(() => undefined)
             return null
           },
         })
+        if (response.type === 'opaqueredirect') {
+          window.open(href, '_blank', 'noopener,noreferrer')
+          return
+        }
         if (!ok) {
           const message = status === 422 && result?.code === 'EXPORT_SORT_ROW_CAP_EXCEEDED'
             ? t('ui.dataTable.export.sortCapExceeded', 'Too many rows to export with this sort. Narrow your filters or sort by a non-encrypted column, such as ID.')
-            : t('ui.dataTable.export.failed', 'Could not export the data. Please try again.')
+            : failureMessage
           flash(message, 'error')
           return
         }
@@ -1308,9 +1322,9 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
       }
     } catch (error) {
       reportTelemetryError(error, { module: 'ui', code: 'ui.data_table_export_failed' })
-      flash(t('ui.dataTable.export.failed', 'Could not export the data. Please try again.'), 'error')
+      flash(failureMessage, 'error')
     } finally {
-      setOpen(false)
+      setExporting(false)
     }
   }
 
@@ -1321,12 +1335,13 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
         variant="outline"
         type="button"
         onClick={() => {
-          if (disabled) return
+          if (disabled || exporting) return
           setOpen((prev) => !prev)
         }}
+        aria-busy={exporting}
         aria-haspopup="menu"
         aria-expanded={open}
-        disabled={disabled}
+        disabled={disabled || exporting}
       >
         {defaultLabel}
       </Button>

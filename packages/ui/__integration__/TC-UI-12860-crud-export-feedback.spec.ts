@@ -14,7 +14,6 @@ const cases = [
     format: 'csv',
     exportLabel: 'Export',
     fullExportLabel: 'Full data export',
-    dismissLabel: 'Dismiss notification',
     error: 'Too many rows to export with this sort. Narrow your filters or sort by a non-encrypted column, such as ID.',
   },
   {
@@ -23,7 +22,6 @@ const cases = [
     format: 'json',
     exportLabel: 'Eksportuj',
     fullExportLabel: 'Eksport pełnych danych',
-    dismissLabel: 'Zamknij powiadomienie',
     error: 'Za dużo wierszy do wyeksportowania przy tym sortowaniu. Zawęź filtry lub posortuj według niezaszyfrowanej kolumny, na przykład ID.',
   },
 ]
@@ -44,6 +42,7 @@ for (const scenario of cases) {
 
       const isFullExport = (url: URL) => url.pathname === companiesApi
         && url.searchParams.get('exportScope') === 'full'
+        && url.searchParams.get('all') === 'true'
         && url.searchParams.get('format') === scenario.format
       await context.route(isFullExport, (route) => route.fulfill({
         status: 422,
@@ -62,8 +61,6 @@ for (const scenario of cases) {
       expect(context.pages()).toEqual([page])
       await testInfo.attach(`${scenario.locale}-sort-cap-guidance`, { body: await page.screenshot(), contentType: 'image/png' })
 
-      const dismiss = guidance.getByRole('button', { name: scenario.dismissLabel })
-      if (await dismiss.isVisible()) await dismiss.click()
       const [download, response] = await Promise.all([
         page.waitForEvent('download'),
         page.waitForResponse((response) => isFullExport(new URL(response.url()))),

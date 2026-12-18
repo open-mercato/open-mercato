@@ -57,8 +57,8 @@ test('model pricing refreshes to the fallback and closes when the last override 
 
       await drawer.getByRole('button', { name: 'New price version', exact: true }).click()
       const editor = page.getByRole('dialog', { name: 'Price version' })
-      await expect(editor.getByRole('textbox', { name: /^Input\b/ })).toHaveValue('0.15')
-      await expect(editor.getByRole('textbox', { name: /^Output\b/ })).toHaveValue('0.60')
+      await expect(editor.getByRole('textbox', { name: 'Input *', exact: true })).toHaveValue('0.15')
+      await expect(editor.getByRole('textbox', { name: 'Output *', exact: true })).toHaveValue('0.60')
       await page.keyboard.press('Escape')
       await expect(editor).toBeHidden()
       await expect(drawer).toBeVisible()
