@@ -57,6 +57,7 @@ export function purgeSystemEmailDeliveryContent(delivery: SystemEmailDelivery): 
   delivery.textBody = null
   delivery.attachments = null
   delivery.replyTo = null
+  delivery.lastError = null
 }
 
 export async function enqueueSystemEmailDeliveryJob(job: SystemEmailDeliveryJob, delayMs?: number): Promise<void> {
@@ -104,10 +105,9 @@ export async function enqueueSystemEmailDelivery(
     })
   } catch (error) {
     delivery.status = 'failed'
-    delivery.lastError = truncateSystemEmailError(error instanceof Error ? error.message : String(error))
     purgeSystemEmailDeliveryContent(delivery)
     await em.flush()
-    getTelemetryRuntime()?.reportError(error, {
+    getTelemetryRuntime()?.reportError(new Error('[internal] system email enqueue failure'), {
       module: 'communication_channels',
       code: 'communication_channels.system_email_enqueue_failed',
     })
