@@ -2714,6 +2714,19 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         },
       },
       {
+        command: 'audit-auth-routes',
+        help: 'Lists authentication modes for discovered module API routes.',
+        run: async () => {
+          const { createResolver } = await import('./lib/resolver')
+          const { auditApiRouteAuth } = await import('./lib/generators/module-registry')
+          const entries = await auditApiRouteAuth(createResolver())
+          for (const { path, method, mode } of entries) {
+            const label = mode === undefined ? 'staff (default)' : mode === true ? 'staff' : mode === false ? 'public / legacy' : mode
+            console.log(`${method}	${path}	${label}`)
+          }
+        },
+      },
+      {
         command: 'registry',
         run: async (args: string[]) => {
           const { createResolver } = await import('./lib/resolver')

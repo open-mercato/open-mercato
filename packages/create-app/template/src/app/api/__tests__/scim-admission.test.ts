@@ -9,6 +9,8 @@ import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resetSharedApiKeyAuthCacheForTests } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { resolveCustomerAuthFromRequestDetailed } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { resolveScimContext } from '@open-mercato/enterprise/modules/sso/api/scim/context'
 import { ScimTokenService } from '@open-mercato/enterprise/modules/sso/services/scimTokenService'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -32,6 +34,9 @@ jest.mock('@open-mercato/shared/modules/registry', () => ({
   findApiRouteManifestMatch: jest.fn(),
   getApiRouteManifests: () => [],
   registerApiRouteManifests: jest.fn(),
+}))
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
+  resolveCustomerAuthFromRequestDetailed: jest.fn(),
 }))
 jest.mock('@open-mercato/core/bootstrap', () => ({ getCachedRateLimiterService: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
@@ -87,6 +92,7 @@ describe('SCIM admission through the API dispatcher', () => {
   const find = jest.fn()
   const findOne = jest.fn()
   const listUsers = jest.fn()
+  let scimRouteAuthenticator: typeof resolveScimContext | undefined
   let limiter: RateLimiterService
   let admissionCache: ReturnType<typeof createCacheService>
 
@@ -95,6 +101,7 @@ describe('SCIM admission through the API dispatcher', () => {
     jest.clearAllMocks()
     jest.useFakeTimers({ now: new Date('2026-10-28T12:00:00Z') })
     resetSharedApiKeyAuthCacheForTests()
+    scimRouteAuthenticator = resolveScimContext
     limiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'dispatcher-scim', trustProxyDepth: 0 })
     jest.mocked(getCachedRateLimiterService).mockReturnValue(limiter)
     find.mockImplementation(async (entity: unknown) => entity === ApiKey ? [{ keyHash: '$2b$12$' + 'a'.repeat(53) }] : [])
@@ -108,6 +115,7 @@ describe('SCIM admission through the API dispatcher', () => {
         if (name === 'cache') return cache
         if (name === 'em') return em
         if (name === 'scimTokenService') return tokenService
+        if (name === 'scimRouteAuthenticator') return scimRouteAuthenticator
         if (name === 'scimService') return { listUsers }
         throw new Error(`[internal] Unexpected dependency ${name}`)
       },
@@ -136,6 +144,93 @@ describe('SCIM admission through the API dispatcher', () => {
     })
     return dispatcher[operation.method](request, { params: Promise.resolve({ slug: ['sso', 'scim', 'v2', ...operation.path.split('/')] }) })
   }
+
+  it.each([
+    [{ requireAuth: 'customer' }, 'route-file'],
+    [{ GET: { requireAuth: 'customer' } }, 'route-file'],
+    [{ requireAuth: 'customer' }, 'legacy'],
+  ] as const)('enforces customer auth for %j on %s routes', async (metadata, kind) => {
+    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    const route = { metadata, GET: handler, default: handler }
+    jest.mocked(resolveCustomerAuthFromRequestDetailed).mockResolvedValueOnce({ status: 'unauthenticated', auth: null })
+    expect((await dispatch(operations[0], 0, route, kind)).status).toBe(401)
+    expect(handler).not.toHaveBeenCalled()
+
+    jest.mocked(resolveCustomerAuthFromRequestDetailed).mockResolvedValueOnce({ status: 'error', auth: null })
+    expect((await dispatch(operations[0], 1, route, kind)).status).toBe(503)
+    expect(handler).not.toHaveBeenCalled()
+
+    const customer = {
+      sub: 'customer-1', tenantId: 'tenant-1', orgId: 'org-1',
+      type: 'customer' as const, sid: 'session-1', email: 'customer@example.com', displayName: 'Customer',
+      resolvedFeatures: [], isPortalAdmin: false,
+      customerEntityId: null, personEntityId: null,
+    }
+    jest.mocked(resolveCustomerAuthFromRequestDetailed).mockResolvedValueOnce({ status: 'authenticated', auth: customer })
+    expect((await dispatch(operations[0], 2, route, kind)).status).toBe(204)
+    expect(handler).toHaveBeenCalledWith(expect.any(Request), {
+      auth: null, customerAuth: customer, params: { id: 'user-1' },
+    })
+    expect(find).not.toHaveBeenCalled()
+  })
+
+  it('passes canonical SCIM denials and verified scope through the dispatcher', async () => {
+    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    const route = { metadata: { GET: { requireAuth: 'scim' } }, GET: handler }
+    const invalid = await dispatch(operations[0], 0, route)
+    expect(invalid.status).toBe(401)
+    expect(invalid.headers.get('content-type')).toBe('application/scim+json')
+    expect(handler).not.toHaveBeenCalled()
+
+    scimRouteAuthenticator = async () => ({
+      ok: false,
+      response: new Response('limited', { status: 429, headers: { 'retry-after': '7', 'content-type': 'application/scim+json' } }),
+    })
+    const limited = await dispatch(operations[0], 1, route)
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('retry-after')).toBe('7')
+    expect(limited.headers.get('content-type')).toBe('application/scim+json')
+    expect(handler).not.toHaveBeenCalled()
+
+    scimRouteAuthenticator = resolveScimContext
+    const rawToken = `omscim_${'a'.repeat(64)}`
+    find.mockResolvedValue([{ id: 'active-token', tokenHash: 'scim-hash', ssoConfigId: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1' }])
+    findOne.mockImplementation(async (entity: unknown) => entity === ScimToken ? null : {
+      id: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1', isActive: true, jitEnabled: false,
+    })
+    mockCompare.mockImplementation(async (value: string, hash: string) => value === rawToken && hash === 'scim-hash')
+    expect((await dispatch(operations[0], 2, route, 'route-file', rawToken)).status).toBe(204)
+    expect(handler).toHaveBeenCalledWith(expect.any(Request), {
+      auth: null, params: { id: 'user-1' },
+      scimContext: expect.objectContaining({ ssoConfigId: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1' }),
+    })
+  })
+
+  it.each([
+    { requireAuth: 'scim' },
+    { requireAuth: 'customer', requireFeatures: ['staff.view'] },
+    { requireAuth: 'unknown' },
+  ])('fails closed for unavailable or invalid auth configuration %j', async (metadata) => {
+    scimRouteAuthenticator = undefined
+    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    expect((await dispatch(operations[0], 0, { metadata, GET: handler })).status).toBe(503)
+    expect(handler).not.toHaveBeenCalled()
+    expect(find).not.toHaveBeenCalled()
+  })
+
+  it.each(['customer', 'scim'])('requires %s auth before emitting a successful response', async (requireAuth) => {
+    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    const beforeAuth = () => new Response(null, { status: 204 })
+    expect((await dispatch(operations[0], 0, { metadata: { requireAuth }, beforeAuth, GET: handler })).status).toBe(503)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('keeps custom authentication with the route and injects no verifier context', async () => {
+    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    expect((await dispatch(operations[0], 0, { metadata: { requireAuth: 'custom' }, GET: handler })).status).toBe(204)
+    expect(handler).toHaveBeenCalledWith(expect.any(Request), { params: { id: 'user-1' }, auth: null })
+    expect(createRequestContainer).not.toHaveBeenCalled()
+  })
 
   it.each(operations)('rejects $name before generic credential lookup or either bcrypt path', async (operation) => {
     for (let index = 0; index < 10; index++) {
