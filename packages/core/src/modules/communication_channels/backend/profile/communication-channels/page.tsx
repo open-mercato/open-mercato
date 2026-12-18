@@ -523,7 +523,7 @@ export default function ProfileCommunicationChannelsPage() {
             }
             if (ps === 'failed') {
               return (
-                <Tag variant="error" dot title={errorTitle} className="max-w-60">
+                <Tag variant="error" dot title={errorTitle} className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
                   {t('communication_channels.push.status.pushDrivenFailed', 'Push connection failed')}
                 </Tag>
               )
@@ -535,6 +535,7 @@ export default function ProfileCommunicationChannelsPage() {
               <Tag
                 variant="success"
                 dot
+                className="h-auto min-h-6 max-w-60 whitespace-normal py-1"
                 title={t(
                   'communication_channels.profile.actions.pollNowPushDriven',
                   'This channel is push-driven — inbound messages arrive over the provider connection, so polling does not apply.',
@@ -546,21 +547,21 @@ export default function ProfileCommunicationChannelsPage() {
           }
           if (ps === 'active' && row.original.pushExpired) {
             return (
-              <Tag variant="warning" dot className="max-w-60">
+              <Tag variant="warning" dot className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
                 {t('communication_channels.push.status.expired', 'Push expired — re-register to resume delivery')}
               </Tag>
             )
           }
           if (ps === 'active') {
             return (
-              <Tag variant="success" dot>
+              <Tag variant="success" dot className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
                 {t('communication_channels.push.status.active', 'Push active')}
               </Tag>
             )
           }
           if (ps === 'failed') {
             return (
-              <Tag variant="error" dot title={errorTitle} className="max-w-60">
+              <Tag variant="error" dot title={errorTitle} className="h-auto min-h-6 max-w-60 whitespace-normal py-1">
                 {t('communication_channels.push.status.failed', 'Push failed — using polling')}
               </Tag>
             )

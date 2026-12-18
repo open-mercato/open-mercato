@@ -770,3 +770,26 @@ root Assets platform-template-parity-followup.md/json and raw evidence. No
 source/PR write follows exact lease release; pre-existing pkarw assignment and
 root ci-monitoring marker remain. No base push, PR merge, force/history rewrite,
 new PR/dependency/provider/tool/credential or protected12984 action.
+
+## Commissioned mobile push-status wrapping follow-up — 2026-12-18
+
+Owner: run `c061e01a-5b2d-4062-b4cf-72696a68f1a1`; observed head
+`8e6525c6df24938944f44dd60a18d117202e4f2f`. The root qualified the
+fixed-height Tag's multiline child overflow from both actual hosted failure
+screenshots (run `50211652649`, shard15/15). Limit this correction to the five
+local `pushStatus` Tags, reusing this page's existing
+`h-auto min-h-6 max-w-60 whitespace-normal py-1` pattern. Keep text, variants,
+dots, titles, capability/expiry/permission predicates and actions unchanged.
+
+### Phase 15: Qualify the bounded mobile layout correction
+
+- [x] 15.1 Verify fresh ownership/trust/head and preserve the original three-case spec, guards and source credits; run the exact preimage through the managed native runner. — exact8e6525; local3PASS/0fail/0flake/0skip, not a local red reproduction. Hosted native red remains separate evidence.
+- [ ] 15.2 Apply only the five qualified Tag classNames and prove unchanged native3case green plus genuine touch, full-label/menu ratio1, no document overflow and measured row containment.
+- [ ] 15.3 Re-review the tiny delta, deliver to this existing PR, preserve original provenance/QA requirements, and clean all owned resources before exact lease CAS deletion LAST.
+
+The local preimage result must remain visible alongside the hosted red; it is
+not permission to weaken an assertion, timeout, retry, viewport, runner,
+shared primitive or provider. The temporary native probe is disposable and
+will not ship. Historical15native passes still belong to9ec48e290b; this
+follow-up does not establish another whole-bundle QA round, current independent
+approval, full hosted CI or human batch QA.
