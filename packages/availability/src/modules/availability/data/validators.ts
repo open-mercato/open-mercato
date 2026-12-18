@@ -176,6 +176,13 @@ export const availabilityReleaseInputSchema = scopedSchema.extend({
   reason: z.string().trim().min(1).max(120),
 })
 
+/** `availability.commit` input (§4.1). The key has the bounds of `reserve`; the order id is a uuid. */
+export const availabilityCommitInputSchema = scopedSchema.extend({
+  idempotencyKey: availabilityReservationKeySchema,
+  orderId: uuid(),
+})
+
 export type AvailabilityReserveInput = z.infer<typeof availabilityReserveInputSchema>
 export type AvailabilityReserveRawInput = z.input<typeof availabilityReserveInputSchema>
 export type AvailabilityReleaseInput = z.infer<typeof availabilityReleaseInputSchema>
+export type AvailabilityCommitInput = z.infer<typeof availabilityCommitInputSchema>
