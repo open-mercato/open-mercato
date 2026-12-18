@@ -7,6 +7,21 @@ import { parseEmailThreadSummaryResponse, useEmailThreadSummary } from '../useEm
 
 const apiCallOrThrowMock = jest.fn()
 const reportErrorMock = jest.fn()
+const loggerWarnMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/logger')
+  return {
+    ...actual,
+    createLogger: (namespace: string) => {
+      const real = actual.createLogger(namespace)
+      return {
+        ...real,
+        warn: (...args: unknown[]) => loggerWarnMock(...args),
+      }
+    },
+  }
+})
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
@@ -24,8 +39,8 @@ const SUMMARY_PAYLOAD = {
   cached: false,
 }
 
-function httpError(status: number): Error {
-  return Object.assign(new Error(`Request failed (${status})`), { status })
+function httpError(status: number, body: Record<string, unknown> = {}): Error {
+  return Object.assign(new Error(`Request failed (${status})`), { ...body, status })
 }
 
 function resolveApiWith(payload: unknown) {
@@ -38,6 +53,7 @@ describe('useEmailThreadSummary', () => {
   beforeEach(() => {
     apiCallOrThrowMock.mockReset()
     reportErrorMock.mockReset()
+    loggerWarnMock.mockReset()
     unregisterReporter = registerTelemetryErrorReporter(reportErrorMock)
   })
 
@@ -137,7 +153,7 @@ describe('useEmailThreadSummary', () => {
     },
   )
 
-  it.each([401, 404, 403, 422])(
+  it.each([401, 403, 404, 409, 422, 423])(
     'maps an expected %i rejection to the failed reason without an error report',
     async (status) => {
       apiCallOrThrowMock.mockRejectedValue(httpError(status))
@@ -164,6 +180,18 @@ describe('useEmailThreadSummary', () => {
     expect(reportErrorMock).not.toHaveBeenCalled()
   })
 
+  it('shows the failed reason for a 429 that carries another rejection code', async () => {
+    apiCallOrThrowMock.mockRejectedValue(
+      httpError(429, { error: 'Active record lock limit reached', code: 'record_lock_quota_exceeded' }),
+    )
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
   it('reports a network failure that has no status', async () => {
     const error = new TypeError('Failed to fetch')
     apiCallOrThrowMock.mockRejectedValue(error)
@@ -179,7 +207,7 @@ describe('useEmailThreadSummary', () => {
     })
   })
 
-  it.each([400, 500, 503])('maps a thrown %i response to the failed reason and reports it', async (status) => {
+  it.each([400, 500, 502, 503])('maps a thrown %i response to the failed reason and reports it', async (status) => {
     const error = httpError(status)
     apiCallOrThrowMock.mockRejectedValue(error)
     const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
@@ -194,6 +222,69 @@ describe('useEmailThreadSummary', () => {
       code: 'customers.email_thread_summary_request_failed',
       attributes: { interactionId: INTERACTION_ID, status },
     })
+  })
+
+  it.each([
+    ['a non-object body', '<html>Gateway</html>'],
+    ['a null body', null],
+    ['a body without ok', { summary: SUMMARY_PAYLOAD.summary, sentiment: 'neutral', messageCount: 1 }],
+    ['an unknown sentiment', { ...SUMMARY_PAYLOAD, sentiment: 'furious' }],
+    ['a blank summary', { ...SUMMARY_PAYLOAD, summary: '   ' }],
+    ['a non-numeric message count', { ...SUMMARY_PAYLOAD, messageCount: '4' }],
+    ['an unknown refusal reason', { ok: false, reason: 'quota', detail: SUMMARY_PAYLOAD.summary }],
+  ])('logs and reports %s once without its text and shows the failed reason', async (_label, payload) => {
+    resolveApiWith(payload)
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(result.current.showSummary).toBe(false)
+    expect(result.current.summary).toBeNull()
+    expect(reportErrorMock).toHaveBeenCalledTimes(1)
+    const [reportedError, reportContext] = reportErrorMock.mock.calls[0] as [Error, Record<string, unknown>]
+    expect(reportedError.message).toBe('[internal] email_thread_summary_malformed_response')
+    expect(reportContext).toMatchObject({
+      module: 'customers',
+      code: 'customers.email_thread_summary_malformed_response',
+      attributes: expect.objectContaining({ interactionId: INTERACTION_ID }),
+    })
+    const malformedWarnings = loggerWarnMock.mock.calls.filter(
+      ([message]) => message === 'Email thread summary response was malformed',
+    )
+    expect(malformedWarnings).toHaveLength(1)
+    const serialized = JSON.stringify([reportErrorMock.mock.calls, loggerWarnMock.mock.calls])
+    expect(serialized).not.toContain('revised offer')
+    expect(serialized).not.toContain('Gateway')
+    expect(serialized).not.toContain('furious')
+    expect(serialized).not.toContain('quota')
+  })
+
+  it('logs the sorted top-level keys and the type of ok for a malformed body', async () => {
+    resolveApiWith({ sentiment: 'furious', ok: 'yes', summary: 'secret text' })
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(loggerWarnMock).toHaveBeenCalledWith('Email thread summary response was malformed', {
+      component: 'useEmailThreadSummary',
+      interactionId: INTERACTION_ID,
+      payloadType: 'object',
+      keys: ['ok', 'sentiment', 'summary'],
+      okType: 'string',
+    })
+  })
+
+  it('does not report a well-formed failed refusal', async () => {
+    resolveApiWith({ ok: false, reason: 'failed' })
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(reportErrorMock).not.toHaveBeenCalled()
+    expect(loggerWarnMock).not.toHaveBeenCalled()
   })
 
   it('retries after a failure and clears the hint once the summary arrives', async () => {
@@ -315,8 +406,12 @@ describe('parseEmailThreadSummaryResponse', () => {
     ['an unknown sentiment', { ...SUMMARY_PAYLOAD, sentiment: 'angry' }],
     ['an empty summary', { ...SUMMARY_PAYLOAD, summary: '   ' }],
     ['a non-numeric message count', { ...SUMMARY_PAYLOAD, messageCount: '4' }],
-  ])('treats %s as failed', (_label, payload) => {
-    expect(parseEmailThreadSummaryResponse(payload)).toEqual({ ok: false, reason: 'failed' })
+  ])('flags %s as malformed', (_label, payload) => {
+    expect(parseEmailThreadSummaryResponse(payload)).toEqual({ ok: false, reason: 'failed', malformed: true })
+  })
+
+  it('keeps a well-formed failed refusal apart from a malformed body', () => {
+    expect(parseEmailThreadSummaryResponse({ ok: false, reason: 'failed' })).toEqual({ ok: false, reason: 'failed' })
   })
 
   it('accepts a summary without the optional fields', () => {

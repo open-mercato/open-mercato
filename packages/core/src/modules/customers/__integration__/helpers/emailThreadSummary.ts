@@ -53,8 +53,6 @@ import {
  * meant for refusals that answer before any model call.
  */
 
-export const SUMMARY_RUNTIME_SETUP_TIMEOUT_MS = 120_000
-
 export const SUMMARIZE_FEATURE = 'customers.email.summarize'
 export const SUMMARY_AGENT_ID = 'customers.email_thread_summarizer'
 export const SEEDING_SKIP_REASON =
@@ -205,13 +203,13 @@ function loadSummaryRuntime(): Promise<SummaryRuntime> {
 }
 
 /**
- * Registers the one-time runtime bootstrap as a `beforeAll` hook with its own
- * bounded timeout, so a cold import cannot eat the test budget and no remote
- * fixture is created before the runtime is ready.
+ * Registers the one-time runtime bootstrap as a `beforeAll` hook, so a cold
+ * import cannot eat the test budget and no remote fixture is created before the
+ * runtime is ready. The hook runs under the spec's budget from
+ * `EXTENDED_TEST_TIMEOUTS_MS` in the Playwright config.
  */
 export function bootstrapSummaryRuntimeBeforeAll(): void {
   test.beforeAll(async () => {
-    test.setTimeout(SUMMARY_RUNTIME_SETUP_TIMEOUT_MS)
     await test.step('Bootstrap the application runtime for the summary route', async () => {
       const runtime = await loadSummaryRuntime()
       expect(typeof runtime.route.POST, 'the thread-summary route exports POST').toBe('function')

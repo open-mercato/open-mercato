@@ -292,12 +292,15 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
 
     const results = await Promise.all(Array.from({ length: 5 }, () => executeCreate(input)))
 
-    expect(results.filter((result) => result.inserted)).toHaveLength(1)
-    for (const result of results.filter((entry) => !entry.inserted)) {
-      expect(result.id).toBeNull()
-      expect(result.reason === undefined || result.reason === 'stale').toBe(true)
+    const winners = results.filter((result) => result.inserted)
+    const losers = results.filter((result) => !result.inserted)
+    expect(winners).toEqual([{ id: expect.any(String), inserted: true }])
+    expect(losers).toHaveLength(4)
+    for (const loser of losers) {
+      expect(loser).toEqual({ id: null, inserted: false })
+      expect(Object.keys(loser).sort()).toEqual(['id', 'inserted'])
     }
-    expect(await summaryRows(scope)).toHaveLength(1)
+    expect((await summaryRows(scope)).map((row) => row.id)).toEqual([winners[0].id])
     expect(await epochRows(scope.tenantId)).toHaveLength(1)
   })
 
@@ -418,6 +421,72 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
     expect(await pendingErasure).toBe(2)
     expect(await summaryRows(scope)).toEqual([])
     expect(await readSummaryEpoch(orm.em.fork(), scope.tenantId)).toBe(epochAtStart + 1)
+    expect(await executeCreate({ ...input, threadKey: `${input.threadKey}-after` })).toEqual({
+      id: null,
+      inserted: false,
+      reason: 'stale',
+    })
+  })
+
+  it('makes the first insert of a tenant wait for an uncommitted first erasure and then see the bumped epoch', async () => {
+    const scope = newScope()
+    const epochAtStart = await readSummaryEpoch(orm.em.fork(), scope.tenantId)
+    const input = buildInput(scope, { expectedEpoch: epochAtStart })
+    expect(epochAtStart).toBe(0)
+    expect(await epochRows(scope.tenantId)).toEqual([])
+
+    const erasure = orm.em.fork()
+    await erasure.begin()
+    let pendingCreate: Promise<EmailThreadSummaryCreateResult> | undefined
+    try {
+      const [{ pid: erasePid }] = await erasure.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
+      expect(await bumpEpochAndPurgeEmailThreadSummaries(erasure, { tenantId: scope.tenantId })).toBe(0)
+      pendingCreate = executeCreate(input)
+      await waitUntilBlockedBy(erasePid, pendingCreate)
+      await erasure.commit()
+    } catch (error) {
+      await erasure.rollback()
+      await pendingCreate?.catch(() => undefined)
+      throw error
+    }
+
+    expect(await pendingCreate).toEqual({ id: null, inserted: false, reason: 'stale' })
+    expect(await summaryRows(scope)).toEqual([])
+    expect(await epochRows(scope.tenantId)).toEqual([{ tenant_id: scope.tenantId, epoch: 1 }])
+  })
+
+  it('makes the first erasure of a tenant wait for an uncommitted first insert and then delete the inserted row', async () => {
+    const scope = newScope()
+    const epochAtStart = await readSummaryEpoch(orm.em.fork(), scope.tenantId)
+    const input = buildInput(scope, { expectedEpoch: epochAtStart })
+    expect(epochAtStart).toBe(0)
+    expect(await epochRows(scope.tenantId)).toEqual([])
+    const hold = holdNextEpochLock()
+
+    const pendingCreate = executeCreate(input)
+    let pendingErasure: Promise<number> | undefined
+    try {
+      const commandPid = await Promise.race([
+        hold.lockedBy,
+        pendingCreate.then(() => {
+          throw new Error('[internal] The command finished without taking the epoch lock')
+        }),
+      ])
+      pendingErasure = bumpEpochAndPurgeEmailThreadSummaries(orm.em.fork(), { tenantId: scope.tenantId })
+      await waitUntilBlockedBy(commandPid, pendingErasure)
+    } catch (error) {
+      hold.release()
+      await pendingCreate.catch(() => undefined)
+      await pendingErasure?.catch(() => undefined)
+      throw error
+    }
+    hold.release()
+
+    const created = await pendingCreate
+    expect(created).toEqual({ id: expect.any(String), inserted: true })
+    expect(await pendingErasure).toBe(1)
+    expect(await summaryRows(scope)).toEqual([])
+    expect(await epochRows(scope.tenantId)).toEqual([{ tenant_id: scope.tenantId, epoch: 1 }])
     expect(await executeCreate({ ...input, threadKey: `${input.threadKey}-after` })).toEqual({
       id: null,
       inserted: false,

@@ -20,6 +20,7 @@ import {
   seedInboundEmail,
   seedMailbox,
   sendReplyOnPerson,
+  settleEmailQueues,
   startSummaryHarness,
   type SummaryHarness,
 } from './helpers/emailThreadSummary'
@@ -84,6 +85,7 @@ test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache h
         parentMessageId: inbound.messageId,
       })
       expect(reply.threadId, 'the reply joins the thread of the inbound email').toBe(threadId)
+      await settleEmailQueues()
 
       const first = await harness.post(inbound.interactionId, { kind: 'session-cookie', token: viewer.token })
       expect(first.status, `first POST: ${JSON.stringify(first.body)}`).toBe(200)

@@ -44,6 +44,8 @@ type EmailThreadSummaryOutcome =
 const FAILED_OUTCOME: EmailThreadSummaryOutcome = { ok: false, reason: 'failed' }
 const RATE_LIMITED_OUTCOME: EmailThreadSummaryOutcome = { ok: false, reason: 'rateLimited' }
 const RATE_LIMITED_STATUS = 429
+const BAD_REQUEST_STATUS = 400
+const SERVER_ERROR_STATUS = 500
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -61,16 +63,22 @@ export function buildEmailThreadSummaryPath(interactionId: string): string {
   return `/api/customers/interactions/${encodeURIComponent(interactionId)}/thread-summary`
 }
 
-export function parseEmailThreadSummaryResponse(payload: unknown): EmailThreadSummaryOutcome {
-  if (!isRecord(payload)) return FAILED_OUTCOME
+export type EmailThreadSummaryParseResult =
+  | EmailThreadSummaryOutcome
+  | { ok: false; reason: 'failed'; malformed: true }
+
+const MALFORMED_RESULT: EmailThreadSummaryParseResult = { ok: false, reason: 'failed', malformed: true }
+
+export function parseEmailThreadSummaryResponse(payload: unknown): EmailThreadSummaryParseResult {
+  if (!isRecord(payload)) return MALFORMED_RESULT
   if (payload.ok === false) {
-    return isRefusalReason(payload.reason) ? { ok: false, reason: payload.reason } : FAILED_OUTCOME
+    return isRefusalReason(payload.reason) ? { ok: false, reason: payload.reason } : MALFORMED_RESULT
   }
-  if (payload.ok !== true) return FAILED_OUTCOME
+  if (payload.ok !== true) return MALFORMED_RESULT
   const { summary, sentiment, messageCount, generatedAt, cached } = payload
-  if (typeof summary !== 'string' || summary.trim().length === 0) return FAILED_OUTCOME
-  if (!isSentiment(sentiment)) return FAILED_OUTCOME
-  if (typeof messageCount !== 'number' || !Number.isFinite(messageCount)) return FAILED_OUTCOME
+  if (typeof summary !== 'string' || summary.trim().length === 0) return MALFORMED_RESULT
+  if (!isSentiment(sentiment)) return MALFORMED_RESULT
+  if (typeof messageCount !== 'number' || !Number.isFinite(messageCount)) return MALFORMED_RESULT
   return {
     ok: true,
     summary: {
@@ -83,15 +91,43 @@ export function parseEmailThreadSummaryResponse(payload: unknown): EmailThreadSu
   }
 }
 
+function describePayloadShape(payload: unknown): { payloadType: string; keys: string[]; okType: string } {
+  if (!isRecord(payload)) {
+    return { payloadType: payload === null ? 'null' : Array.isArray(payload) ? 'array' : typeof payload, keys: [], okType: 'undefined' }
+  }
+  return { payloadType: 'object', keys: Object.keys(payload).sort(), okType: typeof payload.ok }
+}
+
+function reportMalformedResponse(interactionId: string, payload: unknown): void {
+  const shape = describePayloadShape(payload)
+  logger.warn('Email thread summary response was malformed', {
+    component: 'useEmailThreadSummary',
+    interactionId,
+    ...shape,
+  })
+  reportTelemetryError(new Error('[internal] email_thread_summary_malformed_response'), {
+    module: 'customers',
+    code: 'customers.email_thread_summary_malformed_response',
+    attributes: { interactionId, payloadType: shape.payloadType, keys: shape.keys.join(','), okType: shape.okType },
+  })
+}
+
 function readErrorStatus(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null || !('status' in error)) return undefined
   return typeof error.status === 'number' ? error.status : undefined
 }
 
-const EXPECTED_REJECTION_STATUSES: ReadonlySet<number> = new Set([401, 403, 404, 422, RATE_LIMITED_STATUS])
+function readErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
+}
 
 function isExpectedRejection(status: number | undefined): boolean {
-  return status !== undefined && EXPECTED_REJECTION_STATUSES.has(status)
+  return status !== undefined && status > BAD_REQUEST_STATUS && status < SERVER_ERROR_STATUS
+}
+
+function isSummaryRateLimit(error: unknown, status: number | undefined): boolean {
+  return status === RATE_LIMITED_STATUS && readErrorCode(error) === undefined
 }
 
 export function useEmailThreadSummary(
@@ -139,7 +175,13 @@ export function useEmailThreadSummary(
       const call = runMutation
         ? await runMutation(operation, { id: interactionId, operation: 'summarizeEmailThread' })
         : await operation()
-      outcome = parseEmailThreadSummaryResponse(call.result)
+      const parsed = parseEmailThreadSummaryResponse(call.result)
+      if ('malformed' in parsed) {
+        reportMalformedResponse(interactionId, call.result)
+        outcome = FAILED_OUTCOME
+      } else {
+        outcome = parsed
+      }
     } catch (error) {
       const status = readErrorStatus(error)
       logger.warn('Email thread summary request failed', {
@@ -155,7 +197,7 @@ export function useEmailThreadSummary(
           attributes: { interactionId, status },
         })
       }
-      outcome = status === RATE_LIMITED_STATUS ? RATE_LIMITED_OUTCOME : FAILED_OUTCOME
+      outcome = isSummaryRateLimit(error, status) ? RATE_LIMITED_OUTCOME : FAILED_OUTCOME
     }
 
     if (requestTokenRef.current !== requestToken) return

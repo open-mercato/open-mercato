@@ -19,7 +19,7 @@ summaries; `summary` is encrypted) and `customer_email_thread_summary_epochs` (o
 tenant), plus an encryption-map backfill for `customers:customer_email_thread_summary` so tenants with
 encryption enabled store the summary encrypted from the first write.
 
-**Additive changes only** (`BACKWARD_COMPATIBILITY.md` §2, §7, §8, §9, §10):
+**Additive changes only** (`BACKWARD_COMPATIBILITY.md` §2, §4, §7, §8, §9, §10, §12):
 
 - API: `POST /api/customers/interactions/{id}/thread-summary` (get or generate; session only, API keys
   get 403).
@@ -28,9 +28,10 @@ encryption enabled store the summary encrypted from the first write.
   the timeline; generating one needs the new feature.
 - AI agent `customers.email_thread_summarizer` (object mode, tool-less, read-only). Object-mode agents
   that declare a structured `output` are no longer listed in the AI assistant launcher: the chat
-  transport refuses them. An object-mode agent without `output` stays listed.
+  transport refuses them. This also hides the existing `workflows.workflow_author`, which the launcher
+  listed but could not chat with. An object-mode agent without `output` stays listed.
 - DI keys `messageThreadReader` (messages) and `aiAgentObjectRunner` (implemented by ai_assistant), and
-  the shared port `@open-mercato/shared/lib/ai/agent-object-runner`.
+  the shared port at the new import path `@open-mercato/shared/lib/ai/agent-object-runner`.
 
 **GDPR.** Summaries are a cache derived from email. Any subject erasure that touches CRM, message or
 channel records deletes every stored summary in the request scope (organization or tenant); they are
