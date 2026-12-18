@@ -1602,10 +1602,6 @@ export type CustomerEmailThreadSentiment = 'positive' | 'neutral' | 'negative'
   name: 'customer_email_thread_summaries_key_uq',
   properties: ['tenantId', 'organizationId', 'entityId', 'threadKey', 'messageSetDigest', 'locale'],
 })
-@Index({
-  name: 'customer_email_thread_summaries_entity_idx',
-  properties: ['tenantId', 'organizationId', 'entityId'],
-})
 @Check({
   name: 'customer_email_thread_summaries_sentiment_chk',
   expression: `"sentiment" in ('positive', 'neutral', 'negative')`,

@@ -20,8 +20,6 @@ export class Migration20261218085900_customers extends Migration {
       primary key ("id"),
       constraint "customer_email_thread_summaries_sentiment_chk" check ("sentiment" in ('positive', 'neutral', 'negative'))
     );`)
-    this.addSql(`create index if not exists "customer_email_thread_summaries_entity_idx"
-      on "customer_email_thread_summaries" ("tenant_id", "organization_id", "entity_id");`)
     this.addSql(`do $$ begin
       if not exists (select 1 from pg_constraint where conname = 'customer_email_thread_summaries_key_uq') then
         alter table "customer_email_thread_summaries"

@@ -70,7 +70,7 @@ describe('useEmailThreadSummary', () => {
     expect(init.body).toBe('{}')
   })
 
-  it('does not call the API again when toggling back and forth', async () => {
+  it('asks the server again each time the summary is opened and shows the fresh answer', async () => {
     resolveApiWith(SUMMARY_PAYLOAD)
     const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
 
@@ -78,13 +78,32 @@ describe('useEmailThreadSummary', () => {
     await waitFor(() => expect(result.current.showSummary).toBe(true))
     act(() => result.current.toggle())
     expect(result.current.showSummary).toBe(false)
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+
+    resolveApiWith({ ...SUMMARY_PAYLOAD, summary: 'A new reply landed.', messageCount: 5, cached: false })
     act(() => result.current.toggle())
-    expect(result.current.showSummary).toBe(true)
+    expect(result.current.loading).toBe(true)
+    expect(result.current.showSummary).toBe(false)
+    await waitFor(() => expect(result.current.showSummary).toBe(true))
+
+    expect(result.current.summary).toMatchObject({ summary: 'A new reply landed.', messageCount: 5 })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops the earlier summary when reopening is refused', async () => {
+    resolveApiWith(SUMMARY_PAYLOAD)
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
     act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.showSummary).toBe(true))
     act(() => result.current.toggle())
 
-    expect(result.current.showSummary).toBe(true)
-    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    apiCallOrThrowMock.mockRejectedValueOnce(httpError(500))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(result.current.showSummary).toBe(false)
+    expect(result.current.summary).toBeNull()
   })
 
   it('ignores a second toggle while the first request is still running', async () => {
@@ -102,7 +121,7 @@ describe('useEmailThreadSummary', () => {
     expect(result.current.showSummary).toBe(true)
   })
 
-  it.each(['unavailable', 'forbidden', 'empty', 'failed'] as const)(
+  it.each(['unavailable', 'forbidden', 'empty', 'busy', 'failed'] as const)(
     'maps the %s refusal body to its reason and keeps the email visible',
     async (reason) => {
       resolveApiWith({ ok: false, reason })
@@ -118,7 +137,7 @@ describe('useEmailThreadSummary', () => {
     },
   )
 
-  it.each([404, 403, 422, 429])(
+  it.each([401, 404, 403, 422])(
     'maps an expected %i rejection to the failed reason without an error report',
     async (status) => {
       apiCallOrThrowMock.mockRejectedValue(httpError(status))
@@ -132,6 +151,33 @@ describe('useEmailThreadSummary', () => {
       expect(reportErrorMock).not.toHaveBeenCalled()
     },
   )
+
+  it('maps a 429 to the rateLimited reason without an error report', async () => {
+    apiCallOrThrowMock.mockRejectedValue(httpError(429))
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('rateLimited'))
+
+    expect(result.current.showSummary).toBe(false)
+    expect(result.current.loading).toBe(false)
+    expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a network failure that has no status', async () => {
+    const error = new TypeError('Failed to fetch')
+    apiCallOrThrowMock.mockRejectedValue(error)
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(reportErrorMock).toHaveBeenCalledWith(error, {
+      module: 'customers',
+      code: 'customers.email_thread_summary_request_failed',
+      attributes: { interactionId: INTERACTION_ID, status: undefined },
+    })
+  })
 
   it.each([400, 500, 503])('maps a thrown %i response to the failed reason and reports it', async (status) => {
     const error = httpError(status)
@@ -179,7 +225,7 @@ describe('useEmailThreadSummary', () => {
     expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the failed reason when the guarded mutation blocks the call', async () => {
+  it('shows the failed reason without an error report when the guarded mutation blocks the call', async () => {
     const runMutation = jest.fn(async () => {
       throw new Error('[internal] save blocked')
     })
@@ -189,6 +235,74 @@ describe('useEmailThreadSummary', () => {
     await waitFor(() => expect(result.current.refusal).toBe('failed'))
 
     expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a failure of the request sent through the guarded mutation runner', async () => {
+    const error = httpError(500)
+    apiCallOrThrowMock.mockRejectedValue(error)
+    const runMutation = jest.fn(<T,>(operation: () => Promise<T>) => operation())
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID, { runMutation }))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(reportErrorMock).toHaveBeenCalledWith(error, expect.objectContaining({ code: 'customers.email_thread_summary_request_failed' }))
+  })
+
+  it('does not update state or warn when unmounted before the response arrives', async () => {
+    let release: (value: unknown) => void = () => {}
+    apiCallOrThrowMock.mockReturnValue(new Promise((resolve) => { release = resolve }))
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { result, unmount } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+      act(() => result.current.toggle())
+      expect(result.current.loading).toBe(true)
+      const lastRendered = result.current
+      unmount()
+
+      await act(async () => {
+        release({ ok: true, status: 200, result: SUMMARY_PAYLOAD })
+      })
+
+      expect(result.current).toBe(lastRendered)
+      expect(consoleErrorSpy).not.toHaveBeenCalled()
+      expect(reportErrorMock).not.toHaveBeenCalled()
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+
+  it('does not apply an in-flight response to a row rerendered with another interaction id', async () => {
+    const otherInteractionId = '33333333-3333-4333-8333-333333333333'
+    let releaseFirst: (value: unknown) => void = () => {}
+    apiCallOrThrowMock.mockReturnValueOnce(new Promise((resolve) => { releaseFirst = resolve }))
+    const { result, rerender } = renderHook(({ id }) => useEmailThreadSummary(id), {
+      initialProps: { id: INTERACTION_ID },
+    })
+
+    act(() => result.current.toggle())
+    expect(result.current.loading).toBe(true)
+
+    rerender({ id: otherInteractionId })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.showSummary).toBe(false)
+
+    await act(async () => {
+      releaseFirst({ ok: true, status: 200, result: SUMMARY_PAYLOAD })
+    })
+    expect(result.current.showSummary).toBe(false)
+    expect(result.current.summary).toBeNull()
+    expect(result.current.loading).toBe(false)
+
+    resolveApiWith({ ...SUMMARY_PAYLOAD, summary: 'Summary of the other thread.' })
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.showSummary).toBe(true))
+
+    expect(result.current.summary?.summary).toBe('Summary of the other thread.')
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2)
+    expect(apiCallOrThrowMock.mock.calls[1][0]).toBe(`/api/customers/interactions/${otherInteractionId}/thread-summary`)
   })
 })
 
@@ -197,6 +311,7 @@ describe('parseEmailThreadSummaryResponse', () => {
     ['a missing payload', null],
     ['a payload without ok', { summary: 'text', sentiment: 'neutral', messageCount: 1 }],
     ['an unknown refusal reason', { ok: false, reason: 'rate_limited' }],
+    ['the client-only rateLimited reason', { ok: false, reason: 'rateLimited' }],
     ['an unknown sentiment', { ...SUMMARY_PAYLOAD, sentiment: 'angry' }],
     ['an empty summary', { ...SUMMARY_PAYLOAD, summary: '   ' }],
     ['a non-numeric message count', { ...SUMMARY_PAYLOAD, messageCount: '4' }],

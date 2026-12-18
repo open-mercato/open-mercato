@@ -4126,18 +4126,6 @@
           "columnNames": [
             "tenant_id",
             "organization_id",
-            "entity_id"
-          ],
-          "composite": true,
-          "constraint": false,
-          "keyName": "customer_email_thread_summaries_entity_idx",
-          "primary": false,
-          "unique": false
-        },
-        {
-          "columnNames": [
-            "tenant_id",
-            "organization_id",
             "entity_id",
             "thread_key",
             "message_set_digest",

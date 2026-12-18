@@ -3,13 +3,14 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { drainEventsQueue } from './helpers/inboundEmail'
 import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
   SUMMARIZE_FEATURE,
+  bootstrapSummaryRuntimeBeforeAll,
   countSummaryRowsForEntity,
-  createSummaryActor,
   createSummaryFixtureTracker,
   createSummaryPerson,
   finishSummaryScenario,
@@ -47,6 +48,8 @@ async function expectSummaryRowsAfterCleanup(personId: string, expected: number,
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-004: email thread summary lifecycle cleanup', () => {
+  bootstrapSummaryRuntimeBeforeAll()
+
   test('deleting an email and then the person removes the stored summaries', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     test.skip(!(await isChannelSeedingAvailable(request, adminToken)), SEEDING_SKIP_REASON)
@@ -55,10 +58,12 @@ test.describe('TC-CRM-EMAIL-SUM-004: email thread summary lifecycle cleanup', ()
     const tracker = createSummaryFixtureTracker(adminToken)
     let harness: SummaryHarness | null = null
     try {
-      const owner = await createSummaryActor(request, tracker, {
-        label: 'owner',
+      harness = await startSummaryHarness()
+      const owner = await createMinimalRoleUser(request, {
+        label: 'sum-004-owner',
         features: [...MAILBOX_OWNER_FEATURES, SUMMARIZE_FEATURE],
       })
+      tracker.scopedActors.push(owner)
       const session = { kind: 'session-cookie' as const, token: owner.token }
       const personEmail = `crm-email-sum-004-${stamp}@example.com`
       const personId = await createSummaryPerson(request, tracker, owner.token, {
@@ -84,8 +89,6 @@ test.describe('TC-CRM-EMAIL-SUM-004: email thread summary lifecycle cleanup', ()
         threadId: randomUUID(),
         messageId: `<sum-004-second-${stamp}@example.com>`,
       })
-
-      harness = await startSummaryHarness()
 
       const firstSummary = await harness.post(firstEmail.interactionId, session)
       expect(firstSummary.body, `first thread: ${JSON.stringify(firstSummary.body)}`).toMatchObject({

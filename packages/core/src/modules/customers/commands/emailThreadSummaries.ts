@@ -100,6 +100,7 @@ const createEmailThreadSummaryCommand: CommandHandler<
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
 
+    // Fork: em.transactional() copies the parent's identity map into the commit and merges the new row back, so the request EntityManager stays out of both.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
 

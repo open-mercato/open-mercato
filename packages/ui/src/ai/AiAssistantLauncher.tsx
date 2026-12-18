@@ -129,6 +129,7 @@ interface AgentsResponse {
     moduleId?: string | null
     mutationPolicy?: string | null
     executionMode?: string | null
+    hasOutputSchema?: boolean | null
     keywords?: string[] | null
     suggestions?: Array<{
       label?: string | null
@@ -158,7 +159,7 @@ function normalizeAgents(payload: AgentsResponse | null | undefined): AiAssistan
   for (const raw of payload.agents) {
     if (!raw || typeof raw.id !== 'string' || raw.id.length === 0) continue
     if (typeof raw.label !== 'string' || raw.label.length === 0) continue
-    if (raw.executionMode === 'object') continue
+    if (raw.executionMode === 'object' && raw.hasOutputSchema === true) continue
     result.push({
       id: raw.id,
       label: raw.label,

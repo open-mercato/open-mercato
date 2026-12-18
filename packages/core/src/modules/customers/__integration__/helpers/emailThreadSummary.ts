@@ -1,17 +1,17 @@
 import { createHash } from 'node:crypto'
-import { expect, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import {
+  apiRequest,
+  retryApiKeyVerification,
+  withCredentialIsolatedRequest,
+} from '@open-mercato/core/helpers/integration/api'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
-import {
-  createRoleFixture,
-  createUserFixture,
-  deleteRoleIfExists,
-  deleteUserIfExists,
-  setRoleAclFeatures,
-} from '@open-mercato/core/helpers/integration/authFixtures'
+import { deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   deleteChannelIfExists,
   purgeSeededInboundMessage,
@@ -19,10 +19,11 @@ import {
   seedInboundMessage,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { customerTestPassword, uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
+import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import type { ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   deleteFakeLlmUsageInDb,
   startFakeLlmServer,
@@ -33,6 +34,7 @@ import {
 import type { EmailThreadSummaryCreateResult } from '@open-mercato/core/modules/customers/commands/emailThreadSummaries'
 import type { EmailThreadSummaryCreateCommandInput } from '@open-mercato/core/modules/customers/data/validators'
 import type { EmailThreadMessageReader } from '@open-mercato/core/modules/customers/lib/personEmailThreads'
+import { waitForEmailQueuesToSettle } from './emailQueueSettle'
 import {
   INBOUND_APP_ROOT,
   createPersonWithEmail,
@@ -43,11 +45,15 @@ import {
 /**
  * Shared fixtures of the TC-CRM-EMAIL-SUM-* specs.
  *
- * The summary route is called in-process, so the model provider can be pointed
- * at the fake OpenAI-compatible server: `withFakeLlmEnvironment` only changes
- * the environment of the test process, and it removes every real provider key
- * for the duration of each call. No call of this module can reach a real model.
+ * Calls that may generate a summary run the route in-process, so the model
+ * provider can be pointed at the fake OpenAI-compatible server:
+ * `withFakeLlmEnvironment` only changes the environment of the test process,
+ * and it removes every real provider key for the duration of each call.
+ * `postSummaryOverHttp` goes through the app server's API dispatcher and is
+ * meant for refusals that answer before any model call.
  */
+
+export const SUMMARY_RUNTIME_SETUP_TIMEOUT_MS = 120_000
 
 export const SUMMARIZE_FEATURE = 'customers.email.summarize'
 export const SUMMARY_AGENT_ID = 'customers.email_thread_summarizer'
@@ -65,6 +71,7 @@ export const MAILBOX_OWNER_FEATURES = [
 const INTERACTIONS_PATH = '/api/customers/interactions'
 const PEOPLE_PATH = '/api/customers/people'
 const OUTBOUND_QUEUE = 'communication-channels-outbound'
+const EVENTS_QUEUE = 'events'
 const INTERACTION_ENTITY_ID = 'customers:customer_interaction'
 const FAKE_SENTIMENT = 'neutral'
 
@@ -88,7 +95,13 @@ export type SummarySentiment = 'positive' | 'neutral' | 'negative'
 export type SummaryCredential =
   | { kind: 'session-cookie'; token: string }
   | { kind: 'session-bearer'; token: string }
+
+export type SummaryScopeSelection = { selectedOrganizationId?: string; selectedTenantId?: string }
+
+export type HttpSummaryCaller =
+  | { kind: 'session'; token: string; selectedOrganizationId?: string }
   | { kind: 'api-key'; secret: string }
+  | { kind: 'anonymous' }
 
 export type SummaryBody = {
   ok?: boolean
@@ -99,6 +112,7 @@ export type SummaryBody = {
   cached?: boolean
   reason?: string
   error?: string
+  requiredFeatures?: string[]
 }
 
 export type SummaryCall = { status: number; body: SummaryBody | null }
@@ -121,18 +135,10 @@ export type StoredSummary = {
 
 export type SummaryHarness = {
   llm: FakeLlmServer
-  post: (interactionId: string, credential: SummaryCredential) => Promise<SummaryCall>
+  post: (interactionId: string, credential: SummaryCredential, scope?: SummaryScopeSelection) => Promise<SummaryCall>
   storeSummary: (input: StoredSummaryInput) => Promise<StoredSummary>
   chatRequests: () => RecordedLlmRequest[]
   close: () => Promise<void>
-}
-
-export type SummaryActor = {
-  userId: string
-  roleId: string
-  email: string
-  name: string
-  token: string
 }
 
 export type Mailbox = { channelId: string; address: string }
@@ -144,8 +150,9 @@ export type ThreadEmail = { interactionId: string; linkId: string; messageId: st
 export type SummaryFixtureTracker = {
   adminToken: string
   recordsToken: string
-  actors: SummaryActor[]
-  mailboxes: Array<{ ownerToken: string; channelId: string }>
+  scopedActors: ScopedActor[]
+  userIds: string[]
+  mailboxes: Array<{ ownerToken: string; channelId: string; shared: boolean }>
   seeded: Array<{ ownerToken: string; channelId: string; seeded: SeededInbound }>
   interactions: Array<{ ownerToken: string; id: string }>
   personIds: string[]
@@ -190,16 +197,84 @@ async function bootstrapSummaryRuntime(): Promise<SummaryRuntime> {
 }
 
 function loadSummaryRuntime(): Promise<SummaryRuntime> {
-  runtimePromise ??= bootstrapSummaryRuntime()
+  runtimePromise ??= bootstrapSummaryRuntime().catch((error: unknown) => {
+    runtimePromise = null
+    throw error
+  })
   return runtimePromise
 }
 
-function buildRouteRequest(path: string, credential: SummaryCredential): Request {
+/**
+ * Registers the one-time runtime bootstrap as a `beforeAll` hook with its own
+ * bounded timeout, so a cold import cannot eat the test budget and no remote
+ * fixture is created before the runtime is ready.
+ */
+export function bootstrapSummaryRuntimeBeforeAll(): void {
+  test.beforeAll(async () => {
+    test.setTimeout(SUMMARY_RUNTIME_SETUP_TIMEOUT_MS)
+    await test.step('Bootstrap the application runtime for the summary route', async () => {
+      const runtime = await loadSummaryRuntime()
+      expect(typeof runtime.route.POST, 'the thread-summary route exports POST').toBe('function')
+      expect(runtime.di.getDiRegistrars().length, 'the DI registrars are loaded').toBeGreaterThan(0)
+    })
+  })
+}
+
+function buildScopeCookies(scope: SummaryScopeSelection | undefined): string[] {
+  const cookies: string[] = []
+  if (scope?.selectedOrganizationId) cookies.push(`${SELECTED_ORGANIZATION_COOKIE}=${scope.selectedOrganizationId}`)
+  if (scope?.selectedTenantId) cookies.push(`${SELECTED_TENANT_COOKIE}=${scope.selectedTenantId}`)
+  return cookies
+}
+
+function buildRouteRequest(path: string, credential: SummaryCredential, scope?: SummaryScopeSelection): Request {
   const headers = new Headers({ 'content-type': 'application/json' })
-  if (credential.kind === 'session-cookie') headers.set('cookie', `auth_token=${credential.token}`)
+  const cookies = buildScopeCookies(scope)
+  if (credential.kind === 'session-cookie') cookies.unshift(`auth_token=${credential.token}`)
   if (credential.kind === 'session-bearer') headers.set('authorization', `Bearer ${credential.token}`)
-  if (credential.kind === 'api-key') headers.set('x-api-key', credential.secret)
+  if (cookies.length > 0) headers.set('cookie', cookies.join('; '))
   return new Request(new URL(path, resolveOrigin()), { method: 'POST', headers, body: JSON.stringify({}) })
+}
+
+function summaryPath(interactionId: string): string {
+  return `${INTERACTIONS_PATH}/${interactionId}/thread-summary`
+}
+
+async function readSummaryCall(response: APIResponse): Promise<SummaryCall> {
+  return { status: response.status(), body: parseSummaryBody(await response.text()) }
+}
+
+/**
+ * Sends `POST /api/customers/interactions/{id}/thread-summary` to the app
+ * server, through its API dispatcher (authentication, `requireFeatures`,
+ * selected organization). The app server uses its own model configuration, so
+ * use it only for calls that are refused before a model call.
+ */
+export async function postSummaryOverHttp(
+  request: APIRequestContext,
+  interactionId: string,
+  caller: HttpSummaryCaller,
+): Promise<SummaryCall> {
+  const path = summaryPath(interactionId)
+  if (caller.kind === 'session') {
+    const headers = caller.selectedOrganizationId
+      ? { Cookie: buildScopeCookies({ selectedOrganizationId: caller.selectedOrganizationId }).join('; ') }
+      : undefined
+    return readSummaryCall(await apiRequest(request, 'POST', path, { token: caller.token, data: {}, headers }))
+  }
+  if (caller.kind === 'api-key') {
+    const secret = caller.secret
+    return withCredentialIsolatedRequest(async (isolated) =>
+      readSummaryCall(
+        await retryApiKeyVerification(() =>
+          isolated.post(path, { headers: { 'content-type': 'application/json', 'x-api-key': secret }, data: {} }),
+        ),
+      ),
+    )
+  }
+  return withCredentialIsolatedRequest(async (isolated) =>
+    readSummaryCall(await isolated.post(path, { headers: { 'content-type': 'application/json' }, data: {} })),
+  )
 }
 
 function parseSummaryBody(raw: string): SummaryBody | null {
@@ -300,16 +375,17 @@ async function storeSummaryInProcess(runtime: SummaryRuntime, input: StoredSumma
 }
 
 /**
- * Boots the app runtime in the test process (once per worker), starts the fake
- * model server and returns callers that run only inside `withFakeLlmEnvironment`.
+ * Starts the fake model server and returns in-process callers that run only
+ * inside `withFakeLlmEnvironment`. The app runtime is booted once per worker by
+ * {@link bootstrapSummaryRuntimeBeforeAll}.
  */
 export async function startSummaryHarness(): Promise<SummaryHarness> {
   const runtime = await loadSummaryRuntime()
   const llm = await startFakeLlmServer({ object: buildDigestSummary })
   return {
     llm,
-    post: async (interactionId, credential) => {
-      const request = buildRouteRequest(`${INTERACTIONS_PATH}/${interactionId}/thread-summary`, credential)
+    post: async (interactionId, credential, scope) => {
+      const request = buildRouteRequest(summaryPath(interactionId), credential, scope)
       const response = await withFakeLlmEnvironment(llm, () =>
         runtime.route.POST(request, { params: Promise.resolve({ id: interactionId }) }),
       )
@@ -327,34 +403,33 @@ export async function startSummaryHarness(): Promise<SummaryHarness> {
   }
 }
 
+/**
+ * `adminToken` deletes the users listed in `userIds`; `recordsToken` deletes the
+ * people. Actors made by `createMinimalRoleUser` / `createMultiOrgAdmin` go to
+ * `scopedActors` and are removed last, through their own cleanup.
+ */
 export function createSummaryFixtureTracker(adminToken: string, recordsToken: string = adminToken): SummaryFixtureTracker {
-  return { adminToken, recordsToken, actors: [], mailboxes: [], seeded: [], interactions: [], personIds: [] }
+  return {
+    adminToken,
+    recordsToken,
+    scopedActors: [],
+    userIds: [],
+    mailboxes: [],
+    seeded: [],
+    interactions: [],
+    personIds: [],
+  }
 }
 
-export async function createSummaryActor(
-  request: APIRequestContext,
-  tracker: SummaryFixtureTracker,
-  input: { label: string; features: string[] },
-): Promise<SummaryActor> {
-  const scope = getTokenScope(tracker.adminToken)
-  const suffix = uniqueSuffix()
-  const roleName = `qa_crm_email_sum_${input.label}_${suffix}`
-  const email = `qa-crm-email-sum-${input.label}-${suffix}@acme.com`
-  const name = `Summary${input.label}${suffix} Actor`
-  const password = customerTestPassword()
-  const actor: SummaryActor = { userId: '', roleId: '', email, name, token: '' }
-  tracker.actors.push(actor)
-  actor.roleId = await createRoleFixture(request, tracker.adminToken, { name: roleName, tenantId: scope.tenantId })
-  await setRoleAclFeatures(request, tracker.adminToken, { roleId: actor.roleId, features: input.features })
-  actor.userId = await createUserFixture(request, tracker.adminToken, {
-    email,
-    password,
-    organizationId: scope.organizationId,
-    roles: [roleName],
-    name,
+export async function readUserDisplayName(request: APIRequestContext, token: string, userId: string): Promise<string> {
+  const response = await apiRequest(request, 'GET', `/api/auth/users?ids=${encodeURIComponent(userId)}&pageSize=1`, {
+    token,
   })
-  actor.token = await getAuthToken(request, email, password)
-  return actor
+  expect(response.status(), 'GET /api/auth/users should return 200').toBe(200)
+  const body = await readJsonSafe<{ items?: Array<{ id?: string; name?: string | null }> }>(response)
+  const name = body?.items?.find((item) => item.id === userId)?.name ?? ''
+  expect(name.length, 'the actor should have a display name').toBeGreaterThan(0)
+  return name
 }
 
 export async function createSummaryPerson(
@@ -378,13 +453,16 @@ export async function seedMailbox(
   tracker: SummaryFixtureTracker,
   ownerToken: string,
   label: string,
+  options: { shared?: boolean } = {},
 ): Promise<Mailbox> {
+  const shared = options.shared === true
   const address = `tc-crm-email-sum-${label}-${uniqueSuffix()}@test-seed.local`
   const channelId = await seedConnectedChannel(request, ownerToken, {
     displayName: `TC-CRM-EMAIL-SUM ${label}`,
     externalIdentifier: address,
+    shared,
   })
-  tracker.mailboxes.push({ ownerToken, channelId })
+  tracker.mailboxes.push({ ownerToken, channelId, shared })
   return { channelId, address }
 }
 
@@ -426,14 +504,30 @@ export async function waitForEmailInteraction(
   throw new Error(`[internal] Timed out waiting for ${label}`)
 }
 
+function workersAreManaged(): boolean {
+  return (
+    parseBooleanToken(process.env.AUTO_SPAWN_WORKERS) ?? parseBooleanToken(process.env.OM_AUTO_SPAWN_WORKERS) ?? true
+  )
+}
+
 /**
- * Drains the outbound and events queues once more, so no delivery or link
- * write is still pending when a thread window is read.
+ * Waits until no delivery or link write is pending on the outbound and events
+ * queues, so a thread window read next sees the final `updatedAt` of every
+ * message. With app-managed workers the queues are probed until they stay idle;
+ * otherwise they are drained in this process until two passes run no job.
  */
 export async function settleEmailQueues(): Promise<void> {
-  for (let pass = 0; pass < 2; pass += 1) {
-    await drainIntegrationQueue(OUTBOUND_QUEUE, { appRoot: INBOUND_APP_ROOT })
-    await drainEventsQueue()
+  if (workersAreManaged()) {
+    await waitForEmailQueuesToSettle(INBOUND_APP_ROOT)
+    return
+  }
+  const deadline = Date.now() + 30_000
+  let idlePasses = 0
+  while (idlePasses < 2) {
+    if (Date.now() >= deadline) throw new Error('[internal] Timed out waiting for email queues to settle')
+    const outboundJobs = await drainIntegrationQueue(OUTBOUND_QUEUE, { appRoot: INBOUND_APP_ROOT })
+    const eventJobs = await drainIntegrationQueue(EVENTS_QUEUE, { appRoot: INBOUND_APP_ROOT })
+    idlePasses = outboundJobs + eventJobs === 0 ? idlePasses + 1 : 0
   }
 }
 
@@ -518,6 +612,16 @@ export async function countSummaryRowsForEntity(entityId: string): Promise<numbe
   })
 }
 
+export async function listSummaryOrganizationIdsForEntity(entityId: string): Promise<string[]> {
+  return withClient(async (client) => {
+    const result = await client.query<{ organization_id: string }>(
+      'select organization_id::text as organization_id from customer_email_thread_summaries where entity_id = $1 order by organization_id',
+      [entityId],
+    )
+    return result.rows.map((row) => row.organization_id)
+  })
+}
+
 export async function countSummaryRowsInOrganization(tenantId: string, organizationId: string): Promise<number> {
   return withClient(async (client) => {
     const result = await client.query<{ total: number }>(
@@ -564,15 +668,17 @@ export async function cleanupSummaryFixtures(request: APIRequestContext, tracker
     await purgeSeededInboundMessage(request, entry.ownerToken, entry.channelId, entry.seeded)
   }
   for (const mailbox of tracker.mailboxes) {
-    await deleteChannelIfExists(request, mailbox.ownerToken, mailbox.channelId)
+    await deleteChannelIfExists(request, mailbox.ownerToken, mailbox.channelId, { shared: mailbox.shared })
   }
   for (const personId of tracker.personIds) {
     await deleteEntityIfExists(request, tracker.recordsToken, PEOPLE_PATH, personId)
   }
   await deleteSummaryRowsForEntities(tracker.personIds).catch(() => undefined)
-  for (const actor of tracker.actors) {
-    await deleteUserIfExists(request, tracker.adminToken, actor.userId || null)
-    await deleteRoleIfExists(request, tracker.adminToken, actor.roleId || null)
+  for (const userId of tracker.userIds) {
+    await deleteUserIfExists(request, tracker.adminToken, userId)
+  }
+  for (const actor of tracker.scopedActors) {
+    await actor.cleanup().catch(() => undefined)
   }
 }
 

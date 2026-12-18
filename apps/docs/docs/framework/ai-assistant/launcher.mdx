@@ -18,7 +18,7 @@ Per-page triggers (the People list `Ask AI` button, the deal-detail header trigg
 ## What ships
 
 - A rounded-rectangle pill button in the topbar that mirrors the global-search trigger styling (`Sparkles` icon + "AI" label + `⌘L` kbd hint).
-- A modal dialog with a search input and arrow-key navigation listing every typed agent the caller is allowed to invoke. Object-mode agents (`executionMode: 'object'`) are not listed, because they return structured output and cannot be chatted with.
+- A modal dialog with a search input and arrow-key navigation listing every typed agent the caller is allowed to invoke. Agents the chat transport refuses are not listed: object-mode agents (`executionMode: 'object'`) that declare a structured `output` schema (`hasOutputSchema: true` in the agents API). An object-mode agent without `output` can still be chatted with and stays listed.
 - Per-row "Can write" badge for agents whose effective `mutationPolicy` is `confirm-required` or `destructive-confirm-required`.
 - An `<AiChat>` right-side sheet opened on agent select.
 - A global keyboard binding for **Cmd/Ctrl+L** (preventing the browser's default focus-address-bar binding when an Open Mercato page has focus).

@@ -388,6 +388,14 @@ describe('POST /api/customers/interactions/[id]/thread-summary — contract', ()
     expect(openApi.methods.POST.errors.map((entry) => entry.status)).toEqual([400, 401, 403, 404, 422, 429])
     expect(routeDefault).toBe(POST)
   })
+
+  it('documents busy as a 200 refusal next to the other reasons', () => {
+    const [okResponse] = openApi.methods.POST.responses
+    const refusal = { ok: false, reason: 'busy' }
+    expect(okResponse.schema.safeParse(refusal).success).toBe(true)
+    expect(okResponse.schema.safeParse({ ok: false, reason: 'pending' }).success).toBe(false)
+    expect(openApi.methods.POST.description).toContain('reason=busy')
+  })
 })
 
 describe('POST /api/customers/interactions/[id]/thread-summary — caller checks', () => {
@@ -539,6 +547,64 @@ describe('POST /api/customers/interactions/[id]/thread-summary — anchor readab
       expect(read).toHaveBeenCalled()
       expect(epochOrder).toBeLessThan(Math.min(...read.mock.invocationCallOrder))
     }
+  })
+})
+
+describe('POST /api/customers/interactions/[id]/thread-summary — organization scope', () => {
+  it('serves an anchor in the selected organization to a caller whose home organization is another one', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: OTHER_ORGANIZATION_ID })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: ORGANIZATION_ID,
+      filterIds: [ORGANIZATION_ID],
+      allowedIds: [ORGANIZATION_ID, OTHER_ORGANIZATION_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const { status, body } = await callRoute()
+
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ ok: true, cached: false, summary: SUMMARY_TEXT })
+    const [, , anchorWhere, , anchorScope] = harness.findAnchor.mock.calls[0] as unknown[]
+    expect(anchorWhere).toEqual({ id: INTERACTION_ID, tenantId: TENANT_ID, deletedAt: null, interactionType: 'email' })
+    expect(anchorScope).toEqual({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID })
+    expect(harness.rbacService.loadAcl).toHaveBeenCalledWith(USER_ID, { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID })
+    expect((harness.findSummary.mock.calls[0] as unknown[])[2]).toMatchObject({ organizationId: ORGANIZATION_ID })
+    const { input, ctx } = lastCommandCall()
+    expect(input).toMatchObject({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID })
+    expect(ctx.selectedOrganizationId).toBe(ORGANIZATION_ID)
+    expect(ctx.organizationIds).toEqual([ORGANIZATION_ID])
+    expect(mockRunEmailThreadSummary.mock.calls[0][0]).toMatchObject({
+      authContext: { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID, userId: USER_ID },
+    })
+  })
+
+  it('lets a super admin with no organization selected reach generation for an anchor in any organization', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: OTHER_ORGANIZATION_ID,
+      isSuperAdmin: true,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    harness.rbacService.loadAcl.mockResolvedValue({ features: [], isSuperAdmin: true, organizations: null })
+
+    const { status, body } = await callRoute()
+
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ ok: true, cached: false, summary: SUMMARY_TEXT })
+    expect(harness.rbacService.loadAcl).toHaveBeenCalledWith(USER_ID, { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID })
+    expect(mockRunEmailThreadSummary).toHaveBeenCalledTimes(1)
+    expect(mockRunEmailThreadSummary.mock.calls[0][0]).toMatchObject({
+      authContext: { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID, features: [], isSuperAdmin: true },
+    })
+    const { input, ctx } = lastCommandCall()
+    expect(input).toMatchObject({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID })
+    expect(ctx.selectedOrganizationId).toBe(ORGANIZATION_ID)
   })
 })
 
@@ -748,13 +814,15 @@ describe('POST /api/customers/interactions/[id]/thread-summary — generation ga
     expectNoGeneration()
   })
 
-  it('answers failed without a model call while another request holds the single-flight marker', async () => {
+  it('answers busy without a model call while another request holds the single-flight marker', async () => {
     harness.cache.get.mockResolvedValue('token-of-the-request-in-flight')
 
     const { status, body } = await callRoute()
 
     expect(status).toBe(200)
-    expect(body).toEqual({ ok: false, reason: 'failed' })
+    expect(body).toEqual({ ok: false, reason: 'busy' })
+    expect(mockLoggerWarn).not.toHaveBeenCalled()
+    expect(mockReportError).not.toHaveBeenCalled()
     expect(harness.cache.set).not.toHaveBeenCalled()
     expect(harness.cache.delete).not.toHaveBeenCalled()
     expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
@@ -934,7 +1002,7 @@ describe('POST /api/customers/interactions/[id]/thread-summary — generation an
     expect(lastCommandCall().input.expectedEpoch).toBe(3)
   })
 
-  it('re-reads the winner on a fresh fork when the command lost the insert race', async () => {
+  it('re-reads the winner on the route EntityManager when the command lost the insert race', async () => {
     harness.commandBus.execute.mockResolvedValue({ result: { id: null, inserted: false }, logEntry: null })
     harness.findSummary.mockResolvedValueOnce(null).mockResolvedValueOnce(buildStoredSummary())
 
@@ -950,12 +1018,14 @@ describe('POST /api/customers/interactions/[id]/thread-summary — generation an
       cached: true,
     })
     expect(harness.findSummary).toHaveBeenCalledTimes(2)
-    expect(harness.rootEm.fork).toHaveBeenCalledTimes(2)
+    expect(harness.rootEm.fork).toHaveBeenCalledTimes(1)
     const [firstEm, , firstWhere] = harness.findSummary.mock.calls[0] as unknown[]
     const [secondEm, secondEntity, secondWhere, , secondScope] = harness.findSummary.mock.calls[1] as unknown[]
     expect(firstEm).toBe(harness.forks[0])
-    expect(secondEm).toBe(harness.forks[1])
-    expect(secondEm).not.toBe(firstEm)
+    expect(secondEm).toBe(harness.forks[0])
+    expect(Math.min(...harness.findSummary.mock.invocationCallOrder.slice(1))).toBeGreaterThan(
+      harness.commandBus.execute.mock.invocationCallOrder[0],
+    )
     expect(secondEntity).toBe(CustomerEmailThreadSummary)
     expect(secondWhere).toEqual(firstWhere)
     expect(secondScope).toEqual({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID })

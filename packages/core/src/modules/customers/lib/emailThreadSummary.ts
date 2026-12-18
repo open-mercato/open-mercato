@@ -5,7 +5,7 @@ export const EMAIL_THREAD_SUMMARY_SCHEMA_NAME = 'CustomersEmailThreadSummary'
 export const EMAIL_THREAD_SUMMARY_FEATURE = 'customers.email.summarize'
 export const EMAIL_THREAD_SUMMARY_RESOURCE_KIND = 'customers.email_thread_summary'
 export const EMAIL_THREAD_SUMMARY_ENTITY_TYPE = 'customers:customer_email_thread_summary'
-export const EMAIL_THREAD_SUMMARY_PROMPT_VERSION = 'v2'
+export const EMAIL_THREAD_SUMMARY_PROMPT_VERSION = 'v3'
 export const EMAIL_THREAD_SUMMARY_WINDOW_SIZE = 12
 export const EMAIL_THREAD_SUMMARY_BODY_CAP = 4000
 export const EMAIL_THREAD_SUMMARY_SUBJECT_CAP = 300
@@ -103,14 +103,18 @@ function resolveStaffKey(
   return staffUserId ? `user:${staffUserId}` : null
 }
 
+const HEADER_FIELD_SEPARATORS = /[[\],\u060c\u3001]/g
+
 /**
  * Header values come from the sender and are unbounded. They sit on the block
- * header line of the prompt, so they are flattened to one line and capped.
+ * header line of the prompt, so they are flattened to one line, lose the
+ * characters that delimit header fields and are capped.
  */
 function flattenHeaderValue(value: string | null | undefined, cap: number): string | null {
   const flattened = (value ?? '')
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
+    .replace(HEADER_FIELD_SEPARATORS, ' ')
     .replace(/[\s\u0085\u001c-\u001e]+/g, ' ')
     .trim()
   if (flattened.length === 0) return null
@@ -124,14 +128,14 @@ function capWholeCodePoints(value: string, cap: number): string {
   return value.slice(0, endsOnHighSurrogate ? cap - 1 : cap)
 }
 
-const STAFF_LABEL_LOOKALIKE = /^team\s*member\b/i
+const STAFF_LABEL_LOOKALIKE = /team[^\p{L}\p{N}]*member/iu
 
 /**
  * "Team member N" is the label the system prompt reserves for tenant staff, so
- * an external sender may not carry it as a display name or address.
+ * an external display name or address that contains it anywhere is dropped.
  */
 function flattenSenderPart(value: string | null | undefined): string | null {
-  const flattened = flattenHeaderValue((value ?? '').replace(/[[\]]/g, ' '), EMAIL_THREAD_SUMMARY_SENDER_PART_CAP)
+  const flattened = flattenHeaderValue(value, EMAIL_THREAD_SUMMARY_SENDER_PART_CAP)
   return flattened !== null && STAFF_LABEL_LOOKALIKE.test(flattened) ? null : flattened
 }
 
@@ -166,7 +170,7 @@ export function buildEmailThreadSummaryPrompt(input: EmailThreadSummaryPromptInp
 
   const subject =
     newestFirst
-      .map((message) => flattenHeaderValue((message.subject ?? '').replace(/[[\]]/g, ' '), EMAIL_THREAD_SUMMARY_SUBJECT_CAP))
+      .map((message) => flattenHeaderValue(message.subject, EMAIL_THREAD_SUMMARY_SUBJECT_CAP))
       .find((candidate) => candidate !== null) ?? '(no subject)'
   const language = LANGUAGE_NAMES[input.locale] ?? input.locale
   const staffNumbers = new Map<string, number>()

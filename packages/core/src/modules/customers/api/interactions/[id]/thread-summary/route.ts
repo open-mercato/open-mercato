@@ -59,7 +59,7 @@ export const metadata = {
   },
 }
 
-const refusalReasonSchema = z.enum(['unavailable', 'forbidden', 'empty', 'failed'])
+const refusalReasonSchema = z.enum(['unavailable', 'forbidden', 'empty', 'busy', 'failed'])
 
 const summaryResponseSchema = z.object({
   ok: z.literal(true),
@@ -137,6 +137,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const viewerUserId = auth.sub
 
   const container = await createRequestContainer()
+  // Fork: the decrypted anchor and thread rows stay out of the identity map of the request EntityManager that the guards, the AI runtime and the command bus share.
   const em = (container.resolve('em') as EntityManager).fork()
 
   const epoch = await readSummaryEpoch(em, tenantId)
@@ -243,7 +244,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     messageSetDigest,
     locale,
   })
-  if (!flight.acquired) return refusal('failed')
+  if (!flight.acquired) return refusal('busy')
 
   try {
     const guardResult = await runRouteMutationGuards({
@@ -346,13 +347,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       return refusal('failed')
     }
 
-    const winner = await findOneWithDecryption(
-      (container.resolve('em') as EntityManager).fork(),
-      CustomerEmailThreadSummary,
-      summaryKey,
-      undefined,
-      dataScope,
-    )
+    const winner = await findOneWithDecryption(em, CustomerEmailThreadSummary, summaryKey, undefined, dataScope)
     if (!winner) return refusal('failed')
     return NextResponse.json({
       ok: true,
@@ -375,7 +370,8 @@ export const openApi = {
       description:
         'Returns the stored summary of the thread the email belongs to, as the caller can read it, or generates one. '
         + 'Reading a stored summary needs customers.interactions.view; generating needs customers.email.summarize. '
-        + 'Session only: API keys are refused. Refusals are 200 bodies with ok=false.',
+        + 'Session only: API keys are refused. Refusals are 200 bodies with ok=false; '
+        + 'reason=busy means another request is generating the same summary right now and the caller may retry shortly.',
       tags: ['Customers', 'Email'],
       responses: [
         {

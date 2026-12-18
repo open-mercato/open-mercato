@@ -17,6 +17,8 @@ const REFUSAL_COPY: Array<{ reason: EmailThreadSummaryRefusal; text: string }> =
   { reason: 'unavailable', text: 'AI is not configured for this workspace.' },
   { reason: 'forbidden', text: "You don't have permission to generate summaries." },
   { reason: 'empty', text: 'This thread has no text to summarize.' },
+  { reason: 'busy', text: 'A summary of this thread is being generated. Try again in a moment.' },
+  { reason: 'rateLimited', text: 'Too many summaries requested. Wait a minute and try again.' },
   { reason: 'failed', text: 'Could not generate the summary. Try again.' },
 ]
 
@@ -31,11 +33,16 @@ describe('EmailSummaryToggle', () => {
     )
 
     const toggle = screen.getByRole('button', { name: 'Summarize' })
-    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(toggle).not.toHaveAttribute('aria-pressed')
+    expect(toggle).not.toHaveAttribute('aria-disabled')
+    expect(toggle).not.toHaveAttribute('aria-busy')
     expect(toggle).toHaveAttribute('type', 'button')
     expect(toggle).toHaveAttribute('data-slot', 'button')
     expect(toggle).toBeEnabled()
     expect(screen.queryByTestId('email-summary-hint')).toBeNull()
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('')
+    expect(status).toHaveClass('sr-only')
 
     fireEvent.click(toggle)
     expect(onToggle).toHaveBeenCalledTimes(1)
@@ -47,11 +54,13 @@ describe('EmailSummaryToggle', () => {
       { dict: en },
     )
 
-    expect(screen.getByRole('button', { name: 'Show email' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Show email' })).not.toHaveAttribute('aria-pressed')
     expect(screen.queryByRole('button', { name: 'Summarize' })).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('AI summary shown.')
+    expect(screen.queryByTestId('email-summary-hint')).toBeNull()
   })
 
-  it('is disabled and labelled Summarizing… while loading', () => {
+  it('keeps focus and marks itself busy instead of disabled while loading', () => {
     const onToggle = jest.fn()
     renderWithProviders(
       <EmailSummaryToggle showSummary={false} loading refusal={null} onToggle={onToggle} />,
@@ -59,10 +68,33 @@ describe('EmailSummaryToggle', () => {
     )
 
     const toggle = screen.getByTestId('email-summary-toggle')
-    expect(toggle).toBeDisabled()
+    toggle.focus()
+    expect(toggle).toHaveFocus()
+    expect(toggle).not.toBeDisabled()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    expect(toggle).toHaveAttribute('aria-busy', 'true')
+    expect(toggle).toHaveClass('bg-bg-disabled', 'text-text-disabled', 'border-border-disabled')
     expect(toggle).toHaveTextContent('Summarizing…')
     fireEvent.click(toggle)
     expect(onToggle).not.toHaveBeenCalled()
+    expect(screen.getByTestId('email-summary-status')).toHaveTextContent('')
+  })
+
+  it('keeps one live region mounted while its text changes', () => {
+    const { rerender } = renderWithProviders(
+      <EmailSummaryToggle showSummary={false} loading={false} refusal={null} onToggle={jest.fn()} />,
+      { dict: en },
+    )
+    const status = screen.getByRole('status')
+    expect(status).toHaveAttribute('aria-live', 'polite')
+
+    rerender(<EmailSummaryToggle showSummary={false} loading={false} refusal="busy" onToggle={jest.fn()} />)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('A summary of this thread is being generated. Try again in a moment.')
+
+    rerender(<EmailSummaryToggle showSummary loading={false} refusal={null} onToggle={jest.fn()} />)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('AI summary shown.')
   })
 
   it.each(REFUSAL_COPY)('renders the $reason hint as muted text and keeps the button enabled', ({ reason, text }) => {
@@ -73,7 +105,10 @@ describe('EmailSummaryToggle', () => {
 
     const hint = screen.getByTestId('email-summary-hint')
     expect(hint).toHaveTextContent(text)
-    expect(hint).toHaveClass('text-muted-foreground')
+    const status = screen.getByRole('status')
+    expect(status).toContainElement(hint)
+    expect(status).toHaveClass('text-muted-foreground')
+    expect(status).not.toHaveClass('sr-only')
     expect(screen.getByRole('button', { name: 'Summarize' })).toBeEnabled()
   })
 

@@ -9,11 +9,13 @@ import type { GuardedMutationRunner } from './hooks/useInteractionMutations'
 const logger = createLogger('customers')
 
 const SENTIMENTS = ['positive', 'neutral', 'negative'] as const
-const REFUSAL_REASONS = ['unavailable', 'forbidden', 'empty', 'failed'] as const
+const REFUSAL_REASONS = ['unavailable', 'forbidden', 'empty', 'busy', 'failed'] as const
 
 export type EmailThreadSentiment = (typeof SENTIMENTS)[number]
 
-export type EmailThreadSummaryRefusal = (typeof REFUSAL_REASONS)[number]
+type EmailThreadSummaryServerRefusal = (typeof REFUSAL_REASONS)[number]
+
+export type EmailThreadSummaryRefusal = EmailThreadSummaryServerRefusal | 'rateLimited'
 
 export type EmailThreadSummary = {
   summary: string
@@ -40,6 +42,8 @@ type EmailThreadSummaryOutcome =
   | { ok: false; reason: EmailThreadSummaryRefusal }
 
 const FAILED_OUTCOME: EmailThreadSummaryOutcome = { ok: false, reason: 'failed' }
+const RATE_LIMITED_OUTCOME: EmailThreadSummaryOutcome = { ok: false, reason: 'rateLimited' }
+const RATE_LIMITED_STATUS = 429
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -49,7 +53,7 @@ function isSentiment(value: unknown): value is EmailThreadSentiment {
   return typeof value === 'string' && SENTIMENTS.some((sentiment) => sentiment === value)
 }
 
-function isRefusalReason(value: unknown): value is EmailThreadSummaryRefusal {
+function isRefusalReason(value: unknown): value is EmailThreadSummaryServerRefusal {
   return typeof value === 'string' && REFUSAL_REASONS.some((reason) => reason === value)
 }
 
@@ -84,7 +88,7 @@ function readErrorStatus(error: unknown): number | undefined {
   return typeof error.status === 'number' ? error.status : undefined
 }
 
-const EXPECTED_REJECTION_STATUSES: ReadonlySet<number> = new Set([403, 404, 422, 429])
+const EXPECTED_REJECTION_STATUSES: ReadonlySet<number> = new Set([401, 403, 404, 422, RATE_LIMITED_STATUS])
 
 function isExpectedRejection(status: number | undefined): boolean {
   return status !== undefined && EXPECTED_REJECTION_STATUSES.has(status)
@@ -122,13 +126,16 @@ export function useEmailThreadSummary(
     setRefusal(null)
 
     let outcome: EmailThreadSummaryOutcome
+    const request = { sent: false }
     try {
-      const operation = () =>
-        apiCallOrThrow<unknown>(buildEmailThreadSummaryPath(interactionId), {
+      const operation = () => {
+        request.sent = true
+        return apiCallOrThrow<unknown>(buildEmailThreadSummaryPath(interactionId), {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({}),
         })
+      }
       const call = runMutation
         ? await runMutation(operation, { id: interactionId, operation: 'summarizeEmailThread' })
         : await operation()
@@ -139,15 +146,16 @@ export function useEmailThreadSummary(
         component: 'useEmailThreadSummary',
         interactionId,
         status,
+        requestSent: request.sent,
       })
-      if (!isExpectedRejection(status)) {
+      if (request.sent && !isExpectedRejection(status)) {
         reportTelemetryError(error, {
           module: 'customers',
           code: 'customers.email_thread_summary_request_failed',
           attributes: { interactionId, status },
         })
       }
-      outcome = FAILED_OUTCOME
+      outcome = status === RATE_LIMITED_STATUS ? RATE_LIMITED_OUTCOME : FAILED_OUTCOME
     }
 
     if (requestTokenRef.current !== requestToken) return
@@ -158,6 +166,7 @@ export function useEmailThreadSummary(
       setShowSummary(true)
       return
     }
+    setSummary(null)
     setRefusal(outcome.reason)
   }, [interactionId, runMutation])
 
@@ -167,12 +176,8 @@ export function useEmailThreadSummary(
       setShowSummary(false)
       return
     }
-    if (summary) {
-      setShowSummary(true)
-      return
-    }
     void requestSummary()
-  }, [requestSummary, showSummary, summary])
+  }, [requestSummary, showSummary])
 
   return { showSummary, loading, summary, refusal, toggle }
 }

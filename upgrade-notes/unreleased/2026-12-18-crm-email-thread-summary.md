@@ -27,7 +27,8 @@ encryption enabled store the summary encrypted from the first write.
   summary needs only `customers.interactions.view` and the same record and email-visibility checks as
   the timeline; generating one needs the new feature.
 - AI agent `customers.email_thread_summarizer` (object mode, tool-less, read-only). Object-mode agents
-  are no longer listed in the AI assistant launcher, where they could not be used.
+  that declare a structured `output` are no longer listed in the AI assistant launcher: the chat
+  transport refuses them. An object-mode agent without `output` stays listed.
 - DI keys `messageThreadReader` (messages) and `aiAgentObjectRunner` (implemented by ai_assistant), and
   the shared port `@open-mercato/shared/lib/ai/agent-object-runner`.
 

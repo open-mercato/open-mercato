@@ -3,12 +3,13 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
   SUMMARIZE_FEATURE,
+  bootstrapSummaryRuntimeBeforeAll,
   countSummaryRowsForEntity,
-  createSummaryActor,
   createSummaryFixtureTracker,
   createSummaryPerson,
   finishSummaryScenario,
@@ -33,6 +34,8 @@ export const integrationMeta = { dependsOnModules: ['communication_channels', 'm
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-002: email thread summary privacy between two users', () => {
+  bootstrapSummaryRuntimeBeforeAll()
+
   test('a teammate who cannot read the private email gets a summary built without it', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     test.skip(!(await isChannelSeedingAvailable(request, adminToken)), SEEDING_SKIP_REASON)
@@ -42,14 +45,17 @@ test.describe('TC-CRM-EMAIL-SUM-002: email thread summary privacy between two us
     const tracker = createSummaryFixtureTracker(adminToken)
     let harness: SummaryHarness | null = null
     try {
-      const owner = await createSummaryActor(request, tracker, {
-        label: 'owner',
+      harness = await startSummaryHarness()
+      const owner = await createMinimalRoleUser(request, {
+        label: 'sum-002-owner',
         features: [...MAILBOX_OWNER_FEATURES, SUMMARIZE_FEATURE],
       })
-      const teammate = await createSummaryActor(request, tracker, {
-        label: 'teammate',
+      tracker.scopedActors.push(owner)
+      const teammate = await createMinimalRoleUser(request, {
+        label: 'sum-002-teammate',
         features: ['customers.people.view', 'customers.interactions.view', SUMMARIZE_FEATURE],
       })
+      tracker.scopedActors.push(teammate)
       const personEmail = `crm-email-sum-002-${stamp}@example.com`
       const personId = await createSummaryPerson(request, tracker, owner.token, {
         label: `Sum002 ${stamp}`,
@@ -85,8 +91,6 @@ test.describe('TC-CRM-EMAIL-SUM-002: email thread summary privacy between two us
         { token: owner.token, data: { visibility: 'shared' } },
       )
       expect(share.status(), 'the author marks one email shared').toBe(200)
-
-      harness = await startSummaryHarness()
 
       const ownerFirst = await harness.post(sharedEmail.interactionId, { kind: 'session-cookie', token: owner.token })
       expect(ownerFirst.status, `owner POST: ${JSON.stringify(ownerFirst.body)}`).toBe(200)

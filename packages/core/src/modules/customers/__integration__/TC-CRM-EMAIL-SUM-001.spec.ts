@@ -3,18 +3,19 @@ import { expect, test } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
-import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
   SUMMARIZE_FEATURE,
+  bootstrapSummaryRuntimeBeforeAll,
   buildDigestSummary,
   countSummaryAgentRuns,
   countSummaryRowsForEntity,
-  createSummaryActor,
   createSummaryFixtureTracker,
   createSummaryPerson,
   finishSummaryScenario,
+  readUserDisplayName,
   readUserMessageText,
   seedInboundEmail,
   seedMailbox,
@@ -38,6 +39,8 @@ export const integrationMeta = { dependsOnModules: ['communication_channels', 'm
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache hit', () => {
+  bootstrapSummaryRuntimeBeforeAll()
+
   test('the first POST generates one summary and the second answers from the stored row', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     test.skip(!(await isChannelSeedingAvailable(request, adminToken)), SEEDING_SKIP_REASON)
@@ -47,11 +50,13 @@ test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache h
     const tracker = createSummaryFixtureTracker(adminToken)
     let harness: SummaryHarness | null = null
     try {
-      const viewer = await createSummaryActor(request, tracker, {
-        label: 'viewer',
+      harness = await startSummaryHarness()
+      const viewer = await createMinimalRoleUser(request, {
+        label: 'sum-001-viewer',
         features: [...MAILBOX_OWNER_FEATURES, SUMMARIZE_FEATURE],
       })
-      const viewerScope = getTokenScope(viewer.token)
+      tracker.scopedActors.push(viewer)
+      const viewerName = await readUserDisplayName(request, adminToken, viewer.userId)
       const personEmail = `crm-email-sum-001-${stamp}@example.com`
       const personId = await createSummaryPerson(request, tracker, viewer.token, {
         label: `Sum001 ${stamp}`,
@@ -80,8 +85,6 @@ test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache h
       })
       expect(reply.threadId, 'the reply joins the thread of the inbound email').toBe(threadId)
 
-      harness = await startSummaryHarness()
-
       const first = await harness.post(inbound.interactionId, { kind: 'session-cookie', token: viewer.token })
       expect(first.status, `first POST: ${JSON.stringify(first.body)}`).toBe(200)
       expect(first.body).toMatchObject({ ok: true, cached: false, sentiment: 'neutral', messageCount: 2 })
@@ -97,7 +100,7 @@ test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache h
       expect(userMessage, 'the prompt holds the reply').toContain(replyBody)
       expect(userMessage, 'the staff sender is labelled neutrally').toContain('Team member 1')
       expect(userMessage, 'the prompt has no viewer-relative label').not.toMatch(/\bYou\b/)
-      expect(userMessage, "the prompt does not name the viewer").not.toContain(viewer.name)
+      expect(userMessage, "the prompt does not name the viewer").not.toContain(viewerName)
       expect(userMessage, "the prompt does not hold the viewer's email").not.toContain(viewer.email)
       expect(await countSummaryRowsForEntity(personId), 'one summary row is stored').toBe(1)
 
@@ -113,7 +116,7 @@ test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache h
       expect(harness.chatRequests(), 'the cache hit makes no model request').toHaveLength(1)
       expect(await countSummaryRowsForEntity(personId), 'the cache hit stores nothing').toBe(1)
       expect(
-        await countSummaryAgentRuns(viewerScope.tenantId, viewer.userId),
+        await countSummaryAgentRuns(viewer.tenantId, viewer.userId),
         'no agent run trace is stored for the summarizer',
       ).toBe(0)
     } finally {

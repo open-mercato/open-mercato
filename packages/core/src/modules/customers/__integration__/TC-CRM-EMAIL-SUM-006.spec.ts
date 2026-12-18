@@ -16,6 +16,7 @@ import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
   SUMMARIZE_FEATURE,
+  bootstrapSummaryRuntimeBeforeAll,
   countSummaryRowsForEntity,
   countSummaryRowsInOrganization,
   createSummaryFixtureTracker,
@@ -155,21 +156,21 @@ async function withErasureScenario(
   let organizationId: string | null = null
   let harness: SummaryHarness | null = null
   try {
+    harness = await startSummaryHarness()
     organizationId = await createOrganizationFixture(request, superadminToken, {
       name: `TC-CRM-EMAIL-SUM-006 ${label} ${stamp}`,
       tenantId,
     })
     const email = `qa-crm-email-sum-006-${label}-${stamp}@acme.com`
     const password = customerTestPassword()
-    const name = `Summary006${stamp} Owner`
     const userId = await createUserFixture(request, superadminToken, {
       email,
       password,
       organizationId,
       roles: [],
-      name,
+      name: `Summary006${stamp} Owner`,
     })
-    tracker.actors.push({ userId, roleId: '', email, name, token: '' })
+    tracker.userIds.push(userId)
     await setUserAclVisibility(request, superadminToken, {
       userId,
       organizations: [organizationId],
@@ -180,7 +181,6 @@ async function withErasureScenario(
     expect(getTokenScope(ownerToken).organizationId, 'the owner works in the dedicated organization').toBe(
       organizationId,
     )
-    harness = await startSummaryHarness()
     await run({
       stamp,
       tenantId,
@@ -230,6 +230,8 @@ async function withErasureScenario(
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-006: GDPR erasure purges email thread summaries', () => {
+  bootstrapSummaryRuntimeBeforeAll()
+
   test('erasing a person removes the summaries of the scope, also one generated after the preview', async ({ request }) => {
     await withErasureScenario(request, 'person', async (scenario) => {
       const { stamp, tracker, harness, ownerToken, session, tenantId, organizationId } = scenario

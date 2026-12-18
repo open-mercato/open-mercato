@@ -70,7 +70,7 @@ describe('<AiAssistantLauncher>', () => {
     expect(screen.getByText('Catalog Assistant')).toBeInTheDocument()
   }, 60_000)
 
-  it('lists chat agents only and leaves object-mode agents out of the picker', async () => {
+  it('leaves out only the agents the chat transport cannot run', async () => {
     apiCallMock.mockImplementation(async (url: string) => {
       if (url === '/api/ai_assistant/health') {
         return { ok: true, result: { healthy: true } }
@@ -81,9 +81,15 @@ describe('<AiAssistantLauncher>', () => {
           result: {
             aiConfigured: true,
             agents: [
-              { id: 'catalog.catalog_assistant', label: 'Catalog Assistant', executionMode: 'chat' },
+              { id: 'catalog.catalog_assistant', label: 'Catalog Assistant', executionMode: 'chat', hasOutputSchema: false },
               { id: 'customers.account_assistant', label: 'Account Assistant' },
-              { id: 'customers.email_thread_summarizer', label: 'Email thread summarizer', executionMode: 'object' },
+              { id: 'partner.object_chat', label: 'Object agent without output', executionMode: 'object', hasOutputSchema: false },
+              {
+                id: 'customers.email_thread_summarizer',
+                label: 'Email thread summarizer',
+                executionMode: 'object',
+                hasOutputSchema: true,
+              },
             ],
           },
         }
@@ -104,10 +110,11 @@ describe('<AiAssistantLauncher>', () => {
     expect(await screen.findByRole('dialog', { name: 'AI assistants' })).toBeInTheDocument()
     expect(screen.getByText('Catalog Assistant')).toBeInTheDocument()
     expect(screen.getByText('Account Assistant')).toBeInTheDocument()
+    expect(screen.getByText('Object agent without output')).toBeInTheDocument()
     expect(screen.queryByText('Email thread summarizer')).toBeNull()
   }, 60_000)
 
-  it('renders nothing when the caller can only reach object-mode agents', async () => {
+  it('renders nothing when the caller can only reach agents the chat transport cannot run', async () => {
     apiCallMock.mockImplementation(async (url: string) => {
       if (url === '/api/ai_assistant/health') {
         return { ok: true, result: { healthy: true } }
@@ -118,7 +125,12 @@ describe('<AiAssistantLauncher>', () => {
           result: {
             aiConfigured: true,
             agents: [
-              { id: 'customers.email_thread_summarizer', label: 'Email thread summarizer', executionMode: 'object' },
+              {
+                id: 'customers.email_thread_summarizer',
+                label: 'Email thread summarizer',
+                executionMode: 'object',
+                hasOutputSchema: true,
+              },
             ],
           },
         }

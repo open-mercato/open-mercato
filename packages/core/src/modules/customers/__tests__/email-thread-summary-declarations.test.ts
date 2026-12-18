@@ -11,6 +11,7 @@ import { features } from '../acl'
 import { register } from '../di'
 import defaultEncryptionMaps, { emailThreadSummaryEncryptionMap } from '../encryption'
 import privacy from '../privacy'
+import { setup } from '../setup'
 import { createFakeDatabase } from '../lib/__tests__/emailThreadSummaryKysely'
 
 const tenantId = '00000000-0000-4000-8000-000000000001'
@@ -74,6 +75,10 @@ describe('customers ACL: AI email thread summaries', () => {
       module: 'customers',
       dependsOn: ['customers.interactions.view'],
     })
+  })
+
+  it('grants the summarize feature to the default employee role', () => {
+    expect(setup.defaultRoleFeatures?.employee).toContain('customers.email.summarize')
   })
 })
 

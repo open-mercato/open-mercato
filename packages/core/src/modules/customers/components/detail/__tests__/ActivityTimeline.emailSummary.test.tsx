@@ -31,6 +31,7 @@ const REFUSAL_COPY = [
   { reason: 'unavailable', text: 'AI is not configured for this workspace.' },
   { reason: 'forbidden', text: "You don't have permission to generate summaries." },
   { reason: 'empty', text: 'This thread has no text to summarize.' },
+  { reason: 'busy', text: 'A summary of this thread is being generated. Try again in a moment.' },
   { reason: 'failed', text: 'Could not generate the summary. Try again.' },
 ]
 
@@ -73,7 +74,7 @@ describe('ActivityTimeline email summary toggle', () => {
   it('renders the toggle for a channel email whose _integrations were emptied by the enricher', () => {
     renderTimeline([createEmail()])
 
-    expect(screen.getByRole('button', { name: 'Summarize' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Summarize' })).not.toHaveAttribute('aria-pressed')
     expect(screen.getByText('Hello, please send the revised offer.')).toBeInTheDocument()
   })
 
@@ -110,7 +111,7 @@ describe('ActivityTimeline email summary toggle', () => {
     expect(reply).not.toHaveClass('h-auto')
   })
 
-  it('swaps the preview for the summary view and back without a second request', async () => {
+  it('swaps the preview for the summary view and back, asking the server again on reopen', async () => {
     resolveApiWith(SUMMARY_PAYLOAD)
     renderTimeline([createEmail()])
 
@@ -124,17 +125,23 @@ describe('ActivityTimeline email summary toggle', () => {
     expect(screen.queryByText('Hello, please send the revised offer.')).toBeNull()
     expect(screen.getByText('Re: Revised offer')).toBeInTheDocument()
 
+    expect(screen.getByRole('status')).toHaveTextContent('AI summary shown.')
+
     const showEmail = screen.getByRole('button', { name: 'Show email' })
-    expect(showEmail).toHaveAttribute('aria-pressed', 'true')
+    expect(showEmail).not.toHaveAttribute('aria-pressed')
     fireEvent.click(showEmail)
 
     expect(screen.queryByTestId('email-thread-summary')).toBeNull()
     expect(screen.getByText('Hello, please send the revised offer.')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Summarize' }))
-    expect(screen.getByTestId('email-thread-summary-text').textContent).toBe(SUMMARY_TEXT)
     expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+
+    resolveApiWith({ ...SUMMARY_PAYLOAD, summary: 'Updated after a new reply.', messageCount: 4 })
+    fireEvent.click(screen.getByRole('button', { name: 'Summarize' }))
+    expect((await screen.findByTestId('email-thread-summary-text')).textContent).toBe('Updated after a new reply.')
+    expect(screen.getByText('AI summary · latest messages included: 4')).toBeInTheDocument()
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2)
     expect(apiCallOrThrowMock.mock.calls[0][0]).toBe('/api/customers/interactions/email-1/thread-summary')
+    expect(apiCallOrThrowMock.mock.calls[1][0]).toBe('/api/customers/interactions/email-1/thread-summary')
   })
 
   it.each([
@@ -150,7 +157,7 @@ describe('ActivityTimeline email summary toggle', () => {
     expect((await screen.findByTestId('email-thread-summary-text')).textContent).toBe(SUMMARY_TEXT)
   })
 
-  it('shows Summarizing… and disables the toggle while the request runs', async () => {
+  it('shows Summarizing… and marks the toggle busy while the request runs', async () => {
     let release: (value: unknown) => void = () => {}
     apiCallOrThrowMock.mockReturnValue(new Promise((resolve) => { release = resolve }))
     renderTimeline([createEmail()])
@@ -158,11 +165,16 @@ describe('ActivityTimeline email summary toggle', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Summarize' }))
 
     const toggle = screen.getByTestId('email-summary-toggle')
-    expect(toggle).toBeDisabled()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    expect(toggle).toHaveAttribute('aria-busy', 'true')
     expect(toggle).toHaveTextContent('Summarizing…')
+    fireEvent.click(toggle)
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
 
     release({ ok: true, status: 200, result: SUMMARY_PAYLOAD })
-    expect(await screen.findByRole('button', { name: 'Show email' })).toBeEnabled()
+    const showEmail = await screen.findByRole('button', { name: 'Show email' })
+    expect(showEmail).not.toHaveAttribute('aria-disabled')
+    expect(showEmail).not.toHaveAttribute('aria-busy')
   })
 
   it.each(REFUSAL_COPY)('renders the $reason refusal inline and keeps the email preview', async ({ reason, text }) => {
@@ -173,7 +185,7 @@ describe('ActivityTimeline email summary toggle', () => {
 
     const hint = await screen.findByTestId('email-summary-hint')
     expect(hint).toHaveTextContent(text)
-    expect(hint).toHaveClass('text-muted-foreground')
+    expect(screen.getByRole('status')).toHaveClass('text-muted-foreground')
     expect(screen.queryByTestId('email-thread-summary')).toBeNull()
     expect(screen.getByText('Hello, please send the revised offer.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Summarize' })).toBeEnabled()
@@ -190,6 +202,18 @@ describe('ActivityTimeline email summary toggle', () => {
     )
     expect(screen.queryByTestId('email-thread-summary')).toBeNull()
     expect(screen.getByRole('button', { name: 'Summarize' })).toBeEnabled()
+  })
+
+  it('renders the rateLimited hint when the request is throttled', async () => {
+    apiCallOrThrowMock.mockRejectedValue(httpError(429))
+    renderTimeline([createEmail()])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Summarize' }))
+
+    expect(await screen.findByTestId('email-summary-hint')).toHaveTextContent(
+      'Too many summaries requested. Wait a minute and try again.',
+    )
+    expect(screen.queryByTestId('email-thread-summary')).toBeNull()
   })
 
   it('keeps each email row on its own summary state', async () => {

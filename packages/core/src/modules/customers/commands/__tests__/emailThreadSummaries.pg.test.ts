@@ -24,6 +24,20 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({ translate: (_key: string, fallback?: string) => fallback ?? _key }),
 }))
 
+type EpochLockHold = (transactionalEm: EntityManager) => Promise<void>
+const mockEpochLockHold: { current: EpochLockHold | null } = { current: null }
+jest.mock('../../lib/emailThreadSummaryStore', () => {
+  const actual: typeof import('../../lib/emailThreadSummaryStore') = jest.requireActual('../../lib/emailThreadSummaryStore')
+  return {
+    ...actual,
+    lockSummaryEpoch: async (transactionalEm: EntityManager, tenantId: string) => {
+      const epoch = await actual.lockSummaryEpoch(transactionalEm, tenantId)
+      if (mockEpochLockHold.current) await mockEpochLockHold.current(transactionalEm)
+      return epoch
+    },
+  }
+})
+
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 const DB = { dbName: 'thread_summary', user: 'thread_summary', password: 'thread_summary' }
@@ -97,6 +111,7 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
 
   beforeEach(() => {
     loggedActions.length = 0
+    mockEpochLockHold.current = null
   })
 
   function newScope(tenantId: string = randomUUID()): Scope {
@@ -185,10 +200,24 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
         [blockerPid],
       )
       if (rows[0].waiting > 0) return
-      if (settled) throw new Error('[internal] The command finished without waiting for the erasure transaction')
+      if (settled) throw new Error('[internal] The waiting transaction finished without waiting for the blocker')
       await new Promise((resolve) => setTimeout(resolve, 25))
     }
-    throw new Error('[internal] The command never waited for the erasure transaction')
+    throw new Error('[internal] The waiting transaction never waited for the blocker')
+  }
+
+  function holdNextEpochLock(): { lockedBy: Promise<number>; release: () => void } {
+    let publishPid: (pid: number) => void = () => undefined
+    let release: () => void = () => undefined
+    const lockedBy = new Promise<number>((resolve) => { publishPid = resolve })
+    const released = new Promise<void>((resolve) => { release = resolve })
+    mockEpochLockHold.current = async (transactionalEm) => {
+      mockEpochLockHold.current = null
+      const [{ pid }] = await transactionalEm.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
+      publishPid(pid)
+      await released
+    }
+    return { lockedBy, release }
   }
 
   it('inserts the epoch row and the summary for the first summary of a tenant', async () => {
@@ -357,6 +386,43 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
     expect(await pending).toEqual({ id: null, inserted: false, reason: 'stale' })
     expect(await summaryRows(scope)).toEqual([])
     expect(await readSummaryEpoch(orm.em.fork(), scope.tenantId)).toBe(epochAtStart + 1)
+  })
+
+  it('makes an erasure that races an uncommitted insert wait and then delete the inserted row', async () => {
+    const scope = newScope()
+    expect(await executeCreate(buildInput(scope))).toMatchObject({ inserted: true })
+    const epochAtStart = await readSummaryEpoch(orm.em.fork(), scope.tenantId)
+    const input = buildInput(scope, { expectedEpoch: epochAtStart })
+    const hold = holdNextEpochLock()
+
+    const pendingCreate = executeCreate(input)
+    let pendingErasure: Promise<number> | undefined
+    try {
+      const commandPid = await Promise.race([
+        hold.lockedBy,
+        pendingCreate.then(() => {
+          throw new Error('[internal] The command finished without taking the epoch lock')
+        }),
+      ])
+      pendingErasure = bumpEpochAndPurgeEmailThreadSummaries(orm.em.fork(), { tenantId: scope.tenantId })
+      await waitUntilBlockedBy(commandPid, pendingErasure)
+    } catch (error) {
+      hold.release()
+      await pendingCreate.catch(() => undefined)
+      await pendingErasure?.catch(() => undefined)
+      throw error
+    }
+    hold.release()
+
+    expect(await pendingCreate).toEqual({ id: expect.any(String), inserted: true })
+    expect(await pendingErasure).toBe(2)
+    expect(await summaryRows(scope)).toEqual([])
+    expect(await readSummaryEpoch(orm.em.fork(), scope.tenantId)).toBe(epochAtStart + 1)
+    expect(await executeCreate({ ...input, threadKey: `${input.threadKey}-after` })).toEqual({
+      id: null,
+      inserted: false,
+      reason: 'stale',
+    })
   })
 
   it('leaves another organization and another tenant untouched by an organization-scoped purge', async () => {
