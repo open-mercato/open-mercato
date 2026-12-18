@@ -499,6 +499,75 @@ describe('checkout.session.update', () => {
   })
 })
 
+describe('checkout.session.update — step navigation (§5.2)', () => {
+  const address = { addressLine1: 'Main St 1', city: 'Warsaw', postalCode: '00-001', country: 'PL' }
+
+  it('moves forward over complete steps, records step_entered and emits stepChanged after commit', async () => {
+    const row = seedSession({ status: 'open', step: 'contact', email: 'buyer@example.com', shippingAddress: address, billingSameAsShipping: true })
+
+    const { session } = await updateSessionCommand.execute(
+      { sessionId: row.id, ...scope, patch: {}, step: 'delivery' },
+      makeCtx(makeEm()),
+    )
+
+    expect(session.step).toBe('delivery')
+    expect(events).toEqual([expect.objectContaining({
+      sessionId: row.id,
+      kind: 'step_entered',
+      actor: 'buyer',
+      payload: { fromStep: 'contact', toStep: 'delivery' },
+    })])
+    expect(mockEmitCheckoutEvent).toHaveBeenCalledWith('checkout.session.stepChanged', {
+      sessionId: row.id,
+      ...scope,
+      fromStep: 'contact',
+      toStep: 'delivery',
+    })
+  })
+
+  it('answers 422 steps_incomplete with the blocking steps and writes nothing', async () => {
+    const row = seedSession({ status: 'open', step: 'contact' })
+
+    await expect(updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: {}, step: 'delivery' }, makeCtx(makeEm())))
+      .rejects.toEqual(expect.objectContaining({
+        status: 422,
+        body: expect.objectContaining({ code: 'steps_incomplete', details: { steps: ['contact', 'addresses'] } }),
+      }))
+    expect(row.step).toBe('contact')
+    expect(events).toEqual([])
+    expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
+  it('always allows moving backward', async () => {
+    const row = seedSession({ status: 'open', step: 'payment' })
+    const { session } = await updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: {}, step: 'contact' }, makeCtx(makeEm()))
+    expect(session.step).toBe('contact')
+    expect(mockEmitCheckoutEvent).toHaveBeenCalledWith('checkout.session.stepChanged', expect.objectContaining({ fromStep: 'payment', toStep: 'contact' }))
+  })
+
+  it('treats the same step as a no-op: no write, no event', async () => {
+    const row = seedSession({ status: 'open', step: 'addresses' })
+    const em = makeEm()
+    await updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: {}, step: 'addresses' }, makeCtx(em))
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+    expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
+  it('refuses to navigate a session that is not open, and moves nothing when the optimistic lock refuses', async () => {
+    const parked = seedSession({ status: 'awaiting_approval', step: 'review' })
+    await expect(updateSessionCommand.execute({ sessionId: parked.id, ...scope, patch: {}, step: 'contact' }, makeCtx(makeEm())))
+      .rejects.toEqual(httpError(409, 'session_not_open'))
+
+    const row = seedSession({ status: 'open', step: 'payment' })
+    mockEnforceOptimisticLock.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }))
+    await expect(updateSessionCommand.execute({ sessionId: row.id, ...scope, patch: {}, step: 'contact' }, makeCtx(makeEm())))
+      .rejects.toEqual(expect.objectContaining({ status: 409 }))
+    expect(row.step).toBe('payment')
+    expect(mockEmitCheckoutEvent).not.toHaveBeenCalled()
+  })
+})
+
 describe('checkout.session.cancel', () => {
   it.each(['open', 'awaiting_approval'])('cancels a %s session and emits checkout.session.cancelled once', async (status) => {
     const row = seedSession({ status })

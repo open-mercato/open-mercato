@@ -421,6 +421,7 @@
   "checkout.sessions.errors.checkout_sessions_unavailable": "El proceso de pago no está disponible en este momento.",
   "checkout.sessions.errors.invalid_request": "La solicitud no es válida.",
   "checkout.sessions.errors.not_found": "No se encontró la sesión de pago.",
+  "checkout.sessions.errors.rate_limited": "Demasiadas solicitudes de pago. Inténtalo de nuevo más tarde.",
   "checkout.sessions.errors.sales_channel_unresolved": "No hay ningún canal de venta configurado para este carrito.",
   "checkout.sessions.errors.session_not_open": "Esta sesión de pago ya no se puede modificar.",
   "checkout.sessions.errors.steps_incomplete": "Completa primero los pasos anteriores del pago.",

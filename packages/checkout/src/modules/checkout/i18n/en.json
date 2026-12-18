@@ -421,6 +421,7 @@
   "checkout.sessions.errors.checkout_sessions_unavailable": "Checkout is not available right now.",
   "checkout.sessions.errors.invalid_request": "The request is invalid.",
   "checkout.sessions.errors.not_found": "Checkout session not found.",
+  "checkout.sessions.errors.rate_limited": "Too many checkout requests. Please try again later.",
   "checkout.sessions.errors.sales_channel_unresolved": "No sales channel is configured for this cart.",
   "checkout.sessions.errors.session_not_open": "This checkout session can no longer be changed.",
   "checkout.sessions.errors.steps_incomplete": "Complete the previous checkout steps first.",

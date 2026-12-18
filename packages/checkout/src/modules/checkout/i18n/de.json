@@ -421,6 +421,7 @@
   "checkout.sessions.errors.checkout_sessions_unavailable": "Der Checkout ist derzeit nicht verfügbar.",
   "checkout.sessions.errors.invalid_request": "Die Anfrage ist ungültig.",
   "checkout.sessions.errors.not_found": "Checkout-Sitzung nicht gefunden.",
+  "checkout.sessions.errors.rate_limited": "Zu viele Checkout-Anfragen. Bitte versuchen Sie es später erneut.",
   "checkout.sessions.errors.sales_channel_unresolved": "Für diesen Warenkorb ist kein Vertriebskanal konfiguriert.",
   "checkout.sessions.errors.session_not_open": "Diese Checkout-Sitzung kann nicht mehr geändert werden.",
   "checkout.sessions.errors.steps_incomplete": "Schließen Sie zuerst die vorherigen Checkout-Schritte ab.",

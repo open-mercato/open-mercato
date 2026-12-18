@@ -421,6 +421,7 @@
   "checkout.sessions.errors.checkout_sessions_unavailable": "Finalizacja zamówienia jest teraz niedostępna.",
   "checkout.sessions.errors.invalid_request": "Żądanie jest nieprawidłowe.",
   "checkout.sessions.errors.not_found": "Nie znaleziono sesji płatności.",
+  "checkout.sessions.errors.rate_limited": "Zbyt wiele żądań zamówienia. Spróbuj ponownie później.",
   "checkout.sessions.errors.sales_channel_unresolved": "Dla tego koszyka nie skonfigurowano kanału sprzedaży.",
   "checkout.sessions.errors.session_not_open": "Tej sesji płatności nie można już zmienić.",
   "checkout.sessions.errors.steps_incomplete": "Najpierw ukończ poprzednie kroki zamówienia.",
