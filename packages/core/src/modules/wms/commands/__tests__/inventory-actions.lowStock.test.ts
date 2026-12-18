@@ -62,8 +62,10 @@ function createEm(variantRows: Array<{ product_id: string | null }>) {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
-    execute,
+    getConnection: jest.fn(() => ({ execute })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -185,6 +187,8 @@ describe('wms inventory low stock event profile resolution', () => {
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining('select product_id from catalog_product_variants'),
       [VARIANT_ID, ORG, TENANT],
+      'all',
+      undefined,
     )
     expect(lowStockEmissions()).toEqual([
       [

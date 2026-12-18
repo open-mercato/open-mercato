@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'planner.member_rules',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Availability rules follow the team member’s scheduling needs.',
+      },
       subjectKinds: ['staff:team_member'],
       identifierKinds: ['team_member_id'],
       tables: ['planner_availability_rules'],

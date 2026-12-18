@@ -413,6 +413,7 @@
   "checkout.payPage.validation.priceSelectionRequired": "계속하려면 결제 옵션을 선택하세요.",
   "checkout.payPage.validation.requiredField": "{field}을(를) 입력하세요.",
   "checkout.payPage.validation.thisField": "이 필드",
+  "checkout.privacy.classes.transactions": "완료된 결제 내역",
   "checkout.search.subtitle.linkTemplate": "링크 템플릿",
   "checkout.statusPage.backToPayment": "결제 페이지로 돌아가기",
   "checkout.statusPage.cancel.cancelled": "결제 취소됨",

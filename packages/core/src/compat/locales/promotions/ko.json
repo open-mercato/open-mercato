@@ -249,6 +249,7 @@
   "promotions.list.empty.description": "규칙과 혜택을 설정하려면 첫 프로모션을 생성하세요.",
   "promotions.list.empty.title": "아직 프로모션이 없습니다",
   "promotions.list.errors.loadFailed": "프로모션을 불러오지 못했습니다",
+  "promotions.list.filters.commaTagUnsupported": "쉼표가 포함된 태그는 필터로 사용할 수 없습니다.",
   "promotions.list.filters.cumulative": "중복 적용",
   "promotions.list.filters.cumulative.all": "전체",
   "promotions.list.filters.cumulative.no": "중복 적용 안 함",

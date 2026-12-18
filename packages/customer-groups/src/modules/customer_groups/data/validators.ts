@@ -413,8 +413,90 @@ export const customerCreditLedgerListQuerySchema = z.object({
 
 export type CustomerCreditLedgerListQuery = z.infer<typeof customerCreditLedgerListQuerySchema>
 
+// `POST …/credit-accounts/:id/adjust` (spec §9). The amount is signed; the command checks
+// the account currency, its precision and zero, so the schema never does money arithmetic.
+const customerCreditAdjustBaseSchema = z.object({
+  amount: sharedMoneyInputSchema,
+  note: z.string().trim().min(1).max(2000),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+})
+
+export const customerCreditAdjustRequestSchema = customerCreditAdjustBaseSchema.strict()
+
+export type CustomerCreditAdjustRequest = z.infer<typeof customerCreditAdjustRequestSchema>
+
+export const customerCreditAdjustCommandSchema = customerCreditAdjustBaseSchema.extend({
+  creditAccountId: uuid(),
+  amount: z.unknown(),
+})
+
+export type CustomerCreditAdjustCommandInput = z.infer<typeof customerCreditAdjustCommandSchema>
+
 export const customerCreditAccountDeleteSchema = z.object({
   id: uuid(),
 })
 
 export type CustomerCreditAccountDeleteInput = z.infer<typeof customerCreditAccountDeleteSchema>
+
+// Purchase approvals (spec §5.6): entity-shape enums. Requests and decisions arrive through
+// the service (§6), never through a public create route.
+export const customerPurchaseApprovalActorTypeValues = ['customer_user', 'staff_user'] as const
+export const customerPurchaseApprovalActorTypeSchema = z.enum(customerPurchaseApprovalActorTypeValues)
+
+export const customerPurchaseApprovalSubjectTypeValues = ['cart', 'quote'] as const
+export const customerPurchaseApprovalSubjectTypeSchema = z.enum(customerPurchaseApprovalSubjectTypeValues)
+
+export const customerPurchaseApprovalStatusValues = ['pending', 'approved', 'rejected', 'expired', 'withdrawn'] as const
+export const customerPurchaseApprovalStatusSchema = z.enum(customerPurchaseApprovalStatusValues)
+
+export const customerPurchaseApprovalSlotDecisionValues = ['pending', 'approved', 'rejected', 'not_required'] as const
+export const customerPurchaseApprovalSlotDecisionSchema = z.enum(customerPurchaseApprovalSlotDecisionValues)
+
+export const customerPurchaseApprovalWithdrawnReasonValues = [
+  'requester',
+  'cart_merged',
+  'cart_expired',
+  'cart_purged',
+  'cart_converted_as_quote',
+] as const
+export const customerPurchaseApprovalWithdrawnReasonSchema = z.enum(customerPurchaseApprovalWithdrawnReasonValues)
+
+
+// Purchase-approval routes (spec §9, §9.2). The decide body is shared by the staff and portal
+// routes and is `.strict()`: the deciding actor, tenant, organization and company always come
+// from the authenticated session, never from the body.
+export const customerPurchaseApprovalDecideRequestSchema = z
+  .object({
+    decision: z.enum(['approved', 'rejected']),
+    note: z.string().trim().min(1).max(2000).optional(),
+  })
+  .strict()
+
+export type CustomerPurchaseApprovalDecideRequest = z.infer<typeof customerPurchaseApprovalDecideRequestSchema>
+
+const PURCHASE_APPROVAL_IDS_FILTER_MAX = 100
+
+const purchaseApprovalIdsFilterSchema = z
+  .string()
+  .refine(isUuidListParam, { message: 'ids must be a comma-separated list of UUIDs' })
+  .refine((value) => splitIdListParam(value).length <= PURCHASE_APPROVAL_IDS_FILTER_MAX, {
+    message: `ids accepts at most ${PURCHASE_APPROVAL_IDS_FILTER_MAX} values`,
+  })
+
+export const customerPurchaseApprovalListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  status: customerPurchaseApprovalStatusSchema.optional(),
+  customerId: uuid().optional(),
+  subjectType: customerPurchaseApprovalSubjectTypeSchema.optional(),
+  ids: purchaseApprovalIdsFilterSchema.optional(),
+})
+
+export type CustomerPurchaseApprovalListQuery = z.infer<typeof customerPurchaseApprovalListQuerySchema>
+
+export const customerPurchaseApprovalPortalListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+})
+
+export type CustomerPurchaseApprovalPortalListQuery = z.infer<typeof customerPurchaseApprovalPortalListQuerySchema>

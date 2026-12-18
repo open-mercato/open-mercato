@@ -6,6 +6,7 @@ import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 export type CartChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
 export type CartKind = 'basket' | 'proposal'
 export type CartLockPurpose = 'order' | 'quote'
+export type CartConvertedDocumentKind = 'order' | 'quote'
 
 export type CartStatus = 'active' | 'locked' | 'converted' | 'abandoned' | 'expired' | 'merged'
 export type CartTaxMode = 'gross' | 'net'
@@ -47,6 +48,8 @@ export type CartMergeOutcomeEntry = {
 @Index({ name: 'carts_tenant_status_expires_idx', properties: ['tenantId', 'status', 'expiresAt'] })
 @Index({ name: 'carts_tenant_status_activity_idx', properties: ['tenantId', 'status', 'lastActivityAt'] })
 @Index({ name: 'carts_tenant_status_resolved_idx', properties: ['tenantId', 'status', 'resolvedAt'] })
+@Index({ name: 'carts_tenant_status_grand_total_idx', properties: ['tenantId', 'status', 'grandTotalGrossAmount'] })
+@Index({ name: 'carts_tenant_org_kind_activity_idx', properties: ['tenantId', 'organizationId', 'kind', 'lastActivityAt'] })
 @Index({
   // Partial index backing "what has been proposed to this buyer and is still live"
   // (§4.1) — only proposal carts carry a non-null proposed_to_cart_id in the first place,
@@ -80,6 +83,11 @@ export class Cart {
     | 'lockExpiresAt'
     | 'checkoutSessionId'
     | 'lockPurpose'
+    | 'checkoutAttempt'
+    | 'convertedCheckoutAttempt'
+    | 'convertedDocumentId'
+    | 'convertedDocumentKind'
+    | 'grandTotalGrossAmount'
     | 'resolvedAt'
     | 'createdAt'
     | 'updatedAt'
@@ -180,6 +188,19 @@ export class Cart {
   @Property({ name: 'totals_computed_at', type: Date })
   totalsComputedAt!: Date
 
+  // Read-only sort projection of `totals` for the admin list (§4.1, §10.2), computed by
+  // Postgres from the exact key first. Unbounded `numeric`, so no total overflows a cart write.
+  // Its currency is `currency_code`; no code writes it or computes with it.
+  @Property({
+    name: 'grand_total_gross_amount',
+    type: 'string',
+    columnType: 'numeric',
+    nullable: true,
+    generated: (cols) =>
+      `(coalesce(${cols.totals}->>'grandTotalGrossAmountExact', ${cols.totals}->>'grandTotalGrossAmount')::numeric) stored`,
+  })
+  grandTotalGrossAmount?: string | null
+
   @Property({ name: 'promotion_effects', type: 'jsonb', nullable: true })
   promotionEffects?: unknown
 
@@ -222,6 +243,22 @@ export class Cart {
   // columns on unlock and timeout; `cart.markConverted` checks the outcome against it.
   @Property({ name: 'lock_purpose', type: 'text', nullable: true })
   lockPurpose?: CartLockPurpose | null
+
+  // §4.1/§9.1 (rev 10.2 — D-R5-CA14): the lock holder's checkout attempt, matched with
+  // `checkout_session_id` as one pair; null on an unversioned lock.
+  @Property({ name: 'checkout_attempt', type: 'integer', nullable: true })
+  checkoutAttempt?: number | null
+
+  // §4.1/§9.1 (D-R5-CA12, D-R5-CA14): the conversion identity a replay is matched against.
+  // `carts_converted_document_check` keeps the document pair both null or both set.
+  @Property({ name: 'converted_checkout_attempt', type: 'integer', nullable: true })
+  convertedCheckoutAttempt?: number | null
+
+  @Property({ name: 'converted_document_id', type: 'uuid', nullable: true })
+  convertedDocumentId?: string | null
+
+  @Property({ name: 'converted_document_kind', type: 'text', nullable: true })
+  convertedDocumentKind?: CartConvertedDocumentKind | null
 
   // (rev 9 — Q6/D-R4-20, C8) Set when a cart leaves `active` for any terminal-for-purge
   // reason; purge-expired-carts counts the 90-day retention window from here, not expires_at.

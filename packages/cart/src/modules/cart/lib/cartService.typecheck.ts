@@ -6,14 +6,27 @@
 // What it protects: `cartService` is a STABLE DI key. Release 5 added `extended` to
 // `CartLockResult`; a replacement written for the Release 4 result `{ cart, priceChanges }`
 // must keep compiling unchanged (BACKWARD_COMPATIBILITY.md §§2/9), so the field stays optional.
+// The checkout seam's reads (`getCheckoutView`, `resolveCheckoutCartByToken`) are optional
+// members for the same reason: a Release 4 replacement without them still satisfies `CartService`.
+// So are the `assisted_selling` reads (§3.1a): `cartServiceOptionalReads` stops compiling as soon
+// as one of them becomes a required member.
 import type { CartSummary } from '../commands/cart'
 import type { CartLockInput, CartLockResult } from '../commands/lock'
-import type { CartService } from './cartService'
+import type { CartService, CartServiceCheckoutView } from './cartService'
 
 type ReleaseFourLockResult = {
   cart: CartSummary
   priceChanges: CartLockResult['priceChanges']
 }
+
+type OptionalKeys<T> = { [K in keyof T]-?: Partial<Pick<T, K>> extends Pick<T, K> ? K : never }[keyof T]
+
+const cartServiceOptionalReads: Array<OptionalKeys<CartService>> = [
+  'getForOrganizations',
+  'resolveBasketByToken',
+  'getProposalCartLines',
+  'getProposalCartPricedLines',
+]
 
 declare const releaseFourCart: CartSummary
 
@@ -28,5 +41,33 @@ async function releaseFiveConsumer(service: CartService, input: CartLockInput): 
   return result.extended === true
 }
 
+const releaseFourReplacement: CartService = {
+  lock: releaseFourReplacementLock,
+  unlock: async () => ({ cart: releaseFourCart }),
+  markConverted: async () => ({ cart: releaseFourCart }),
+}
+
+async function checkoutViewConsumer(service: CartService): Promise<CartServiceCheckoutView | null> {
+  if (typeof service.getCheckoutView !== 'function') return null
+  return service.getCheckoutView({ cartId: 'cart', tenantId: 'tenant', organizationId: 'organization' })
+}
+
+async function checkoutTokenConsumer(service: CartService): Promise<string | null> {
+  if (typeof service.resolveCheckoutCartByToken !== 'function') return null
+  const ref = await service.resolveCheckoutCartByToken({ token: 'token' })
+  return ref?.cartId ?? null
+}
+
+async function salesSnapshotConsumer(service: CartService): Promise<number> {
+  if (typeof service.getSalesSnapshot !== 'function') return 0
+  const snapshot = await service.getSalesSnapshot({ cartId: 'cart', tenantId: 'tenant', organizationId: 'organization', checkoutSessionId: 'session', checkoutAttempt: 1 })
+  return snapshot.appliedCodes.length
+}
+
 void replacementLock
 void releaseFiveConsumer
+void releaseFourReplacement
+void checkoutViewConsumer
+void checkoutTokenConsumer
+void salesSnapshotConsumer
+void cartServiceOptionalReads

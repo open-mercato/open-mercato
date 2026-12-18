@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { login, setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import {
   createOrganizationInDb,
   deleteOrganizationInDb,
@@ -15,12 +15,15 @@ import {
   deleteUserIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
 import { computeConsentIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
 import {
   cleanupConsentDataForUser,
   uniqueStamp,
   withConsentLogService,
 } from './helpers/consentFixtures'
+
+export const integrationMeta = { optionalModules: ['security'] }
 
 /**
  * TC-AUTH-046: GET /api/auth/users/consents (additive document fields + legacy v1 stability),
@@ -32,7 +35,7 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
     await withConsentLogService(async () => undefined)
   })
 
-  test('verifies additive consent fields, legacy v1 hash stability, paginated events, 403 org scoping, and UI history', async ({ page, request }) => {
+  test('verifies additive consent fields, legacy v1 hash stability, paginated events, 403 org scoping, and UI history', async ({ page, request, baseURL }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId, organizationId } = getTokenContext(superadminToken)
     const stamp = uniqueStamp()
@@ -44,6 +47,12 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
     let restrictedRoleId: string | null = null
     let otherOrgId: string | null = null
     const recordedSubjectRefs: string[] = []
+    const acknowledgeGdprNotice = () => page.context().addCookies([{
+      name: ENTERPRISE_GDPR_NOTICE_ACK_COOKIE,
+      value: 'ack',
+      url: baseURL ?? 'http://localhost:3000',
+      sameSite: 'Lax',
+    }])
 
     try {
       targetUserId = await createUserFixture(request, superadminToken, {
@@ -192,7 +201,7 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
       await setUserAclInDb({
         userId: restrictedUserId,
         tenantId,
-        features: ['auth.users.edit'],
+        features: ['auth.users.edit', 'security.profile.view'],
         organizations: [otherOrgId],
       })
       const restrictedToken = await withCredentialIsolatedRequest((ctx) =>
@@ -206,6 +215,38 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
         { token: restrictedToken },
       )
       expect(crossOrgEvents.status(), 'actor restricted to another org must receive 403').toBe(403)
+
+      const crossOrgWithdrawal = await apiRequest(request, 'POST', '/api/auth/users/consents/withdrawal', {
+        token: restrictedToken,
+        data: { userId: targetUserId },
+      })
+      expect(crossOrgWithdrawal.status()).toBe(403)
+
+      const selfGrant = await withConsentLogService((svc) => svc.record({
+        userId: restrictedUserId!,
+        tenantId,
+        organizationId: otherOrgId,
+        consentType: 'marketing_email',
+        action: 'granted',
+        idempotencyKey: `tc-auth-046:${stamp}:self`,
+      }))
+      recordedSubjectRefs.push(selfGrant.subjectRef)
+      await setAuthSessionCookies(page, restrictedToken, { locale: 'en' })
+      await acknowledgeGdprNotice()
+      await page.goto('/backend/profile')
+      const marketingSwitch = page.getByRole('switch', { name: /marketing email/i })
+      await expect(marketingSwitch).toBeChecked()
+      await marketingSwitch.click()
+      await expect(marketingSwitch).not.toBeChecked()
+      await expect(marketingSwitch).toBeDisabled()
+      const selfHistory = await apiRequest(request, 'GET', `/api/auth/users/consents/events?userId=${restrictedUserId}`, {
+        token: restrictedToken,
+      })
+      expect(await selfHistory.json()).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ action: 'withdrawn', source: 'profile' })]),
+      })
+      await page.context().clearCookies()
+      await acknowledgeGdprNotice()
 
       // 6. UI verification: open user edit page, confirm version badge and lazy Consent history expansion.
       await login(page, 'superadmin')
@@ -223,8 +264,17 @@ test.describe('TC-AUTH-046: Consent events API, legacy v1 stability, org scoping
       await expect(historyToggle).toBeVisible()
       await historyToggle.click()
       await expect(page.getByText('Marketing Email').first()).toBeVisible()
+      await page.getByRole('button', { name: 'Record withdrawal' }).click()
+      await expect(page.getByRole('button', { name: 'Record withdrawal' })).toHaveCount(0)
+      const adminHistory = await apiRequest(request, 'GET', `/api/auth/users/consents/events?userId=${targetUserId}`, {
+        token: superadminToken,
+      })
+      expect(await adminHistory.json()).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ action: 'withdrawn', source: 'admin' })]),
+      })
     } finally {
       await cleanupConsentDataForUser(targetUserId, recordedSubjectRefs)
+      await cleanupConsentDataForUser(restrictedUserId, [])
       if (restrictedUserId) await deleteUserAclInDb(restrictedUserId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, targetUserId).catch(() => undefined)
       await deleteUserIfExists(request, superadminToken, restrictedUserId).catch(() => undefined)

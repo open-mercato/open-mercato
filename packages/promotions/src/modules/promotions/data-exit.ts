@@ -1,0 +1,198 @@
+import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+const PROMOTION_EXCLUDE_FLAGS_PATHS = [
+  'exclude_promotional_prices',
+  'excludePromotionalPrices',
+]
+
+const PROMOTION_RULE_CONFIG_PATHS = [
+  'value',
+  'operator',
+  'taxInclusive',
+  'limitToCategory',
+  'date',
+  'productId',
+  'variantId',
+  'categoryId',
+  'quantity',
+  'attributeCode',
+  'customerGroupId',
+  'codeId',
+  'producerCode',
+  'flagKey',
+  'deliveryMethodCode',
+  'paymentMethodCode',
+  'field',
+]
+
+const PROMOTION_BENEFIT_CONFIG_PATHS = [
+  'productId',
+  'categoryId',
+  'limitToCategoryId',
+  'discountType',
+  'value',
+  'maxDiscount',
+  'deliveryMethodCode',
+  'quantity',
+  'triggerProductId',
+  'triggerCategoryId',
+  'triggerQuantity',
+  'rewardProductId',
+  'rewardVariantId',
+  'rewardQuantity',
+  'maxApplications',
+  'maxQuantity',
+  'maxLines',
+  'quantityStep',
+  'selector',
+  'nthPosition',
+]
+
+export const dataExit: DataExitModuleDeclaration = {
+  gdprReturn: {
+    entities: {
+      'promotions:promotion': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'name',
+          'description',
+          'order',
+          'active',
+          'starts_at',
+          'ends_at',
+          'cumulative',
+          'tags',
+          'excluded_tags',
+          'eligible_currencies',
+          'max_budget',
+          'budget_currency',
+          'rule_group_id',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+        allowNestedPaths: {
+          exclude_flags: [...PROMOTION_EXCLUDE_FLAGS_PATHS],
+        },
+      },
+      'promotions:rule_group': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'promotion_id',
+          'parent_rule_group_id',
+          'operator',
+          'sort_order',
+          'created_at',
+          'updated_at',
+        ],
+      },
+      'promotions:rule': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'rule_group_id',
+          'promotion_id',
+          'rule_type',
+          'sort_order',
+          'created_at',
+          'updated_at',
+        ],
+        allowNestedPaths: {
+          config: [...PROMOTION_RULE_CONFIG_PATHS],
+        },
+      },
+      'promotions:benefit': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'rule_group_id',
+          'promotion_id',
+          'benefit_type',
+          'applies_to',
+          'sort_order',
+          'created_at',
+          'updated_at',
+        ],
+        allowNestedPaths: {
+          config: [...PROMOTION_BENEFIT_CONFIG_PATHS],
+        },
+      },
+      'promotions:code': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'name',
+          'type',
+          'code',
+          'prefix',
+          'suffix',
+          'length',
+          'amount',
+          'generated',
+          'used',
+          'usage',
+          'usage_amount',
+          'usage_per_customer',
+          'active',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
+      'promotions:generated_code': {
+        allowFields: [
+          'id',
+          'code_id',
+          'organization_id',
+          'code',
+          'active',
+          'created_at',
+          'updated_at',
+        ],
+      },
+      'promotions:code_reservation': {
+        allowFields: [
+          'id',
+          'code_id',
+          'code_string',
+          'cart_id',
+          'customer_id',
+          'organization_id',
+          'created_at',
+          'expires_at',
+        ],
+      },
+      'promotions:code_usage': {
+        allowFields: [
+          'id',
+          'code_id',
+          'cart_id',
+          'order_id',
+          'generated_code_id',
+          'customer_id',
+          'organization_id',
+          'used_at',
+          'reverted_at',
+        ],
+      },
+      'promotions:promotion_usage': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'promotion_id',
+          'order_id',
+          'order_type',
+          'customer_id',
+          'currency',
+          'total_discount_amount',
+          'registered_at',
+          'reverted_at',
+        ],
+      },
+    },
+  },
+}
+
+export default dataExit
