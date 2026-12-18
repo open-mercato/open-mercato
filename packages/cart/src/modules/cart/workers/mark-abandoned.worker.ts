@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CART_MARK_ABANDONED_QUEUE } from '../lib/queues'
-import { sweepAbandonedCarts } from '../lib/sweepers'
+import { sweepAbandonedCarts, type CartCodeServiceLike } from '../lib/sweepers'
 
 const logger = createLogger('cart')
 
@@ -37,7 +37,8 @@ export default async function handle(job: QueuedJob<CartSweepTickPayload>, ctx: 
 
   const em = (ctx.resolve('em') as EntityManager).fork()
   try {
-    const result = await sweepAbandonedCarts(em, { tenantId })
+    const codeService = ctx.resolve<CartCodeServiceLike>('promotionCodeService')
+    const result = await sweepAbandonedCarts(em, { tenantId }, new Date(), { codeService })
     if (result.transitioned > 0) {
       logger.info('cart:mark-abandoned swept carts', { tenantId, transitioned: result.transitioned })
     }
