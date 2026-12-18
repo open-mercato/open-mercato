@@ -45,7 +45,8 @@
  *
  * CA6 and CA9a extend this harness with their own commands and peer services (approval,
  * proposals, merge); keep it cart-only until they do. CA2b adds optional per-context
- * registrations (`storeContextService`, `rbacService`, `actionLogService`) and a trusted
+ * registrations (`storeContextService`, `rbacService`, `actionLogService`; CA5 adds
+ * `promotionCodeService`) and a trusted
  * `system` context built by `buildTrustedCommandContext`, for the `cart.create` trusted path.
  *
  * Database: `OM_CART_PG_URL` names a throwaway database explicitly; otherwise, under
@@ -279,6 +280,7 @@ export type HarnessContextServices = {
   storeContextService?: unknown
   rbacService?: unknown
   actionLogService?: unknown
+  promotionCodeService?: unknown
 }
 
 export type TrustedHarnessContext = { ctx: CommandRuntimeContext; metadata: CommandLogMetadata }
@@ -508,6 +510,7 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     if (services.storeContextService !== undefined) container.register({ storeContextService: asValue(services.storeContextService) })
     if (services.rbacService !== undefined) container.register({ rbacService: asValue(services.rbacService) })
     if (services.actionLogService !== undefined) container.register({ actionLogService: asValue(services.actionLogService) })
+    if (services.promotionCodeService !== undefined) container.register({ promotionCodeService: asValue(services.promotionCodeService) })
     return container
   }
 
