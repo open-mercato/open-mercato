@@ -18,3 +18,7 @@
 ## 2026-12-18T19:07:31Z — checkpoint 1
 - Steps 1.1–1.5 done; targeted validation green (checkpoint-1-checks.md).
 - Decision: `customers` not added to optionalRequires yet; module-coupling will be re-run after Step 2.1 adds the guarded link.
+
+## 2026-12-18T21:41:07Z — final gate
+- Steps 2.1–3.2 done. `customers` added to optionalRequires with CG4's label key and texts after the coupling check reported R1:customer_groups:customers.
+- Final gate: build, generate, typecheck, build:app, i18n, coupling, money, docs registry, lint:ds and pg-integration pass; `yarn test` failures are all pre-existing (final-gate-checks.md). Playwright first run is CI.
