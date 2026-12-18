@@ -5,9 +5,13 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ModuleConfig } from '../data/entities'
 import { moduleConfigKeySchema } from '../data/validators'
 import { compareConfigKeys, validateAndCloneFiniteJsonValue } from './instance-defaults'
+
+const logger = createLogger('core:configs').child({ component: 'module-config-service' })
 
 const CACHE_VERSION = 'v3'
 const CACHE_TTL_MS = 60_000
@@ -161,6 +165,67 @@ export type RestoreDefaultsStrictOptions = {
   maxConflictRetries?: number
 }
 
+export type ModuleConfigKeyRef = {
+  moduleId: string
+  name: string
+}
+
+export type ModuleConfigTenantMutation = {
+  moduleId: string
+  name: string
+  value: unknown
+  /**
+   * `'upsert'` (default) creates the tenant row when absent or updates it when present.
+   * `'updateIfExists'` updates the tenant row only when it already exists, never inserting
+   * a new row (for example, clearing legacy alias keys without creating new legacy rows).
+   */
+  mode?: 'upsert' | 'updateIfExists'
+}
+
+export type UpdateTenantRecordsAtomicInput = {
+  tenantId: string
+  /**
+   * All tenant-scoped `(moduleId, name)` keys participating in the logical configuration set.
+   * Loaded inside the transaction to supply authoritative current records and `maxUpdatedAt`.
+   */
+  keys: readonly ModuleConfigKeyRef[]
+  /**
+   * Tenant-scoped mutations applied atomically after `beforeWrite` succeeds.
+   * When empty, `beforeWrite` still runs and the current records are returned without writes.
+   */
+  mutations: readonly ModuleConfigTenantMutation[]
+  /**
+   * Optional PostgreSQL transaction-scoped advisory lock key (`pg_advisory_xact_lock(hashtext(?))`)
+   * to serialize concurrent writes for the same tenant aggregate.
+   */
+  lockKey?: string
+  /**
+   * Optional guard hook run inside the transaction after acquiring `lockKey` and loading current
+   * rows, before any writes occur (for example, command-level optimistic-lock validation).
+   */
+  beforeWrite?: (current: {
+    records: ModuleConfigRecord[]
+    maxUpdatedAt: string | null
+  }) => void | Promise<void>
+  /**
+   * Optional translator invoked when `flush()` raises a `module_configs_scoped_unique` violation
+   * (SQLSTATE 23505), after the aborted transaction rolls back and the winning rows' `maxUpdatedAt`
+   * has been re-read on an isolated EntityManager. Returning a non-nullish error throws it instead
+   * of the raw database error.
+   */
+  onUniqueViolation?: (context: {
+    error: unknown
+    constraintName: string
+    winnerUpdatedAt: string | null
+  }) => unknown
+}
+
+export type UpdateTenantRecordsAtomicResult = {
+  records: ModuleConfigRecord[]
+  maxUpdatedAt: string | null
+  touchedKeys: ModuleConfigKeyRef[]
+}
+
 export type ModuleConfigScopedMutation<TResult = void> =
   | { action: 'write'; value: unknown; result?: TResult }
   | { action: 'noop'; result?: TResult }
@@ -192,6 +257,16 @@ export type ModuleConfigService = {
     names: readonly string[],
     scope?: ConfigScope,
   ): Promise<Record<string, ModuleConfigRecord | null>>
+  /**
+   * Reads exact tenant-scoped records (never falling back to global/instance rows)
+   * across one or more `(moduleId, name)` keys directly from an isolated EntityManager
+   * fork so callers get an authoritative, uncached view of tenant overrides.
+   * Optional for backward compatibility with minimal test doubles and custom overrides.
+   */
+  getTenantRecords?(
+    tenantId: string,
+    keys: readonly ModuleConfigKeyRef[],
+  ): Promise<ModuleConfigRecord[]>
   getValue<T = unknown>(
     moduleId: string,
     name: string,
@@ -217,6 +292,15 @@ export type ModuleConfigService = {
     ) => Promise<ModuleConfigScopedMutation<TResult>> | ModuleConfigScopedMutation<TResult>,
   ): Promise<ModuleConfigScopedMutationResult<TResult>>
   setTenantValues?(moduleId: string, values: Readonly<Record<string, unknown>>, tenantId: string): Promise<void>
+  /**
+   * Atomically reads, validates (`beforeWrite`), and applies tenant-scoped mutations across
+   * one or more `(moduleId, name)` keys in a single isolated transaction, advancing `updatedAt`
+   * monotonically and invalidating touched tenant cache entries only after commit.
+   * Optional for backward compatibility with minimal test doubles and custom overrides.
+   */
+  updateTenantRecordsAtomic?(
+    input: UpdateTenantRecordsAtomicInput,
+  ): Promise<UpdateTenantRecordsAtomicResult>
   restoreDefaults(defaults: ModuleConfigDefault[], options?: { force?: boolean }): Promise<void>
   restoreDefaultsStrict?(
     defaults: readonly ModuleConfigDefault[],
@@ -362,6 +446,84 @@ export async function restoreInstanceDefaultsStrict(
     )
   }
   return records
+}
+
+const pairKey = (moduleId: string, name: string) => `${moduleId}\0${name}`
+
+function normalizeTenantId(tenantId: string): string {
+  const trimmed = typeof tenantId === 'string' ? tenantId.trim() : ''
+  if (!trimmed) {
+    throw new Error('[configs] A non-empty tenantId is required.')
+  }
+  return trimmed
+}
+
+function normalizeKeyRefs(keys: readonly ModuleConfigKeyRef[]): ModuleConfigKeyRef[] {
+  const deduped = new Map<string, ModuleConfigKeyRef>()
+  for (const entry of keys) {
+    const normalized = normalizeKey(entry.moduleId, entry.name)
+    deduped.set(pairKey(normalized.moduleId, normalized.name), normalized)
+  }
+  return Array.from(deduped.values())
+}
+
+async function loadTenantEntitiesForKeys(
+  targetEm: EntityManager,
+  tenantId: string,
+  keys: readonly ModuleConfigKeyRef[],
+): Promise<ModuleConfig[]> {
+  if (keys.length === 0) return []
+  const allowedPairs = new Set<string>()
+  const moduleIds = new Set<string>()
+  const names = new Set<string>()
+  for (const key of keys) {
+    moduleIds.add(key.moduleId)
+    names.add(key.name)
+    allowedPairs.add(pairKey(key.moduleId, key.name))
+  }
+  const rows = await targetEm.getRepository(ModuleConfig).find({
+    tenantId,
+    moduleId: { $in: Array.from(moduleIds) },
+    name: { $in: Array.from(names) },
+  })
+  return rows.filter((row) => allowedPairs.has(pairKey(row.moduleId, row.name)))
+}
+
+function computeMaxUpdatedAtMs(rows: readonly ModuleConfig[]): number {
+  let maxUpdatedAtMs = 0
+  for (const row of rows) {
+    if (row.updatedAt instanceof Date && Number.isFinite(row.updatedAt.getTime())) {
+      const ms = row.updatedAt.getTime()
+      if (ms > maxUpdatedAtMs) {
+        maxUpdatedAtMs = ms
+      }
+    }
+  }
+  return maxUpdatedAtMs
+}
+
+function formatMaxUpdatedAt(maxUpdatedAtMs: number): string | null {
+  return maxUpdatedAtMs > 0 ? new Date(maxUpdatedAtMs).toISOString() : null
+}
+
+async function readTenantMaxUpdatedAt(
+  em: EntityManager,
+  tenantId: string,
+  keys: readonly ModuleConfigKeyRef[],
+): Promise<string | null> {
+  try {
+    const rows = await loadTenantEntitiesForKeys(forkIsolatedEm(em), tenantId, keys)
+    return formatMaxUpdatedAt(computeMaxUpdatedAtMs(rows))
+  } catch (error) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'configs',
+        code: 'configs.tenant_records_winner_lookup_failed',
+      })
+    } catch {}
+    logger.warn('Failed to read winning tenant module_configs version after unique violation', { err: error })
+    return null
+  }
 }
 
 export function createModuleConfigService(container: AppContainer): ModuleConfigService {
@@ -709,14 +871,160 @@ export function createModuleConfigService(container: AppContainer): ModuleConfig
     options?: RestoreDefaultsStrictOptions,
   ): Promise<ModuleConfigRecord[]> => restoreInstanceDefaultsStrict(container, defaults, options)
 
+  const getTenantRecords = async (
+    rawTenantId: string,
+    keys: readonly ModuleConfigKeyRef[],
+  ): Promise<ModuleConfigRecord[]> => {
+    const tenantId = normalizeTenantId(rawTenantId)
+    const normalizedKeys = normalizeKeyRefs(keys)
+    if (normalizedKeys.length === 0) return []
+    const em = resolveEm(container)
+    if (!em) return []
+    const rows = await loadTenantEntitiesForKeys(forkIsolatedEm(em), tenantId, normalizedKeys)
+    return rows.map((row) => toRecord(row, 'tenant'))
+  }
+
+  const updateTenantRecordsAtomic = async (
+    input: UpdateTenantRecordsAtomicInput,
+  ): Promise<UpdateTenantRecordsAtomicResult> => {
+    const tenantId = normalizeTenantId(input.tenantId)
+    const normalizedMutations = input.mutations.map((mutation) => {
+      const { moduleId, name } = normalizeKey(mutation.moduleId, mutation.name)
+      return {
+        moduleId,
+        name,
+        value: mutation.value ?? null,
+        mode: mutation.mode ?? 'upsert',
+      }
+    })
+    const lookupKeys = normalizeKeyRefs([
+      ...input.keys,
+      ...normalizedMutations.map(({ moduleId, name }) => ({ moduleId, name })),
+    ])
+
+    const em = resolveEm(container)
+    if (!em) {
+      throw new Error('[configs] Cannot update tenant config records: EntityManager is not registered in the container.')
+    }
+    const isolatedEm = forkIsolatedEm(em)
+    if (typeof (isolatedEm as { transactional?: unknown }).transactional !== 'function') {
+      throw new Error('[configs] Cannot update tenant config records: EntityManager does not support transactions.')
+    }
+
+    let committed: UpdateTenantRecordsAtomicResult
+    try {
+      committed = await isolatedEm.transactional(async (txEm) => {
+        if (input.lockKey && typeof (txEm as { execute?: unknown }).execute === 'function') {
+          await txEm.execute('select pg_advisory_xact_lock(hashtext(?))', [input.lockKey])
+        }
+
+        const existingRows = await loadTenantEntitiesForKeys(txEm, tenantId, lookupKeys)
+        const currentMaxUpdatedAtMs = computeMaxUpdatedAtMs(existingRows)
+        const currentRecords = existingRows.map((row) => toRecord(row, 'tenant'))
+        const currentMaxUpdatedAt = formatMaxUpdatedAt(currentMaxUpdatedAtMs)
+
+        if (input.beforeWrite) {
+          await input.beforeWrite({
+            records: currentRecords,
+            maxUpdatedAt: currentMaxUpdatedAt,
+          })
+        }
+
+        if (normalizedMutations.length === 0) {
+          return {
+            records: currentRecords,
+            maxUpdatedAt: currentMaxUpdatedAt,
+            touchedKeys: [],
+          }
+        }
+
+        const nextTimestamp = new Date(Math.max(Date.now(), currentMaxUpdatedAtMs + 1))
+        const repo = txEm.getRepository(ModuleConfig)
+        const nextRows = new Map<string, ModuleConfig>()
+        for (const row of existingRows) {
+          nextRows.set(pairKey(row.moduleId, row.name), row)
+        }
+
+        const touchedMap = new Map<string, ModuleConfigKeyRef>()
+        for (const mutation of normalizedMutations) {
+          const key = pairKey(mutation.moduleId, mutation.name)
+          const existing = nextRows.get(key)
+          if (!existing) {
+            if (mutation.mode === 'updateIfExists') {
+              continue
+            }
+            const created = repo.create({
+              moduleId: mutation.moduleId,
+              name: mutation.name,
+              valueJson: mutation.value,
+              tenantId,
+              organizationId: null,
+              createdAt: nextTimestamp,
+              updatedAt: nextTimestamp,
+            })
+            txEm.persist(created)
+            nextRows.set(key, created)
+          } else {
+            existing.valueJson = mutation.value
+            existing.organizationId = null
+            existing.updatedAt = nextTimestamp
+            txEm.persist(existing)
+          }
+          touchedMap.set(key, { moduleId: mutation.moduleId, name: mutation.name })
+        }
+
+        const touchedKeys = Array.from(touchedMap.values())
+        if (touchedKeys.length > 0) {
+          await txEm.flush()
+        }
+
+        const finalEntities = Array.from(nextRows.values())
+        return {
+          records: finalEntities.map((row) => toRecord(row, 'tenant')),
+          maxUpdatedAt: formatMaxUpdatedAt(computeMaxUpdatedAtMs(finalEntities)),
+          touchedKeys,
+        }
+      })
+    } catch (error) {
+      if (
+        input.onUniqueViolation
+        && getUniqueViolationConstraint(error) === MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT
+      ) {
+        const winnerUpdatedAt = await readTenantMaxUpdatedAt(em, tenantId, lookupKeys)
+        const mapped = await input.onUniqueViolation({
+          error,
+          constraintName: MODULE_CONFIGS_SCOPED_UNIQUE_CONSTRAINT,
+          winnerUpdatedAt,
+        })
+        if (mapped != null) {
+          throw mapped
+        }
+      }
+      throw error
+    }
+
+    if (committed.touchedKeys.length > 0) {
+      const cache = resolveCache(container)
+      await Promise.all(
+        committed.touchedKeys.map(({ moduleId, name }) =>
+          deleteCacheKey(cache, cacheKey(moduleId, name, tenantId), tenantId),
+        ),
+      )
+    }
+
+    return committed
+  }
+
   return {
     getRecord,
     getScopedRecordFresh,
     getRecords,
+    getTenantRecords,
     getValue,
     setValue,
     mutateScopedRecord,
     setTenantValues,
+    updateTenantRecordsAtomic,
     restoreDefaults,
     restoreDefaultsStrict,
     invalidate,

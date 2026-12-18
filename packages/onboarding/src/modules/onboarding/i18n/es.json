@@ -42,6 +42,7 @@
   "onboarding.errors.emailSendFailed": "No pudimos enviar el correo de verificación. Intente de nuevo o comuníquese con soporte.",
   "onboarding.errors.firstNameRequired": "El nombre es obligatorio.",
   "onboarding.errors.lastNameRequired": "El apellido es obligatorio.",
+  "onboarding.errors.marketingLabelMismatch": "El texto del consentimiento de marketing ha cambiado. Vuelve a cargar la página y revísalo antes de enviar el formulario.",
   "onboarding.errors.organizationNameRequired": "El nombre de la organización es obligatorio.",
   "onboarding.errors.passwordMismatch": "Las contraseñas deben coincidir.",
   "onboarding.errors.passwordRequired": "La contraseña debe cumplir los requisitos: {requirements}.",

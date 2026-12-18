@@ -17,6 +17,7 @@ import { getTelemetryRuntime } from '../telemetry/runtime'
 import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestScopeDisposal, runWithRequestScopeAcquisition } from './request-scope'
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
+import { isPublishedEncryptionKeyError } from '../encryption/keyPolicy'
 import { isCacheProviderError } from '../cache/providers'
 import { isFulltextProviderError } from '../search/fulltext-provider'
 import { isKmsDriverError } from '../encryption/kms-driver'
@@ -701,6 +702,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         reg(container)
       }
     } catch (error) {
+      if (isPublishedEncryptionKeyError(error)) throw error
       logger.error('Module DI registrar failed', { registrarIndex, err: error })
     }
   }
@@ -730,7 +732,8 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         }
       } catch (error) {
         if (
-          isCacheProviderError(error)
+          isPublishedEncryptionKeyError(error)
+          || isCacheProviderError(error)
           || isKmsDriverError(error)
           || isTenantEncryptionKeyMissingError(error)
           || isFulltextProviderError(error)
@@ -750,6 +753,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
       getProcessRootState().registrarExecutions += 1
       await appDiRegistrar(container)
     } catch (error) {
+      if (isPublishedEncryptionKeyError(error)) throw error
       logger.error('App-level DI registrar failed', { err: error })
     }
   } else if (!isAppDiModuleUnresolvable()) {
@@ -763,6 +767,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           const maybe = appDi.register(container)
           if (maybe && typeof maybe.then === 'function') await maybe
         } catch (err) {
+          if (isPublishedEncryptionKeyError(err)) throw err
           warnAppDiFailureOnce(
             APP_DI_REGISTER_WARNING_KEY,
             'App-level DI override (src/di.ts register()) threw; its registrations are skipped',
@@ -771,6 +776,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         }
       }
     } catch (err) {
+      if (isPublishedEncryptionKeyError(err)) throw err
       if (isAppDiModuleNotFound(err)) {
         markAppDiModuleUnresolvable()
         logger.debug('App-level DI override module (@/di) not resolvable; skipping', { err })

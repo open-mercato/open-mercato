@@ -41,6 +41,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  getSelectedOrganizationFromRequest: jest.fn(() => null),
   resolveOrganizationScopeForRequest: jest.fn(async ({ selectedId }: { selectedId?: string }) => ({
     tenantId,
     selectedId: selectedId ?? selectedOrganizationId,
@@ -71,7 +72,17 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { GET, POST, metadata } from '../route'
+
+const resolveScope = jest.mocked(resolveOrganizationScopeForRequest)
+const rejectedSelectionScope = {
+  tenantId,
+  selectedId: selectedOrganizationId,
+  filterIds: [selectedOrganizationId],
+  allowedIds: [selectedOrganizationId],
+  selectionRejected: true,
+}
 
 describe('customer labels route', () => {
   beforeEach(() => {
@@ -97,6 +108,33 @@ describe('customer labels route', () => {
   })
 
   afterEach(() => registerMutationGuards([]))
+
+  it('rejects a label write before mutation guards or commands when the selection was rejected', async () => {
+    resolveScope.mockResolvedValueOnce(rejectedSelectionScope)
+
+    const response = await POST(new Request('http://localhost/api/customers/labels', {
+      method: 'POST',
+      body: JSON.stringify({ label: 'Test label' }),
+    }))
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps using the resolved fallback for label reads', async () => {
+    resolveScope.mockResolvedValueOnce(rejectedSelectionScope)
+
+    const response = await GET(new Request('http://localhost/api/customers/labels'))
+
+    expect(response.status).toBe(200)
+    expect(em.find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId, organizationId: selectedOrganizationId }),
+      expect.anything(),
+    )
+  })
 
   it('applies create guards before issuing the label creation command', async () => {
     registerMutationGuards([{

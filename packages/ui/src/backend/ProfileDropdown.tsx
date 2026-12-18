@@ -226,7 +226,7 @@ export function ProfileDropdown({
   // Unified row class — every menu item uses this for perfectly aligned layout.
   // h-9 keeps all rows the same height regardless of whether they have a trailing element.
   const menuItemClass = cn(
-    'group flex h-9 w-full items-center gap-3 rounded-md px-2.5 text-sm text-foreground',
+    'group flex h-9 w-full items-center gap-3 rounded-md px-2.5 text-start text-sm text-foreground',
     'transition-colors hover:bg-muted/60 focus:outline-none focus-visible:bg-muted/60',
     'cursor-pointer',
   )

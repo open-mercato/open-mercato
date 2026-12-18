@@ -195,7 +195,13 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
         })
       } catch (error) {
         if (error instanceof DataExitError) {
-          throw new DataExitSubjectError(error.code === 'self_approval_forbidden' ? 'approval_forbidden' : 'approval_invalid')
+          if (error.code === 'self_approval_forbidden') {
+            throw new DataExitSubjectError('approval_forbidden')
+          }
+          if (error.code === 'blocked') {
+            throw new DataExitSubjectError('plan_blocked', error.message)
+          }
+          throw new DataExitSubjectError('approval_invalid')
         }
         throw error
       }
@@ -213,6 +219,9 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
       try {
         await service.retryErasure(caller, run)
       } catch (error) {
+        if (error instanceof DataExitError && error.code === 'blocked') {
+          throw new DataExitSubjectError('plan_blocked', error.message)
+        }
         if (error instanceof DataExitError && error.code === 'not_retryable') {
           throw new DataExitSubjectError('retry_unavailable')
         }

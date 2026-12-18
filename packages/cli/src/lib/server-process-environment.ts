@@ -38,6 +38,7 @@ export function buildServerProcessEnvironment(
   const runtimeEnv = { ...environment }
   runtimeEnv.NODE_ENV = 'production'
   delete runtimeEnv[DEV_SERVER_CHILD_ENV]
+  runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '0'
   const normalizedNodeOptions = (runtimeEnv.NODE_OPTIONS ?? '')
     .replace(/(?:^|\s)--require=newrelic(?=\s|$)/g, ' ')
     .replace(/(?:^|\s)-r\s+newrelic(?=\s|$)/g, ' ')

@@ -336,6 +336,9 @@ async function handleGet(req: Request) {
             source: 'onboarding',
             ipAddress: clientIp,
             document: null,
+            label: request.marketingLabelHash
+              ? { key: 'onboarding.form.marketingLabel', hash: request.marketingLabelHash }
+              : null,
             idempotencyKey: `onboarding:${request.id}:marketing_email:granted`,
           })
         })
