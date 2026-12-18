@@ -1,9 +1,10 @@
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { RemoteAgent } from '../lib/client'
 import { ElevenLabsAgentBinding } from '../data/entities'
-import { createBindingCommand, deleteBindingCommand, updateBindingCommand } from '../commands/bindings'
+import { createBindingCommand, deleteBindingCommand, toBindingSnapshot, updateBindingCommand } from '../commands/bindings'
 
 const mockFindOne = jest.fn()
+const mockNativeUpdate = jest.fn(async (..._args: unknown[]) => 1)
 const mockRunWrite = jest.fn()
 const mockEmitSideEffects = jest.fn(async () => undefined)
 const mockLoadToolCandidates = jest.fn(async () => [{ name: 'customers.search' }])
@@ -54,10 +55,13 @@ const remoteAgent: RemoteAgent = {
 const getAgent = jest.fn(async () => remoteAgent)
 
 function makeCtx(): CommandRuntimeContext {
-  const em = {
+  const em: Record<string, unknown> = {
     fork: () => em,
+    transactional: async (run: (tx: unknown) => unknown) => run(em),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    clear: jest.fn(),
+    nativeUpdate: (...args: unknown[]) => mockNativeUpdate(...args),
   }
   const services: Record<string, unknown> = {
     em,
@@ -217,10 +221,74 @@ describe('elevenlabs.binding.delete', () => {
     expect(mockRunWrite).not.toHaveBeenCalled()
   })
 
-  it('soft-deletes an unprovisioned binding', async () => {
+  it('soft-deletes an unprovisioned binding under the provisioning lease and releases it', async () => {
     mockFindOne.mockResolvedValue(bindingRecord())
     await expect(deleteBindingCommand.execute({ id: BINDING_ID }, makeCtx())).resolves.toEqual({ bindingId: BINDING_ID })
     expect(mockRunWrite).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted' }))
+    expect(mockNativeUpdate).toHaveBeenCalledTimes(2)
+    const [, fenceWhere, fenceSet] = mockNativeUpdate.mock.calls[0] as [unknown, Record<string, unknown>, { provisioningStartedAt: Date }]
+    expect(fenceWhere).toMatchObject({ id: BINDING_ID, deletedAt: null, tenantId: TENANT })
+    expect(fenceSet.provisioningStartedAt).toBeInstanceOf(Date)
+    expect(mockNativeUpdate.mock.calls[1]?.[1]).toEqual({
+      id: BINDING_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      provisioningStartedAt: fenceSet.provisioningStartedAt,
+    })
+    expect(mockNativeUpdate.mock.calls[1]?.[2]).toEqual({ provisioningStartedAt: null })
+  })
+
+  it('refuses to delete while a provisioning run holds the binding', async () => {
+    mockFindOne.mockResolvedValue(bindingRecord({ provisioningStartedAt: new Date() }))
+    mockNativeUpdate.mockResolvedValueOnce(0)
+    await expect(deleteBindingCommand.execute({ id: BINDING_ID }, makeCtx())).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'provisioning_in_progress' },
+    })
+    expect(mockRunWrite).not.toHaveBeenCalled()
+  })
+
+  it('re-checks remote tools after taking the lease and releases it on refusal', async () => {
+    mockFindOne
+      .mockResolvedValueOnce(bindingRecord())
+      .mockResolvedValueOnce(bindingRecord({ provisionedTools: { 'customers.search': 'tool_1' } }))
+    await expect(deleteBindingCommand.execute({ id: BINDING_ID }, makeCtx())).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'binding_provisioned' },
+    })
+    expect(mockRunWrite).not.toHaveBeenCalled()
+    expect(mockNativeUpdate).toHaveBeenCalledTimes(2)
+    expect(mockNativeUpdate.mock.calls[1]?.[2]).toEqual({ provisioningStartedAt: null })
+  })
+})
+
+describe('elevenlabs.binding.create undo', () => {
+  it('refuses to undo a create while a provisioning run holds the binding', async () => {
+    const record = bindingRecord({ provisioningStartedAt: new Date() })
+    mockFindOne.mockResolvedValue(record)
+    const after = toBindingSnapshot(bindingRecord())
+    await expect(
+      createBindingCommand.undo?.({ logEntry: { payload: { undo: { after } } }, ctx: makeCtx() } as never),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(record.deletedAt).toBeNull()
+  })
+
+  it('refuses to undo a create while remote tool removals are pending', async () => {
+    const record = bindingRecord({ pendingToolRemovals: ['tool_1'] })
+    mockFindOne.mockResolvedValue(record)
+    const after = toBindingSnapshot(bindingRecord())
+    await expect(
+      createBindingCommand.undo?.({ logEntry: { payload: { undo: { after } } }, ctx: makeCtx() } as never),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(record.deletedAt).toBeNull()
+  })
+
+  it('undoes an untouched create', async () => {
+    const record = bindingRecord()
+    mockFindOne.mockResolvedValue(record)
+    const after = toBindingSnapshot(bindingRecord())
+    await createBindingCommand.undo?.({ logEntry: { payload: { undo: { after } } }, ctx: makeCtx() } as never)
+    expect(record.deletedAt).toBeInstanceOf(Date)
   })
 })
 

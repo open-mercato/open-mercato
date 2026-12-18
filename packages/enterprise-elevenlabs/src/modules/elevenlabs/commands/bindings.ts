@@ -10,6 +10,8 @@ import { runCrudCommandWrite } from '@open-mercato/shared/lib/commands/runCrudCo
 import { CrudHttpError, badRequest, conflict, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { ElevenLabsAgentBinding, type ElevenLabsChannel, type ElevenLabsVariableMappingEntry } from '../data/entities'
@@ -20,7 +22,14 @@ import {
   type BindingCreateInput,
   type BindingUpdateInput,
 } from '../data/validators'
-import { ELEVENLABS_BINDING_RESOURCE_KIND, ELEVENLABS_DEFAULT_AO_AGENT_ID, ELEVENLABS_ENTITY_IDS } from '../lib/constants'
+import {
+  ELEVENLABS_BINDING_RESOURCE_KIND,
+  ELEVENLABS_DEFAULT_AO_AGENT_ID,
+  ELEVENLABS_ENTITY_IDS,
+  ELEVENLABS_PROVISIONING_LEASE_MS,
+  PROVISIONING_IN_PROGRESS_CODE,
+  isProvisioningLeaseHeld,
+} from '../lib/constants'
 import type { ElevenLabsClientFactory } from '../lib/credentials'
 import { generateBindingRouteKey } from '../lib/route-keys'
 import { buildConfigSnapshot, remoteUpdatedAt } from '../lib/mirror'
@@ -122,6 +131,53 @@ async function throwUndoConflict(): Promise<never> {
     error: await translateError('elevenlabs.errors.undoConflict', 'This binding changed since the action you are undoing. Undo was refused.'),
     code: 'elevenlabs.errors.undoConflict',
   })
+}
+
+const logger = createLogger('elevenlabs').child({ component: 'binding-commands' })
+
+function hasRemoteTools(record: ElevenLabsAgentBinding): boolean {
+  return Object.keys(record.provisionedTools ?? {}).length > 0 || (record.pendingToolRemovals ?? []).length > 0
+}
+
+/**
+ * Takes the binding's provisioning lease (the same conditional claim a provisioning run takes), so a
+ * delete can never interleave with a run that is creating remote tools for this binding.
+ */
+async function fenceBindingAgainstProvisioning(ctx: CommandRuntimeContext, em: EntityManager, id: string): Promise<Date> {
+  const fencedAt = new Date()
+  const leaseExpiredBefore = new Date(fencedAt.getTime() - ELEVENLABS_PROVISIONING_LEASE_MS)
+  const fenced = await em.nativeUpdate(
+    ElevenLabsAgentBinding,
+    buildBindingCommandWhere<ElevenLabsAgentBinding>(ctx, {
+      id,
+      deletedAt: null,
+      $or: [{ provisioningStartedAt: null }, { provisioningStartedAt: { $lt: leaseExpiredBefore } }],
+    }),
+    { provisioningStartedAt: fencedAt },
+  )
+  if (fenced === 0) {
+    throw new CrudHttpError(409, {
+      error: await translateError('elevenlabs.errors.provisioningInProgress', 'Another provisioning run for this binding is in progress. Try again shortly.'),
+      code: PROVISIONING_IN_PROGRESS_CODE,
+    })
+  }
+  return fencedAt
+}
+
+async function releaseBindingFence(em: EntityManager, record: { id: string; tenantId: string; organizationId: string }, fencedAt: Date): Promise<void> {
+  try {
+    await em.nativeUpdate(
+      ElevenLabsAgentBinding,
+      { id: record.id, tenantId: record.tenantId, organizationId: record.organizationId, provisioningStartedAt: fencedAt },
+      { provisioningStartedAt: null },
+    )
+  } catch (error) {
+    logger.warn('binding delete fence release failed; it expires on its own', {
+      bindingId: record.id,
+      err: error instanceof Error ? error.message : String(error),
+    })
+    getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code: 'elevenlabs.binding_delete_fence_release_failed' })
+  }
 }
 
 async function loadBindingSnapshot(em: EntityManager, id: string, ctx: CommandRuntimeContext): Promise<BindingSnapshot | null> {
@@ -264,7 +320,8 @@ const createBindingCommand: CommandHandler<ScopedCreateInput, { bindingId: strin
         { tenantId: after.tenantId, organizationId: after.organizationId },
       )
       if (!record) return { record: null, stale: false }
-      const stale = Object.keys(record.provisionedTools ?? {}).length > 0
+      const stale = hasRemoteTools(record)
+        || isProvisioningLeaseHeld(record.provisioningStartedAt)
         || !isDeepStrictEqual(settingsOf(toBindingSnapshot(record)), settingsOf(after))
       if (stale) return { record, stale }
       record.deletedAt = new Date()
@@ -427,38 +484,50 @@ const deleteBindingCommand: CommandHandler<{ id: string }, { bindingId: string }
   async execute(input, ctx) {
     const parsed = bindingDeleteSchema.parse(input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await findOneWithDecryption(
+    const existing = await findOneWithDecryption(
       em,
       ElevenLabsAgentBinding,
       buildBindingCommandWhere<ElevenLabsAgentBinding>(ctx, { id: parsed.id, deletedAt: null }),
     )
-    if (!record) throw notFound(await translateError('elevenlabs.errors.bindingNotFound', 'Binding not found'))
-    ensureBindingCommandScope(ctx, record)
-    if (Object.keys(record.provisionedTools ?? {}).length > 0 || (record.pendingToolRemovals ?? []).length > 0) {
-      throw new CrudHttpError(409, {
-        error: await translateError('elevenlabs.errors.bindingProvisioned', 'Remove the provisioned tools from the ElevenLabs agent before deleting this binding.'),
-        code: 'binding_provisioned',
+    if (!existing) throw notFound(await translateError('elevenlabs.errors.bindingNotFound', 'Binding not found'))
+    ensureBindingCommandScope(ctx, existing)
+    const fencedAt = await fenceBindingAgainstProvisioning(ctx, em, existing.id)
+    try {
+      em.clear()
+      const record = await findOneWithDecryption(
+        em,
+        ElevenLabsAgentBinding,
+        buildBindingCommandWhere<ElevenLabsAgentBinding>(ctx, { id: existing.id, deletedAt: null }),
+      )
+      if (!record) throw notFound(await translateError('elevenlabs.errors.bindingNotFound', 'Binding not found'))
+      if (hasRemoteTools(record)) {
+        throw new CrudHttpError(409, {
+          error: await translateError('elevenlabs.errors.bindingProvisioned', 'Remove the provisioned tools from the ElevenLabs agent before deleting this binding.'),
+          code: 'binding_provisioned',
+        })
+      }
+      await runCrudCommandWrite({
+        ctx,
+        em,
+        entityId: ELEVENLABS_ENTITY_IDS.binding,
+        action: 'deleted',
+        scope: { tenantId: record.tenantId, organizationId: record.organizationId },
+        events: bindingCrudEvents,
+        sideEffect: () => ({
+          entity: record,
+          identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
+        }),
+        phases: [
+          ({ em: forkedEm }) => {
+            const target = forkedEm.getReference(ElevenLabsAgentBinding, record.id)
+            target.deletedAt = new Date()
+          },
+        ],
       })
+      return { bindingId: record.id }
+    } finally {
+      await releaseBindingFence(em, existing, fencedAt)
     }
-    await runCrudCommandWrite({
-      ctx,
-      em,
-      entityId: ELEVENLABS_ENTITY_IDS.binding,
-      action: 'deleted',
-      scope: { tenantId: record.tenantId, organizationId: record.organizationId },
-      events: bindingCrudEvents,
-      sideEffect: () => ({
-        entity: record,
-        identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
-      }),
-      phases: [
-        ({ em: forkedEm }) => {
-          const target = forkedEm.getReference(ElevenLabsAgentBinding, record.id)
-          target.deletedAt = new Date()
-        },
-      ],
-    })
-    return { bindingId: record.id }
   },
   buildLog: async ({ snapshots }) => {
     const before = snapshots.before as BindingSnapshot | undefined

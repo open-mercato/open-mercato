@@ -27,6 +27,15 @@ export const ELEVENLABS_ENTITY_IDS = {
 
 export const ELEVENLABS_BINDING_RESOURCE_KIND = 'elevenlabs.binding'
 
+/** A provisioning run holds its binding at most this long; a crashed run stops blocking after it. */
+export const ELEVENLABS_PROVISIONING_LEASE_MS = 5 * 60_000
+export const PROVISIONING_IN_PROGRESS_CODE = 'provisioning_in_progress'
+
+/** Whether a provisioning run still holds the binding's lease at `now`. */
+export function isProvisioningLeaseHeld(provisioningStartedAt: Date | null | undefined, now: Date = new Date()): boolean {
+  return provisioningStartedAt != null && provisioningStartedAt.getTime() >= now.getTime() - ELEVENLABS_PROVISIONING_LEASE_MS
+}
+
 export function elevenLabsRemoteCacheTag(tenantId: string): string {
   return `elevenlabs:remote:${tenantId}`
 }

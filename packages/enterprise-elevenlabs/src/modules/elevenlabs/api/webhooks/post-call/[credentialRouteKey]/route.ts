@@ -77,7 +77,7 @@ export async function POST(req: Request, routeCtx: RouteParams) {
     if (error instanceof WebhookBodyTooLargeError) {
       return jsonError(413, 'payload_too_large', translate('elevenlabs.errors.webhookTooLarge', 'Webhook payload too large.'))
     }
-    throw error
+    return failed(error)
   }
 
   try {

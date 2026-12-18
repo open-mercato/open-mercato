@@ -11,7 +11,12 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { ElevenLabsAgentBinding } from '../data/entities'
 import { bindingIdSchema, provisionToolsSchema, type ProvisionToolsInput } from '../data/validators'
-import { ELEVENLABS_BINDING_RESOURCE_KIND, buildPostCallWebhookPath } from '../lib/constants'
+import {
+  ELEVENLABS_BINDING_RESOURCE_KIND,
+  ELEVENLABS_PROVISIONING_LEASE_MS,
+  PROVISIONING_IN_PROGRESS_CODE,
+  buildPostCallWebhookPath,
+} from '../lib/constants'
 import {
   credentialRouteKeyFor,
   readElevenLabsCredentials,
@@ -39,9 +44,7 @@ import { buildBindingCommandWhere, ensureBindingCommandScope, integrationScopeOf
 
 const logger = createLogger('elevenlabs').child({ component: 'provisioning-commands' })
 
-/** A provisioning run holds its binding at most this long; a crashed run stops blocking after it. */
-export const ELEVENLABS_PROVISIONING_LEASE_MS = 5 * 60_000
-export const PROVISIONING_IN_PROGRESS_CODE = 'provisioning_in_progress'
+export { ELEVENLABS_PROVISIONING_LEASE_MS, PROVISIONING_IN_PROGRESS_CODE }
 
 async function loadBinding(ctx: CommandRuntimeContext, em: EntityManager, id: string): Promise<ElevenLabsAgentBinding> {
   const record = await findOneWithDecryption(

@@ -26,7 +26,15 @@ import {
   type BindingFormValues,
 } from '../../../../components/bindingForm'
 import { describeApiError } from '../../../../components/messages'
-import type { AgentMirror, ApiErrorBody, RemoteAgentItem, RemoteAgentPage, SecurityPosture } from '../../../../components/types'
+import type {
+  AgentMirror,
+  ApiErrorBody,
+  BindingItem,
+  BindingListResponse,
+  RemoteAgentItem,
+  RemoteAgentPage,
+  SecurityPosture,
+} from '../../../../components/types'
 
 const INTEGRATION_HREF = '/backend/integrations/elevenlabs'
 const STEP_IDS = ['agent', 'review', 'settings', 'variables', 'provision'] as const
@@ -127,6 +135,15 @@ export default function ConnectAgentWizardPage() {
     variableMapping: {},
   })
   const [bindingId, setBindingId] = React.useState<string | null>(null)
+  const [binding, setBinding] = React.useState<BindingItem | null>(null)
+  const [bindingLoadFailed, setBindingLoadFailed] = React.useState(false)
+
+  const loadBinding = React.useCallback(async (id: string) => {
+    const response = await apiCall<BindingListResponse>(`/api/elevenlabs/bindings?id=${encodeURIComponent(id)}`)
+    const loaded = response.ok ? response.result?.items[0] ?? null : null
+    setBindingLoadFailed(!loaded)
+    if (loaded) setBinding(loaded)
+  }, [])
 
   const pick = React.useCallback(async (picked: RemoteAgentItem) => {
     setAgent(picked)
@@ -181,9 +198,10 @@ export default function ConnectAgentWizardPage() {
     const id = response.result?.id
     if (!id) throw new Error('[internal] binding create returned no id')
     setBindingId(id)
+    await loadBinding(id)
     flash(t('elevenlabs.wizard.created', 'Agent connected.'), 'success')
     setStep('provision')
-  }, [agent, detail?.mirror.branchId, t])
+  }, [agent, detail?.mirror.branchId, loadBinding, t])
 
   return (
     <Page>
@@ -264,7 +282,20 @@ export default function ConnectAgentWizardPage() {
                 <p className="text-sm text-muted-foreground">
                   {t('elevenlabs.wizard.provisionHelp', 'Preview what changes on the ElevenLabs agent, then provision. You can also do this later from the binding page.')}
                 </p>
-                <ProvisioningPanel bindingId={bindingId} provisionedTools={{}} canManage onChanged={() => undefined} />
+                {binding ? (
+                  <ProvisioningPanel
+                    bindingId={bindingId}
+                    provisionedTools={binding.provisionedTools}
+                    pendingToolRemovals={binding.pendingToolRemovals ?? []}
+                    bindingUpdatedAt={binding.updatedAt}
+                    canManage
+                    onChanged={() => loadBinding(bindingId)}
+                  />
+                ) : bindingLoadFailed ? (
+                  <ErrorMessage label={t('elevenlabs.wizard.bindingLoadFailed', 'Could not load the connected binding. Open it from the binding list.')} />
+                ) : (
+                  <LoadingMessage label={t('elevenlabs.wizard.loadingBinding', 'Loading the binding…')} />
+                )}
               </section>
               <section className="space-y-3 rounded-lg border p-4" data-testid="elevenlabs-wizard-test-call">
                 <h2 className="flex items-center gap-2 text-base font-semibold">

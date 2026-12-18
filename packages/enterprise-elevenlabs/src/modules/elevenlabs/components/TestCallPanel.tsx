@@ -63,10 +63,16 @@ export function TestCallPanel({ bindingId, disabled = false }: Props) {
     await post(`/api/elevenlabs/conversations/${encodeURIComponent(conversationId)}/client-ended`, {})
   }, [post])
 
-  React.useEffect(() => () => {
-    const session = sessionRef.current
-    sessionRef.current = null
-    if (session) void session.end().catch(() => undefined)
+  const mountedRef = React.useRef(true)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      const session = sessionRef.current
+      sessionRef.current = null
+      if (session) void session.end().catch(() => undefined)
+    }
   }, [])
 
   const start = React.useCallback(async () => {
@@ -86,6 +92,7 @@ export function TestCallPanel({ bindingId, disabled = false }: Props) {
     }
     const conversationId = started.result.id
     conversationIdRef.current = conversationId
+    if (!mountedRef.current) return
 
     const accepted = await post<AcceptResponse>(`/api/elevenlabs/conversations/${encodeURIComponent(conversationId)}/accept`, {})
     if (!accepted.ok || !accepted.result?.conversationToken) {
@@ -94,6 +101,10 @@ export function TestCallPanel({ bindingId, disabled = false }: Props) {
       return
     }
 
+    if (!mountedRef.current) {
+      void reportEnded()
+      return
+    }
     setPhase('connecting')
     try {
       const { requestMicrophone, startVoiceSession } = await import('./voiceSession')
@@ -118,6 +129,11 @@ export function TestCallPanel({ bindingId, disabled = false }: Props) {
           },
         },
       })
+      if (!mountedRef.current) {
+        void session.end().catch(() => undefined)
+        void reportEnded()
+        return
+      }
       sessionRef.current = session
       setMode(session.mode)
       setPhase('live')
