@@ -10,7 +10,11 @@ import {
 } from 'kysely'
 import { MessageChannelInboxState } from '../../data/entities'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
-import { ensureChannelInboxRecipient } from '../channelInboxRecipient'
+import {
+  clearChannelInboxStatesForThreads,
+  ensureChannelInboxRecipient,
+  pruneIneligibleChannelInboxStatesForTenant,
+} from '../channelInboxRecipient'
 import type { MessagesParticipantScopeDatabase } from '../participantScope'
 
 const canUseChannelThreadFallbackMock = jest.fn()
@@ -213,5 +217,64 @@ describe('ensureChannelInboxRecipient (#6106)', () => {
 
     await expect(run(harness, { ...SCOPE, userId: '' })).resolves.toBeNull()
     expect(harness.recorded).toHaveLength(0)
+  })
+
+  it('clearChannelInboxStatesForThreads deletes all provided threads in one scoped query', async () => {
+    const harness = makeHarness({ eligible: true })
+    await clearChannelInboxStatesForThreads(
+      harness.em as never,
+      { tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId },
+      ['thread-1', 'thread-2', 'thread-1'],
+    )
+
+    expect(harness.recorded).toHaveLength(1)
+    expect(harness.recorded[0]!.sql).toContain('delete from "message_channel_inbox_states"')
+    expect(harness.recorded[0]!.sql).toContain('"m"."thread_id" in ($')
+    expect(harness.recorded[0]!.parameters).toEqual(
+      expect.arrayContaining([SCOPE.tenantId, SCOPE.organizationId, 'thread-1', 'thread-2']),
+    )
+  })
+
+  it('pruneIneligibleChannelInboxStatesForTenant batches deletions per organization scope', async () => {
+    const recorded: CompiledQuery[] = []
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+    })
+    jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (query) => {
+      recorded.push(query)
+      return {
+        rows: [
+          { recipient_user_id: 'user-a', organization_id: 'org-1' },
+          { recipient_user_id: 'user-b', organization_id: 'org-1' },
+          { recipient_user_id: 'user-c', organization_id: 'org-1' },
+          { recipient_user_id: 'user-d', organization_id: null },
+        ],
+      }
+    })
+    const nativeDelete = jest.fn(async () => 2)
+    canUseChannelThreadFallbackMock.mockImplementation(async (_ctx: unknown, scope: { userId: string }) => scope.userId === 'user-c')
+
+    await pruneIneligibleChannelInboxStatesForTenant(
+      { getKysely: () => db, nativeDelete } as never,
+      makeContainer() as never,
+      SCOPE.tenantId,
+    )
+
+    expect(nativeDelete).toHaveBeenCalledTimes(2)
+    expect(nativeDelete).toHaveBeenCalledWith(MessageChannelInboxState, {
+      tenantId: SCOPE.tenantId,
+      organizationId: 'org-1',
+      recipientUserId: { $in: ['user-a', 'user-b'] },
+    })
+    expect(nativeDelete).toHaveBeenCalledWith(MessageChannelInboxState, {
+      tenantId: SCOPE.tenantId,
+      organizationId: null,
+      recipientUserId: 'user-d',
+    })
   })
 })

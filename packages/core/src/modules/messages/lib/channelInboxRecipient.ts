@@ -20,21 +20,23 @@ type TenantOrgScope = { tenantId: string; organizationId: string | null }
 
 export type MessagesClearChannelInboxStatesService = {
   clearForThread: (em: EntityManager, scope: TenantOrgScope, threadId: string) => Promise<void>
+  clearForThreads?: (em: EntityManager, scope: TenantOrgScope, threadIds: string[]) => Promise<void>
   clearForMessages: (em: EntityManager, scope: TenantOrgScope, messageIds: string[]) => Promise<void>
   pruneForTenant: (em: EntityManager, container: ContainerLike, tenantId: string, userId?: string) => Promise<void>
 }
 
-async function deleteChannelInboxStateForUser(
+async function deleteChannelInboxStatesForUsers(
   em: EntityManager,
-  scope: MessageScope,
+  scope: TenantOrgScope,
+  userIds: string[],
   messageId?: string,
 ): Promise<void> {
-  if (!scope.userId || !scope.tenantId) return
+  if (!scope.tenantId || userIds.length === 0) return
   if (typeof (em as { nativeDelete?: unknown }).nativeDelete === 'function') {
     await em.nativeDelete(MessageChannelInboxState, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-      recipientUserId: scope.userId,
+      recipientUserId: userIds.length === 1 ? userIds[0] : { $in: userIds },
       ...(messageId ? { messageId } : {}),
     })
     return
@@ -45,7 +47,9 @@ async function deleteChannelInboxStateForUser(
     .getKysely<MessagesParticipantScopeDatabase>()
     .deleteFrom('message_channel_inbox_states')
     .where('tenant_id', '=', scope.tenantId)
-    .where('recipient_user_id', '=', scope.userId)
+  query = userIds.length === 1
+    ? query.where('recipient_user_id', '=', userIds[0])
+    : query.where('recipient_user_id', 'in', userIds)
   query = scope.organizationId
     ? query.where('organization_id', '=', scope.organizationId)
     : query.where('organization_id', 'is', null)
@@ -55,12 +59,27 @@ async function deleteChannelInboxStateForUser(
   await query.execute()
 }
 
-export async function clearChannelInboxStatesForThread(
+async function deleteChannelInboxStateForUser(
+  em: EntityManager,
+  scope: MessageScope,
+  messageId?: string,
+): Promise<void> {
+  if (!scope.userId || !scope.tenantId) return
+  await deleteChannelInboxStatesForUsers(
+    em,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    [scope.userId],
+    messageId,
+  )
+}
+
+export async function clearChannelInboxStatesForThreads(
   em: EntityManager,
   scope: TenantOrgScope,
-  threadId: string,
+  threadIds: string[],
 ): Promise<void> {
-  if (!scope.tenantId || !threadId) return
+  const uniqueThreadIds = Array.from(new Set(threadIds.filter((id) => typeof id === 'string' && id.length > 0)))
+  if (!scope.tenantId || uniqueThreadIds.length === 0) return
   const postgresEm = em as PostgresEntityManager
   if (typeof postgresEm.getKysely !== 'function') return
   const db = postgresEm.getKysely<MessagesParticipantScopeDatabase>()
@@ -74,7 +93,11 @@ export async function clearChannelInboxStatesForThread(
           .select(sql<number>`1`.as('one'))
           .whereRef('m.id', '=', 'message_channel_inbox_states.message_id')
           .where('m.tenant_id', '=', scope.tenantId)
-          .where('m.thread_id', '=', threadId)
+          .where((cond) =>
+            uniqueThreadIds.length === 1
+              ? cond('m.thread_id', '=', uniqueThreadIds[0])
+              : cond('m.thread_id', 'in', uniqueThreadIds),
+          )
           .where((cond) =>
             scope.organizationId
               ? cond('m.organization_id', '=', scope.organizationId)
@@ -86,6 +109,15 @@ export async function clearChannelInboxStatesForThread(
     ? query.where('organization_id', '=', scope.organizationId)
     : query.where('organization_id', 'is', null)
   await query.execute()
+}
+
+export async function clearChannelInboxStatesForThread(
+  em: EntityManager,
+  scope: TenantOrgScope,
+  threadId: string,
+): Promise<void> {
+  if (!scope.tenantId || !threadId) return
+  await clearChannelInboxStatesForThreads(em, scope, [threadId])
 }
 
 export async function clearChannelInboxStatesForMessages(
@@ -176,6 +208,7 @@ export async function pruneIneligibleChannelInboxStatesForTenant(
     query = query.where('recipient_user_id', '=', userId)
   }
   const rows = await query.execute()
+  const disallowedUsersByOrg = new Map<string | null, Set<string>>()
   for (const row of rows) {
     const rowScope: MessageScope = {
       tenantId,
@@ -184,8 +217,18 @@ export async function pruneIneligibleChannelInboxStatesForTenant(
     }
     const allowed = await canUseChannelThreadFallback({ container }, rowScope)
     if (!allowed) {
-      await deleteChannelInboxStateForUser(em, rowScope)
+      const orgId = rowScope.organizationId
+      const users = disallowedUsersByOrg.get(orgId) ?? new Set<string>()
+      users.add(rowScope.userId)
+      disallowedUsersByOrg.set(orgId, users)
     }
+  }
+  for (const [orgId, users] of disallowedUsersByOrg.entries()) {
+    await deleteChannelInboxStatesForUsers(
+      em,
+      { tenantId, organizationId: orgId },
+      Array.from(users),
+    )
   }
 }
 

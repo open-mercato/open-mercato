@@ -3,7 +3,7 @@
 > **Status:** Approved and implemented per Messages and Communication Channels owner decisions (@pkarw, 2026-12-18: [decision record](https://github.com/open-mercato/open-mercato/pull/13029#issuecomment-7846198977)).
 > **Issue:** [open-mercato#6106](https://github.com/open-mercato/open-mercato/issues/6106) (follow-up to #5645 / #5535)
 > **PR:** [open-mercato#13029](https://github.com/open-mercato/open-mercato/pull/13029) (superseding #9634 and #6964)
-> **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`, `di.ts`), `communication_channels` (`lib/channel-inbox-predicate.ts`, `lib/channel-thread-access.ts`, `commands/reassign-conversation.ts`, `commands/admin-delete-channel.ts`, `data/enrichers.ts`, `di.ts`), and `auth` (`commands/acl.ts`)
+> **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`, `di.ts`), `communication_channels` (`lib/channel-inbox-predicate.ts`, `lib/channel-thread-access.ts`, `lib/clear-channel-inbox-states.ts`, `commands/reassign-conversation.ts`, `commands/admin-delete-channel.ts`, `commands/delete-channel.ts`, `data/enrichers.ts`, `di.ts`), and `auth` (`commands/acl.ts`, `commands/users.ts`)
 
 ## Access policy (owner-approved 2026-12-18)
 
@@ -22,7 +22,7 @@ On 2026-12-17, GitHub reported no deployment records in `open-mercato/open-merca
 **Owner decisions resolved (@pkarw, 2026-12-18 — [PR #13029 decision](https://github.com/open-mercato/open-mercato/pull/13029#issuecomment-7846198977)):**
 
 1. **Direct detail access after reassignment:** narrowed in `resolveChannelThreadAccess` so conversations assigned to another operator deny channel-thread fallback access to non-assigned operators (while preserving access for the assigned operator and explicit senders/recipients).
-2. **Saved channel-only state after eligibility loss:** not restored when eligibility later returns. Channel-only state rows in `message_channel_inbox_states` are cleared eagerly on reassignment (`reassign-conversation.ts`), shared-channel deletion (`admin-delete-channel.ts`), and RBAC ACL updates (`auth/commands/acl.ts`), and pruned on ineligible access checks (`ensureChannelInboxRecipient` and `GET /api/messages`).
+2. **Saved channel-only state after eligibility loss:** not restored when eligibility later returns. Channel-only state rows in `message_channel_inbox_states` are cleared eagerly on reassignment (`reassign-conversation.ts`), channel soft-deletion (`admin-delete-channel.ts`, `delete-channel.ts`), and RBAC ACL / user-role updates (`auth/commands/acl.ts`, `auth/commands/users.ts`), and pruned on ineligible access checks (`ensureChannelInboxRecipient` and `GET /api/messages`).
 3. **Historical prototype writes (`#6964` / `#9634`):** confirmed never deployed to any environment; no restricted deployment audit or historical `message_recipients` cleanup is required. This migration neither deletes nor reclassifies recipients.
 
 ## TLDR

@@ -7,6 +7,7 @@ import { createMessageAuditRedactionProvider } from './lib/auditRedaction'
 import {
   clearChannelInboxStatesForMessages,
   clearChannelInboxStatesForThread,
+  clearChannelInboxStatesForThreads,
   pruneIneligibleChannelInboxStatesForTenant,
   type MessagesClearChannelInboxStatesService,
 } from './lib/channelInboxRecipient'
@@ -15,6 +16,7 @@ import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './li
 
 const messagesClearChannelInboxStates: MessagesClearChannelInboxStatesService = {
   clearForThread: clearChannelInboxStatesForThread,
+  clearForThreads: clearChannelInboxStatesForThreads,
   clearForMessages: clearChannelInboxStatesForMessages,
   pruneForTenant: pruneIneligibleChannelInboxStatesForTenant,
 }

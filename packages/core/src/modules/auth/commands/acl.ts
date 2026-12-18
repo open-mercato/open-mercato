@@ -28,6 +28,7 @@ import { snapshotsEqual } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -425,6 +426,41 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
   }
 }
 
+async function pruneChannelInboxStatesAfterAclChange(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  userId?: string,
+): Promise<void> {
+  try {
+    const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+      ctx.container,
+      'messagesClearChannelInboxStates',
+    )
+    if (!clearChannelInboxStates) return
+    // Fork a clean EM so post-commit cross-module pruning stays isolated from the ACL transaction.
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await clearChannelInboxStates.pruneForTenant(em, ctx.container, tenantId, userId)
+  } catch (err) {
+    logger.warn('Failed to prune channel inbox states after ACL update', {
+      tenantId,
+      userId,
+      err,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'auth',
+        code: 'auth.channel_inbox_state_prune_failed',
+        attributes: {
+          tenantId,
+          userId,
+        },
+      })
+    } catch (reportErr) {
+      logger.warn('Failed to report channel inbox state prune error', { err: reportErr })
+    }
+  }
+}
+
 const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
   id: AUTH_ROLE_ACL_UPDATE_COMMAND_ID,
   resourceKind: 'auth.role_acl',
@@ -458,18 +494,7 @@ const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
     await rbacService.invalidateTenantCache(input.tenantId)
     // Sidebar nav caches depend on RBAC; invalidate tenant scope nav caches
     await deleteCacheTags(ctx, [`rbac:tenant:${input.tenantId}`])
-    try {
-      const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
-        ctx.container,
-        'messagesClearChannelInboxStates',
-      )
-      if (clearChannelInboxStates) {
-        const em = (ctx.container.resolve('em') as EntityManager).fork()
-        await clearChannelInboxStates.pruneForTenant(em, ctx.container, input.tenantId)
-      }
-    } catch {
-      // Optional cross-module channel-state cleanup must not abort an ACL update.
-    }
+    await pruneChannelInboxStatesAfterAclChange(ctx, input.tenantId)
   },
   snapshotWhenAbsent: () => null,
   // Looked up by id alone: the entry already names this role through
@@ -525,18 +550,7 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
     const rbacService = ctx.container.resolve('rbacService') as RbacService
     await rbacService.invalidateUserCache(input.userId)
     await deleteCacheTags(ctx, [`rbac:user:${input.userId}`])
-    try {
-      const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
-        ctx.container,
-        'messagesClearChannelInboxStates',
-      )
-      if (clearChannelInboxStates) {
-        const em = (ctx.container.resolve('em') as EntityManager).fork()
-        await clearChannelInboxStates.pruneForTenant(em, ctx.container, input.tenantId, input.userId)
-      }
-    } catch {
-      // Optional cross-module channel-state cleanup must not abort an ACL update.
-    }
+    await pruneChannelInboxStatesAfterAclChange(ctx, input.tenantId, input.userId)
   },
   // Clearing removes the row, so an absent row is the real post-state here.
   snapshotWhenAbsent: (input) => (input.clear ? { ...EMPTY_ACL_SNAPSHOT } : null),

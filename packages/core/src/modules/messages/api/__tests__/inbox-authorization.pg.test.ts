@@ -466,6 +466,11 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     const records = [{ id: widenedId }, { id: recipientId }]
     const allowed = await enricher.enrichMany(records, ctx)
     expect(allowed.every(row => Array.isArray(row._reactions) && row._reactions.length === 1)).toBe(true)
+    await client.query('update channel_thread_mappings set assigned_user_id=$1', [randomUUID()])
+    const reassigned = await enricher.enrichMany(records, ctx)
+    expect(reassigned.find(row => row.id === widenedId)?._reactions).toEqual([])
+    expect(reassigned.find(row => row.id === recipientId)?._reactions).toHaveLength(1)
+    await client.query('update channel_thread_mappings set assigned_user_id=null')
     featuresGranted = false
     const denied = await enricher.enrichMany(records, ctx)
     expect(denied.find(row => row.id === widenedId)?._reactions).toEqual([])

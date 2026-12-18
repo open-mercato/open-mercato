@@ -4,10 +4,9 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
-import { ChannelThreadMapping, CommunicationChannel } from '../data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '../data/entities'
+import { clearChannelInboxStatesForChannel } from '../lib/clear-channel-inbox-states'
 import { channelOrgScopeWhere } from '../lib/access-control'
 import {
   captureChannelRestoreRecord,
@@ -134,34 +133,12 @@ const adminDeleteChannelCommand: CommandHandler<
     bumpChannelLifecycleGeneration(channel, { deletedAt: new Date() })
     await em.flush()
 
-    const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
-      ctx.container,
-      'messagesClearChannelInboxStates',
-    )
-    if (clearChannelInboxStates) {
-      const mappings = await findWithDecryption(
-        em,
-        ChannelThreadMapping,
-        {
-          channelId: channel.id,
-          tenantId: input.scope.tenantId,
-          ...(channel.organizationId != null ? { organizationId: channel.organizationId } : {}),
-        },
-        { fields: ['messageThreadId', 'organizationId'] },
-        dscope,
-      )
-      const clearedThreads = new Set<string>()
-      for (const mapping of mappings) {
-        const key = `${mapping.organizationId ?? ''}:${mapping.messageThreadId}`
-        if (clearedThreads.has(key)) continue
-        clearedThreads.add(key)
-        await clearChannelInboxStates.clearForThread(
-          em,
-          { tenantId: input.scope.tenantId, organizationId: mapping.organizationId ?? null },
-          mapping.messageThreadId,
-        )
-      }
-    }
+    await clearChannelInboxStatesForChannel(ctx, em, {
+      channelId: channel.id,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+      channelOrganizationId: channel.organizationId ?? null,
+    })
 
     // Emit AFTER flush so subscribers observe the committed soft-delete. Same
     // event/payload shape as delete-channel so workflows/audit observe the full
