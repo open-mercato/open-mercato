@@ -34,6 +34,9 @@ export async function GET(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   const container = await createRequestContainer()
   const service = container.resolve('formsSubmissionService') as SubmissionService
@@ -45,6 +48,9 @@ export async function GET(
       organizationId: auth.orgId,
       userId: auth.sub,
     })
+    if (role === null) {
+      return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+    }
     const view = await service.getCurrent({
       submissionId,
       organizationId: auth.orgId,
@@ -74,6 +80,9 @@ export async function PATCH(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   let raw: unknown
   try {
@@ -152,7 +161,7 @@ const getMethodDoc: OpenApiMethodDoc = {
   responses: [{ status: 200, description: 'Submission state', schema: getResponseSchema }],
   errors: [
     { status: 401, description: 'Not authenticated', schema: errorSchema },
-    { status: 404, description: 'Submission not found', schema: errorSchema },
+    { status: 404, description: 'Submission not found or no active actor assignment', schema: errorSchema },
   ],
 }
 

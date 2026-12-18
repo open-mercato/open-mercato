@@ -4,6 +4,7 @@ import {
   ACTIVE_WORKFLOW_INSTANCE_STATUSES,
   STRUCTURAL_EDIT_CONFLICT_CODE,
   buildStructuralEditConflictBody,
+  changesWorkflowExecution,
   diffDefinitionStructure,
   isStructuralDefinitionChange,
   type StructuralChange,
@@ -258,4 +259,14 @@ describe('instances keep executing their pinned definition row', () => {
       { kind: 'transitionRetargeted', id: 't_a' },
     ])
   })
+})
+
+test('execution authority applies to configuration changes while allowing diagram layout edits', () => {
+  const graph = {
+    ...baseDefinition,
+    steps: baseDefinition.steps.map((step) => ({ ...step, _editorPosition: { x: 10, y: 20 } })),
+  }
+  expect(changesWorkflowExecution(baseDefinition, graph)).toBe(false)
+  graph.steps[1].config = { assignedToRoles: ['finance'] }
+  expect(changesWorkflowExecution(baseDefinition, graph)).toBe(true)
 })

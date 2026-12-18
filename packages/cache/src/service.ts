@@ -1,4 +1,14 @@
-import type { CacheStrategy, CacheServiceOptions, CacheGetOptions, CacheSetOptions, CacheValue } from './types'
+import type {
+  CacheGetOptions,
+  CacheObservedOperation,
+  CacheOperationObserver,
+  CacheOperationOutcome,
+  CacheRecordSealer,
+  CacheServiceOptions,
+  CacheSetOptions,
+  CacheStrategy,
+  CacheValue,
+} from './types'
 import { createMemoryStrategy } from './strategies/memory'
 import { createRedisStrategy } from './strategies/redis'
 import { createSqliteStrategy } from './strategies/sqlite'
@@ -7,12 +17,14 @@ import { getCurrentCacheTenant } from './tenantContext'
 import { createHash } from 'node:crypto'
 import { CacheDependencyUnavailableError } from './errors'
 import { matchCacheKeyPattern } from './patterns'
+import { openCacheRecord, readCacheSealingMode, sealCacheRecord, type CacheSealingReporter } from './record-sealing'
 import { parseCacheCompression, parseCacheCompressionMinBytes } from './codec'
 import type { CacheCodecOptions } from './codec'
 import type { CacheProviderHostContext, CacheProviderPlacement, ResolvedCacheProvider } from './provider'
 import {
   CacheProviderError,
   createCacheProviderHostContext,
+  formatCacheProviderStrategyLabel,
   getPreparedCacheProvider,
   readSelectedCacheProviderId,
   toSanitizedCacheProviderError,
@@ -57,7 +69,7 @@ type CacheRecordLayout =
 
 type CacheStrategyName = NonNullable<CacheServiceOptions['strategy']>
 const PROVIDER_ENTRY_PREFIX = 'entry:v1:'
-const TENANT_META_KEY_MARKER = ':key:meta:'
+const SEALED_RECORD_PREFIX = 'sealed:v1:'
 
 type TenantAwareCacheStrategy = CacheStrategy & {
   deleteByPatternsAcrossScopes(patterns: string[]): Promise<number>
@@ -106,8 +118,8 @@ function metaKey(originalKey: string, prefixes: TenantPrefixes): string {
 }
 
 /**
- * Physical key under which the tenant-aware wrapper stores a logical key's value
- * record. Providers receive these already-scoped keys; exposed so provider
+ * Physical key for a provider value in the legacy record format. Providers
+ * receive already-scoped keys; exposed so provider
  * conformance tooling can target a specific record without copying the layout.
  */
 export function resolvePhysicalCacheValueKey(originalKey: string, tenantId: string | null): string {
@@ -129,11 +141,56 @@ function buildTagSet(tags: string[] | undefined, prefixes: TenantPrefixes, inclu
   return Array.from(scoped)
 }
 
-function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout): TenantAwareCacheStrategy {
+type CacheSealingOptions = {
+  sealer?: CacheRecordSealer
+  report?: CacheSealingReporter
+  unsealedGlobalKeyPatterns: string[]
+}
+
+const GLOBAL_KEY_PREFIX = 'tenant:global:key:'
+
+type ScannedCacheRecord = {
+  physicalKey: string
+  key: string
+  expiresAt: number | null
+  unreadable?: boolean
+}
+
+function reportFirstIssue(report: CacheSealingReporter | undefined): CacheSealingReporter | undefined {
+  if (!report) return undefined
+  let reported = false
+  return (issue) => {
+    if (reported) return
+    reported = true
+    report(issue)
+  }
+}
+
+function createTenantAwareWrapper(
+  base: CacheStrategy,
+  layout: CacheRecordLayout,
+  sealing?: CacheSealingOptions,
+): TenantAwareCacheStrategy {
+  const sealer = sealing?.sealer
+  const report = sealing?.report
+  const unsealedGlobalKeyPatterns = sealing?.unsealedGlobalKeyPatterns ?? []
+  const persistent = layout.kind !== 'memory'
+  const sealingMode = persistent ? readCacheSealingMode() : 'off'
+  const sealedWrites = sealingMode === 'write'
+  const sealedReads = sealingMode !== 'off'
   const recordPrefix = layout.kind === 'split' ? 'meta:' : PROVIDER_ENTRY_PREFIX
 
   function valueKey(key: string, prefixes: TenantPrefixes) {
     return layout.kind === 'split' ? storageKey(key, prefixes) : providerEntryKey(key, prefixes.keyPrefix)
+  }
+
+  function keepsLegacyFormat(key: string, prefixes: TenantPrefixes): boolean {
+    return prefixes.keyPrefix === GLOBAL_KEY_PREFIX
+      && unsealedGlobalKeyPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))
+  }
+
+  function sealedPrefixes(prefixes: TenantPrefixes): TenantPrefixes {
+    return { ...prefixes, keyPrefix: prefixes.keyPrefix + SEALED_RECORD_PREFIX }
   }
 
   function normalizeDeletionCount(raw: number): number {
@@ -141,12 +198,23 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
     return Math.ceil(raw / 2)
   }
 
-  async function* scanRecords(keyPrefix: string) {
-    for (const physicalKey of await base.keys(`${keyPrefix}${recordPrefix}*`)) {
-      const record = await (layout.kind === 'memory'
+  async function* scanLayout(keyPrefix: string, sealed: boolean, maintenance: boolean): AsyncGenerator<ScannedCacheRecord> {
+    const prefix = sealed ? keyPrefix + SEALED_RECORD_PREFIX : keyPrefix
+    const physicalPrefix = prefix + recordPrefix
+    for (const physicalKey of await base.keys(`${physicalPrefix}*`)) {
+      if (!maintenance && !physicalKey.startsWith(physicalPrefix)) continue
+      let record = await (layout.kind === 'memory'
         ? layout.peek(physicalKey)
         : base.get(physicalKey, { returnExpired: true }))
-      if (layout.kind === 'split' && typeof record === 'string') {
+      if (sealed && record !== null) {
+        const opened = await openCacheRecord(sealer, physicalKey, record, report)
+        record = opened?.value ?? null
+        if (maintenance && (!isCacheMetadata(record) || (layout.kind !== 'split' && !isCacheValueRecord(record)))) {
+          yield { physicalKey, key: '', expiresAt: null, unreadable: true }
+          continue
+        }
+      }
+      if (!sealed && layout.kind === 'split' && typeof record === 'string') {
         yield { physicalKey, key: record, expiresAt: null }
         continue
       }
@@ -155,37 +223,97 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
     }
   }
 
+  async function* scanRecords(keyPrefix: string, maintenance = false): AsyncGenerator<ScannedCacheRecord> {
+    if (!sealedReads && !(maintenance && persistent)) {
+      yield* scanLayout(keyPrefix, false, maintenance)
+      return
+    }
+    const seen = new Set<string>()
+    for await (const entry of scanLayout(keyPrefix, true, maintenance)) {
+      if (!maintenance && !sealedWrites) seen.add(entry.key)
+      yield entry
+    }
+    if (!sealedWrites || maintenance) {
+      for await (const entry of scanLayout(keyPrefix, false, maintenance)) {
+        if (maintenance || !seen.has(entry.key)) yield entry
+      }
+      return
+    }
+    if (keyPrefix !== GLOBAL_KEY_PREFIX || unsealedGlobalKeyPatterns.length === 0) return
+    for await (const entry of scanLayout(keyPrefix, false, false)) {
+      if (unsealedGlobalKeyPatterns.some((pattern) => matchCacheKeyPattern(entry.key, pattern))) yield entry
+    }
+  }
+
+  async function getSealed(key: string, prefixes: TenantPrefixes, options?: CacheGetOptions) {
+    if (!sealedReads || keepsLegacyFormat(key, prefixes)) return undefined
+    const physicalKey = valueKey(key, sealedPrefixes(prefixes))
+    const record = await base.get(physicalKey, options)
+    if (record === null) return sealedWrites ? null : undefined
+    const opened = await openCacheRecord(sealer, physicalKey, record, report)
+    if (layout.kind === 'split') return opened
+    return opened && isCacheValueRecord(opened.value) ? { value: opened.value.value } : null
+  }
+
   const get = async (key: string, options?: CacheGetOptions) => {
-    const record = await base.get(valueKey(key, resolveTenantPrefixes()), options)
+    const prefixes = resolveTenantPrefixes()
+    const sealed = await getSealed(key, prefixes, options)
+    if (sealed !== undefined) return sealed?.value ?? null
+    const record = await base.get(valueKey(key, prefixes), options)
     if (layout.kind === 'split') return record
     return isCacheValueRecord(record) ? record.value : null
   }
 
   const set = async (key: string, value: CacheValue, options?: CacheSetOptions) => {
     const prefixes = resolveTenantPrefixes()
+    const sealedWrite = sealedWrites && !keepsLegacyFormat(key, prefixes)
+    const activePrefixes = sealedWrite ? sealedPrefixes(prefixes) : prefixes
     const tags = buildTagSet(options?.tags, prefixes, true)
     const nextOptions: CacheSetOptions = { ...options, tags }
+    const physicalKey = valueKey(key, activePrefixes)
     if (layout.kind !== 'split') {
       const ttl = options?.ttl ?? layout.defaultTtl
       const expiresAt = ttl && (layout.kind === 'memory' || ttl > 0) ? Date.now() + ttl : null
       const entry: CacheValueRecord = { key, value, expiresAt }
-      await base.set(valueKey(key, prefixes), entry, nextOptions)
+      const record = sealedWrite ? await sealCacheRecord(sealer, physicalKey, entry, report) : entry
+      if (record !== null) await base.set(physicalKey, record, nextOptions)
       return
     }
 
-    await base.set(valueKey(key, prefixes), value, nextOptions)
     const ttl = options?.ttl ?? undefined
     const metadata: CacheMetadata = { key, expiresAt: ttl ? Date.now() + ttl : null }
-    await base.set(metaKey(key, prefixes), metadata, { ttl, tags })
+    const physicalMetaKey = metaKey(key, activePrefixes)
+    if (sealedWrite) {
+      const reportOnce = reportFirstIssue(report)
+      const [sealedValue, sealedMetadata] = await Promise.all([
+        sealCacheRecord(sealer, physicalKey, value, reportOnce),
+        sealCacheRecord(sealer, physicalMetaKey, metadata, reportOnce),
+      ])
+      if (!sealedValue || !sealedMetadata) return
+      await base.set(physicalKey, sealedValue, nextOptions)
+      await base.set(physicalMetaKey, sealedMetadata, { ttl, tags })
+      return
+    }
+
+    await base.set(physicalKey, value, nextOptions)
+    await base.set(physicalMetaKey, metadata, { ttl, tags })
   }
 
-  const has = async (key: string) => base.has(valueKey(key, resolveTenantPrefixes()))
+  const has = async (key: string) => {
+    const prefixes = resolveTenantPrefixes()
+    const sealed = await getSealed(key, prefixes)
+    return sealed === undefined ? base.has(valueKey(key, prefixes)) : sealed !== null
+  }
 
   const del = async (key: string) => {
     const prefixes = resolveTenantPrefixes()
-    const primary = await base.delete(valueKey(key, prefixes))
-    if (layout.kind === 'split') await base.delete(metaKey(key, prefixes))
-    return primary
+    const layouts = sealedReads ? [sealedPrefixes(prefixes), prefixes] : [prefixes]
+    let deleted = false
+    for (const activePrefixes of layouts) {
+      if (await base.delete(valueKey(key, activePrefixes))) deleted = true
+      if (layout.kind === 'split') await base.delete(metaKey(key, activePrefixes))
+    }
+    return deleted
   }
 
   const deleteByTags = async (tags: string[]) => {
@@ -217,17 +345,19 @@ function createTenantAwareWrapper(base: CacheStrategy, layout: CacheRecordLayout
     if (normalizedPatterns.length === 0) return 0
 
     let deleted = 0
-    for await (const { physicalKey, key } of scanRecords('tenant:*:key:')) {
-      if (layout.kind === 'split' && !key) continue
-      if (!normalizedPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))) continue
+    for await (const { physicalKey, key, unreadable } of scanRecords('tenant:*:key:', true)) {
+      if (!unreadable) {
+        if (layout.kind === 'split' && !key) continue
+        if (!normalizedPatterns.some((pattern) => matchCacheKeyPattern(key, pattern))) continue
+      }
       if (layout.kind !== 'split') {
         if (await base.delete(physicalKey)) deleted += 1
         continue
       }
 
-      const markerIndex = physicalKey.lastIndexOf(TENANT_META_KEY_MARKER)
+      const markerIndex = physicalKey.lastIndexOf('meta:')
       if (markerIndex < 0) continue
-      const primaryKey = `${physicalKey.slice(0, markerIndex)}:key:k:${physicalKey.slice(markerIndex + TENANT_META_KEY_MARKER.length)}`
+      const primaryKey = `${physicalKey.slice(0, markerIndex)}k:${physicalKey.slice(markerIndex + 'meta:'.length)}`
       if (await base.delete(primaryKey)) deleted += 1
       await base.delete(physicalKey)
     }
@@ -553,19 +683,161 @@ function createProviderTenantAwareStrategy(provider: ResolvedCacheProvider, opti
     resolveProviderConnectTimeoutMs(),
     resolveProviderRetryCooldownMs(),
   )
-  return createTenantAwareWrapper(lazyStrategy, { kind: 'provider', defaultTtl: context.defaultTtl })
+  return createTenantAwareWrapper(
+    lazyStrategy,
+    { kind: 'provider', defaultTtl: context.defaultTtl },
+    resolveSealingOptions(options, formatCacheProviderStrategyLabel(provider.id)),
+  )
+}
+
+function resolveSealingOptions(options: CacheServiceOptions | undefined, strategy: string): CacheSealingOptions {
+  const onSealingIssue = options?.onSealingIssue
+  return {
+    sealer: options?.recordSealer,
+    unsealedGlobalKeyPatterns: options?.unsealedGlobalKeyPatterns ?? [],
+    report: onSealingIssue
+      ? (issue) => {
+          try {
+            onSealingIssue({ ...issue, strategy })
+          } catch {
+            // A failing sealing hook must never break cache operations.
+          }
+        }
+      : undefined,
+  }
+}
+
+function resolveStrategyLabel(selection: EffectiveCacheSelection): string {
+  if (selection.kind === 'provider') {
+    return formatCacheProviderStrategyLabel(selection.provider.id)
+  }
+  return isCacheStrategyName(selection.strategy) ? selection.strategy : 'memory'
+}
+
+function isObserverEnabled(observer: CacheOperationObserver): boolean {
+  if (!observer.isEnabled) return true
+  try {
+    return Boolean(observer.isEnabled())
+  } catch {
+    return false
+  }
+}
+
+function safeNotifyOperation(
+  observer: CacheOperationObserver,
+  op: CacheObservedOperation,
+  outcome: CacheOperationOutcome,
+  strategy: string,
+  startedAt: number,
+): void {
+  try {
+    observer.onOperation({
+      op,
+      outcome,
+      strategy,
+      durationMs: Math.max(0, performance.now() - startedAt),
+    })
+  } catch {
+    // Telemetry observer failures must never break cache operations.
+  }
+}
+
+function safeNotifyFallbackChange(
+  observer: CacheOperationObserver,
+  strategy: string,
+  active: boolean,
+): void {
+  if (!observer.onFallbackChange) return
+  try {
+    observer.onFallbackChange({ strategy, active })
+  } catch {
+    // Telemetry observer failures must never break cache initialization or fallback transitions.
+  }
+}
+
+function wrapWithOperationObserver(
+  target: TenantAwareCacheStrategy,
+  strategy: string,
+  observer: CacheOperationObserver,
+): TenantAwareCacheStrategy {
+  return {
+    ...target,
+    get: async (key, options) => {
+      if (!isObserverEnabled(observer)) return target.get(key, options)
+      const startedAt = performance.now()
+      try {
+        const result = await target.get(key, options)
+        // Note: `CacheStrategy.get()` returns `null` for both absent keys and cached
+        // literal `null` values (tracked for the split layout in #12099), so `null`
+        // counts as `miss` here.
+        const outcome: CacheOperationOutcome = result !== null && result !== undefined ? 'hit' : 'miss'
+        safeNotifyOperation(observer, 'get', outcome, strategy, startedAt)
+        return result
+      } catch (error) {
+        safeNotifyOperation(observer, 'get', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+    set: async (key, value, options) => {
+      if (!isObserverEnabled(observer)) return target.set(key, value, options)
+      const startedAt = performance.now()
+      try {
+        await target.set(key, value, options)
+        safeNotifyOperation(observer, 'set', 'ok', strategy, startedAt)
+      } catch (error) {
+        safeNotifyOperation(observer, 'set', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+    delete: async (key) => {
+      if (!isObserverEnabled(observer)) return target.delete(key)
+      const startedAt = performance.now()
+      try {
+        const result = await target.delete(key)
+        safeNotifyOperation(observer, 'delete', 'ok', strategy, startedAt)
+        return result
+      } catch (error) {
+        safeNotifyOperation(observer, 'delete', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+    deleteByTags: async (tags) => {
+      if (!isObserverEnabled(observer)) return target.deleteByTags(tags)
+      const startedAt = performance.now()
+      try {
+        const result = await target.deleteByTags(tags)
+        safeNotifyOperation(observer, 'delete_by_tags', 'ok', strategy, startedAt)
+        return result
+      } catch (error) {
+        safeNotifyOperation(observer, 'delete_by_tags', 'error', strategy, startedAt)
+        throw error
+      }
+    },
+  }
 }
 
 function createTenantAwareStrategyForSelection(
   selection: EffectiveCacheSelection,
   options?: CacheServiceOptions,
+  onFallbackActivated?: () => void,
 ): TenantAwareCacheStrategy {
   if (selection.kind === 'provider') return createProviderTenantAwareStrategy(selection.provider, options)
-  return createStockTenantAwareStrategy(selection.strategy, options)
+  return createStockTenantAwareStrategy(selection.strategy, options, onFallbackActivated)
 }
 
 function createConfiguredTenantAwareStrategy(options?: CacheServiceOptions): TenantAwareCacheStrategy {
-  return createTenantAwareStrategyForSelection(resolveEffectiveSelection(options), options)
+  const selection = resolveEffectiveSelection(options)
+  const observer = options?.observer
+  if (!observer) {
+    return createTenantAwareStrategyForSelection(selection, options)
+  }
+
+  const strategyLabel = resolveStrategyLabel(selection)
+  const strategy = createTenantAwareStrategyForSelection(selection, options, () => {
+    safeNotifyFallbackChange(observer, strategyLabel, true)
+  })
+  safeNotifyFallbackChange(observer, strategyLabel, false)
+  return wrapWithOperationObserver(strategy, strategyLabel, observer)
 }
 
 function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
@@ -573,7 +845,11 @@ function createMemoryTenantAwareStrategy(defaultTtl?: number, maxEntries?: numbe
   return createTenantAwareWrapper(base, { kind: 'memory', defaultTtl, peek: base.peek })
 }
 
-function createStockTenantAwareStrategy(strategyType: CacheStrategyName, options?: CacheServiceOptions): TenantAwareCacheStrategy {
+function createStockTenantAwareStrategy(
+  strategyType: CacheStrategyName,
+  options?: CacheServiceOptions,
+  onFallbackActivated?: () => void,
+): TenantAwareCacheStrategy {
   const defaultTtl = resolveDefaultTtl(options)
 
   const envMaxEntries = process.env.CACHE_MEMORY_MAX_ENTRIES
@@ -587,8 +863,8 @@ function createStockTenantAwareStrategy(strategyType: CacheStrategyName, options
 
   const createStrategy = stockProviderFactories[strategyType]
   const baseStrategy = createStrategy({ options, defaultTtl, maxEntries, codecOptions })
-  const strategy = createTenantAwareWrapper(baseStrategy, { kind: 'split' })
-  return withDependencyFallback(strategy, defaultTtl, maxEntries)
+  const strategy = createTenantAwareWrapper(baseStrategy, { kind: 'split' }, resolveSealingOptions(options, strategyType))
+  return withDependencyFallback(strategy, defaultTtl, maxEntries, onFallbackActivated)
 }
 
 /**
@@ -600,6 +876,7 @@ function createStockTenantAwareStrategy(strategyType: CacheStrategyName, options
  * - CACHE_REDIS_URL: Redis connection URL (for redis strategy)
  * - CACHE_SQLITE_PATH: SQLite database file path (for sqlite strategy)
  * - CACHE_JSON_FILE_PATH: JSON file path (for jsonfile strategy)
+ * - CACHE_PERSISTENCE_ENCRYPTION_MODE: 'off' (default), 'read-only', or 'write'
  * - CACHE_COMPRESSION: 'off' | 'zstd' | 'gzip' value compression for redis/sqlite (default: 'off')
  * - CACHE_COMPRESSION_MIN_BYTES: smallest serialized entry that gets compressed (default: 1024)
  *
@@ -618,6 +895,9 @@ export function createCacheService(options?: CacheServiceOptions): CacheStrategy
  * stock cache backend without bootstrapping application DI or querying the
  * tenant database. Intended for maintenance tasks that already operate on all
  * scopes, such as post-generation structural invalidation.
+ *
+ * Intentionally bypasses `options.observer` so maintenance sweeps stay
+ * uninstrumented and do not skew application cache metrics.
  */
 export async function purgeConfiguredCachePatternsAcrossTenantScopes(
   patterns: string[],
@@ -737,10 +1017,16 @@ function describeDependencyFailure(error: CacheDependencyUnavailableError): stri
   return `${error.dependency} failed to load`
 }
 
-function withDependencyFallback(strategy: TenantAwareCacheStrategy, defaultTtl?: number, maxEntries?: number): TenantAwareCacheStrategy {
+function withDependencyFallback(
+  strategy: TenantAwareCacheStrategy,
+  defaultTtl?: number,
+  maxEntries?: number,
+  onFallbackActivated?: () => void,
+): TenantAwareCacheStrategy {
   let activeStrategy = strategy
   let fallbackStrategy: TenantAwareCacheStrategy | null = null
   let warned = false
+  let fallbackNotified = false
 
   const ensureFallback = (error: CacheDependencyUnavailableError) => {
     if (!fallbackStrategy) {
@@ -754,6 +1040,10 @@ function withDependencyFallback(strategy: TenantAwareCacheStrategy, defaultTtl?:
       warned = true
     }
     activeStrategy = fallbackStrategy
+    if (!fallbackNotified) {
+      fallbackNotified = true
+      onFallbackActivated?.()
+    }
   }
 
   const wrapMethod = <K extends keyof TenantAwareCacheStrategy>(method: K): TenantAwareCacheStrategy[K] => {

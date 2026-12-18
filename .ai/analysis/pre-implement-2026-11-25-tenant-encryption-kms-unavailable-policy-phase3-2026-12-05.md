@@ -1,6 +1,6 @@
 # Pre-implementation audit — Phase 3 of the KMS-unavailable policy
 
-- **Spec:** `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`, Phase 3 "No derived-key writes when Vault is configured" (Implementation Plan Steps 1–6, plus TLDR, D10, D20, D21, Proposed Solution 2, Architecture, Edge Cases, Risks, Migration & BC, Phasing).
+- **Spec:** `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`, Phase 3 "No derived-key writes when Vault is configured" (Implementation Plan Steps 1–6, plus TLDR, D10, D20, D21, Proposed Solution 2, Architecture, Edge Cases, Risks, Migration & BC, Phasing).
 - **Code read at:** `main` `d8db302a51` (contains Phase 2, #11616, merged 2026-12-05 as `9fcaa88bfc`).
 - **Date:** 2026-12-05. First audit of Phase 3 (the 2026-12-03 Final Compliance Report says "Phase 3: not re-audited").
 - **Method:** three read-only audits run in parallel: (1) code grounding of Steps 1–4, (2) related open issues/PRs and merged KMS work, (3) Phase 2 deltas, internal consistency and compliance. The main claims were re-checked against the code by hand (marked **verified**).

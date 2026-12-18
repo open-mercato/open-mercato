@@ -1,10 +1,13 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { IntegrationLogService } from '../../../../integrations/lib/log-service'
-import { GatewayTransaction } from '../../../data/entities'
+import { GatewayPaymentOperation, GatewayTransaction } from '../../../data/entities'
+import { readPaymentOperationReconciliation } from '../../../lib/payment-operation-idempotency'
 import { readGatewayMetadata, readWebhookLog } from '../../../lib/transaction-fields'
 import { paymentGatewaysTag } from '../../openapi'
 
@@ -37,10 +40,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     return NextResponse.json({ error: 'Transaction id is required' }, { status: 400 })
   }
 
-  const { resolve } = await createRequestContainer()
-  const scope = { organizationId: auth.orgId as string, tenantId: auth.tenantId }
-  const em = resolve('em') as EntityManager
-  const integrationLogService = resolve('integrationLogService') as IntegrationLogService
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const scope = { organizationId, tenantId: auth.tenantId }
+  const em = container.resolve('em') as EntityManager
+  const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService
   const transaction = await findOneWithDecryption(
     em,
     GatewayTransaction,
@@ -59,16 +67,33 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
 
   const integrationId = `gateway_${transaction.providerKey}`
-  const { items: logRows } = await integrationLogService.query(
-    {
-      integrationId,
-      entityType: 'payment_transaction',
-      entityId: transactionId,
-      page: 1,
-      pageSize: 100,
-    },
-    scope,
-  )
+  const [{ items: logRows }, operationRows] = await Promise.all([
+    integrationLogService.query(
+      {
+        integrationId,
+        entityType: 'payment_transaction',
+        entityId: transactionId,
+        page: 1,
+        pageSize: 100,
+      },
+      scope,
+    ),
+    findWithDecryption(
+      em,
+      GatewayPaymentOperation,
+      {
+        transactionId: transaction.id,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        status: 'succeeded',
+      },
+      { orderBy: { updatedAt: 'desc', id: 'desc' }, limit: 100 },
+      scope,
+    ),
+  ])
+  const reconciliationOperations = operationRows
+    .map(readPaymentOperationReconciliation)
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
 
   return NextResponse.json({
     transaction: {
@@ -103,6 +128,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       payload: row.payload ?? null,
       createdAt: toIsoString(row.createdAt),
     })),
+    reconciliationOperations,
   })
 }
 

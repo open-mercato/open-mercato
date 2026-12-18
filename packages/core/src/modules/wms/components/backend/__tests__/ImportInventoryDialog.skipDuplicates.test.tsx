@@ -102,4 +102,44 @@ describe('ImportInventoryDialog skipped duplicates', () => {
     const body = JSON.parse(applyCall![1].body)
     expect(body.rows.map((row: { rowNumber: number }) => row.rowNumber)).toEqual([1])
   })
+
+  it('displays a translated validation message for inactive_location rows in preview (#12067)', async () => {
+    const apiCallMock = apiCall as jest.Mock
+    apiCallMock.mockReset()
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      result: {
+        ok: false,
+        importBatchId: 'batch-inactive',
+        summary: { totalRows: 1, validRows: 0, errorRows: 1, warningRows: 0, skipRows: 0 },
+        rows: [
+          {
+            rowNumber: 1,
+            status: 'error',
+            errors: ['inactive_location'],
+            warnings: [],
+            input: {},
+          },
+        ],
+      },
+    })
+
+    render(<ImportInventoryDialog open onOpenChange={jest.fn()} access={access} />)
+
+    const csv = 'warehouse_code,location_code,sku,quantity\nW1,INACTIVE-1,SKU-1,5\n'
+    const file = new File([csv], 'inactive.csv', { type: 'text/csv' })
+    Object.defineProperty(file, 'text', { value: async () => csv })
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [file] } })
+
+    await screen.findByText(/inactive\.csv/)
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText('Step 2 of 3 · Map CSV columns to fields')
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+
+    expect(
+      await screen.findByText('Row 1: Location is inactive and cannot receive stock'),
+    ).toBeTruthy()
+    expect(screen.queryByText(/inactive_location/)).toBeNull()
+  })
 })

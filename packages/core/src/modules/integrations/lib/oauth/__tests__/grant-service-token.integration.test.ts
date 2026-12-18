@@ -4,6 +4,7 @@ import type { EventSubscriber } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { isTransientLockDbError } from '@open-mercato/shared/lib/db/pg-errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { IntegrationCredentials, IntegrationLog } from '../../../data/entities'
@@ -1437,7 +1438,7 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       }
     }, CASE_TIMEOUT_MS)
 
-    it('answers platform_unavailable with no DEK before any Grant Lock attempt and calls no KMS after the failed resolution (A23)', async () => {
+    it('answers platform_unavailable with no read key before any Grant Lock attempt, creating no key (A23, D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       await expireStoredGrant(owner)
@@ -1447,12 +1448,91 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       await expectGrantError(getToken(owner, { deps: { kms: noDekKms } }), 'platform_unavailable')
 
       expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
-      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1 })
+      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
       expect(refreshCalls()).toBe(0)
       expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE])
     }, CASE_TIMEOUT_MS)
 
-    it('resolves the DEK once while it backs off several times behind a held Grant Lock (A23)', async () => {
+    it('resolves the write key before taking the Grant Lock, so a slow key lookup never holds it (D56)', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      await expireStoredGrant(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const lockCallsAtLookup: number[] = []
+      const requireWriteDek = jest.fn(async (tenantId: string | null | undefined) => {
+        lockCallsAtLookup.push(mockWithAdvisoryXactLock.mock.calls.length)
+        return tenantId ? activeKms.getTenantDek(tenantId) : null
+      })
+
+      const token = await getToken(owner, {
+        deps: { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } },
+      })
+
+      expect(token.degraded).toBe(false)
+      expect(requireWriteDek).toHaveBeenCalledTimes(1)
+      expect(requireWriteDek).toHaveBeenCalledWith(owner.tenantId, { secret: true })
+      expect(lockCallsAtLookup).toEqual([0])
+      expect(refreshCalls()).toBe(1)
+    }, CASE_TIMEOUT_MS)
+
+    it('answers platform_unavailable without the Grant Lock or a token call when the write key is unavailable (D55, D56)', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      const expired = await expireStoredGrant(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const requireWriteDek = jest.fn(async () => {
+        throw new Error('[internal] vault unreachable')
+      })
+
+      await expectGrantError(
+        getToken(owner, { deps: { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } } }),
+        'platform_unavailable',
+      )
+
+      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
+      expect(refreshCalls()).toBe(0)
+      expect(await readStoredGrant(owner)).toEqual(expired)
+      expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE])
+    }, CASE_TIMEOUT_MS)
+
+    it('answers a still valid stored token without resolving a write key while the write key is unavailable (D56)', async () => {
+      const owner = createOwner()
+      await connectOwner(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const requireWriteDek = jest.fn(async () => {
+        throw new Error('[internal] vault unreachable')
+      })
+
+      const token = await getToken(owner, {
+        deps: { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } },
+      })
+
+      expect(token.degraded).toBe(false)
+      expect(requireWriteDek).not.toHaveBeenCalled()
+      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
+      expect(refreshCalls()).toBe(0)
+    }, CASE_TIMEOUT_MS)
+
+    it('answers a still valid token degraded when a wanted refresh has no write key, and never for a rejectedAccessToken call (D56)', async () => {
+      const owner = createOwner()
+      const grant = await connectOwner(owner)
+      mockWithAdvisoryXactLock.mockClear()
+      const requireWriteDek = jest.fn(async () => {
+        throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+      })
+      const deps = { kms: activeKms, encryptionService: { invalidateMap: async () => undefined, requireWriteDek } }
+
+      const token = await getToken(owner, { deps, options: { minValidityMs: 2 * HOUR_MS } })
+      await expectGrantError(getToken(owner, { deps, options: { rejectedAccessToken: grant.accessToken } }), 'platform_unavailable')
+
+      expect(token.degraded).toBe(true)
+      expect(token.accessToken).toBe(grant.accessToken)
+      expect(mockWithAdvisoryXactLock).not.toHaveBeenCalled()
+      expect(refreshCalls()).toBe(0)
+      expect(reportedCodes()).toEqual([PLATFORM_UNAVAILABLE, PLATFORM_UNAVAILABLE])
+    }, CASE_TIMEOUT_MS)
+
+    it('lists the read key once and resolves the write key once while it backs off several times behind a held Grant Lock (A23, D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
       await expireStoredGrant(owner)
@@ -1476,7 +1556,7 @@ describeWithPostgres('integrationOAuthGrantService.getAccessToken against real P
       const token = await refreshing
 
       expect(token.degraded).toBe(false)
-      expect(pinKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
+      expect(pinKms.calls).toEqual({ getTenantDek: 2, createTenantDek: 0 })
       expect(refreshCalls()).toBe(1)
     }, CASE_TIMEOUT_MS)
 

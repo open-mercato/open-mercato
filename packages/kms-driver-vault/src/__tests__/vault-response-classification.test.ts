@@ -192,6 +192,69 @@ describe('breaker recovery after a corrected token', () => {
   })
 })
 
+describe('strict getTenantDek honours the circuit breaker (QA F5)', () => {
+  it.each(breakerOpeningCases)('after %s sends no further read until the cooldown elapses, then one probe', async (_label, responder) => {
+    jest.useFakeTimers({ now: new Date('2026-12-06T00:00:00Z') })
+    let failing = true
+    const calls = installFetch(() => (failing ? responder() : json(200, { data: { data: { key: KEY } } })))
+    const strict = client({ strict: true })
+    await expect(strict.getTenantDek(TENANT_ID)).rejects.toMatchObject({ name: 'VaultKmsError' })
+    for (let read = 0; read < 10; read += 1) {
+      await expect(strict.getTenantDek(`tenant-${read}`)).rejects.toMatchObject({ code: 'unavailable' })
+    }
+    expect(calls).toHaveLength(1)
+    failing = false
+    jest.advanceTimersByTime(COOLDOWN_MS)
+    await expect(strict.getTenantDek(TENANT_ID)).resolves.toMatchObject({ key: KEY })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('still serves a cached key while the breaker is open', async () => {
+    let failing = false
+    const calls = installFetch(() => (failing ? json(503, { errors: ['Vault is sealed'] }) : json(200, { data: { data: { key: KEY } } })))
+    const strict = client({ strict: true })
+    await expect(strict.getTenantDek(TENANT_ID)).resolves.toMatchObject({ key: KEY })
+    failing = true
+    await expect(strict.getTenantDek('tenant-other')).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(strict.getTenantDek(TENANT_ID)).resolves.toMatchObject({ key: KEY })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('keeps the legacy client reading on every call (null on failure)', async () => {
+    const calls = installFetch(() => json(503, { errors: ['Vault is sealed'] }))
+    const legacy = client()
+    await expect(legacy.getTenantDek(TENANT_ID)).resolves.toBeNull()
+    await expect(legacy.getTenantDek(TENANT_ID)).resolves.toBeNull()
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('"No tenant DEK found in Vault" is logged only for an absent key (QA N3)', () => {
+  it('is logged after Vault answers that the key is absent', async () => {
+    installFetch(() => recorded(vault222Responses.absent))
+    const logger = makeLogger()
+    await expect(client({ logger }).getTenantDek(TENANT_ID)).resolves.toBeNull()
+    expect(logger.warn).toHaveBeenCalledWith('No tenant DEK found in Vault', expect.anything())
+  })
+
+  it.each([
+    ['a timeout', (call: FetchCall) => new Promise<Response>((_resolve, reject) => {
+      call.init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true })
+    })],
+    ['bad_route', () => recorded(vault222Responses.noHandlerForRoute)],
+    ['403', () => recorded(vault222Responses.permissionDenied)],
+  ])('is not logged after %s', async (_label, responder: Responder) => {
+    jest.useFakeTimers()
+    installFetch(responder)
+    const logger = makeLogger()
+    const result = client({ logger }).getTenantDek(TENANT_ID)
+    await jest.advanceTimersByTimeAsync(1_000)
+    await expect(result).resolves.toBeNull()
+    expect(logger.warn).not.toHaveBeenCalledWith('No tenant DEK found in Vault', expect.anything())
+    expect(logger.warn).toHaveBeenCalled()
+  })
+})
+
 describe('probe() keeps its status handling (D74)', () => {
   it('does not open the breaker for a 403 readiness check', async () => {
     installFetch(() => recorded(vault222Responses.invalidToken))

@@ -88,6 +88,11 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
         unifiedStatus,
         providerStatus: event.eventType,
         providerData: event.data,
+        webhookEvent: {
+          eventType: event.eventType,
+          idempotencyKey: event.idempotencyKey,
+          processed: true,
+        },
       }, transactionScope)
     }
 

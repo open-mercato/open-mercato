@@ -8,10 +8,10 @@ const variantPageSource = readFileSync(
 )
 
 describe('catalog edit pages — optimistic-lock single header source', () => {
-  it('product UPDATE is single-sourced (bare updateCrud; CrudForm auto-derives from initialValues.updatedAt)', () => {
-    // The product update itself must NOT manually wrap the header — CrudForm
-    // auto-derives it from initialValues.updatedAt, so the call stays bare.
-    expect(productPageSource).toContain('await updateCrud("catalog/products", payload)')
+  it('derives the product UPDATE lock from CrudForm and sends only the offer protocol header explicitly', () => {
+    const call = productPageSource.match(/await updateCrud\("catalog\/products", payload,[\s\S]*?: undefined\);/)?.[0]
+    expect(call).toContain('{ headers: { [offerChangesHeader]: offerChangesProtocol } }')
+    expect(call).not.toContain('buildOptimisticLockHeader')
   })
 
   it('inline variant-list delete keeps its own explicit lock header + conflict bar (not a CrudForm submit)', () => {
@@ -27,7 +27,7 @@ describe('catalog edit pages — optimistic-lock single header source', () => {
   })
 
   it('product edit page re-syncs initialValues to the just-saved form values after every submit, taking the new optimistic-lock version from the PUT response, so a second consecutive save does not send a stale header and CrudForm does not snap fields back to their pre-save snapshot (#5985, #6170)', () => {
-    expect(productPageSource).toContain('const updateResult = await updateCrud("catalog/products", payload)')
+    expect(productPageSource).toContain('const updateResult = await updateCrud("catalog/products", payload,')
     expect(productPageSource).toContain('updateResult.result.updatedAt')
     expect(productPageSource).toContain('setInitialValues((prev) =>')
     // Must merge the full submitted `values`, not just `updatedAt` — CrudForm

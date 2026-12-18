@@ -20,10 +20,13 @@ export type SalesOrderLineDraft = {
 
 type SalesOrderDraftLinesProps = {
   currencyCode: string | null | undefined
+  customerId?: string | null
+  channelId?: string | null
   organizationId: string | null
   tenantId: string | null
   lines: SalesOrderLineDraft[]
   error?: string | null
+  errorRef?: React.Ref<HTMLParagraphElement>
   onChange: (lines: SalesOrderLineDraft[]) => void
 }
 
@@ -99,10 +102,13 @@ export function createSalesOrderLineDraft(
 
 export function SalesOrderDraftLines({
   currencyCode,
+  customerId,
+  channelId,
   organizationId,
   tenantId,
   lines,
   error,
+  errorRef,
   onChange,
 }: SalesOrderDraftLinesProps) {
   const t = useT()
@@ -175,7 +181,16 @@ export function SalesOrderDraftLines({
           {t('sales.documents.items.add', 'Add item')}
         </Button>
       </div>
-      {error ? <p className="text-sm text-status-error-text" role="alert">{error}</p> : null}
+      {error ? (
+        <p
+          ref={errorRef}
+          role="alert"
+          tabIndex={-1}
+          className="scroll-mt-24 text-sm text-status-error-text focus-visible:outline-none focus-visible:shadow-focus"
+        >
+          {error}
+        </p>
+      ) : null}
       <div className="min-w-0 overflow-x-auto">
         <DataTable
           columns={columns}
@@ -201,6 +216,8 @@ export function SalesOrderDraftLines({
         }}
         kind="order"
         currencyCode={currencyCode}
+        customerId={customerId}
+        channelId={channelId}
         organizationId={organizationId}
         tenantId={tenantId}
         initialLine={editing?.record ?? null}

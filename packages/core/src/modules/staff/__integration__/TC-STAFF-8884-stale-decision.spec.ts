@@ -64,7 +64,10 @@ for (const { action, button, status, statusLabel } of [
       const detailPath = `/backend/staff/leave-requests/${leaveId}`
       const editor = await editorContext.newPage()
       await Promise.all([loginStaffInBrowser(page, managers[0]), loginStaffInBrowser(editor, managers[1])])
-      await Promise.all([page.goto(detailPath), editor.goto(detailPath)])
+      await Promise.all([
+        page.goto(detailPath, { waitUntil: 'domcontentloaded' }),
+        editor.goto(detailPath, { waitUntil: 'domcontentloaded' }),
+      ])
       const note = page.getByPlaceholder('Optional note', { exact: true })
       const editNote = editor.getByPlaceholder('Optional note', { exact: true })
       const decision = page.getByRole('button', { name: button, exact: true })

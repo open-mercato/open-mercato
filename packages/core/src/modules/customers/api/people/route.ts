@@ -1,7 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   CustomerDealPersonLink,
@@ -15,7 +15,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   applyEntityIdExclusion,
   applyEntityIdRestriction,
-  findMatchingEntityIdsWithQueryEngine,
   resolveListSearchEntityIds,
   withScopedPayload,
 } from '../utils'
@@ -24,7 +23,7 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
   createCustomersCrudOpenApi,
@@ -63,6 +62,8 @@ const listSchema = z
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
     id: z.string().uuid().optional(),
+    exactOrganizationId: z.string().uuid().optional(),
+    exactTenantId: z.string().uuid().optional(),
     tagIds: z
       .string()
       .optional()
@@ -83,6 +84,47 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
+const personListFields = [
+  'id',
+  'display_name',
+  'description',
+  'owner_user_id',
+  'created_by_user_id',
+  'primary_email',
+  'primary_phone',
+  'status',
+  'lifecycle_stage',
+  'source',
+  'next_interaction_at',
+  'next_interaction_name',
+  'next_interaction_ref_id',
+  'next_interaction_icon',
+  'next_interaction_color',
+  'organization_id',
+  'tenant_id',
+  'kind',
+  'created_at',
+  'updated_at',
+]
+const personAdvancedFilterFields = [
+  'person_profile.first_name',
+  'person_profile.last_name',
+  'person_profile.preferred_name',
+  'person_profile.job_title',
+  'person_profile.department',
+  'person_profile.seniority',
+  'person_profile.timezone',
+  'person_profile.linked_in_url',
+  'person_profile.twitter_url',
+  'person_profile.do_not_contact',
+  'person_profile.do_not_email',
+  'tag_assignments.tag_id',
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  personListFields, personAdvancedFilterFields,
+  { allowCustomFields: true },
+)
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -97,28 +139,8 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: E.customers.customer_entity,
-    fields: [
-      'id',
-      'display_name',
-      'description',
-      'owner_user_id',
-      'created_by_user_id',
-      'primary_email',
-      'primary_phone',
-      'status',
-      'lifecycle_stage',
-      'source',
-      'next_interaction_at',
-      'next_interaction_name',
-      'next_interaction_ref_id',
-      'next_interaction_icon',
-      'next_interaction_color',
-      'organization_id',
-      'tenant_id',
-      'kind',
-      'created_at',
-      'updated_at',
-    ],
+    fields: personListFields,
+    advancedFilterFields: personAdvancedFilterFields,
     sortFieldMap: {
       name: 'display_name',
       displayName: 'display_name',
@@ -133,9 +155,11 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
+      const advancedFilterTree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'person' } }
       if (query.id) filters.id = { $eq: query.id }
+      if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
+      if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
       if (query.search) {
         const matchingIds = ctx
           ? await resolveListSearchEntityIds({
@@ -161,12 +185,6 @@ const crud = makeCrudRoute({
                 {
                   entityType: E.customers.customer_person_profile,
                   fields: [
-                    'display_name',
-                    'primary_email',
-                    'primary_phone',
-                    'status',
-                    'lifecycle_stage',
-                    'source',
                     'first_name',
                     'last_name',
                     'preferred_name',
@@ -317,40 +335,14 @@ const crud = makeCrudRoute({
             query,
             em,
             tenantId: ctx.auth?.tenantId ?? null,
+            allowsField: ctx.listFieldPolicy?.allows,
           })
           Object.assign(filters, cfFilters)
         } catch (err) {
           logger.warn('custom field filter resolution failed; falling back to base filters', { component: 'people.list', err })
         }
       }
-      if (ctx && advancedFilterTree) {
-        const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
-        const matchedIds = await findMatchingEntityIdsWithQueryEngine({
-          ctx,
-          entityId: E.customers.customer_entity,
-          filters: advancedFilters,
-          customFieldSources: [
-            {
-              entityId: E.customers.customer_person_profile,
-              table: 'customer_people',
-              alias: 'person_profile',
-              recordIdColumn: 'id',
-              join: { fromField: 'id', toField: 'entity_id' },
-            },
-          ],
-          joins: [
-            {
-              alias: 'tag_assignments',
-              table: 'customer_tag_assignments',
-              from: { field: 'id' },
-              to: { field: 'entity_id' },
-              type: 'left',
-            },
-          ],
-        })
-        applyEntityIdRestriction(filters, matchedIds)
-      }
-      return filters
+      return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
     },
     customFieldSources: [
       {
@@ -406,7 +398,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const scoped = withScopedPayload(raw ?? {}, ctx, translate, { maskOrganizationDenial: true })
+        const scoped = withScopedPayload(raw ?? {}, ctx, translate, {
+          organizationForbiddenError: () => notFound(translate('customers.errors.person_not_found', 'Person not found')),
+        })
         const normalized = normalizeProfilePayload(scoped, translate)
         const { base, custom } = splitCustomFieldPayload(normalized)
         const parsed = personUpdateSchema.parse(base)
@@ -511,20 +505,22 @@ const crud = makeCrudRoute({
         }
         return {
           ...record,
-          display_name: entity?.displayName ?? record.display_name ?? null,
-          description: entity?.description ?? record.description ?? null,
-          owner_user_id: entity?.ownerUserId ?? record.owner_user_id ?? null,
-          created_by_user_id: entity?.createdByUserId ?? record.created_by_user_id ?? null,
-          primary_email: entity?.primaryEmail ?? record.primary_email ?? null,
-          primary_phone: entity?.primaryPhone ?? record.primary_phone ?? null,
-          status: entity?.status ?? record.status ?? null,
-          lifecycle_stage: entity?.lifecycleStage ?? record.lifecycle_stage ?? null,
-          source: entity?.source ?? record.source ?? null,
-          next_interaction_at: entity?.nextInteractionAt ? entity.nextInteractionAt.toISOString() : record.next_interaction_at ?? null,
-          next_interaction_name: entity?.nextInteractionName ?? record.next_interaction_name ?? null,
-          next_interaction_ref_id: entity?.nextInteractionRefId ?? record.next_interaction_ref_id ?? null,
-          next_interaction_icon: entity?.nextInteractionIcon ?? record.next_interaction_icon ?? null,
-          next_interaction_color: entity?.nextInteractionColor ?? record.next_interaction_color ?? null,
+          display_name: entity ? (entity.displayName ?? null) : (record.display_name ?? null),
+          description: entity ? (entity.description ?? null) : (record.description ?? null),
+          owner_user_id: entity ? (entity.ownerUserId ?? null) : (record.owner_user_id ?? null),
+          created_by_user_id: entity ? (entity.createdByUserId ?? null) : (record.created_by_user_id ?? null),
+          primary_email: entity ? (entity.primaryEmail ?? null) : (record.primary_email ?? null),
+          primary_phone: entity ? (entity.primaryPhone ?? null) : (record.primary_phone ?? null),
+          status: entity ? (entity.status ?? null) : (record.status ?? null),
+          lifecycle_stage: entity ? (entity.lifecycleStage ?? null) : (record.lifecycle_stage ?? null),
+          source: entity ? (entity.source ?? null) : (record.source ?? null),
+          next_interaction_at: entity
+            ? (entity.nextInteractionAt ? entity.nextInteractionAt.toISOString() : null)
+            : (record.next_interaction_at ?? null),
+          next_interaction_name: entity ? (entity.nextInteractionName ?? null) : (record.next_interaction_name ?? null),
+          next_interaction_ref_id: entity ? (entity.nextInteractionRefId ?? null) : (record.next_interaction_ref_id ?? null),
+          next_interaction_icon: entity ? (entity.nextInteractionIcon ?? null) : (record.next_interaction_icon ?? null),
+          next_interaction_color: entity ? (entity.nextInteractionColor ?? null) : (record.next_interaction_color ?? null),
           first_name: profile?.firstName ?? null,
           last_name: profile?.lastName ?? null,
           preferred_name: profile?.preferredName ?? null,
@@ -534,6 +530,8 @@ const crud = makeCrudRoute({
           timezone: profile?.timezone ?? null,
           linked_in_url: profile?.linkedInUrl ?? null,
           twitter_url: profile?.twitterUrl ?? null,
+          do_not_contact: profile?.doNotContact === true,
+          do_not_email: profile?.doNotEmail === true,
           company_entity_id:
             profile?.company && typeof profile.company === 'object'
               ? profile.company.id
@@ -572,6 +570,8 @@ const personListItemSchema = z.object({
   next_interaction_color: z.string().nullable().optional(),
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
+  do_not_contact: z.boolean().optional(),
+  do_not_email: z.boolean().optional(),
   created_at: z.string().nullable().optional(),
 })
 

@@ -1,5 +1,7 @@
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction } from 'awilix'
+import { createRecordAccess, createKyselyIdQueryRunner, getRecordAccess } from '@open-mercato/shared/lib/access/facade'
+import type { RecordLockReadAccessFactory } from './lib/recordReadAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -11,6 +13,7 @@ import { createCommandOptimisticLockGuardService } from '@open-mercato/shared/li
 import { createRecordLockService } from './lib/recordLockService'
 import type { RecordLockService } from './lib/recordLockService'
 import { createRecordLockCrudMutationGuardService } from './lib/crudMutationGuardService'
+import { createRecordLocksPrivacyHandler } from './lib/privacy'
 
 export function register(container: AppContainer) {
   container.register({
@@ -19,15 +22,22 @@ export function register(container: AppContainer) {
       moduleConfigService?: ModuleConfigService | null
       resolveAuditHistory: () => ActionLogHistoryService | undefined
       rbacService?: RbacService | null
+      resolveRecordAccess: RecordLockReadAccessFactory
     }) =>
       createRecordLockService({
         em: cradle.em,
         moduleConfigService: cradle.moduleConfigService ?? null,
         resolveAuditHistory: cradle.resolveAuditHistory,
         rbacService: cradle.rbacService ?? null,
+        resolveRecordAccess: cradle.resolveRecordAccess,
       }),
     ).scoped().proxy()
       .inject((scope) => ({
+        resolveRecordAccess: (em: EntityManager) => createRecordAccess({
+          queryHook: getRecordAccess(scope).queryHook,
+          fieldHook: getRecordAccess(scope).fieldHook,
+          runIdQuery: createKyselyIdQueryRunner(() => em),
+        }),
         moduleConfigService: scope.resolve('moduleConfigService', { allowUnregistered: true }) ?? null,
         resolveAuditHistory: () => scope.resolve<ActionLogHistoryService>('actionLogHistoryService', { allowUnregistered: true }),
       })),
@@ -60,6 +70,9 @@ export function register(container: AppContainer) {
         resolveExpected: ({ expectedFromHeader, resourceKind }) =>
           cradle.recordLockService.resolveExpectedVersion({ expectedFromHeader, resourceKind }),
       }),
+    ).scoped().proxy(),
+    recordLocksPrivacyHandler: asFunction((cradle: { em: EntityManager }) =>
+      createRecordLocksPrivacyHandler(cradle.em),
     ).scoped().proxy(),
   })
 }

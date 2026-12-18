@@ -23,6 +23,7 @@ const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const publicKeyDer = publicKey.export({ type: 'spki', format: 'der' })
 const publicKeyHex = publicKeyDer.subarray(publicKeyDer.length - 32).toString('hex')
 const credentialsResolve = jest.fn()
+const credentialsResolveById = jest.fn()
 const entityManager = { fork: jest.fn() }
 const containerResolve = jest.fn()
 const encoder = new TextEncoder()
@@ -68,7 +69,7 @@ describe('Discord interaction request body limits', () => {
     entityManager.fork.mockReturnValue(entityManager)
     containerResolve.mockImplementation((name: string) => {
       if (name === 'em') return entityManager
-      if (name === 'integrationCredentialsService') return { resolve: credentialsResolve }
+      if (name === 'integrationCredentialsService') return { resolve: credentialsResolve, resolveById: credentialsResolveById }
       throw new Error(`[internal] Unexpected service ${name}`)
     })
     jest.mocked(createRequestContainer).mockResolvedValue({ resolve: containerResolve } as never)
@@ -79,7 +80,9 @@ describe('Discord interaction request body limits', () => {
       id: 'channel-1', channelType: 'discord', tenantId: 'tenant-1', organizationId: null,
       credentialsRef: 'discord', userId: null, providerKey: 'discord',
     }] as never)
-    credentialsResolve.mockResolvedValue({ botToken: 'test-bot-token', applicationId: 'app-1', publicKey: publicKeyHex })
+    const credentials = { botToken: 'test-bot-token', applicationId: 'app-1', publicKey: publicKeyHex }
+    credentialsResolve.mockResolvedValue(credentials)
+    credentialsResolveById.mockResolvedValue(credentials)
   })
 
   afterAll(() => {
@@ -157,6 +160,70 @@ describe('Discord interaction request body limits', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ type: 1 })
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['PING', 1, 'different-tenant'],
+    ['command', 2, 'different-tenant'],
+    ['component', 3, 'different-user'],
+    ['modal', 5, 'different-user'],
+  ])('rejects an ambiguous signed %s before any queue work (%s, %s)', async (_name, type, scope) => {
+    const first = {
+      id: 'channel-1', providerKey: 'discord', channelType: 'discord', tenantId: 'tenant-1', organizationId: 'org-1',
+      credentialsRef: 'row-1', userId: 'user-1',
+    }
+    const second = {
+      ...first, id: 'channel-2', credentialsRef: 'row-2', tenantId: scope === 'different-tenant' ? 'tenant-2' : 'tenant-1', userId: 'user-2',
+    }
+    const rawBody = JSON.stringify({
+      type, id: 'interaction-1', application_id: 'app-1', token: 'test-interaction-token',
+      channel_id: 'discord-channel-1', user: { id: 'discord-user-1' },
+      data: { name: 'mercato', custom_id: 'test-component', components: [] },
+    })
+    for (const rows of [[first, second], [second, first]]) {
+      jest.mocked(findWithDecryption).mockResolvedValue(rows as never)
+      const response = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST', headers: signedHeaders(rawBody), body: rawBody,
+      }))
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'ambiguous_signature' })
+      expect(getInteractionDispatchQueue).not.toHaveBeenCalled()
+    }
+    expect(credentialsResolveById).toHaveBeenCalledWith('row-1', 'channel_discord', {
+      tenantId: first.tenantId, organizationId: first.organizationId, userId: first.userId,
+    })
+    expect(credentialsResolveById).toHaveBeenCalledWith('row-2', 'channel_discord', {
+      tenantId: second.tenantId, organizationId: second.organizationId, userId: second.userId,
+    })
+  })
+
+  it.each([2, 3, 5])('dispatches an authorized type %i interaction only under its matching channel scope', async (type) => {
+    const enqueue = jest.fn().mockResolvedValue(undefined)
+    jest.mocked(getInteractionDispatchQueue).mockReturnValue({ enqueue } as never)
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: 'unrelated-channel', providerKey: 'discord', channelType: 'discord', tenantId: 'other-tenant', organizationId: null, credentialsRef: 'discord', userId: null },
+      { id: 'channel-1', providerKey: 'discord', channelType: 'discord', tenantId: 'tenant-1', organizationId: 'org-1', credentialsRef: 'row-1', userId: 'user-1' },
+    ] as never)
+    credentialsResolve.mockImplementation(async (_integration: string, scope: { tenantId: string }) => ({
+      botToken: 'test-bot-token', applicationId: 'app-1',
+      publicKey: scope.tenantId === 'tenant-1' ? publicKeyHex : 'b'.repeat(64),
+    }))
+    const rawBody = JSON.stringify({
+      type, id: 'interaction-1', application_id: 'app-1', token: 'test-interaction-token',
+      channel_id: 'discord-channel-1', user: { id: 'discord-user-1' },
+      data: { name: 'mercato', custom_id: 'test-component', components: [] },
+    })
+    const response = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST', headers: signedHeaders(rawBody), body: rawBody,
+    }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ type: 5 })
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      channelId: 'channel-1', tenantId: 'tenant-1', organizationId: 'org-1',
+      credentialScope: { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
+      interaction: expect.objectContaining({ id: 'interaction-1', type }),
+    }))
   })
 
   it('verifies each user-owned channel against its own credentials row', async () => {

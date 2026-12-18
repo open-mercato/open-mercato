@@ -8,6 +8,7 @@ import { flashMutationError } from '../../lib/flashMutationError'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -81,6 +82,12 @@ type ValidationResponse = {
     skipRows?: number
   }
   rows?: ValidationRow[]
+}
+
+type ApplySummary = {
+  applied: number
+  skipped: number
+  failed: number
 }
 
 type ParsedFileMeta = {
@@ -165,6 +172,12 @@ function formatImportIssue(
       { row: duplicateMatch[1] },
     )
   }
+  if (code === 'inactive_location') {
+    return t(
+      'wms.backend.inventory.import.validation.inactive_location',
+      'Location is inactive and cannot receive stock',
+    )
+  }
   return t(`wms.backend.inventory.import.validation.${code}`, code)
 }
 
@@ -181,6 +194,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   const [parsedFile, setParsedFile] = React.useState<ParsedFileMeta | null>(null)
   const [columnMappings, setColumnMappings] = React.useState<DetectedColumnMapping[]>([])
   const [validation, setValidation] = React.useState<ValidationResponse | null>(null)
+  const [importBatchId, setImportBatchId] = React.useState<string>()
+  const [partialSummary, setPartialSummary] = React.useState<ApplySummary | null>(null)
   const [validating, setValidating] = React.useState(false)
   const [applying, setApplying] = React.useState(false)
   const [showIssueDetails, setShowIssueDetails] = React.useState(false)
@@ -199,6 +214,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     setParsedFile(null)
     setColumnMappings([])
     setValidation(null)
+    setImportBatchId(undefined)
+    setPartialSummary(null)
     setValidating(false)
     setApplying(false)
     setShowIssueDetails(false)
@@ -346,6 +363,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
         body: JSON.stringify({
           organizationId: access.organizationId,
           tenantId: access.tenantId,
+          importBatchId,
           skipDuplicates,
           mode: reconcileMode ? 'reconcile' : 'additive',
           rows,
@@ -358,6 +376,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
         )
       }
       setValidation(call.result ?? null)
+      setImportBatchId(importBatchId ?? call.result?.importBatchId)
       if (call.result?.ok) {
         flash(t('wms.backend.inventory.import.flash.validated', 'CSV validated — review rows before applying.'), 'success')
       } else {
@@ -376,6 +395,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     access.scopeReady,
     access.tenantId,
     columnMappings,
+    importBatchId,
     reconcileMode,
     selectedFile,
     skipDuplicates,
@@ -414,7 +434,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   }, [applyRows])
 
   const canApply =
-    Boolean(validation?.importBatchId) &&
+    Boolean(importBatchId) &&
     importableRowCount > 0
 
   const issueRows = React.useMemo(() => {
@@ -433,12 +453,12 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
   const handleApply = React.useCallback(async () => {
     if (!access.scopeReady || !access.organizationId || !access.tenantId) return
-    if (!validation?.importBatchId) return
+    if (!importBatchId) return
 
     const mutationPayload: Record<string, unknown> = {
       organizationId: access.organizationId,
       tenantId: access.tenantId,
-      importBatchId: validation.importBatchId,
+      importBatchId,
       rows: applyRows,
     }
 
@@ -448,7 +468,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
         operation: async () => {
           const call = await apiCall<{
             ok?: boolean
-            summary?: { applied?: number; skipped?: number; failed?: number }
+            summary?: Partial<ApplySummary>
           }>(
             '/api/wms/inventory/import/apply',
             {
@@ -457,7 +477,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
               body: JSON.stringify({
                 organizationId: access.organizationId,
                 tenantId: access.tenantId,
-                importBatchId: validation.importBatchId,
+                importBatchId,
                 reason: reconcileMode
                   ? t('wms.backend.inventory.import.defaultReasonReconcile', 'CSV import opening balance')
                   : t('wms.backend.inventory.import.defaultReason', 'CSV import inventory receipt'),
@@ -483,14 +503,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
       const skipped = (result?.summary?.skipped ?? 0) + skippedDuplicateCount
       const failed = result?.summary?.failed ?? 0
       if (failed > 0) {
-        flash(
-          t(
-            'wms.backend.inventory.import.flash.appliedPartial',
-            'Import finished with errors ({applied} applied, {skipped} skipped, {failed} failed).',
-            { applied, skipped, failed },
-          ),
-          'warning',
-        )
+        setPartialSummary({ applied, skipped, failed })
       } else {
         flash(
           t('wms.backend.inventory.import.flash.applied', 'Import finished ({applied} applied, {skipped} skipped).', {
@@ -502,7 +515,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
       }
       await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
       await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
-      closeDialog()
+      if (failed === 0) closeDialog()
     } catch (error) {
       flashMutationError(error, t('wms.backend.inventory.import.errors.apply', 'Import failed.'), t)
     } finally {
@@ -514,13 +527,13 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     access.tenantId,
     applyRows,
     closeDialog,
+    importBatchId,
     queryClient,
     mutationContext,
     reconcileMode,
     runMutation,
     skippedDuplicateCount,
     t,
-    validation?.importBatchId,
   ])
 
   const handlePrimaryAction = React.useCallback(async () => {
@@ -669,44 +682,27 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                 }}
               />
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <dl className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <p className="text-sm font-semibold text-foreground">
+                  <dt className="text-sm font-semibold text-foreground">
                     {t('wms.backend.inventory.import.upload.format', 'Format')}
-                  </p>
-                  <Select value="csv-comma" disabled>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="csv-comma">
-                        {t(
-                          'wms.backend.inventory.import.upload.formatValue',
-                          'CSV · comma-separated',
-                        )}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                  </dt>
+                  <dd className="text-sm text-muted-foreground">
+                    {t(
+                      'wms.backend.inventory.import.upload.formatValue',
+                      'CSV · comma or semicolon (auto-detected)',
+                    )}
+                  </dd>
                 </div>
                 <div className="space-y-1.5">
-                  <p className="text-sm font-semibold text-foreground">
+                  <dt className="text-sm font-semibold text-foreground">
                     {t('wms.backend.inventory.import.upload.encoding', 'Encoding')}
-                  </p>
-                  <Select value="utf8" disabled>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="utf8">
-                        {t(
-                          'wms.backend.inventory.import.upload.encodingValue',
-                          'UTF-8 (auto-detected)',
-                        )}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                  </dt>
+                  <dd className="text-sm text-muted-foreground">
+                    {t('wms.backend.inventory.import.upload.encodingValue', 'UTF-8 (auto-detected)')}
+                  </dd>
                 </div>
-              </div>
+              </dl>
 
               <div className="space-y-2">
                 <div className="flex justify-start">
@@ -840,6 +836,17 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
           {step === 3 && validation ? (
             <>
+              {partialSummary ? (
+                <Alert status="warning" style="light">
+                  <AlertDescription>
+                    {t(
+                      'wms.backend.inventory.import.flash.appliedPartial',
+                      'Import finished with errors ({applied} applied, {skipped} skipped, {failed} failed).',
+                      partialSummary,
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border px-3.5 py-3">
                   <p className="text-2xl font-bold tabular-nums text-foreground">
@@ -991,14 +998,14 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
           ) : null}
         </div>
 
-        <DialogFooter bordered={false} className="border-t px-6 py-4 sm:justify-between">
+        <DialogFooter bordered={false} className="border-t px-6 py-4 sm:flex-wrap sm:justify-between">
           <p className="hidden text-xs text-muted-foreground sm:inline-flex sm:items-center sm:gap-1.5">
             <KbdShortcut keys={['⌘', 'Enter']} />
             <span>/</span>
             <KbdShortcut keys={['Ctrl', 'Enter']} />
             <span>{shortcutHint}</span>
           </p>
-          <div className="flex w-full flex-col-reverse gap-2 sm:w-auto sm:flex-row">
+          <div className="flex w-full flex-col-reverse gap-2 sm:ml-auto sm:w-auto sm:flex-row">
             {step === 1 ? (
               <Button type="button" variant="outline" onClick={closeDialog} disabled={validating || applying}>
                 {t('wms.backend.inventory.import.actions.cancel', 'Cancel')}

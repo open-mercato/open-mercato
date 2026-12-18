@@ -9,6 +9,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { LinkEntityDialog } from '../linking/LinkEntityDialog'
+import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
 import { createDealLinkAdapter } from '../linking/adapters/dealAdapter'
 import { LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -27,6 +28,7 @@ import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { CustomFieldValuesList } from './CustomFieldValuesList'
 import { useCustomFieldDisplay } from './hooks/useCustomFieldDisplay'
 import { normalizeCustomFieldKey } from './customFieldUtils'
+import { formatCalendarDay } from '../../lib/displayDate'
 
 const DEALS_PAGE_SIZE = 10
 
@@ -124,8 +126,10 @@ function sanitizeCustomFieldEntries(
   return Array.from(map.values())
 }
 
+type SectionDeal = DealSummary & Pick<DealFormBaseValues, 'dealType'>
+
 type NormalizedDeal = Omit<
-  DealSummary,
+  SectionDeal,
   'valueAmount' | 'probability' | 'expectedCloseAt' | 'customValues' | 'customFields' | 'personIds' | 'companyIds'
 > & {
   valueAmount: number | null
@@ -176,7 +180,7 @@ function mergeIds(...sources: Array<unknown>): string[] {
   return Array.from(set)
 }
 
-function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string }): NormalizedDeal {
+function normalizeDeal(deal: Partial<SectionDeal> & { id: string; title?: string }): NormalizedDeal {
   const title = typeof deal.title === 'string' && deal.title.trim().length ? deal.title.trim() : ''
   const normalizeIdList = (list: unknown): string[] => {
     if (!Array.isArray(list)) return []
@@ -225,6 +229,7 @@ function normalizeDeal(deal: Partial<DealSummary> & { id: string; title?: string
     id: deal.id,
     title,
     status: typeof deal.status === 'string' ? deal.status : deal.status ?? null,
+    dealType: deal.dealType ?? null,
     pipelineStage:
       typeof deal.pipelineStage === 'string' ? deal.pipelineStage : deal.pipelineStage ?? null,
     pipelineId:
@@ -324,6 +329,7 @@ export function DealsSection({
   runGuardedMutation,
 }: DealsSectionProps) {
   const tHook = useT()
+  const { vocabulary } = useDealStatusVocabulary()
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
@@ -445,6 +451,7 @@ export function DealsSection({
               ? record.pipeline_stage_id.trim()
               : null
         const valueAmount = toNumber(record.valueAmount ?? record.value_amount)
+        const dealType = record.deal_type ?? record.dealType
         const valueCurrencyRaw = record.valueCurrency ?? record.value_currency ?? null
         const valueCurrency =
           typeof valueCurrencyRaw === 'string' && valueCurrencyRaw.trim().length
@@ -524,6 +531,7 @@ export function DealsSection({
           id,
           title,
           status,
+          dealType: typeof dealType === 'string' ? dealType : null,
           pipelineStage,
           pipelineId,
           pipelineStageId,
@@ -600,6 +608,7 @@ export function DealsSection({
   const dealLinkAdapter = React.useMemo(
     () =>
       createDealLinkAdapter({
+        vocabulary,
         dialogTitle: t('customers.linking.deal.dialogTitle', 'Link deal'),
         dialogSubtitle: t(
           'customers.linking.deal.dialogSubtitle',
@@ -617,7 +626,7 @@ export function DealsSection({
         ),
         contextEntityId: scope?.entityId,
       }),
-    [scope?.entityId, t],
+    [scope?.entityId, t, vocabulary],
   )
 
   const handleLinkConfirm = React.useCallback(
@@ -751,6 +760,7 @@ export function DealsSection({
         const payload: Record<string, unknown> = {
           title: base.title,
           status: base.status ?? undefined,
+          dealType: base.dealType ?? null,
           pipelineStage: base.pipelineStage ?? undefined,
           pipelineId: base.pipelineId ?? undefined,
           pipelineStageId: base.pipelineStageId ?? undefined,
@@ -794,6 +804,7 @@ export function DealsSection({
             id: dealId,
             title: base.title,
             status: base.status ?? null,
+            dealType: base.dealType ?? null,
             pipelineStage: base.pipelineStage ?? null,
             pipelineId: base.pipelineId ?? null,
             pipelineStageId: base.pipelineStageId ?? null,
@@ -976,7 +987,7 @@ export function DealsSection({
           <div className="space-y-4">
             {sortedDeals.map((deal) => {
           const valueLabel = formatValueLabel(deal.valueAmount, deal.valueCurrency ?? null, emptyLabel, locale)
-          const expectedLabel = deal.expectedCloseAt ? formatDate(deal.expectedCloseAt, locale) ?? emptyLabel : emptyLabel
+          const expectedLabel = formatCalendarDay(deal.expectedCloseAt, locale) ?? emptyLabel
           const probabilityLabel =
             typeof deal.probability === 'number' ? `${deal.probability}%` : emptyLabel
           const isUnlinkPending = pendingAction?.kind === 'remove' && pendingAction.id === deal.id

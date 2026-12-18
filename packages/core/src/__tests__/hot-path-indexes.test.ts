@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { SHADOW_INDEX_SPECS } from '../modules/query_index/lib/search-tokens-backfill'
 
 /**
  * Hot-path index guard (#2966).
@@ -41,24 +42,90 @@ function readAllMigrationSql(module: string): string {
 }
 
 describe('hot-path indexes (#2966)', () => {
-  describe('search_tokens (tenant_id, token_hash)', () => {
-    it('declares the index on the SearchToken entity', () => {
+  describe('search_tokens compact covering, entity, and presence indexes (#2966, #11826, #11831)', () => {
+    it('exports SearchToken as a plain non-ORM descriptor class and registers physical tables in database.ts', () => {
       const source = readEntities('query_index')
-      expect(source).toContain(
-        "@Index({ name: 'search_tokens_tenant_token_hash_idx', properties: ['tenantId', 'tokenHash'] })",
-      )
+      expect(source).toContain('export class SearchToken {')
+      expect(source).not.toMatch(/@Entity\(\{\s*tableName:\s*'search_tokens'\s*\}\)/)
+      const databaseSource = readFileSync(join(modulesRoot, 'query_index', 'database.ts'), 'utf8')
+      expect(databaseSource).toContain("table: 'search_tokens'")
+      expect(databaseSource).toContain("table: 'search_tokens_v2'")
+      expect(databaseSource).toContain("table: 'search_tokens_legacy'")
     })
 
-    it('creates the index concurrently in a query_index migration', () => {
+    it('creates the compact covering lookup, narrow entity, and compact presence indexes in the query_index migration', () => {
       const sql = readAllMigrationSql('query_index')
-      expect(sql).toContain(
-        'create index concurrently if not exists "search_tokens_tenant_token_hash_idx" on "search_tokens" ("tenant_id", "token_hash")',
-      )
+      expect(sql).toContain('create index "search_tokens_covering_lookup_idx"')
+      expect(sql).toContain('on "search_tokens" ("tenant_id", "token_hash", "entity_type", "field", "organization_id")')
+      expect(sql).toContain('include ("entity_id")')
+      expect(sql).toContain('create index "search_tokens_entity_idx"')
+      expect(sql).toContain('on "search_tokens" ("entity_type", "entity_id")')
+      expect(sql).toContain('create index "search_tokens_presence_idx"')
+      expect(sql).toContain('on "search_tokens" ("entity_type", "tenant_id", "organization_id")')
     })
 
-    it('records the index in the query_index schema snapshot', () => {
-      expect(readSnapshotIndexNames('query_index', 'search_tokens')).toContain(
-        'search_tokens_tenant_token_hash_idx',
+    it('keeps SHADOW_INDEX_SPECS in strict parity with Migration20261208000000', () => {
+      const migrationSource = readFileSync(
+        join(modulesRoot, 'query_index', 'migrations', 'Migration20261208000000_query_index_compact_search_tokens.ts'),
+        'utf8',
+      )
+      const normalizeSql = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()
+
+      const canonicalMatches = Array.from(
+        migrationSource.matchAll(
+          /create index(?:\s+if not exists)?\s+"([^"]+)"\s+on\s+"search_tokens"\s+([^;]+);/gi,
+        ),
+      )
+      // All three compact creation branches (idempotent compact, fresh table, empty replace) emit the canonical indexes.
+      expect(canonicalMatches.length).toBe(SHADOW_INDEX_SPECS.length * 3)
+
+      const definitionsByCanonicalName = new Map<string, Set<string>>()
+      for (const match of canonicalMatches) {
+        const indexName = match[1]!
+        const def = normalizeSql(match[2]!)
+        const defs = definitionsByCanonicalName.get(indexName) ?? new Set<string>()
+        defs.add(def)
+        definitionsByCanonicalName.set(indexName, defs)
+      }
+
+      const expectedCanonicalNames = SHADOW_INDEX_SPECS.map((spec) => spec.canonicalName).sort()
+      expect(Array.from(definitionsByCanonicalName.keys()).sort()).toEqual(expectedCanonicalNames)
+
+      for (const spec of SHADOW_INDEX_SPECS) {
+        expect(Array.from(definitionsByCanonicalName.get(spec.canonicalName) ?? [])).toEqual([
+          normalizeSql(spec.definition),
+        ])
+      }
+
+      const shadowMatches = Array.from(
+        migrationSource.matchAll(
+          /create index(?:\s+if not exists)?\s+"([^"]+)"\s+on\s+"search_tokens_v2"\s+([^;]+);/gi,
+        ),
+      )
+      expect(shadowMatches.length).toBeGreaterThanOrEqual(1)
+      for (const match of shadowMatches) {
+        const shadowName = match[1]!
+        const def = normalizeSql(match[2]!)
+        const spec = SHADOW_INDEX_SPECS.find((entry) => entry.shadowName === shadowName)
+        expect(spec).toBeDefined()
+        expect(def).toBe(normalizeSql(spec!.definition))
+      }
+    })
+
+    it('records the new dictionary and backfill-state tables (and not non-ORM search_tokens) in the query_index schema snapshot', () => {
+      const snapshotPath = join(modulesRoot, 'query_index', 'migrations', '.snapshot-open-mercato.json')
+      const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8')) as {
+        tables: Array<{ name: string; indexes: Array<{ keyName: string }> }>
+      }
+      expect(snapshot.tables.find((table) => table.name === 'search_tokens')).toBeUndefined()
+      expect(readSnapshotIndexNames('query_index', 'search_token_entity_types')).toContain(
+        'search_token_entity_types_name_unique',
+      )
+      expect(readSnapshotIndexNames('query_index', 'search_token_fields')).toContain(
+        'search_token_fields_name_unique',
+      )
+      expect(readSnapshotIndexNames('query_index', 'search_token_backfill_state')).toContain(
+        'search_token_backfill_state_scope_key_unique',
       )
     })
   })

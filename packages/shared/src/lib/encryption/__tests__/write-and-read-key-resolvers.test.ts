@@ -2,6 +2,7 @@ import { decryptWithAesGcm, encryptWithAesGcm } from '../aes'
 import {
   createDerivedKeyKmsService,
   createKmsService,
+  resetKmsServiceForTests,
   resolveReadDeks,
   resolveWriteDek,
   type KmsService,
@@ -184,25 +185,44 @@ describe('TenantDataEncryptionService.getWriteDek', () => {
   })
 })
 
-describe('write key during a Vault outage with an env fallback key (Phases 1 and 2)', () => {
-  it('still returns the derived key, and reads open what it sealed after Vault recovers', async () => {
+describe('write key during a Vault outage with an env fallback key (Phase 3, strict write resolver)', () => {
+  beforeEach(() => {
+    resetKmsServiceForTests()
+  })
+
+  it('never returns the derived key for a write, while legacy getDek still does and reads open what it sealed', async () => {
     configureVaultWithFallback()
     const tenantId = 'phase-boundary-outage'
     let down = true
     installVault({ [tenantId]: vaultKey }, { down: () => down })
     const outageService = new TenantDataEncryptionService({} as never, { kms: createKmsService(), isolatedKeyCache: true })
-
-    const writeKey = await outageService.getWriteDek(tenantId)
     const derived = await derivedKeyFor(tenantId)
-    expect(writeKey?.key).toBe(derived)
-    expect((await outageService.getDek(tenantId))?.key).toBe(derived)
 
-    const sealed = encryptWithAesGcm('written during the outage', writeKey!.key).value
+    await expect(outageService.getWriteDek(tenantId)).rejects.toMatchObject({ status: 503 })
+    await expect(outageService.requireWriteDek(tenantId)).rejects.toMatchObject({ status: 503 })
+    const legacy = await outageService.getDek(tenantId)
+    expect(legacy?.key).toBe(derived)
+
+    const sealed = encryptWithAesGcm('written by a legacy getDek caller during the outage', legacy!.key).value
     down = false
+    resetKmsServiceForTests()
     const recoveredService = new TenantDataEncryptionService({} as never, { kms: createKmsService(), isolatedKeyCache: true })
+    expect((await recoveredService.getWriteDek(tenantId))?.key).toBe(vaultKey)
     const readKeys = await recoveredService.getReadDeks(tenantId)
     expect(readKeys.map((entry) => entry.key)).toEqual([vaultKey, derived])
-    expect(readKeys.map((entry) => decryptWithAesGcm(sealed, entry.key)).filter((value) => value !== null)).toEqual(['written during the outage'])
+    expect(readKeys.map((entry) => decryptWithAesGcm(sealed, entry.key)).filter((value) => value !== null))
+      .toEqual(['written by a legacy getDek caller during the outage'])
+  })
+
+  it('writes with the Vault key for a tenant Vault has a key for, and with nothing else while Vault has none', async () => {
+    configureVaultWithFallback()
+    const withKey = 'strict-healthy-with-key'
+    const withoutKey = 'strict-healthy-without-key'
+    installVault({ [withKey]: vaultKey })
+    const service = new TenantDataEncryptionService({} as never, { kms: createKmsService(), isolatedKeyCache: true })
+    expect((await service.getWriteDek(withKey))?.key).toBe(vaultKey)
+    expect(await service.getWriteDek(withoutKey)).toBeNull()
+    expect((await service.getDek(withoutKey))?.key).toBe(await derivedKeyFor(withoutKey))
   })
 })
 

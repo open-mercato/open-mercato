@@ -1,41 +1,59 @@
-import { describe, expect, test } from '@jest/globals'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, jest, test } from '@jest/globals'
+import { asValue, createContainer } from 'awilix'
+import '@open-mercato/core/modules/sales/events'
+import { workflowsConfig as salesWorkflowsConfig } from '@open-mercato/core/modules/sales/workflows'
+import { WorkflowInstance } from '../data/entities'
+import { workflowDefinitionDataSchema } from '../data/validators'
 import { eventsConfig } from '../events'
+import { executeEmitEvent } from '../lib/activity-executor'
 import { workflowsConfig } from '../workflows'
 
-/**
- * Guards issue #4322: the EMIT_EVENT activity executor requires a
- * `config.eventName` field and throws at runtime when it is missing
- * (`executeEmitEvent` in lib/activity-executor.ts). The simple-approval
- * example shipped with `config.eventType` instead, so every started
- * instance failed at its first async activity. This walks all code-defined
- * workflows shipped by this module and asserts each EMIT_EVENT activity
- * carries a usable `eventName` (and not the silently ignored `eventType`).
- */
-describe('code-defined workflows EMIT_EVENT config', () => {
-  const emitEventActivities = workflowsConfig.workflows.flatMap((workflow) =>
-    workflow.definition.transitions.flatMap((transition) =>
-      (transition.activities ?? [])
-        .filter((activity) => activity.activityType === 'EMIT_EVENT')
-        .map((activity) => ({
-          workflowId: workflow.workflowId,
-          transitionId: transition.transitionId,
-          activityId: activity.activityId,
-          config: (activity.config ?? {}) as Record<string, unknown>,
-        })),
-    ),
+const examplesDir = join(__dirname, '../examples')
+const exampleWorkflows = readdirSync(examplesDir, { withFileTypes: true, recursive: true })
+  .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+  .flatMap((entry) => {
+    const document: unknown = JSON.parse(readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+    if (!document || typeof document !== 'object' || !('definition' in document)) return []
+    return [{ workflowId: entry.name, definition: workflowDefinitionDataSchema.parse(document.definition) }]
+  })
+
+describe('shipped workflows EMIT_EVENT config', () => {
+  const workflows = [...workflowsConfig.workflows, ...salesWorkflowsConfig.workflows, ...exampleWorkflows]
+  const emitEventActivities = workflows.flatMap(({ workflowId, definition }) =>
+    [...definition.steps, ...definition.transitions]
+      .flatMap((node) => node.activities ?? [])
+      .filter((activity) => activity.activityType === 'EMIT_EVENT')
+      .map(({ activityId, config }) => ({ workflowId, activityId, config })),
   )
 
   test('module ships EMIT_EVENT activities to guard', () => {
     expect(emitEventActivities.length).toBeGreaterThan(0)
   })
 
+  test.each(eventsConfig.events.filter((event) => event.id.startsWith('workflows.example.')))(
+    '$id is excluded from workflow triggers and outbound webhooks',
+    (event) => {
+      expect(event.excludeFromTriggers).toBe(true)
+    },
+  )
+
   test.each(emitEventActivities.map((entry) => [
-    `${entry.workflowId} / ${entry.transitionId} / ${entry.activityId}`,
+    `${entry.workflowId} / ${entry.activityId}`,
     entry,
-  ] as const))('%s declares eventName required by the executor', (_label, entry) => {
-    expect(typeof entry.config.eventName).toBe('string')
-    expect((entry.config.eventName as string).length).toBeGreaterThan(0)
-    expect(entry.config).not.toHaveProperty('eventType')
-    expect(eventsConfig.events).toContainEqual(expect.objectContaining({ id: entry.config.eventName, workflowEmittable: true }))
+  ] as const))('%s can emit its declared event', async (_label, { workflowId, config }) => {
+    const emitEvent = jest.fn()
+    const container = createContainer().register({ eventBus: asValue({ emitEvent }) })
+    const workflowInstance = Object.assign(new WorkflowInstance(), {
+      id: 'example-instance', workflowId, tenantId: 'tenant', organizationId: 'organization',
+    })
+
+    expect(config).not.toHaveProperty('eventType')
+    await expect(executeEmitEvent({ eventName: config.eventName }, { workflowInstance, workflowContext: {} }, container))
+      .resolves.toMatchObject({ emitted: true, eventName: config.eventName })
+    expect(emitEvent).toHaveBeenCalledWith(config.eventName, expect.any(Object), {
+      tenantId: 'tenant', organizationId: 'organization',
+    })
   })
 })

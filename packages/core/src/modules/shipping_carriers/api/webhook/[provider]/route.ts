@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -117,20 +118,22 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       try {
         credentials = await integrationCredentialsService.resolve(`carrier_${providerKey}`, candidateScope) ?? {}
       } catch (error: unknown) {
-        if (!isCredentialsEncryptionUnavailableError(error)) throw error
+        const credentialsError = isCredentialsEncryptionUnavailableError(error)
+        if (!credentialsError && !isEncryptionUnavailableError(error)) throw error
+        const reason = credentialsError ? error.reason : 'no-dek'
         logger.warn('Webhook candidate skipped: its carrier credentials cannot be opened', {
           providerKey,
           tenantId: candidate.tenantId,
           organizationId: candidate.organizationId,
-          reason: error.reason,
+          reason,
         })
         getTelemetryRuntime()?.reportError(error, {
           module: 'shipping_carriers',
           code: 'shipping_carriers.webhook_credentials_unavailable',
-          attributes: { providerKey, tenantId: candidate.tenantId, reason: error.reason },
+          attributes: { providerKey, tenantId: candidate.tenantId, reason },
         })
         lastVerificationError = error
-        if (error.reason === 'no-dek') skippedForMissingKey = true
+        if (reason === 'no-dek') skippedForMissingKey = true
         continue
       }
       try {

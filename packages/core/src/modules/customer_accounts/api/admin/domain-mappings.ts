@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { UniqueConstraintViolationException, type FilterQuery } from '@mikro-orm/core'
@@ -6,17 +7,25 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { registerDomainSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import {
-  DomainMappingService,
-  DomainMappingOrgScopeError,
-  type ResolveResult,
-} from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import type { DomainMappingService, ResolveResult } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { DomainMapping } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import {
+  MAX_DOMAINS_PER_ORG,
+  MAX_VERIFIABLE_HOSTNAME_LENGTH,
+  UNVERIFIED_DOMAIN_STATUSES,
+  domainOwnershipRecord,
+  domainVerificationDeadline,
+  hasDomainMappingErrorCode,
+  liveDomainMappings,
+} from '../../lib/domainMappingLifecycle'
 
 const FEATURE = 'customer_accounts.domain.manage'
 
@@ -37,6 +46,7 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 function serializeRecord(record: DomainMapping) {
+  const pending = UNVERIFIED_DOMAIN_STATUSES.includes(record.status)
   return {
     id: record.id,
     hostname: record.hostname,
@@ -51,6 +61,8 @@ function serializeRecord(record: DomainMapping) {
     tlsRetryCount: record.tlsRetryCount,
     cnameTarget: process.env.CUSTOM_DOMAIN_CNAME_TARGET ?? null,
     aRecordTarget: process.env.CUSTOM_DOMAIN_A_RECORD_TARGET ?? null,
+    ownershipRecord: pending && record.hostname.length <= MAX_VERIFIABLE_HOSTNAME_LENGTH ? domainOwnershipRecord(record) : null,
+    verificationExpiresAt: pending ? domainVerificationDeadline(record.createdAt).toISOString() : null,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt?.toISOString() ?? null,
   }
@@ -78,7 +90,7 @@ export async function GET(req: Request) {
   }
 
   const em = container.resolve('em') as EntityManager
-  const where: FilterQuery<DomainMapping> = { tenantId: auth.tenantId }
+  const where: FilterQuery<DomainMapping> = { tenantId: auth.tenantId, ...liveDomainMappings() }
   if (orgFilter) {
     where.organizationId = orgFilter
   } else {
@@ -106,9 +118,15 @@ export async function GET(req: Request) {
   })
 }
 
-function invalidPayloadResponse(error: z.ZodError) {
+async function invalidPayloadResponse(error: z.ZodError) {
+  const { translate } = await resolveTranslations()
+  const issues = error.flatten((issue) =>
+    issue.message === 'customer_accounts.domainMapping.dns.txtNameTooLong'
+      ? translate(issue.message)
+      : issue.message,
+  )
   return NextResponse.json(
-    { ok: false, error: 'Invalid request', issues: error.flatten() },
+    { ok: false, error: 'Invalid request', issues },
     { status: 400 },
   )
 }
@@ -129,6 +147,12 @@ export async function POST(req: Request) {
   })
   if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
+  const registrationGuardInput = {
+    resourceKind: 'customer_accounts.domain_mapping',
+    resourceId: parsed.data.organizationId,
+    operation: 'create' as const,
+    mutationPayload: parsed.data as unknown as Record<string, unknown>,
+  }
   const guardResult = await runRouteMutationGuards({
     container,
     req,
@@ -137,24 +161,27 @@ export async function POST(req: Request) {
       organizationId: parsed.data.organizationId,
       userId: auth.sub,
     },
-    input: {
-      resourceKind: 'customer_accounts.domain_mapping',
-      resourceId: parsed.data.organizationId,
-      operation: 'create',
-      mutationPayload: parsed.data as unknown as Record<string, unknown>,
-    },
+    input: registrationGuardInput,
     legacyOperation: 'create',
   })
   if (!guardResult.ok) {
     return guardResult.response
   }
+  let registrationInput = parsed.data
   if (guardResult.modifiedPayload) {
+    if (
+      guardResult.modifiedPayload.organizationId !== undefined
+      && guardResult.modifiedPayload.organizationId !== parsed.data.organizationId
+    ) {
+      return NextResponse.json({ ok: false, error: 'Invalid request' }, { status: 400 })
+    }
     const updated = registerDomainSchema.safeParse({
+      ...parsed.data,
       ...guardResult.modifiedPayload,
       organizationId: parsed.data.organizationId,
     })
     if (!updated.success) return invalidPayloadResponse(updated.error)
-    parsed.data = updated.data
+    registrationInput = updated.data
   }
 
   const service = container.resolve('domainMappingService') as DomainMappingService
@@ -162,28 +189,33 @@ export async function POST(req: Request) {
   let entity: DomainMapping
   try {
     entity = await service.register({
-      hostname: parsed.data.hostname,
-      organizationId: parsed.data.organizationId,
+      ...registrationInput,
       tenantId: auth.tenantId,
-      replacesDomainId: parsed.data.replacesDomainId,
     })
   } catch (err: unknown) {
-    if (isUniqueViolation(err)) {
-      return NextResponse.json(
-        { ok: false, error: 'This domain is not available. Please choose a different hostname.' },
-        { status: 409 },
-      )
+    if (isUniqueViolation(err) || hasDomainMappingErrorCode(err, 'domain_registration_conflict')) {
+      const { translate } = await resolveTranslations()
+      const limitReached = typeof err === 'object' && err !== null && 'reason' in err && err.reason === 'limit'
+      const error = limitReached
+        ? translate('customer_accounts.domainMapping.registrationLimit', undefined, { limit: MAX_DOMAINS_PER_ORG })
+        : translate('customer_accounts.domainMapping.alreadyClaimed')
+      return NextResponse.json({ ok: false, error }, { status: 409 })
     }
-    if (err instanceof DomainMappingOrgScopeError) {
+    if (hasDomainMappingErrorCode(err, 'domain_mapping_org_scope')) {
       return NextResponse.json(
         { ok: false, error: 'Organization was not found in the current tenant.' },
         { status: 400 },
       )
     }
-    const message = err instanceof Error ? err.message : 'Failed to register domain'
-    return NextResponse.json({ ok: false, error: message }, { status: 500 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'customer_accounts',
+      code: 'customer_accounts.domain_mapping_register_failed',
+      body: (message) => ({ ok: false, error: message }),
+    })
   }
 
+  registrationGuardInput.resourceId = entity.id
   await guardResult.runAfterSuccess(entity.id)
 
   return NextResponse.json({ ok: true, domainMapping: serializeRecord(entity) }, { status: 201 })
@@ -227,7 +259,18 @@ export async function DELETE(req: Request) {
     return guardResult.response
   }
 
-  await service.remove(id, { tenantId: auth.tenantId })
+  try {
+    await service.remove(id, {
+      tenantId: auth.tenantId,
+      expectedUpdatedAt: readOptimisticLockExpected(req),
+      container,
+    })
+  } catch (error: unknown) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
+    throw error
+  }
 
   await guardResult.runAfterSuccess()
 
@@ -249,6 +292,8 @@ const domainMappingSchema = z.object({
   tlsRetryCount: z.number().int().nonnegative(),
   cnameTarget: z.string().nullable(),
   aRecordTarget: z.string().nullable(),
+  ownershipRecord: z.object({ name: z.string(), value: z.string() }).nullable().optional(),
+  verificationExpiresAt: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string().nullable(),
 })
@@ -281,7 +326,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Register a custom domain',
-      description: 'Registers a new custom domain mapping for an organization. Verifies via DNS asynchronously.',
+      description: 'Registers a custom domain mapping and returns its DNS ownership record. Unverified registrations expire after 48 hours.',
       requestBody: {
         contentType: 'application/json',
         schema: z.object({
@@ -309,6 +354,7 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Removes the domain mapping identified by ?id=. Cache and Traefik routing drain within TTL.',
       responses: [{ status: 200, description: 'OK', schema: z.object({ ok: z.literal(true) }) }],
       errors: [
+        { status: 409, description: 'The mapping changed after it was loaded', schema: z.object({ error: z.string(), code: z.literal('optimistic_lock_conflict'), currentUpdatedAt: z.string(), expectedUpdatedAt: z.string() }) },
         { status: 400, description: 'Bad request', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },

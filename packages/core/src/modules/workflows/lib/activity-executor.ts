@@ -26,8 +26,8 @@ import {
 } from '@open-mercato/shared/lib/url-safety'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { getDeclaredEvents, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
-import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import {
+  INVOKE_AGENT_INPUT_UNRESOLVED,
   INVOKE_AGENT_TRIGGER_GRANT_REQUIRED,
   INVOKE_AGENT_TRIGGER_GRANT_MESSAGE_KEY,
   INVOKE_AGENT_TRIGGER_GRANT_FALLBACK,
@@ -88,6 +88,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { ExternalRuntimeNotDeferrableError } from './invoke-agent-deferred-envelope'
 
 const logger = createLogger('workflows')
 
@@ -293,6 +294,37 @@ export class ActivityExecutionError extends Error {
 }
 
 /**
+ * An activity refusal that no retry can change, decided from the activity's
+ * own inputs without any I/O (e.g. a command the code never declared, or a run
+ * with no workflow user). `executeActivity` fails it on the first attempt
+ * instead of sleeping through the retry backoff — synchronous activities run
+ * inside the workflow execution transaction, so every backoff kept a database
+ * connection idle in that transaction (#11272). A refusal that depends on a
+ * lookup (tenant policy, RBAC) MUST stay a plain error: those lookups fail
+ * closed on transient errors, which a retry can still recover from.
+ *
+ * Recognised structurally (`activityRefused: true`), like dry-run refusals, so
+ * it survives crossing a module boundary.
+ */
+export class ActivityRefusalError extends Error {
+  readonly activityRefused = true
+
+  constructor(message: string) {
+    super(message)
+    this.name = 'ActivityRefusalError'
+  }
+}
+
+class InvokeAgentInputRefusalError extends ActivityRefusalError {
+  readonly code = INVOKE_AGENT_INPUT_UNRESOLVED
+}
+
+function isActivityRefusal(error: unknown): error is ActivityRefusalError {
+  if (!error || typeof error !== 'object') return false
+  return (error as { activityRefused?: unknown }).activityRefused === true
+}
+
+/**
  * Thrown by `interpolateVariables` in strict mode when a token cannot be
  * resolved (unresolved context path, env-allowlist miss, unknown workflow.*
  * key, failed or unparseable transform pipeline). Activity call sites rethrow
@@ -375,12 +407,14 @@ export async function enqueueActivity(
 
   // Interpolate config variables NOW (before queuing) — strict mode is
   // enforced here, at enqueue-time, before the job serializes frozen config.
-  const interpolatedConfig = interpolateActivityConfig(
-    activity.config,
-    context,
-    activity.activityType,
-    activity.activityName
-  )
+  const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
+    ? await interpolateInvokeAgentConfig(activity, context)
+    : interpolateActivityConfig(
+        activity.config,
+        context,
+        activity.activityType,
+        activity.activityName
+      )
 
   // Create job payload
   const job: WorkflowActivityJob = {
@@ -642,6 +676,7 @@ export async function executeActivity(
         error instanceof InvokeAgentPrincipalMissingError ||
         error instanceof WorkflowExecutionPrincipalMissingError
       ) break
+      if (isActivityRefusal(error)) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -698,7 +733,9 @@ export async function executeActivity(
     activityType: activity.activityType,
     success: false,
     error: `Activity failed after ${retryCount} attempts: ${errorMessage}`,
-    ...(lastError instanceof InvokeAgentTriggerGrantError ? { errorCode: lastError.code } : {}),
+    ...((lastError instanceof InvokeAgentTriggerGrantError || lastError instanceof InvokeAgentInputRefusalError)
+      ? { errorCode: lastError.code }
+      : {}),
     retryCount,
     executionTimeMs: 0,
     async: activity.async || false,
@@ -836,13 +873,9 @@ async function executeActivityByType(
   context: ActivityContext,
   signal?: AbortSignal
 ): Promise<any> {
-  // Interpolate config variables from context (including workflow metadata)
-  const interpolatedConfig = interpolateActivityConfig(
-    activity.config,
-    context,
-    activity.activityType,
-    activity.activityName
-  )
+  const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
+    ? await interpolateInvokeAgentConfig(activity, context)
+    : interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
 
   const entry = getActivityType(activity.activityType)
   if (!entry) {
@@ -1109,7 +1142,7 @@ export async function executeUpdateEntity(
   // Gate 1 — the CODE declares this command possible.
   const workflowSafeCommand = getWorkflowSafeCommand(commandId)
   if (!workflowSafeCommand) {
-    throw new Error('UPDATE_ENTITY command is not allowed')
+    throw new ActivityRefusalError('UPDATE_ENTITY command is not allowed')
   }
 
   // Gate 2 — this TENANT switched it on. A tenant that never saved the setting
@@ -1130,7 +1163,7 @@ export async function executeUpdateEntity(
 
   const actorUserId = typeof context.userId === 'string' ? context.userId.trim() : ''
   if (!actorUserId) {
-    throw new Error('UPDATE_ENTITY requires an authenticated workflow user')
+    throw new ActivityRefusalError('UPDATE_ENTITY requires an authenticated workflow user')
   }
 
   const authorized = await workflowUserHasAllFeatures(
@@ -1610,6 +1643,8 @@ type AgentWorkflowBridgeLike = {
       review?: AgentDispositionReview
       // Optional per-call model settings (invokeAgentConfigSchema.callSettings).
       callSettings?: InvokeAgentCallSettings
+      // Set only by the queued path, which can wait for a deferred outcome.
+      deferrable?: boolean
     }
   }) => Promise<
     | { kind: 'research'; data: unknown }
@@ -1621,6 +1656,8 @@ type AgentWorkflowBridgeLike = {
     // same governance handle as a research result: the five outcome handles are a
     // vocabulary of DECISIONS, and "it made a document" is not one of them.
     | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+    // An external runtime took the run. Only a deferrable caller may receive it.
+    | { kind: 'pending'; runId: string; expiresAt?: string }
   >
 }
 
@@ -1728,6 +1765,9 @@ export async function executeInvokeAgent(
         ...(callSettings ? { callSettings } : {}),
       },
     })
+    if (outcome.kind === 'pending') {
+      throw new ExternalRuntimeNotDeferrableError()
+    }
     if (outcome.kind === 'research') {
       return { kind: 'research', agentId, data: outcome.data }
     }
@@ -1890,19 +1930,21 @@ export async function executeCallApi(
   //   SECURITY.md changelog entry for this fix.
   //
   //   The resolution strategy is:
-  //     1. Use the workflow instance's `metadata.initiatedBy` user (whoever
+  //     1. Honor the workflow definition's explicit grant. Event-triggered
+  //        instances with a trigger marker require this grant.
+  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
   //        manually started the instance), when available. Only this user's
   //        current active roles are used — we never fall back to the author
   //        when the initiator is known, because that would escalate the
   //        initiator's privileges.
-  //     2. Fall back to the workflow definition's `createdBy` (author) only
-  //        when the instance was started by an event trigger with no user.
-  //     3. If no traceable principal exists, the activity refuses to run —
+  //     3. Fall back to the workflow definition's `createdBy` (author) only
+  //        for legacy instances with no initiator recorded.
+  //     4. If no traceable principal exists, the activity refuses to run —
   //        there is no "system" fallback that bypasses RBAC.
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
-    throw new Error(
+    throw new CallApiRefusalError(
       `[CALL_API] Refusing to execute CALL_API for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user roles could be resolved from the workflow instance or definition. ` +
       `CALL_API activities must run under the identity of the user who triggered them.`
@@ -1960,7 +2002,7 @@ export async function executeCallApi(
       // Validate tenant match (security check)
       if (validateTenantMatch && responseBody && typeof responseBody === 'object') {
         if (responseBody.tenantId && responseBody.tenantId !== context.workflowInstance.tenantId) {
-          throw new Error(
+          throw new CallApiRefusalError(
             `Tenant ID mismatch: workflow expects ${context.workflowInstance.tenantId} but API returned ${responseBody.tenantId}`
           )
         }
@@ -2072,11 +2114,12 @@ export async function resolveCallApiRoleIds(
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
   const initiatorUserId = instance.metadata?.initiatedBy ?? null
+  if (initiatorUserId?.startsWith('trigger:')) return []
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
 
-  // 2. Event-triggered instance with no human initiator: fall back to the
+  // 2. Legacy instance with no recorded initiator: fall back to the
   //    definition author. Soft-deleted definitions must not mint keys.
   const authorUserId = definition?.deletedAt ? null : definition?.createdBy
   if (!authorUserId) return []
@@ -2308,6 +2351,12 @@ function resolveInterpolationBaseValue(
   if (path.startsWith('workflow.') && workflowInstance) {
     const workflowKey = path.substring('workflow.'.length)
     switch (workflowKey) {
+      case 'initiatedBy': {
+        const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
+          ? workflowInstance.metadata.initiatedBy.trim()
+          : ''
+        return { status: 'resolved', value: initiator.startsWith('trigger:') || initiator.startsWith('api_key:') ? '' : initiator }
+      }
       case 'instanceId':
         return { status: 'resolved', value: workflowInstance.id }
       case 'tenantId':
@@ -2468,6 +2517,43 @@ function interpolateActivityConfig(
       throw new ActivityExecutionError(error.message, activityType, activityName, { token: error.token })
     }
     throw error
+  }
+}
+
+async function interpolateInvokeAgentConfig(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+): Promise<unknown> {
+  const { config, activityType, activityName } = activity
+  const authoredConfig: unknown = config
+  if (
+    !authoredConfig ||
+    typeof authoredConfig !== 'object' ||
+    Array.isArray(authoredConfig) ||
+    !('input' in authoredConfig)
+  ) {
+    return interpolateActivityConfig(config, context, activityType, activityName)
+  }
+
+  const { input, ...otherConfig } = authoredConfig
+  let resolvedInput: unknown
+  try {
+    resolvedInput = interpolateVariables(input, context.workflowContext, context.workflowInstance, { mode: 'strict' })
+  } catch (error) {
+    if (!(error instanceof WorkflowInterpolationError)) throw error
+    const token = parseInterpolationToken(error.token)
+    const reference = token.ok ? token.path : 'input'
+    const { translate } = await resolveTranslations()
+    throw new InvokeAgentInputRefusalError(translate(
+      'workflows.errors.invokeAgent.unresolvedInput',
+      'INVOKE_AGENT could not resolve the input reference "{reference}". Check the workflow context and input mapping.',
+      { reference },
+    ))
+  }
+
+  return {
+    ...interpolateActivityConfig(otherConfig, context, activityType, activityName),
+    input: resolvedInput,
   }
 }
 

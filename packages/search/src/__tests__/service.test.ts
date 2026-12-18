@@ -992,6 +992,58 @@ describe('result visibility filter', () => {
     expect(recordIds(filterResults.mock.calls[0][0].results)).toEqual(['gated-1', 'gated-2'])
   })
 
+  it('tries the next token page with the same scope when visibility filters the full first page', async () => {
+    const anotherVisibleResult = { ...gated, recordId: 'gated-3', source: 'tokens' }
+    const filterResults = jest.fn(({ results }: { results: SearchResult[] }) =>
+      results.filter((result) => result.recordId !== gatedHidden.recordId),
+    )
+    const search = jest.fn()
+      .mockResolvedValueOnce([{ ...gatedHidden, source: 'tokens' }])
+      .mockResolvedValueOnce([{ ...gated, source: 'tokens' }, anotherVisibleResult, { ...gatedHidden, source: 'tokens' }])
+    const service = new SearchService({
+      strategies: [createMockStrategy({ id: 'tokens', search })],
+      resolveResultFilter: (entityId) => entityId === gated.entityId ? filterResults : undefined,
+    })
+    const scope = { tenantId: 'tenant-123', organizationIds: ['org-456'], viewer }
+
+    const results = await service.search('q', { ...scope, limit: 1 })
+
+    expect(recordIds(results)).toEqual(['gated-1'])
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(search).toHaveBeenNthCalledWith(2, 'q', expect.objectContaining({ ...scope, offset: 1, limit: 100 }))
+    expect(filterResults).toHaveBeenCalledTimes(2)
+    expect(filterResults.mock.calls[1][0]).toMatchObject(scope)
+  })
+
+  it('does not continue when the token strategy already exhausted its candidates', async () => {
+    const search = jest.fn().mockResolvedValue([{ ...gatedHidden, source: 'tokens' }])
+    const service = new SearchService({
+      strategies: [createMockStrategy({ id: 'tokens', search })],
+      resolveResultFilter: () => () => [],
+    })
+
+    const results = await service.search('q', { tenantId: 'tenant-123', viewer, limit: 2 })
+
+    expect(results).toEqual([])
+    expect(search).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops after the additional token page if none of its records is visible', async () => {
+    const hiddenPage = Array.from({ length: 100 }, (_, index) => ({
+      ...gatedHidden, recordId: `gated-page-${index}`, source: 'tokens',
+    }))
+    const search = jest.fn().mockResolvedValueOnce(hiddenPage.slice(0, 1)).mockResolvedValueOnce(hiddenPage)
+    const service = new SearchService({
+      strategies: [createMockStrategy({ id: 'tokens', search })],
+      resolveResultFilter: () => () => [],
+    })
+
+    const results = await service.search('q', { tenantId: 'tenant-123', viewer, limit: 1 })
+
+    expect(results).toEqual([])
+    expect(search).toHaveBeenCalledTimes(2)
+  })
+
   it('ignores results the hook did not receive', async () => {
     const filterResults = jest.fn(async () => [createMockResult({ entityId: 'test:gated', recordId: 'gated-1' })])
     const results = await createService(filterResults).search('q', { tenantId: 'tenant-123', viewer })
@@ -1026,5 +1078,101 @@ describe('result visibility filter', () => {
     const results = await new SearchService({ strategies: [strategy], defaultStrategies: ['mock'] })
       .search('q', { tenantId: 'tenant-123' })
     expect(recordIds(results)).toEqual(['gated-1', 'gated-2', 'open-1'])
+  })
+})
+
+describe('tokens partial matches (#11484)', () => {
+  const viewerOptions = { tenantId: 'tenant-123', viewer: { auth: { sub: 'user-1' }, container: {} } } as never
+  const person = (recordId: string, source: string, partialMatch?: boolean): SearchResult => createMockResult({
+    entityId: 'customers:customer_person_profile',
+    recordId,
+    source,
+    ...(partialMatch ? { partialMatch: true } : {}),
+  })
+  const searchWith = (strategies: SearchStrategy[], resolveResultFilter?: ConstructorParameters<typeof SearchService>[0]['resolveResultFilter']) =>
+    new SearchService({ strategies, defaultStrategies: strategies.map((strategy) => strategy.id), resolveResultFilter })
+  const ids = (results: SearchResult[]) => results.map((result) => result.recordId).sort()
+
+  it('keeps the partial matches a viewer may see when the only full match is hidden from them', async () => {
+    const hiddenMessage = createMockResult({ entityId: 'messages:message', recordId: 'message-1', source: 'tokens' })
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([hiddenMessage, person('person-1', 'tokens', true), person('person-2', 'tokens', true)]),
+    })
+    const hideMessages = ({ results }: { results: SearchResult[] }) => results.filter((entry) => entry.entityId !== 'messages:message')
+
+    const results = await searchWith([tokens], (entityId) => (entityId === 'messages:message' ? hideMessages : undefined))
+      .search('acme invoice', viewerOptions)
+
+    expect(ids(results)).toEqual(['person-1', 'person-2'])
+    expect(results.every((result) => result.partialMatch === true)).toBe(true)
+  })
+
+  it('drops the partial matches when a visible full token match survives', async () => {
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([person('person-full', 'tokens'), person('person-partial', 'tokens', true)]),
+    })
+
+    expect(ids(await searchWith([tokens]).search('acme invoice', viewerOptions))).toEqual(['person-full'])
+  })
+
+  it('does not let another engine\'s hits suppress or confirm the tokens fallback', async () => {
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([person('elar-1', 'tokens', true), person('elar-2', 'tokens', true)]),
+    })
+    const vector = createMockStrategy({ id: 'vector', search: jest.fn().mockResolvedValue([person('semantic-1', 'vector')]) })
+
+    const results = await searchWith([tokens, vector]).search('Elar Dlel', viewerOptions)
+
+    expect(ids(results)).toEqual(['elar-1', 'elar-2', 'semantic-1'])
+    expect(results.filter((result) => result.partialMatch === true).map((result) => result.recordId).sort()).toEqual(['elar-1', 'elar-2'])
+  })
+
+  it('clears the flag on a record another engine also found', async () => {
+    const tokens = createMockStrategy({ id: 'tokens', search: jest.fn().mockResolvedValue([person('elar-1', 'tokens', true)]) })
+    const vector = createMockStrategy({ id: 'vector', search: jest.fn().mockResolvedValue([person('elar-1', 'vector')]) })
+
+    const [result] = await searchWith([tokens, vector]).search('Elar Dlel', viewerOptions)
+
+    expect(result.recordId).toBe('elar-1')
+    expect(result.partialMatch).toBeUndefined()
+  })
+
+  it('passes one merged row per record to visibility hooks before selecting token fallback', async () => {
+    const tokens = createMockStrategy({
+      id: 'tokens',
+      search: jest.fn().mockResolvedValue([person('full', 'tokens'), person('partial', 'tokens', true)]),
+    })
+    const vector = createMockStrategy({ id: 'vector', search: jest.fn().mockResolvedValue([person('full', 'vector')]) })
+    const filter = jest.fn(({ results }: { results: SearchResult[] }) =>
+      results.filter((result) => result.recordId !== 'full'))
+
+    const results = await searchWith([tokens, vector], () => filter).search('acme invoice', viewerOptions)
+
+    expect(filter).toHaveBeenCalledTimes(1)
+    expect(filter.mock.calls[0]?.[0].results).toEqual([
+      expect.objectContaining({ recordId: 'full', metadata: expect.objectContaining({ _sources: ['tokens', 'vector'] }) }),
+      expect.objectContaining({ recordId: 'partial' }),
+    ])
+    expect(ids(results)).toEqual(['partial'])
+  })
+
+  it('recovers visible partial matches from the retry page when the full first page is hidden', async () => {
+    const hiddenFirst = createMockResult({ entityId: 'messages:message', recordId: 'message-1', source: 'tokens' })
+    const hiddenSecond = createMockResult({ entityId: 'messages:message', recordId: 'message-2', source: 'tokens' })
+    const search = jest.fn()
+      .mockResolvedValueOnce([hiddenFirst])
+      .mockResolvedValueOnce([hiddenSecond, person('person-1', 'tokens', true), person('person-2', 'tokens', true)])
+    const hideMessages = ({ results }: { results: SearchResult[] }) => results.filter((entry) => entry.entityId !== 'messages:message')
+
+    const results = await searchWith([createMockStrategy({ id: 'tokens', search })], (entityId) => (entityId === 'messages:message' ? hideMessages : undefined))
+      .search('acme invoice', { ...(viewerOptions as Record<string, unknown>), limit: 1 } as never)
+
+    expect(ids(results)).toEqual(['person-1'])
+    expect(results[0]?.partialMatch).toBe(true)
+    expect(search).toHaveBeenCalledTimes(2)
+    expect(search).toHaveBeenNthCalledWith(2, 'acme invoice', expect.objectContaining({ offset: 1, limit: 100 }))
   })
 })

@@ -24,7 +24,7 @@ const mockProviderInstances: Array<{
   register: jest.Mock
   forceFlush: jest.Mock
 }> = []
-const mockFetchInstrumentationConfigs: Array<{ ignoreUrls?: RegExp[] }> = []
+const mockFetchInstrumentationConfigs: Array<{ ignoreUrls?: RegExp[]; clearTimingResources?: boolean }> = []
 /**
  * Arms the next `new FetchInstrumentation(...)` to throw. The constructors are evaluated as
  * arguments to `registerInstrumentations`, i.e. while the native fetch is swapped in — so this is
@@ -97,7 +97,7 @@ jest.mock('@opentelemetry/instrumentation-document-load', () =>
 jest.mock('@opentelemetry/instrumentation-fetch', () =>
   record('@opentelemetry/instrumentation-fetch', {
     FetchInstrumentation: class {
-      constructor(config: { ignoreUrls?: RegExp[] }) {
+      constructor(config: { ignoreUrls?: RegExp[]; clearTimingResources?: boolean }) {
         if (mockFetchInstrumentationFailure.next) {
           const failure = mockFetchInstrumentationFailure.next
           mockFetchInstrumentationFailure.next = null
@@ -209,6 +209,15 @@ describe('BrowserTelemetry', () => {
     // Without this the exporter's own POST produces a span, which produces the next batch, forever.
     expect(ignoreUrls.some((pattern) => pattern.test(`http://localhost${BROWSER_TRACES_PATH}`))).toBe(true)
     expect(ignoreUrls.some((pattern) => pattern.test('http://localhost/api/customers'))).toBe(false)
+  })
+
+  it('leaves clearTimingResources disabled so browser RUM never wipes the page-global resource-timing buffer', async () => {
+    await renderAndSettle(<BrowserTelemetry config={CONFIG} />)
+
+    // `clearTimingResources: true` calls page-global `performance.clearResourceTimings()`,
+    // starving other perf consumers and racing with DocumentLoadInstrumentation.
+    expect(mockFetchInstrumentationConfigs).toHaveLength(1)
+    expect(mockFetchInstrumentationConfigs[0]?.clearTimingResources).not.toBe(true)
   })
 
   it('redacts browser page and fetch URLs before the batch processor sees a span', async () => {

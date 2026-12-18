@@ -1,5 +1,6 @@
 "use client";
 
+import { useCatalogCommercialLookups } from "@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups";
 import * as React from "react";
 import { extensionPoints } from "@open-mercato/core/modules/catalog/extension-points";
 import Link from "next/link";
@@ -116,6 +117,11 @@ import { ProductUomSection } from "@open-mercato/core/modules/catalog/components
 import { ProductComplianceSection } from "@open-mercato/core/modules/catalog/components/products/ProductComplianceSection";
 import { canonicalizeUnitCode } from "@open-mercato/core/modules/catalog/lib/unitCodes";
 import {
+  offerChangesHeader,
+  offerChangesProtocol,
+  offerChangesResultSchema,
+} from "@open-mercato/core/modules/catalog/lib/offerChangesProtocol";
+import {
   applyProductMarkdownPreference,
   UNIT_PRICE_REFERENCE_UNITS,
   toTrimmedOrNull,
@@ -145,6 +151,7 @@ import {
 } from "@open-mercato/ui/primitives/dialog";
 import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog.tsx";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 
@@ -280,6 +287,30 @@ function normalizeVariantOptionValues(
   return Object.keys(result).length ? result : null;
 }
 
+const DEFAULT_SALES_CONVERSION_REQUIRED_CODE = "uom.default_sales_unit_conversion_required";
+
+function isDefaultSalesConversionRequiredError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.message === DEFAULT_SALES_CONVERSION_REQUIRED_CODE) return true;
+  return (err as Error & { error?: unknown }).error === DEFAULT_SALES_CONVERSION_REQUIRED_CODE;
+}
+
+async function runConversionSync<T>(
+  operation: () => Promise<T>,
+  translate: (key: string, fallback: string) => string,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (err) {
+    if (!isDefaultSalesConversionRequiredError(err)) throw err;
+    const message = translate(
+      "catalog.products.uom.errors.defaultSalesConversionRequired",
+      "Active conversion for default sales unit is required when it differs from base unit.",
+    );
+    throw createCrudFormError(message, { defaultSalesUnit: message, unitConversions: message }, { status: 409 });
+  }
+}
+
 function readProductConversionRows(
   items: Array<Record<string, unknown>> | undefined,
   locale?: string,
@@ -329,6 +360,7 @@ export default function EditCatalogProductPage({
 }) {
   const productId = params?.id ? String(params.id) : null;
   const t = useT();
+  const { taxRatesPath, loading: lookupLoading, error: lookupError } = useCatalogCommercialLookups();
   const locale = useLocale();
   const pathname = usePathname();
   const productSubpathPrefix = productId
@@ -350,6 +382,7 @@ export default function EditCatalogProductPage({
   const [error, setError] = React.useState<string | null>(null);
   const [isNotFound, setIsNotFound] = React.useState(false);
   const offerSnapshotsRef = React.useRef<OfferSnapshot[]>([]);
+  const versionedOffersRef = React.useRef(false);
   const initialConversionsRef = React.useRef<ProductUnitConversionDraft[]>([]);
   const [categorizeOptions, setCategorizeOptions] = React.useState<{
     categories: ProductCategorizePickerOption[];
@@ -371,10 +404,11 @@ export default function EditCatalogProductPage({
 
   const fetchTaxRateById = React.useCallback(
     async (taxRateId: string): Promise<TaxRateSummary | null> => {
+      if (!taxRatesPath) return null;
       const payload = await readApiResultOrThrow<{
         items?: Array<Record<string, unknown>>;
       }>(
-        `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
+        `${taxRatesPath}?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
         undefined,
         {
           errorMessage: t(
@@ -392,7 +426,7 @@ export default function EditCatalogProductPage({
         null
       );
     },
-    [parseTaxRateSummary, t],
+    [parseTaxRateSummary, t, taxRatesPath],
   );
 
   const loadVariants = React.useCallback(async (id: string) => {
@@ -559,11 +593,12 @@ export default function EditCatalogProductPage({
   );
 
   React.useEffect(() => {
+    if (!taxRatesPath) return;
     const loadTaxRates = async () => {
       try {
         const payload = await readApiResultOrThrow<{
           items?: Array<Record<string, unknown>>;
-        }>("/api/sales/tax-rates?pageSize=100", undefined, {
+        }>(`${taxRatesPath}?pageSize=100`, undefined, {
           errorMessage: t(
             "catalog.products.create.taxRates.error",
             "Failed to load tax rates.",
@@ -577,12 +612,13 @@ export default function EditCatalogProductPage({
             .filter((item): item is TaxRateSummary => item !== null),
         );
       } catch (err) {
-        logger.error('sales.tax-rates.fetch failed', { err });
+        logger.error('catalog.tax-rates.fetch failed', { err });
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.tax_rates_fetch_failed' })
         setTaxRates([]);
       }
     };
     loadTaxRates().catch(() => {});
-  }, [parseTaxRateSummary, t]);
+  }, [parseTaxRateSummary, t, taxRatesPath]);
 
   React.useEffect(() => {
     const taxRateId = initialValues?.taxRateId
@@ -689,6 +725,7 @@ export default function EditCatalogProductPage({
         const customValues = extractCustomFieldEntries(record);
         const offers = readOfferSnapshots(record);
         offerSnapshotsRef.current = offers;
+        versionedOffersRef.current = record.offerChangesProtocol === offerChangesProtocol;
         const channelIds = extractChannelIds(offers);
         const channelOptionEntries = buildChannelOptions(offers);
         const { ids: categoryIds, options: categoryOptions } =
@@ -1169,6 +1206,8 @@ export default function EditCatalogProductPage({
         orderQtyIncrement: parsed.data.orderQtyIncrement?.toString() ?? "",
         requiresShipping: parsed.data.requiresShipping ?? true,
         isQuoteOnly: parsed.data.isQuoteOnly ?? false,
+        omnibusExempt: parsed.data.omnibusExempt ?? false,
+        firstListedAt: parsed.data.firstListedAt ?? "",
         seoTitle: parsed.data.seoTitle ?? "",
         seoDescription: parsed.data.seoDescription ?? "",
         canonicalUrl: parsed.data.canonicalUrl ?? "",
@@ -1315,8 +1354,7 @@ export default function EditCatalogProductPage({
         handle,
         sku: values.sku?.trim() || null,
         productType: values.productType || "simple",
-        taxRateId: values.taxRateId ?? null,
-        taxRate: productTaxRateValue ?? null,
+        ...(taxRatesPath ? { taxRateId: values.taxRateId ?? null, taxRate: productTaxRateValue ?? null } : {}),
         isConfigurable: isConfigurableProductType(
           values.productType || "simple",
         ),
@@ -1338,7 +1376,7 @@ export default function EditCatalogProductPage({
         unitPriceBaseQuantity: unitPriceEnabled
           ? unitPriceBaseQuantity
           : undefined,
-        ...buildComplianceProductPayload(values),
+        ...buildComplianceProductPayload(values, initialValues?.firstListedAt),
         customFieldsetCode: values.customFieldsetCode?.trim().length
           ? values.customFieldsetCode
           : undefined,
@@ -1372,12 +1410,39 @@ export default function EditCatalogProductPage({
           defaultMediaUrl: defaultMediaUrl ?? undefined,
         },
       });
-      payload.offers = offersPayload;
       const removedOffers = previousSnapshots.filter(
         (offer) =>
           typeof offer.id === "string" && !channelIds.includes(offer.channelId),
       );
-      if (removedOffers.length) {
+      const versionedOffers = versionedOffersRef.current;
+      if (versionedOffers) {
+        const byChannel = new Map(previousSnapshots.map((offer) => [offer.channelId, offer]));
+        const requireVersion = (offer: OfferSnapshot) => {
+          if (!offer.id || !offer.updatedAt) {
+            throw createCrudFormError(t(
+              "catalog.products.edit.offers.refreshError",
+              "Refresh the product before saving sales channel offers.",
+            ));
+          }
+          return { id: offer.id, updatedAt: offer.updatedAt };
+        };
+        payload.offerChanges = {
+          upserts: offersPayload.map((entry) => {
+            const existing = byChannel.get(entry.channelId);
+            return existing ? {
+              ...entry,
+              ...requireVersion(existing),
+              description: existing.description,
+              defaultMediaId: existing.defaultMediaId,
+              defaultMediaUrl: existing.defaultMediaUrl,
+            } : entry;
+          }),
+          deletes: removedOffers.map(requireVersion),
+        };
+      } else {
+        payload.offers = offersPayload;
+      }
+      if (!versionedOffers && removedOffers.length) {
         try {
           for (const offer of removedOffers) {
             if (!offer.id) continue;
@@ -1404,7 +1469,19 @@ export default function EditCatalogProductPage({
           );
         }
       }
-      const updateResult = await updateCrud("catalog/products", payload);
+      const updateResult = await updateCrud("catalog/products", payload, versionedOffers
+        ? { headers: { [offerChangesHeader]: offerChangesProtocol } }
+        : undefined);
+      const versionedResult = versionedOffers ? offerChangesResultSchema.safeParse(updateResult.result) : null;
+      if (versionedResult && !versionedResult.success) {
+        throw createCrudFormError(t(
+          "catalog.products.edit.offers.refreshError",
+          "Refresh the product before saving sales channel offers.",
+        ));
+      }
+      const refreshedOffers = versionedResult?.success
+        ? readOfferSnapshots({ offers: versionedResult.data.offers })
+        : null;
       // The update route echoes the server-bumped updatedAt, so refresh the
       // optimistic-lock token from it — without this, a second consecutive save
       // reuses the stale pre-edit updatedAt and the lock guard falsely reports a
@@ -1431,12 +1508,14 @@ export default function EditCatalogProductPage({
       // whenever that prop's identity changes, so leaving the other fields at
       // their stale pre-edit snapshot here made a successful save visually
       // revert the field the user just changed back to its old value (#6170).
+      if (refreshedOffers) offerSnapshotsRef.current = refreshedOffers;
       setInitialValues((prev) =>
         prev
           ? {
               ...prev,
               ...withLocaleUomFields(values, locale),
               ...refreshedEnrichments,
+              ...(refreshedOffers && { channelIds: extractChannelIds(refreshedOffers) }),
               updatedAt: refreshedUpdatedAt ?? prev.updatedAt,
             }
           : prev,
@@ -1466,29 +1545,35 @@ export default function EditCatalogProductPage({
         (id) => !nextConversionIds.has(id),
       );
       for (const conversionId of removedConversionIds) {
-        await withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
-          () => deleteCrud("catalog/product-unit-conversions", conversionId, {
-            errorMessage: t(
-              "catalog.products.uom.errors.sync",
-              "Failed to synchronize product conversions.",
-            ),
-          }),
+        await runConversionSync(
+          () => withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
+            () => deleteCrud("catalog/product-unit-conversions", conversionId, {
+              errorMessage: t(
+                "catalog.products.uom.errors.sync",
+                "Failed to synchronize product conversions.",
+              ),
+            }),
+          ),
+          t,
         );
       }
       const persistedConversions: ProductUnitConversionDraft[] = [];
       for (const conversion of conversionInputs) {
         if (conversion.id) {
           const conversionId = conversion.id;
-          await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
-            () => updateCrud("catalog/product-unit-conversions", {
-              id: conversionId,
-              unitCode: conversion.unitCode,
-              toBaseFactor: conversion.toBaseFactor,
-              sortOrder: conversion.sortOrder,
-              isActive: conversion.isActive,
-            }),
+          await runConversionSync(
+            () => withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(conversionVersions.get(conversionId) ?? null),
+              () => updateCrud("catalog/product-unit-conversions", {
+                id: conversionId,
+                unitCode: conversion.unitCode,
+                toBaseFactor: conversion.toBaseFactor,
+                sortOrder: conversion.sortOrder,
+                isActive: conversion.isActive,
+              }),
+            ),
+            t,
           );
           persistedConversions.push({
             id: conversion.id,
@@ -1499,15 +1584,18 @@ export default function EditCatalogProductPage({
           });
           continue;
         }
-        const created = await createCrud<{ id?: string }>(
-          "catalog/product-unit-conversions",
-          {
-            productId,
-            unitCode: conversion.unitCode,
-            toBaseFactor: conversion.toBaseFactor,
-            sortOrder: conversion.sortOrder,
-            isActive: conversion.isActive,
-          },
+        const created = await runConversionSync(
+          () => createCrud<{ id?: string }>(
+            "catalog/product-unit-conversions",
+            {
+              productId,
+              unitCode: conversion.unitCode,
+              toBaseFactor: conversion.toBaseFactor,
+              sortOrder: conversion.sortOrder,
+              isActive: conversion.isActive,
+            },
+          ),
+          t,
         );
         const createdId =
           created.result &&
@@ -1524,10 +1612,9 @@ export default function EditCatalogProductPage({
         });
       }
       initialConversionsRef.current = persistedConversions;
-      offerSnapshotsRef.current = mergeOfferSnapshots(
-        previousSnapshots,
-        offersPayload,
-      );
+      if (!versionedOffers) {
+        offerSnapshotsRef.current = mergeOfferSnapshots(previousSnapshots, offersPayload);
+      }
       flash(t("catalog.products.edit.success", "Product updated."), "success");
       if (fallbackVariantName) {
         flash(
@@ -1539,7 +1626,7 @@ export default function EditCatalogProductPage({
         );
       }
     },
-    [locale, productId, t, taxRates, variants],
+    [initialValues?.firstListedAt, locale, productId, t, taxRates, taxRatesPath, variants],
   );
 
   if (!productId) {
@@ -1585,6 +1672,8 @@ export default function EditCatalogProductPage({
     <Page>
       <PageBody>
         <CrudForm<ProductFormValues>
+          readOnly={Boolean(lookupLoading || lookupError)}
+          contentHeader={lookupError ? <ErrorMessage label={t("catalog.commercialLookups.error")} /> : undefined}
           title={t("catalog.products.edit.title", "Edit product")}
           titleHeadingLevel={1}
           backHref="/backend/catalog/products"
@@ -1613,9 +1702,9 @@ export default function EditCatalogProductPage({
             [E.catalog.catalog_product]: { valueKey: "customFieldsetCode" },
           }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading}
+          isLoading={loading || lookupLoading}
           disableInitialFocus
-          loadingMessage={t("catalog.products.edit.loading", "Loading product")}
+          loadingMessage={lookupLoading ? t("catalog.commercialLookups.loading") : t("catalog.products.edit.loading", "Loading product")}
           submitLabel={t("catalog.products.edit.save", "Save changes")}
           cancelHref="/backend/catalog/products"
           onSubmit={handleSubmit}
@@ -2642,6 +2731,7 @@ function ProductMetaSection({
   isLoadingProduct = false,
 }: ProductMetaSectionProps) {
   const t = useT();
+  const { taxSettingsHref } = useCatalogCommercialLookups();
   const handleValue = typeof values.handle === "string" ? values.handle : "";
   const titleSource = typeof values.title === "string" ? values.title : "";
   const autoHandleEnabledRef = React.useRef(handleValue.trim().length === 0);
@@ -2806,33 +2896,35 @@ function ProductMetaSection({
           <Label>
             {t("catalog.products.create.taxRates.label", "Tax class")}
           </Label>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={() => {
-              if (typeof window !== "undefined") {
-                window.open(
-                  "/backend/config/sales?section=tax-rates",
-                  "_blank",
-                  "noopener,noreferrer",
-                );
-              }
-            }}
-            title={t(
-              "catalog.products.create.taxRates.manage",
-              "Manage tax classes",
-            )}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <Layers className="h-4 w-4" />
-            <span className="sr-only">
-              {t(
+          {taxSettingsHref ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.open(
+                    taxSettingsHref,
+                    "_blank",
+                    "noopener,noreferrer",
+                  );
+                }
+              }}
+              title={t(
                 "catalog.products.create.taxRates.manage",
                 "Manage tax classes",
               )}
-            </span>
-          </Button>
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Layers className="h-4 w-4" />
+              <span className="sr-only">
+                {t(
+                  "catalog.products.create.taxRates.manage",
+                  "Manage tax classes",
+                )}
+              </span>
+            </Button>
+          ) : null}
         </div>
         <Select
           value={values.taxRateId || undefined}

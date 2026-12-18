@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { SyncRunOverlapError } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockReadJsonSafe = jest.fn()
@@ -48,6 +50,7 @@ const mockSyncRunService = {
 }
 
 const mockProgressService = {}
+const mockAttachmentService = { describeScoped: jest.fn() }
 
 const mockCredentialsService = {
   save: jest.fn(async (
@@ -69,6 +72,7 @@ const mockContainer = {
     if (token === 'em') return mockEm
     if (token === 'dataSyncRunService') return mockSyncRunService
     if (token === 'progressService') return mockProgressService
+    if (token === 'attachmentService') return mockAttachmentService
     if (token === 'integrationCredentialsService') return mockCredentialsService
     if (token === 'integrationStateService') return mockIntegrationStateService
     return undefined
@@ -121,6 +125,7 @@ describe('sync_excel import route', () => {
     mockIntegrationStateService.upsert.mockResolvedValue(undefined)
     mockUpload.status = 'uploaded'
     mockUpload.syncRunId = null
+    mockAttachmentService.describeScoped.mockResolvedValue({ id: mockUpload.attachmentId })
     mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: mockRunAfterSuccess })
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
@@ -152,27 +157,28 @@ describe('sync_excel import route', () => {
     })
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, criteria: Record<string, unknown>) => {
       if (criteria?.id === mockUpload.id) return mockUpload
-      if (criteria?.id === mockUpload.attachmentId) {
-        return {
-          id: mockUpload.attachmentId,
-          partitionCode: 'privateAttachments',
-          storagePath: 'org/org/Leads.csv',
-          storageDriver: 'local',
-        }
-      }
       if (criteria?.integrationId === 'sync_excel' && criteria?.entityType === 'customers.person') {
         return mockExistingMapping
       }
       return null
     })
-    mockStartDataSyncRun.mockResolvedValue({
-      run: {
-        id: '44444444-4444-4444-8444-444444444444',
-        status: 'pending',
-      },
-      progressJob: {
-        id: '55555555-5555-4555-8555-555555555555',
-      },
+    mockStartDataSyncRun.mockImplementation(async (params: {
+      onAdmitted?: (tx: unknown, deferAfterCommit: (cb: () => void | Promise<void>) => void) => Promise<void>
+    }) => {
+      const deferred: Array<() => void | Promise<void>> = []
+      await mockEm.transactional(async (tx) => {
+        await params.onAdmitted?.(tx, (cb) => { deferred.push(cb) })
+      })
+      for (const cb of deferred) await cb()
+      return {
+        run: {
+          id: '44444444-4444-4444-8444-444444444444',
+          status: 'pending',
+        },
+        progressJob: {
+          id: '55555555-5555-4555-8555-555555555555',
+        },
+      }
     })
   })
 
@@ -184,7 +190,30 @@ describe('sync_excel import route', () => {
     expect(response.status).toBe(401)
   })
 
-  it('starts a sync run, persists mapping, and updates the upload status', async () => {
+  it('refuses to queue an import when the linked attachment fails owner access', async () => {
+    mockAttachmentService.describeScoped.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Attachment not found' }))
+
+    const response = await postHandler(new Request('http://localhost/api/sync_excel/import', { method: 'POST' }))
+
+    expect(response.status).toBe(404)
+    expect(mockAttachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentId: mockUpload.attachmentId,
+      expectedOwner: { entityId: 'sync_excel:upload', recordId: mockUpload.id },
+      expectedPartitionCode: 'privateAttachments',
+      requirePrivatePartition: true,
+      auth: expect.objectContaining({ sub: 'user-1' }),
+    }))
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
+  it('starts the run and persists the mapping without overwriting a fast worker’s completed upload', async () => {
+    const startRun = mockStartDataSyncRun.getMockImplementation()!
+    mockStartDataSyncRun.mockImplementationOnce(async (params: unknown) => {
+      const result = await startRun(params)
+      mockUpload.syncRunId = result.run.id
+      mockUpload.status = 'completed'
+      return result
+    })
     const response = await postHandler(new Request('http://localhost/api/sync_excel/import', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -229,7 +258,8 @@ describe('sync_excel import route', () => {
       offset: 0,
     })
     expect(mockUpload.syncRunId).toBe('44444444-4444-4444-8444-444444444444')
-    expect(mockUpload.status).toBe('importing')
+    expect(mockUpload.status).toBe('completed')
+    expect(mockEm.transactional).toHaveBeenCalledTimes(1)
     expect(mockEm.flush).toHaveBeenCalled()
     expect(mockInvalidateCredentialsMap).toHaveBeenCalledTimes(1)
     expect(transactionEvents.slice(0, 3)).toEqual(['begin', 'commit', 'invalidate'])
@@ -256,7 +286,30 @@ describe('sync_excel import route', () => {
     )
     expect(transactionEvents).toEqual(['begin', 'rollback'])
     expect(mockInvalidateCredentialsMap).not.toHaveBeenCalled()
-    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 and leaves shared mapping, credentials, integration state, and upload intact when admission refuses a competing import', async () => {
+    const previousMapping = { entityType: 'customers.person', matchStrategy: 'externalId', fields: [{ externalField: 'Winner' }] }
+    mockExistingMapping.mapping = previousMapping
+    mockStartDataSyncRun.mockRejectedValueOnce(new SyncRunOverlapError())
+
+    const response = await postHandler(new Request('http://localhost/api/sync_excel/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ok: true }),
+    }))
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({
+      error: 'A sync_excel import is already in progress for this entity type.',
+    })
+    expect(mockExistingMapping.mapping).toBe(previousMapping)
+    expect(mockCredentialsService.save).not.toHaveBeenCalled()
+    expect(mockIntegrationStateService.upsert).not.toHaveBeenCalled()
+    expect(mockInvalidateCredentialsMap).not.toHaveBeenCalled()
+    expect(mockUpload.status).toBe('uploaded')
+    expect(mockUpload.syncRunId).toBeNull()
+    expect(mockRunAfterSuccess).not.toHaveBeenCalled()
   })
 
   it('returns 422 when All organizations is selected', async () => {

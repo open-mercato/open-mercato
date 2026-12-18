@@ -7,7 +7,7 @@ import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService, runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -16,6 +16,7 @@ import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import * as customerEntities from '../../../data/entities'
 import { defaultEncryptionMaps } from '../../../encryption'
 import '../../../commands/people'
@@ -85,7 +86,7 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     ormConfig = {
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
+      entities: [...Object.values(customerEntities), Organization, Tenant, CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'kms_outage_test',
@@ -96,6 +97,8 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
     processes.push(schemaOrm)
     await schemaOrm.schema.create()
     const em = schemaOrm.em.fork()
+    const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Encryption test tenant' })
+    em.create(Organization, { id: scope.organizationId, tenant, name: 'Encryption test organization' })
     for (const map of defaultEncryptionMaps.filter((entry) => ENCRYPTED_ENTITY_IDS.includes(entry.entityId))) {
       em.create(EncryptionMap, { ...scope, entityId: map.entityId, fieldsJson: map.fields, isActive: true })
     }
@@ -114,6 +117,7 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
   })
 
   async function startAppProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = createKmsService()
@@ -136,6 +140,8 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
             case 'featureTogglesService': return null
             case 'cache': return null
             case 'commandBus': return commandBus
+            case 'accessScopeQueryHook': return null
+            case 'accessScopeFieldHook': return null
             default: throw new Error(`[internal] unexpected resolve(${name})`)
           }
         },

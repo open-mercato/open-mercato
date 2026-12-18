@@ -5,6 +5,7 @@ import { buildBatchNotificationFromType } from '@open-mercato/core/modules/notif
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { notificationTypes } from '../notifications'
+import { targetsPortalPrincipal } from '../lib/mfa-principal'
 
 export const metadata = {
   event: 'security.mfa.verification_locked',
@@ -16,6 +17,7 @@ const lockedPayloadSchema = z.object({
   userId: z.string().uuid(),
   tenantId: z.string().uuid(),
   lockedUntil: z.string().datetime(),
+  principalType: z.string().nullable().optional(),
 })
 
 type ResolverContext = {
@@ -25,6 +27,7 @@ type ResolverContext = {
 export default async function mfaVerificationLockedNotification(payload: unknown, ctx: ResolverContext) {
   const parsed = lockedPayloadSchema.safeParse(payload)
   if (!parsed.success) return
+  if (targetsPortalPrincipal(parsed.data)) return
   const { userId, tenantId, lockedUntil } = parsed.data
   const typeDef = notificationTypes.find((type) => type.type === metadata.event)
   if (!typeDef) return

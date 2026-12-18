@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { applyAclFeatureOverrides, resetModuleContractOverridesForTests } from '@open-mercato/shared/modules/overrides'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../access-runner'
@@ -7,9 +8,9 @@ import type { AttachmentAccessInput, AttachmentAccessResolver } from '../access-
 jest.mock('../../data/entities', () => ({ Attachment: class {}, AttachmentPartition: class {} }))
 
 const auth = { sub: 'user', tenantId: 'tenant', orgId: 'org', roles: ['admin'] }
-const attachment = { id: 'file', entityId: 'documents:document', recordId: 'document', partitionCode: 'private', tenantId: 'tenant', organizationId: 'org', fileName: 'private.txt', mimeType: 'text/plain' }
+const attachment = { id: 'file', entityId: 'documents:example', recordId: 'document', partitionCode: 'private', tenantId: 'tenant', organizationId: 'org', fileName: 'private.txt', mimeType: 'text/plain' }
 const partition = { code: 'private', isPublic: false }
-const requirement = { resolverId: 'documents.files', targetEntity: 'documents:document' }
+const requirement = { resolverId: 'documents.files', targetEntity: 'documents:example' }
 const allow = jest.fn(async () => ({ ok: true as const }))
 const rbac = {
   loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: ['org'] })),
@@ -17,7 +18,7 @@ const rbac = {
 }
 const container = { resolve: jest.fn(() => rbac) } as unknown as AwilixContainer
 const resolver = (changes: Partial<AttachmentAccessResolver> = {}): AttachmentAccessResolver => ({
-  id: 'documents.files', targetPartition: '*', targetEntity: 'documents:document', resolve: allow, ...changes,
+  id: 'documents.files', targetPartition: '*', targetEntity: 'documents:example', resolve: allow, ...changes,
 })
 const evaluate = (changes: Partial<Parameters<typeof evaluateAttachmentAccess>[0]> = {}) => evaluateAttachmentAccess({
   auth, attachment, partition, action: 'read', requirePrivateReadFeature: true, context: createAttachmentAccessContext(container), ...changes,
@@ -39,7 +40,7 @@ it('runs the immutable baseline before any negative-priority callback', async ()
 })
 
 it('preserves anonymous global public behavior when no owner policy applies', async () => {
-  expect(await evaluate({ auth: null, attachment: { ...attachment, tenantId: null, organizationId: null }, partition: { ...partition, isPublic: true } })).toEqual({ ok: true, protected: false })
+  expect(await evaluate({ auth: null, attachment: { ...attachment, entityId: 'forms:theme-logo', partitionCode: 'formLogos', tenantId: null, organizationId: null }, partition: { code: 'formLogos', isPublic: true } })).toEqual({ ok: true, protected: false })
 })
 
 it('requires authentication for an adopted global public owner before invoking callbacks', async () => {
@@ -108,6 +109,25 @@ it('uses current server features, freezes snapshots, and isolates each resolver 
   expect(rbac.getEffectiveFeatures).toHaveBeenCalledTimes(1)
 })
 
+it('marks only the commit-boundary authorization check and forwards the caller entity manager', async () => {
+  const observed: AttachmentAccessInput[] = []
+  const entityManager = {} as EntityManager
+  registerAttachmentAccessResolvers([{ moduleId: 'documents', resolvers: [resolver({
+    resolve: async (input) => {
+      observed.push(input)
+      return { ok: true }
+    },
+  })] }])
+
+  expect(await evaluate({ action: 'create', em: entityManager })).toMatchObject({ ok: true })
+  expect(await evaluate({ action: 'create', em: entityManager, commitBoundary: true })).toMatchObject({ ok: true })
+
+  expect(observed[0].em).toBe(entityManager)
+  expect(observed[0].commitBoundary).toBeUndefined()
+  expect(observed[1].em).toBe(entityManager)
+  expect(observed[1].commitBoundary).toBe(true)
+})
+
 it('denies a stale token superadmin when the live subject cannot cross scope', async () => {
   registerAttachmentAccessResolvers([{ moduleId: 'documents', resolvers: [resolver()] }])
   expect(await evaluate({ auth: { ...auth, orgId: 'foreign', isSuperAdmin: true } })).toMatchObject({ ok: false, reason: 'current_scope' })
@@ -158,9 +178,11 @@ describe('private byte capability (#8760)', () => {
     expect(await evaluate()).toEqual({ ok: true, protected: true })
   })
 
-  it('requires the read feature for global private bytes', async () => {
-    rbac.getEffectiveFeatures.mockResolvedValue([])
-    expect(await evaluate({ attachment: { ...attachment, tenantId: null, organizationId: null } })).toMatchObject({ ok: false, status: 403 })
+  it('denies access to unowned global private bytes even with the read feature', async () => {
+    rbac.getEffectiveFeatures.mockResolvedValue(['attachments.view'])
+    expect(await evaluate({ attachment: { ...attachment, tenantId: null, organizationId: null } })).toMatchObject({
+      ok: false, status: 403, reason: 'global_private_attachment',
+    })
   })
 
   it('preserves a live superadmin and rejects a revoked token superadmin', async () => {

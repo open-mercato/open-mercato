@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { E } from '#generated/entities.ids.generated'
 import { SalesQuote } from '../../../../data/entities'
 import { extractCustomerName } from '../helpers'
 import { makeDashboardWidgetRoute } from '../../../../widgets/dashboard/makeDashboardWidgetRoute'
@@ -20,9 +21,11 @@ const quoteItemSchema = z.object({
 
 const { GET, metadata, openApi } = makeDashboardWidgetRoute({
   entity: SalesQuote,
+  entityId: E.sales.sales_quote,
   cacheId: 'sales:new-quotes',
   cacheTags: ['widget-data:sales:quotes'],
   feature: 'sales.widgets.new-quotes',
+  documentViewFeature: 'sales.quotes.view',
   itemSchema: quoteItemSchema,
   errorPrefix: 'sales.widgets.newQuotes',
   openApi: {

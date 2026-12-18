@@ -17,12 +17,13 @@ import type { EntityManager } from '@mikro-orm/core'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportErrorSafely } from './report-error-safely'
-import { WorkflowInstance } from '../data/entities'
+import { WorkflowInstance, type WorkflowInstanceMetadata } from '../data/entities'
 import * as workflowExecutor from './workflow-executor'
 import { isRetryableRunOutcome, type WorkflowRunOutcome } from './run-outcome'
 import { WorkflowBusinessKeyHeldError, reopenWorkflowInstance } from './business-key-ownership'
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
 import { tryResolve } from './tryResolve'
+import { observeInstanceWait, resumeObservedInstanceWait } from './instance-resume-claim'
 
 const logger = createLogger('workflows')
 
@@ -82,14 +83,24 @@ const CANCELLABLE_STATUSES = new Set(['RUNNING', 'PAUSED', 'WAITING_FOR_ACTIVITI
  *
  * A null outcome (still running, or a row written before outcomes existed) is
  * never read as a refusal — only the status decides for those.
+ *
+ * A PAUSED run is retryable only while it carries the engine's attention
+ * marker, the same arm the failure queue lists it by. Without the marker it is
+ * waiting on a signal, timer or task, and forcing it to RUNNING would leave it
+ * at that step where no resume path accepts it any more.
  */
 export function canApplyBulkReplay(
   action: BulkReplayAction,
   status: string,
-  outcome?: WorkflowRunOutcome | null
+  outcome?: WorkflowRunOutcome | null,
+  metadata?: Pick<WorkflowInstanceMetadata, 'attention'> | null
 ): boolean {
   if (action === 'cancel') return CANCELLABLE_STATUSES.has(status)
   if (!RETRYABLE_STATUSES.has(status)) return false
+  if (status === 'PAUSED') {
+    const reason = metadata?.attention?.reason
+    if (typeof reason !== 'string' || reason.trim().length === 0) return false
+  }
   if (outcome != null && !isRetryableRunOutcome(outcome)) return false
   return true
 }
@@ -98,24 +109,37 @@ async function retryInstance(
   em: EntityManager,
   container: AwilixContainer,
   instance: WorkflowInstance
-): Promise<void> {
-  await reopenWorkflowInstance(em, instance, {
-    reopen: () => {
-      // A parked instance carries an engine-owned attention marker; clearing it
-      // is what takes it out of the failure queue. It is deliberately cleared
-      // BEFORE execution so a replay that parks again re-marks it honestly.
-      if (instance.metadata?.attention) {
-        instance.metadata = { ...instance.metadata, attention: null }
-      }
-      instance.status = 'RUNNING'
-      instance.retryCount = (instance.retryCount || 0) + 1
-      instance.errorMessage = null
-      instance.errorDetails = null
-      instance.updatedAt = new Date()
-    },
-  })
+): Promise<boolean> {
+  const applyRetry = (writeEm: EntityManager) =>
+    reopenWorkflowInstance(writeEm, instance, {
+      reopen: () => {
+        // A parked instance carries an engine-owned attention marker; clearing it
+        // is what takes it out of the failure queue. It is deliberately cleared
+        // BEFORE execution so a replay that parks again re-marks it honestly.
+        if (instance.metadata?.attention) {
+          instance.metadata = { ...instance.metadata, attention: null }
+        }
+        instance.status = 'RUNNING'
+        instance.retryCount = (instance.retryCount || 0) + 1
+        instance.errorMessage = null
+        instance.errorDetails = null
+        instance.updatedAt = new Date()
+      },
+    })
+
+  // A parked run may be resumed concurrently (a signal, a timer, a second
+  // batch), so leaving the wait is a claim taken BEFORE anything is written: a
+  // run another caller already resumed is skipped, never replayed twice, and
+  // `resumed` publishes once.
+  if (instance.status === 'PAUSED') {
+    const resumed = await resumeObservedInstanceWait(em, instance, observeInstanceWait(instance), applyRetry)
+    if (!resumed) return false
+  } else {
+    await applyRetry(em)
+  }
 
   await workflowExecutor.executeWorkflow(em, container, instance.id)
+  return true
 }
 
 export async function runBulkReplay(params: {
@@ -162,11 +186,14 @@ export async function runBulkReplay(params: {
       const awaitingAgentReview = action === 'retry' &&
         instance?.status === 'PAUSED' &&
         instance.metadata?.attention?.reason === 'DISPOSITION_SLA_BREACH'
-      if (!instance || awaitingAgentReview || !canApplyBulkReplay(action, instance.status, instance.outcome ?? null)) {
+      if (!instance || awaitingAgentReview || !canApplyBulkReplay(action, instance.status, instance.outcome ?? null, instance.metadata ?? null)) {
         skippedCount += 1
       } else if (action === 'retry') {
-        await retryInstance(em, container, instance)
-        affectedCount += 1
+        if (await retryInstance(em, container, instance)) {
+          affectedCount += 1
+        } else {
+          skippedCount += 1
+        }
       } else {
         await workflowExecutor.completeWorkflow(em, container, instance.id, 'CANCELLED')
         affectedCount += 1

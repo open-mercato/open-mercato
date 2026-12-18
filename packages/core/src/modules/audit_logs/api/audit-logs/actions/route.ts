@@ -125,6 +125,7 @@ const auditActionItemSchema = z.object({
   parentResourceKind: z.string().nullable().optional(),
   parentResourceId: z.string().nullable().optional(),
   undoToken: z.string().nullable(),
+  strippedAt: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   snapshotBefore: z.unknown().nullable(),
@@ -277,27 +278,29 @@ export async function GET(req: Request) {
   // registers into (#8887, #8978) — this route never statically imports or names
   // that module (see `packages/core/AGENTS.md` § Cross-Module Coupling and
   // `audit_logs/lib/actionLogRedaction.ts`).
-  const redactedItems = await redactActionLogEntries(
-    container,
-    em,
-    { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
-    auth.sub,
-    list.items,
-  )
+  let redactedItems: Awaited<ReturnType<typeof redactActionLogEntries>>
+  try {
+    redactedItems = await redactActionLogEntries(
+      container,
+      em,
+      { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
+      auth.sub,
+      list.items,
+    )
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
 
-  const displayMaps = await loadAuditLogDisplayMaps(em, {
-    userIds: redactedItems.map((entry) => entry.actorUserId).filter((value): value is string => !!value),
-    tenantIds: redactedItems.map((entry) => entry.tenantId).filter((value): value is string => !!value),
-    organizationIds: redactedItems.map((entry) => entry.organizationId).filter((value): value is string => !!value),
-  }, { translate })
+  const displayMaps = await loadAuditLogDisplayMaps(em, redactedItems, { translate })
 
   const items = redactedItems.map((entry) => ({
     id: entry.id,
     commandId: entry.commandId,
     actionLabel: entry.actionLabel,
-    executionState: entry.executionState,
+    executionState: entry.executionState === 'redoing' ? 'redone' : entry.executionState,
     actorUserId: entry.actorUserId,
-    actorUserName: entry.actorUserId ? displayMaps.users[entry.actorUserId] ?? null : null,
+    actorUserName: entry.actorUserId ? displayMaps.actors[entry.id] ?? null : null,
     tenantId: entry.tenantId,
     tenantName: entry.tenantId ? displayMaps.tenants[entry.tenantId] ?? null : null,
     organizationId: entry.organizationId,
@@ -307,6 +310,7 @@ export async function GET(req: Request) {
     parentResourceKind: entry.parentResourceKind,
     parentResourceId: entry.parentResourceId,
     undoToken: entry.undoToken,
+    strippedAt: entry.strippedAt ? (entry.strippedAt.toISOString?.() ?? String(entry.strippedAt)) : null,
     createdAt: entry.createdAt?.toISOString?.() ?? entry.createdAt,
     updatedAt: entry.updatedAt?.toISOString?.() ?? entry.updatedAt,
     snapshotBefore: entry.snapshotBefore,
@@ -390,6 +394,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid filter values', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
         { status: 403, description: 'Caller has no resolved tenant scope and is not a superadmin, or its organization scope is explicitly empty', schema: errorSchema },
+        { status: 500, description: 'A registered action-log redactor failed; no entries are returned (code ACTION_LOG_REDACTION_FAILED)', schema: errorSchema },
       ],
     },
   },

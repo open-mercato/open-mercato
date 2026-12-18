@@ -1,5 +1,7 @@
 /** @jest-environment jsdom */
+import * as React from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useMfaStatus } from '../useMfaStatus'
@@ -32,10 +34,14 @@ function mockLookup(failingPath?: string, transportFailure = false) {
 
 beforeEach(() => jest.clearAllMocks())
 
+const wrapper = ({ children }: { children: React.ReactNode }) => (
+  <I18nProvider locale="en" dict={{}}>{children}</I18nProvider>
+)
+
 describe('useMfaStatus lookup failures', () => {
   test.each(['/api/security/mfa/providers', '/api/security/mfa/methods'])('exposes an HTTP failure from %s and recovers on retry', async (failingPath) => {
     mockLookup(failingPath)
-    const { result } = renderHook(() => useMfaStatus())
+    const { result } = renderHook(() => useMfaStatus(), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.loadError).toBe(true)
 
@@ -48,7 +54,7 @@ describe('useMfaStatus lookup failures', () => {
 
   test('preserves the last successful methods and providers when a reload fails', async () => {
     mockLookup()
-    const { result } = renderHook(() => useMfaStatus())
+    const { result } = renderHook(() => useMfaStatus(), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
     mockLookup('/api/security/mfa/providers')
     await act(async () => result.current.reload())
@@ -59,7 +65,7 @@ describe('useMfaStatus lookup failures', () => {
 
   test('reports a rejected transport promise without leaving loading active', async () => {
     mockLookup('/api/security/mfa/providers', true)
-    const { result } = renderHook(() => useMfaStatus())
+    const { result } = renderHook(() => useMfaStatus(), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.loadError).toBe(true)
     expect(reportTelemetryError).toHaveBeenCalledTimes(1)
@@ -71,7 +77,7 @@ describe('useMfaStatus lookup failures', () => {
 
   test('accepts successful empty arrays as a loaded empty state', async () => {
     mockApiCall.mockResolvedValue({ ok: true, status: 200, response: {} as Response, result: { methods: [], providers: [] } })
-    const { result } = renderHook(() => useMfaStatus())
+    const { result } = renderHook(() => useMfaStatus(), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.loadError).toBe(false)
     expect(result.current.methods).toEqual([])
@@ -80,7 +86,7 @@ describe('useMfaStatus lookup failures', () => {
 
   test('rejects a malformed successful lookup instead of treating it as empty', async () => {
     mockApiCall.mockResolvedValue({ ok: true, status: 200, response: {} as Response, result: {} })
-    const { result } = renderHook(() => useMfaStatus())
+    const { result } = renderHook(() => useMfaStatus(), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.loadError).toBe(true)
   })

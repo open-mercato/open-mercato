@@ -13,6 +13,7 @@ import type {
   CatalogProductType,
 } from './types'
 import type { ReferenceUnitCode } from '@open-mercato/shared/lib/units/unitCodes'
+import { nextCatalogVersion } from '../lib/recordVersion'
 import type { PriceHistoryChangeType, PriceHistorySource } from '../lib/omnibusTypes'
 
 @Entity({ tableName: 'catalog_product_option_schemas' })
@@ -82,6 +83,7 @@ export class CatalogProduct {
     | 'containsLithiumBattery'
     | 'requiresShipping'
     | 'isQuoteOnly'
+    | 'omnibusExempt'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -235,6 +237,12 @@ export class CatalogProduct {
   @Property({ name: 'is_quote_only', type: 'boolean', default: false })
   isQuoteOnly: boolean = false
 
+  @Property({ name: 'omnibus_exempt', type: 'boolean', default: false })
+  omnibusExempt: boolean = false
+
+  @Property({ name: 'first_listed_at', type: Date, nullable: true })
+  firstListedAt?: Date | null
+
   @Property({ name: 'seo_title', type: 'text', nullable: true })
   seoTitle?: string | null
 
@@ -266,7 +274,7 @@ export class CatalogProduct {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, onUpdate: (record: CatalogProduct) => nextCatalogVersion(record.updatedAt) })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -812,7 +820,7 @@ export class CatalogOffer {
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
-  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  @Property({ name: 'updated_at', type: Date, onUpdate: (record: CatalogOffer) => nextCatalogVersion(record.updatedAt) })
   updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
@@ -871,6 +879,9 @@ export class CatalogProductVariant {
 
   @Property({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean = true
+
+  @Property({ name: 'omnibus_exempt', type: 'boolean', nullable: true })
+  omnibusExempt?: boolean | null
 
   @Property({ name: 'weight_value', type: 'numeric', precision: 16, scale: 4, nullable: true })
   weightValue?: string | null

@@ -125,6 +125,44 @@ describe('ensureMcpApiKey', () => {
     )
   })
 
+  it('uses OM_INIT_DEV_FALLBACK_EMAIL in development and ignores it in production', async () => {
+    const previousEnv = process.env
+    process.env = {
+      ...previousEnv,
+      NODE_ENV: 'development',
+      OM_INIT_SUPERADMIN_EMAIL: '',
+      OM_INIT_DEV_FALLBACK_EMAIL: 'custom-dev-owner@example.test',
+    }
+    try {
+      const em = createEm()
+      await ensureMcpApiKey({ em, filePath })
+      expect(mockedFindOneWithDecryption).toHaveBeenLastCalledWith(
+        em,
+        expect.anything(),
+        expect.objectContaining({
+          $or: expect.arrayContaining([{ email: 'custom-dev-owner@example.test' }]),
+        }),
+        expect.anything(),
+        expect.anything(),
+      )
+
+      process.env.NODE_ENV = 'production'
+      await fs.rm(filePath, { force: true })
+      await ensureMcpApiKey({ em, filePath })
+      expect(mockedFindOneWithDecryption).toHaveBeenLastCalledWith(
+        em,
+        expect.anything(),
+        expect.objectContaining({
+          $or: expect.arrayContaining([{ email: 'superadmin@acme.com' }]),
+        }),
+        expect.anything(),
+        expect.anything(),
+      )
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
   it('scopes stale-key cleanup to the owner tenant', async () => {
     const em = createEm()
     await ensureMcpApiKey({ em, filePath })

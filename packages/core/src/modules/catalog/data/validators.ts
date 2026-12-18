@@ -19,9 +19,13 @@ import { ISO_COUNTRIES } from '@open-mercato/shared/lib/location/countries'
 import {
   omnibusLookbackDaysSchema,
   omnibusMinimizationAxisSchema,
+  omnibusNewArrivalRuleSchema,
   omnibusNoChannelModeSchema,
+  omnibusPerishableGoodsRuleSchema,
 } from '../lib/omnibusTypes'
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const uuid = () => z.string().uuid()
 
@@ -109,6 +113,45 @@ const offerBaseSchema = z.object({
 const offerInputSchema = offerBaseSchema.extend({
   id: uuid().optional(),
 })
+
+const offerVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }).refine((value) => !isNotYetSavedVersion(value)),
+}).strict()
+
+const offerChangeInputSchema = offerInputSchema.extend({
+  updatedAt: offerVersionSchema.shape.updatedAt.optional(),
+})
+
+export const offerChangeUpsertSchema = offerChangeInputSchema
+  .catchall(z.unknown())
+  .superRefine((entry, ctx) => {
+    const { base } = splitCustomFieldPayload(entry)
+    if (!offerChangeInputSchema.strict().safeParse(base).success) {
+      ctx.addIssue({ code: 'custom', message: 'validation_failed' })
+    }
+    if (Boolean(entry.id) !== Boolean(entry.updatedAt)) {
+      ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'validation_failed' })
+    }
+  })
+
+const productOfferChangesSchema = z.object({
+  upserts: z.array(offerChangeUpsertSchema).max(100),
+  deletes: z.array(offerVersionSchema).max(100),
+}).strict().superRefine(({ upserts, deletes }, ctx) => {
+  const ids = new Set<string>()
+  for (const [kind, entries] of [['upserts', upserts], ['deletes', deletes]] as const) {
+    entries.forEach(({ id }, index) => {
+      if (!id) return
+      if (ids.has(id.toLowerCase())) {
+        ctx.addIssue({ code: 'custom', path: [kind, index, 'id'], message: 'validation_failed' })
+      }
+      ids.add(id.toLowerCase())
+    })
+  }
+})
+
+export type ProductOfferChanges = z.infer<typeof productOfferChangesSchema>
 
 export const offerCreateSchema = scoped.merge(
   offerBaseSchema.extend({
@@ -276,6 +319,8 @@ const productBaseSchema = scoped.extend({
   orderQtyIncrement: z.coerce.number().int().min(1).nullable().optional(),
   requiresShipping: z.boolean().optional(),
   isQuoteOnly: z.boolean().optional(),
+  omnibusExempt: z.boolean().optional(),
+  firstListedAt: z.union([z.iso.date(), z.iso.datetime({ offset: true }), z.date()]).pipe(z.coerce.date()).nullable().optional(),
   seoTitle: z.string().trim().min(1).max(255).nullable().optional(),
   seoDescription: z.string().trim().min(1).max(1000).nullable().optional(),
   canonicalUrl: z
@@ -355,6 +400,12 @@ export const productUpdateSchema = z
   .merge(productBaseSchema.partial())
   .extend({
     productType: productTypeSchema.optional(),
+    offerChanges: productOfferChangesSchema.optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.offers !== undefined && input.offerChanges !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['offerChanges'], message: 'validation_failed' })
+    }
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
@@ -420,6 +471,7 @@ const variantBaseSchema = scoped.extend({
   statusEntryId: uuid().optional(),
   isDefault: z.boolean().optional(),
   isActive: z.boolean().optional(),
+  omnibusExempt: z.boolean().nullable().optional(),
   defaultMediaId: uuid().optional().nullable(),
   defaultMediaUrl: z.string().trim().max(500).optional().nullable(),
   weightValue: z.coerce.number().min(0).optional(),
@@ -717,11 +769,11 @@ const omnibusChannelConfigPatchSchema = z
     countryCode: omnibusConfigCountryCodeSchema.optional(),
     lookbackDays: omnibusLookbackDaysSchema.optional(),
     minimizationAxis: omnibusMinimizationAxisSchema.optional(),
-    progressiveReductionRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    progressiveMaxGapDays: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    perishableGoodsRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    newArrivalRule: unsupportedOmnibusField('omnibus_derogation_not_supported'),
-    newArrivalsLookbackDays: unsupportedOmnibusField('omnibus_derogation_not_supported'),
+    progressiveReductionRule: z.boolean().optional(),
+    progressiveMaxGapDays: omnibusLookbackDaysSchema.optional(),
+    perishableGoodsRule: omnibusPerishableGoodsRuleSchema.optional(),
+    newArrivalRule: omnibusNewArrivalRuleSchema.optional(),
+    newArrivalsLookbackDays: omnibusLookbackDaysSchema.nullable().optional(),
   })
   .strict()
 

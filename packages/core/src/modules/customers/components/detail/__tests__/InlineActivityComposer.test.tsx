@@ -5,7 +5,10 @@ import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import plDict from '../../../i18n/pl.json'
 import { InlineActivityComposer } from '../InlineActivityComposer'
+import { buildTaskSubmitPayload } from '../TaskForm'
+import { mapInteractionRecordToTodoSummary } from '../../../lib/interactionCompatibility'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCallOrThrow: jest.fn(async () => ({})),
@@ -51,6 +54,25 @@ describe('InlineActivityComposer', () => {
 
     afterEach(() => {
       jest.useRealTimers()
+    })
+
+    it('formats the selected date in the composer using the app locale', () => {
+      jest.setSystemTime(new Date(2026, 10, 15, 12))
+      renderWithProviders(
+        <InlineActivityComposer entityType="person" entityId="person-1" />,
+        { locale: 'pl', dict: plDict },
+      )
+
+      const datePicker = screen.getByRole('button', { name: 'Data i godzina' })
+      fireEvent.click(datePicker)
+      fireEvent.click(screen.getByRole('button', { name: /10 listopada/ }))
+      fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '16' } })
+      fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '05' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+      const localizedDate = new Intl.DateTimeFormat('pl', { dateStyle: 'medium', timeStyle: 'short' })
+        .format(new Date(2026, 10, 10, 16, 5))
+      expect(datePicker).toHaveTextContent(localizedDate)
     })
 
     it.each([
@@ -121,6 +143,51 @@ describe('InlineActivityComposer', () => {
         scheduledAt: null,
       }))
     })
+  })
+
+  it.each([false, true])('saves a named task with its full description (canonical=%s)', async (useCanonicalInteractions) => {
+    const onActivityCreated = jest.fn()
+    renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1"
+      useCanonicalInteractions={useCanonicalInteractions} onActivityCreated={onActivityCreated} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Task', exact: true }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), {
+      target: { value: '  Call the customer about the offer\nKeep the pricing context  ' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+    expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
+      method: 'POST',
+      body: expect.any(String),
+    }))
+    const payload = JSON.parse((apiCallOrThrow as jest.Mock).mock.calls[0][1].body)
+    expect(payload).toMatchObject({
+      interactionType: 'task', title: 'Call the customer about the offer',
+      body: 'Call the customer about the offer\nKeep the pricing context', status: 'done', scheduledAt: null,
+    })
+    const task = mapInteractionRecordToTodoSummary({
+      ...payload, id: 'saved-task', createdAt: new Date().toISOString(),
+    })
+    expect(buildTaskSubmitPayload({
+      title: task.title, description: task.description,
+      ...(useCanonicalInteractions ? { status: task.status } : { is_done: task.isDone }),
+    }, (key, fallback) => fallback ?? key).base).toMatchObject({
+      title: 'Call the customer about the offer',
+      description: 'Call the customer about the offer\nKeep the pricing context', is_done: true,
+    })
+    expect(screen.getByRole('textbox', { name: 'Description' })).toHaveValue('')
+  })
+
+  it('bounds a generated task title without truncating its description', async () => {
+    const onActivityCreated = jest.fn()
+    const description = 'A'.repeat(240) + '\nAdditional context'
+    renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1" onActivityCreated={onActivityCreated} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Task', exact: true }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: description } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+    const payload = JSON.parse((apiCallOrThrow as jest.Mock).mock.calls[0][1].body)
+    expect(payload.title).toBe('A'.repeat(200))
+    expect(payload.body).toBe(description)
   })
 
   it('shows the MiniWeekCalendar by default (hideWeekPreview=false)', () => {

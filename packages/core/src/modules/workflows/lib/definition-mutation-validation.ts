@@ -11,7 +11,11 @@ export async function parseDefinitionMutation<Input extends { definition?: Workf
 ): Promise<Input> {
   const parsed = schema.safeParse(value)
   if (!parsed.success) {
-    throw new CrudHttpError(400, { error: 'Validation failed', details: normalizeDefinitionValidationIssues(parsed.error) })
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, {
+      error: 'Validation failed',
+      details: normalizeDefinitionValidationIssues(parsed.error, translate),
+    })
   }
 
   if (parsed.data.definition) {
@@ -21,4 +25,20 @@ export async function parseDefinitionMutation<Input extends { definition?: Workf
     if (details.length) throw new CrudHttpError(400, { error: 'Validation failed', details })
   }
   return parsed.data
+}
+
+export async function assertNoRecursiveSubWorkflow(definition: Pick<WorkflowDefinitionData, 'steps'>, workflowId: string): Promise<void> {
+  const stepIndex = definition.steps.findIndex((step) =>
+    step.stepType === 'SUB_WORKFLOW'
+    && (step.config?.subWorkflowId === workflowId || step.subWorkflowConfig?.subWorkflowId === workflowId),
+  )
+  if (stepIndex < 0) return
+
+  const { translate } = await resolveTranslations()
+  const message = translate('workflows.errors.subWorkflowSelfReference', 'A workflow cannot call itself as a sub-workflow.')
+  throw new CrudHttpError(400, {
+    error: message,
+    code: 'WORKFLOW_SUB_WORKFLOW_SELF_REFERENCE',
+    details: [{ path: ['definition', 'steps', stepIndex], message }],
+  })
 }

@@ -149,8 +149,6 @@ describe('data_sync run route', () => {
   })
 
   it('starts an incremental run from the shared cursor row by default', async () => {
-    mockSyncRunService.resolveCursor.mockResolvedValueOnce('shared-cursor')
-
     await postHandler(new Request('http://localhost/api/data_sync/run', {
       method: 'POST',
       body: JSON.stringify({
@@ -160,9 +158,10 @@ describe('data_sync run route', () => {
       }),
     }))
 
+    expect(mockSyncRunService.resolveCursor).not.toHaveBeenCalled()
     expect(mockSyncRunService.resolveResumeCursor).not.toHaveBeenCalled()
     expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
-      input: expect.objectContaining({ cursor: 'shared-cursor' }),
+      input: expect.objectContaining({ cursor: null, resolveCursorOnAdmission: 'shared' }),
     }))
   })
 
@@ -174,7 +173,6 @@ describe('data_sync run route', () => {
       supportedEntities: ['customers.person'],
       persistsSharedCursor: (entityType: string) => entityType !== 'customers.person',
     })
-    mockSyncRunService.resolveResumeCursor.mockResolvedValueOnce('interrupted-run-cursor')
 
     await postHandler(new Request('http://localhost/api/data_sync/run', {
       method: 'POST',
@@ -186,8 +184,9 @@ describe('data_sync run route', () => {
     }))
 
     expect(mockSyncRunService.resolveCursor).not.toHaveBeenCalled()
+    expect(mockSyncRunService.resolveResumeCursor).not.toHaveBeenCalled()
     expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
-      input: expect.objectContaining({ cursor: 'interrupted-run-cursor' }),
+      input: expect.objectContaining({ cursor: null, resolveCursorOnAdmission: 'resume' }),
     }))
   })
 
@@ -215,6 +214,7 @@ describe('data_sync run route', () => {
     expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
       input: expect.objectContaining({ cursor: null }),
     }))
+    expect(mockStartDataSyncRun.mock.calls[0][0].input.resolveCursorOnAdmission).toBeUndefined()
   })
 
   // `supportsStartControl` governs what the dashboard offers, never what the
@@ -245,6 +245,24 @@ describe('data_sync run route', () => {
     expect(mockSyncRunService.resolveCursor).not.toHaveBeenCalled()
     expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
       input: expect.objectContaining({ cursor: null, batchSize: 25 }),
+    }))
+  })
+
+  // The route must not substitute a page size of its own: only an undefined one
+  // reaches `startDataSyncRun`'s resolution of the adapter's declared default.
+  it('forwards no page size when the request names none', async () => {
+    const response = await postHandler(new Request('http://localhost/api/data_sync/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        integrationId: 'generic_sync',
+        entityType: 'customers.person',
+        direction: 'import',
+      }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
+      input: expect.objectContaining({ batchSize: undefined }),
     }))
   })
 

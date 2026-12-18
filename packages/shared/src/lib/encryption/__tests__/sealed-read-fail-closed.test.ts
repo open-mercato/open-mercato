@@ -3,6 +3,7 @@ import { decryptCustomFieldValue } from '../customFieldValues'
 import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import type { KmsService, TenantDek } from '../kms'
 import { TenantDataEncryptionService, runWithSealedReadsKept } from '../tenantDataEncryptionService'
+import { createEncryptionMapsExecutor } from './fixtures/encryptionMapsTable'
 
 jest.mock('../../logger', () => {
   const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -28,8 +29,7 @@ function seal(value: string, key: string): string {
 function buildEm() {
   const mapRows = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] }]
   return {
-    execute: jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
-      mapRows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1])),
+    execute: jest.fn(createEncryptionMapsExecutor(() => mapRows)),
   }
 }
 

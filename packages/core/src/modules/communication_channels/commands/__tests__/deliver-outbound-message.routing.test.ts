@@ -38,6 +38,7 @@ import { convertOutboundForGmail } from '../../../../../../channel-gmail/src/mod
 import { convertOutboundForEmail } from '../../../../../../channel-imap/src/modules/channel_imap/lib/convert-outbound'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CredentialsEncryptionUnavailableError } from '../../../integrations/lib/credentials-service'
 import { Message } from '../../../messages/data/entities'
 import {
   ChannelThreadMapping,
@@ -255,6 +256,22 @@ describe('deliverOutboundMessageCommand selected mailbox routing', () => {
     mockFindOne.mockReset()
     mockFindMany.mockReset()
     mockEmit.mockClear()
+  })
+
+  it('leaves delivery pending when the mailbox encryption key is unavailable', async () => {
+    const fixture = makeFixture({ organizationId: ORGANIZATION_ID })
+    const unavailable = new CredentialsEncryptionUnavailableError(TENANT_ID, 'no-dek')
+    fixture.resolveCredentials.mockRejectedValueOnce(unavailable)
+
+    await expect(deliverOutboundMessageCommand.execute(
+      { messageId: MESSAGE_ID, scope: fixture.scope },
+      fixture.ctx,
+    )).rejects.toBe(unavailable)
+
+    expect(fixture.selectedAdapter.sendMessage).not.toHaveBeenCalled()
+    expect(fixture.originalAdapter.sendMessage).not.toHaveBeenCalled()
+    expect(fixture.link.deliveryStatus).toBe('pending')
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it.each([ORGANIZATION_ID, null])(

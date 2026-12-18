@@ -9,12 +9,17 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('../lib/access-runner', () => ({
-  createAttachmentAccessContext: jest.fn(() => ({ marker: 'access-context' })),
+  createAttachmentAccessContext: jest.fn(() => ({ marker: 'access-context', parentFeatureCache: new Map() })),
   evaluateAttachmentAccess: jest.fn(),
+}))
+
+jest.mock('../lib/parent-entity-access', () => ({
+  primeAttachmentParentFeatures: jest.fn(async () => undefined),
 }))
 
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { evaluateAttachmentAccess } from '../lib/access-runner'
+import { primeAttachmentParentFeatures } from '../lib/parent-entity-access'
 import { DOCUMENT_SECTION_SEARCH_ENTITY_ID, filterVisibleDocumentSections, searchConfig } from '../search'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -68,6 +73,7 @@ describe('document section search visibility', () => {
       if (entity.name === 'AttachmentPartition') return partitions
       return []
     }) as unknown as typeof findWithDecryption)
+    jest.mocked(primeAttachmentParentFeatures).mockClear()
     jest.mocked(evaluateAttachmentAccess).mockReset().mockImplementation(async ({ attachment }) => (
       attachment.id === ATTACHMENT_DENIED
         ? { ok: false, status: 404, reason: 'document_not_found', protected: true }
@@ -122,5 +128,23 @@ describe('document section search visibility', () => {
     await expect(filterVisibleDocumentSections(context({
       viewer: { auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID } },
     }))).rejects.toThrow('[internal]')
+  })
+
+  it('primes parent features in a single batch before evaluating visible candidate attachments', async () => {
+    const visible = await filterVisibleDocumentSections(context())
+    expect(visible.map((entry) => entry.recordId)).toEqual([SECTION_OPEN])
+    expect(primeAttachmentParentFeatures).toHaveBeenCalledTimes(1)
+    expect(primeAttachmentParentFeatures).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.arrayContaining([
+        expect.objectContaining({ id: ATTACHMENT_OPEN }),
+        expect.objectContaining({ id: ATTACHMENT_DENIED }),
+      ]),
+      expect.any(Map),
+      'view',
+      expect.anything(),
+    )
+    const [, primedOwners] = jest.mocked(primeAttachmentParentFeatures).mock.calls[0]
+    expect(primedOwners).toHaveLength(2)
   })
 })
