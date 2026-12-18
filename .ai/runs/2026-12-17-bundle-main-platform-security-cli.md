@@ -714,3 +714,59 @@ owninprogress removal; exact expected-SHA lease CAS release is LAST. Final
 publication/cleanup proof is external, and no source/PR write follows release.
 Root independently accepts and owns subsequent CI. No other PR mutation,
 base push/merge, force push, new dependency or guard/budget change occurred.
+
+## Commissioned hosted template parity follow-up — 2026-12-18
+
+Owner: run `8cfbf32b-a56d-4e02-bfca-f15b237cac5d`; starting public head
+`12766542ba842f4fe4f07ca3e1ef960e58e617f3`, fresh exact atomic lease.
+
+### Phase 14: Integrate actual base and mirror canonical TC-EXAMPLE-015
+
+- [x] 14.1 Normally merge actual main a920f64619f30fec071c95d4f672f1126deb03e9, preserving every upstream change and original ancestry. — 905d0c576c2bb54179fed5260a6f223ff99dd281; clean non-fast-forward merge, no conflict resolution.
+- [x] 14.2 Reproduce the actual base-merged parity failure under Node24, repair via canonical template tooling, retain only the canonical two-line mirror and verify unchanged assertions. — 2a181ed95e; red3/1 then green4/4, zero skips; full template-sync check and diff hygiene passed.
+- [ ] 14.3 Ordinary existing-PR push after fresh head/reset/ownership fences; one author COMMENT re-review after current-head triage; update existing outcome/body/rationale; clean owned links/processes, mark original candidate released and remove only own in-progress, then exact lease CAS delete LAST.
+
+Causal distinction: the standalone12766542 app/template pair was IDENTICAL at
+c43d97c0fc3710f160424ce432bbd54985af2b0b. Hosted synthetic merge
+eeb6f1b56f949fe59c9aaeb857e4ebc343fc9b27 into main22cf5d2ec inherited
+the app-only Next-subpath hook. Actual maina920f646 and own merge905d0c57
+have app3378122780e417747b9b61cc63cc22825e613338 vs templatec43d97c.
+The real unchanged parity test at112 fails only this file with exact hosted
+SHA256 prefixesc36259914101/d73021840fa2. Canonical scripts/template-sync.ts
+--fix changes one file and no package template; no unrelated edits need revert.
+Own diff adds only the existing installNextSubpathResolveHook import and its
+call immediately before bootstrapFromAppRoot. Every assertion, selector,
+timeout, retry, guard and other byte of the fixture and parity test is intact.
+
+Runner: local isolated linked checkout, actual Node24.22.3, existing read-only
+third-party tsx4.23.12/glob14.0.6 via two owned links. ESM/CJS resolution fence
+rejects foreign source; own parity test and own template-sync script execute.
+No install/build/generate/app/DB/browser/native run or broad local gate.
+The borrowed dependency checkout has a different lock blob (44616691 vs own
+03c50b5b); exact resolution/version/lock identities are in raw evidence. No
+manifest/lock change or foreign workspace source execution occurs.
+
+Base integration is separately inventoried, not attributed to the mirror fix.
+Of45 named retained blobs,43 remain12766542-identical. Two upstream changes
+are explicit: Playwright config adds only currency/sales test-specific60s
+entries (exact main); payment-gateway PG test strengthens detectedAt to an ISO
+regex from main while retaining the branch's explicit replay nonleakage check.
+Neither is an own runner/budget/assertion edit. All upstream paths and raw
+merge delta are inventoried. Original commit authors/dates/coauthors,12-source
+credit ledger, Bernard342dde provenance, quota/recovery/encryption/CLI/native
+and four stronger harness blobs remain intact. All five originals stay closed
+with exact source branches retained; no source-PR write occurs.
+
+Historical3native/15passes remain tied to9ec with scoped applicability. No new
+native qualification, full exact-head hosted success, independent approval or
+human-QA waiver is claimed. Full configured nine-command hosted gates remain
+unverified at the new head; pending checks are not replaced locally. Existing
+changes-requested, priority-high/risk-high, QA and CI scopes remain. Default-main
+critical Dependabot630 remains outside this repair. Root owns later CI and
+independent acceptance; this task will not wait for CI.
+
+Phase14.3 is external terminal work after this plan commit, with final proof in
+root Assets platform-template-parity-followup.md/json and raw evidence. No
+source/PR write follows exact lease release; pre-existing pkarw assignment and
+root ci-monitoring marker remain. No base push, PR merge, force/history rewrite,
+new PR/dependency/provider/tool/credential or protected12984 action.
