@@ -16,8 +16,8 @@ Application changes, release automation, label semantics, and changes to either 
 
 ### Phase 1: Release repair documentation
 
-1.1 Document how maintainers route a merged backport repair, including the evidence for the forward-port decision.
-1.2 Align the PR workflow with the release guide and verify their cross-references against the reviewed case.
+- 1.1 Document how maintainers route a merged backport repair, including the evidence for the forward-port decision.
+- 1.2 Align the PR workflow with the release guide and verify their cross-references against the reviewed case.
 
 ## Risks
 
@@ -25,9 +25,11 @@ The recovery guidance must preserve the main-first rule, release maintainer auth
 
 ## Progress
 
+PR: #13107
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Release repair documentation
 
-- [ ] 1.1 Document how maintainers route a merged backport repair
-- [ ] 1.2 Align the PR workflow with the release guide
+- [x] 1.1 Document how maintainers route a merged backport repair — 731f74ca22
+- [x] 1.2 Align the PR workflow with the release guide — 731f74ca22
