@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { resolveTaskTitle } from './taskTitle'
 import Link from 'next/link'
 import { Loader2, Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -118,7 +119,7 @@ function buildInitialFormValues(
 ): Record<string, unknown> | undefined {
   if (!task) return undefined
   const values: Record<string, unknown> = {
-    title: task.title ?? '',
+    title: resolveTaskTitle(task.title, task.description),
     is_done: task.isDone ?? false,
     description: task.description ?? '',
     priority: task.priority ?? '',
