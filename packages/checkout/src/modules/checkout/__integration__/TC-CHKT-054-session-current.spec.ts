@@ -12,6 +12,12 @@ import {
   type PortalSession,
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import {
+  createCustomerGroupFixture,
+  createCustomerGroupMembershipFixture,
+  deleteCustomerGroupIfExists,
+  deleteCustomerGroupMembershipIfExists,
+} from '@open-mercato/core/helpers/integration/customerGroupsFixtures'
+import {
   CART_CURRENT_PATH,
   cartStorefrontRequest,
   cleanupCartStorefrontFixture,
@@ -34,7 +40,7 @@ import {
 } from './helpers/sessions'
 
 export const integrationMeta = {
-  dependsOnModules: ['checkout', 'cart', 'ecommerce', 'customer_accounts', 'sales'],
+  dependsOnModules: ['checkout', 'cart', 'ecommerce', 'customer_accounts', 'customer_groups', 'customers', 'sales'],
 }
 
 type Buyer = { user: CustomerUserFixture; session: PortalSession }
@@ -52,6 +58,8 @@ test.describe('TC-CHKT-054: current checkout session read', () => {
   let superadminToken = ''
   let store: CartStorefrontFixture | null = null
   let ownerCompanyId: string | null = null
+  let ownerGroupId: string | null = null
+  let ownerMembershipId: string | null = null
   let owner: Buyer | null = null
   let otherBuyer: Buyer | null = null
   let tenantB: SecondTenantCartActor | null = null
@@ -59,12 +67,15 @@ test.describe('TC-CHKT-054: current checkout session read', () => {
   const cartIds: string[] = []
 
   test.beforeAll(async ({ request }) => {
+    test.setTimeout(60_000)
     adminToken = await getAuthToken(request, 'admin')
     superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(adminToken)
     store = await createCartStorefrontFixture(request, adminToken, {})
     const stamp = uniqueStamp()
     ownerCompanyId = await createCustomerCompanyFixture(request, adminToken, `QA Session Read Company ${stamp}`)
+    ownerGroupId = await createCustomerGroupFixture(request, adminToken, { code: `qa-chkt-read-${stamp}`, name: `QA Session Read ${stamp}`, kind: 'b2b' })
+    ownerMembershipId = await createCustomerGroupMembershipFixture(request, adminToken, { groupId: ownerGroupId, customerId: ownerCompanyId })
     const ownerUser = await createCustomerUserFixture(request, adminToken, {
       displayName: `QA Session Read Owner ${stamp}`,
       customerEntityId: ownerCompanyId,
@@ -81,6 +92,8 @@ test.describe('TC-CHKT-054: current checkout session read', () => {
     } finally {
       await deleteCustomerUserFixture(request, adminToken, otherBuyer?.user.id ?? null)
       await deleteCustomerUserFixture(request, adminToken, owner?.user.id ?? null)
+      await deleteCustomerGroupMembershipIfExists(request, adminToken, ownerMembershipId)
+      await deleteCustomerGroupIfExists(request, adminToken, ownerGroupId)
       await deleteCustomerCompanyFixture(request, adminToken, ownerCompanyId)
       await cleanupCartStorefrontFixture(request, tenantB?.token ?? null, storeB)
       if (superadminToken) await cleanupSecondTenantCartActor(request, superadminToken, tenantB)
