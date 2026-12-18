@@ -1,26 +1,13 @@
-# Handoff — 2026-12-18-r5-sa4c-order-transition-fence
+# Handoff — SA4c order transition fence
 
-**Last updated:** 2026-12-18T09:43:51Z
-**Branch:** feat/r5-sa4c-order-transition-fence
-**PR:** https://github.com/open-mercato/open-mercato/pull/13101 (draft)
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** ba02af221c — fix(sales): type the enqueue-only cancellation emit options
+Updated: 2026-12-18T13:10:37Z. Status: **complete**. PR: https://github.com/open-mercato/open-mercato/pull/13101 (ready for review).
 
-## What just happened
-- Phase 1 done: spec amendment, schema + migration + snapshot, transition and notification helpers, lifecycle events (transitionId, enqueue-only mode, replay), the fence in sales.orders.update. Checkpoint 1 green.
-
-## Next concrete action
-- Step 2.1: suppressStaffNotification on create, transition state on create and in restoreOrderGraph, snapshot fields.
-
-## Blockers / open questions
-- none
-
-## Environment caveats
-- Dev runtime runnable: unknown (not started)
-- Browser / UI checks: skipped — no UI in this card
-- Database/migration state: clean (no db:migrate)
-- The primary main has template drift (TC-EXAMPLE-015); the pre-commit hook would sync it into every commit, so the template file is marked `skip-worktree` in this worktree's index.
-
-## Worktree
-- Path: .ai/tmp/om-auto-create-pr-loop/r5-sa4c-order-transition-fence-20261218-102327
-- Created this run: yes
+- Every row in the PLAN.md Tasks table is `done`, including review fixes 3.1 and 3.2.
+- Gate: `final-gate-checks.md` (full gate, plus the checks after the review fixes).
+- Review: one `om-auto-review-pr --autofix` pass, verdict approve-ready. It was posted as a COMMENT review, because GitHub blocks the author from approving their own PR.
+- Labels: review, needs-qa, feature, priority-medium, risk-high, partner-request. `in-progress` is released at the end of the run.
+- Next:
+  - an independent approval;
+  - manual QA from the PR's QA instructions comment;
+  - CI on the ready PR. The Enterprise Contribution Guard fix landed in 3.1.
+- Follow-ups outside this PR: SA4d (DEC-SA4c-2); SA3 rebases on this PR.
