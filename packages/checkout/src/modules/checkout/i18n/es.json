@@ -409,6 +409,7 @@
   "checkout.payPage.validation.invalidEmail": "Introduce un correo electrónico válido.",
   "checkout.payPage.validation.invalidPhone": "Introduce un número de teléfono válido.",
   "checkout.payPage.validation.labels.option": "opción de pago",
+  "checkout.payPage.validation.nameTooLong": "Utiliza un máximo de 100 caracteres para el nombre.",
   "checkout.payPage.validation.priceSelectionRequired": "Elige una opción de pago para continuar.",
   "checkout.payPage.validation.requiredField": "Completa {field}.",
   "checkout.payPage.validation.thisField": "este campo",
