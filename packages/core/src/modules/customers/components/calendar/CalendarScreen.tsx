@@ -416,7 +416,10 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       .sort((first, second) => first.label.localeCompare(second.label))
   }, [visibleItems])
 
-  const timezoneLabel = React.useMemo(() => buildTimezoneLabel(timeZone), [timeZone])
+  const [timezoneLabel, setTimezoneLabel] = React.useState('')
+  React.useEffect(() => {
+    setTimezoneLabel(buildTimezoneLabel(timeZone))
+  }, [timeZone])
 
   const canManage = useCanManageInteractions()
 
