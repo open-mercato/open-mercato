@@ -26,6 +26,7 @@ import {
   ACCESS_SCOPE_REPORTING_LINE_RESOURCE_KIND,
   type ReportingLineChangeResult,
 } from '../../commands/reportingLines'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['access_scopes.hierarchy.view'] },
@@ -121,6 +122,8 @@ async function runReportingCommand(
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     throw error
   }
 }

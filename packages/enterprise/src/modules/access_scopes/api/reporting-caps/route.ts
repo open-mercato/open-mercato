@@ -18,6 +18,7 @@ import {
   requireReportingCapsStore,
   type ReportingCapsUpdateResult,
 } from '../../commands/reportingCaps'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['access_scopes.hierarchy.view'] },
@@ -46,6 +47,8 @@ export async function GET(req: Request) {
     return NextResponse.json(serializeReportingCaps(await loadReportingCapsState(store, auth.tenantId)))
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     throw error
   }
 }
@@ -90,6 +93,8 @@ export async function PUT(req: Request) {
     return NextResponse.json({ ok: true, ...serializeReportingCaps(result) })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     throw error
   }
 }

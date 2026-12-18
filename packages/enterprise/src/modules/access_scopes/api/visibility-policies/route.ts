@@ -20,6 +20,7 @@ import {
   ACCESS_SCOPE_VISIBILITY_POLICY_RESOURCE_KIND,
   type VisibilityPolicyUpdateResult,
 } from '../../commands/visibilityPolicies'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['access_scopes.visibility.view'] },
@@ -96,6 +97,8 @@ export async function PUT(req: Request) {
     return NextResponse.json({ ok: true, id: result.id, entityId: result.entityId, updatedAt: result.updatedAt })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     throw error
   }
 }

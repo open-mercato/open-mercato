@@ -22,6 +22,7 @@ import {
   type FieldPolicyDeleteResult,
   type FieldPolicyUpdateResult,
 } from '../../commands/fieldPolicies'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['access_scopes.fields.view'] },
@@ -90,6 +91,8 @@ async function runFieldPolicyCommand<TInput extends { entityId: string; field: s
     return { result }
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     throw error
   }
 }

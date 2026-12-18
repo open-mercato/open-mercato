@@ -28,6 +28,7 @@ import {
   type RecordAssignmentChangeResult,
 } from '../../commands/recordAssignments'
 import type { ReadableRecordFilter } from '../../services/readableListing'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
   GET: { requireAuth: true },
@@ -146,6 +147,8 @@ async function runAssignmentCommand(
     return NextResponse.json({ ok: true, ...result }, { status: result.changed ? status : 200 })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     throw error
   }
 }
