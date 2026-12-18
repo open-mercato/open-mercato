@@ -51,6 +51,10 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockOrganizationScopeVersion,
 }))
 
+jest.mock('@open-mercato/ui/hooks/useIsMobile', () => ({
+  useIsMobile: () => false,
+}))
+
 jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/frontend/organizationEvents'),
   getCurrentOrganizationScopeVersion: () => mockOrganizationScopeVersion,

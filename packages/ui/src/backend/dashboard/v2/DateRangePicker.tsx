@@ -10,6 +10,7 @@ import { es } from 'date-fns/locale/es'
 import type { DateRange as RDPRange } from 'react-day-picker'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useIsMobile } from '@open-mercato/ui/hooks/useIsMobile'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Calendar } from '@open-mercato/ui/primitives/calendar'
 import { Label } from '@open-mercato/ui/primitives/label'
@@ -54,6 +55,7 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
   const appLocale = useLocale()
   const dateFnsLocale = DATE_FNS_LOCALES[appLocale] ?? enUS
   const publicFormat = resolvePublicDateFormat(dateFnsLocale)
+  const isMobile = useIsMobile()
   const [open, setOpen] = React.useState(false)
   const [preset, setPreset] = React.useState<DashboardDateRangePreset>(value.preset)
   const [from, setFrom] = React.useState(value.from)
@@ -163,12 +165,14 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
             })}
           </div>
           <div className="flex min-w-0 flex-col">
-            <div className="p-3">
+            <div className="flex justify-center p-3">
               <Calendar
                 mode="range"
-                numberOfMonths={2}
+                numberOfMonths={isMobile ? 1 : 2}
+                showOutsideDays={false}
+                classNames={{ selected: '' }}
                 selected={selectedRange}
-                defaultMonth={selectedRange.from}
+                defaultMonth={isMobile ? selectedRange.to : selectedRange.from}
                 onSelect={handleCalendarSelect}
                 locale={dateFnsLocale}
                 autoFocus
