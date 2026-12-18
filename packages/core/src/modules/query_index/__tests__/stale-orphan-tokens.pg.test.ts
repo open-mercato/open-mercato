@@ -22,6 +22,11 @@ import { createQueryIndexPrivacyHandler } from '../lib/privacy'
 import { purgeOrphans } from '../lib/stale'
 import { upsertIndexRow } from '../lib/indexer'
 import { upsertIndexBatch } from '../lib/batch'
+import { applyCoverageAdjustments, readCoverageSnapshot, writeCoverageCounts } from '../lib/coverage'
+import {
+  purgeIndexedRecords,
+  type PurgeIndexedRecordsOptions,
+} from '@open-mercato/core/modules/query_index/lib/purge-indexed-records'
 
 const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_COUNT_CAP_PG_URL
 const maybe = PG_URL ? describe : describe.skip
@@ -81,6 +86,24 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
       token text,
       created_at timestamptz not null default now()
     )`.execute(db)
+    await sql`create table retained_fixtures (
+      id text primary key,
+      tenant_id uuid,
+      organization_id uuid,
+      deleted_at timestamptz
+    )`.execute(db)
+    await sql`create table entity_index_coverage (
+      id uuid primary key default gen_random_uuid(),
+      entity_type text not null,
+      tenant_id uuid,
+      organization_id uuid,
+      with_deleted boolean not null,
+      base_count integer not null,
+      indexed_count integer not null,
+      vector_indexed_count integer not null,
+      refreshed_at timestamptz,
+      unique (entity_type, tenant_id, organization_id, with_deleted)
+    )`.execute(db)
   })
 
   afterAll(async () => {
@@ -92,7 +115,7 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
   })
 
   beforeEach(async () => {
-    await sql`truncate table entity_indexes, search_tokens`.execute(db)
+    await sql`truncate table entity_indexes, search_tokens, entity_index_coverage, retained_fixtures`.execute(db)
   })
 
   type Scope = { tenantId?: string | null; organizationId?: string | null }
@@ -136,6 +159,123 @@ maybe('purgeOrphans orphan-token sweep against PostgreSQL', () => {
     `.execute(db)
     return rows.rows.map((row) => row.entity_id)
   }
+
+  const makeEntityManager = (executor: Kysely<unknown>) => ({
+    getKysely: () => executor,
+    getMetadata: () => ({ getAll: () => [{ className: 'Todo', tableName: 'retained_fixtures' }] }),
+  }) as unknown as EntityManager
+
+  it('purges known IDs atomically and invalidates their coverage without touching unrelated data', async () => {
+    const target = { entityType: ENTITY, tenantId: TENANT, organizationId: ORG_A }
+    const siblingOrg = { ...target, organizationId: ORG_B }
+    const siblingTenant = { ...target, tenantId: OTHER_TENANT }
+    const siblingEntity = { ...target, entityType: OTHER_ENTITY }
+    const orgRollup = { ...target, organizationId: null }
+    const tenantRollup = { ...target, tenantId: null }
+    const global = { ...orgRollup, tenantId: null }
+    const targetId = randomUUID()
+    const orphanId = randomUUID()
+    const retainedId = randomUUID()
+    const em = makeEntityManager(db)
+
+    for (const scope of [target, siblingOrg, siblingTenant, siblingEntity]) {
+      await addProjection(targetId, scope, { entityType: scope.entityType, deletedAt: BEFORE })
+      await addToken(targetId, scope, { entityType: scope.entityType })
+    }
+    await addProjection(retainedId, target)
+    await addToken(retainedId, target)
+    await addToken(orphanId, target)
+    await sql`insert into retained_fixtures (id, tenant_id, organization_id)
+      values (${targetId}, ${TENANT}, ${ORG_A})`.execute(db)
+    for (const scope of [target, siblingOrg, siblingTenant, siblingEntity, orgRollup, tenantRollup, global]) {
+      for (const withDeleted of [false, true]) {
+        await writeCoverageCounts(em, { ...scope, withDeleted }, { baseCount: 1, indexedCount: 1 })
+      }
+    }
+
+    const recordIds = [targetId, orphanId, targetId]
+    const abort = new Error('Abort synthetic cleanup')
+    await expect(db.transaction().execute(async (trx) => {
+      await trx.deleteFrom('retained_fixtures').where('id', '=', targetId).execute()
+      await purgeIndexedRecords(em, { ...target, recordIds, trx })
+      expect(await readCoverageSnapshot(trx, target)).toBeNull()
+      throw abort
+    })).rejects.toBe(abort)
+    expect(await tokenIds()).toContain(orphanId)
+    expect(await readCoverageSnapshot(db, target)).not.toBeNull()
+    expect(await db.selectFrom('retained_fixtures').select('id').execute()).toEqual([{ id: targetId }])
+
+    await db.transaction().execute(async (trx) => {
+      await trx.deleteFrom('retained_fixtures').where('id', '=', targetId).execute()
+      await purgeIndexedRecords(makeEntityManager(trx), { ...target, recordIds })
+    })
+    await purgeIndexedRecords(em, { ...target, recordIds })
+
+    for (const table of ['entity_indexes', 'search_tokens']) {
+      const remaining = await db.selectFrom(table).select(['entity_id', 'entity_type', 'tenant_id', 'organization_id']).execute()
+      expect(remaining).toHaveLength(4)
+      expect(remaining).toEqual(expect.arrayContaining([
+        ...[siblingOrg, siblingTenant, siblingEntity].map((scope) => ({
+          entity_id: targetId,
+          entity_type: scope.entityType,
+          tenant_id: scope.tenantId,
+          organization_id: scope.organizationId,
+        })),
+        { entity_id: retainedId, entity_type: ENTITY, tenant_id: TENANT, organization_id: ORG_A },
+      ]))
+    }
+    for (const withDeleted of [false, true]) {
+      for (const scope of [target, orgRollup, tenantRollup, global]) {
+        expect(await readCoverageSnapshot(db, { ...scope, withDeleted })).toBeNull()
+      }
+      for (const scope of [siblingOrg, siblingTenant, siblingEntity]) {
+        expect(await readCoverageSnapshot(db, { ...scope, withDeleted })).not.toBeNull()
+      }
+    }
+  })
+
+  it('treats a NULL organization as an exact projection and token scope', async () => {
+    const scope = { entityType: ENTITY, tenantId: TENANT, organizationId: null }
+    const sibling = { ...scope, organizationId: ORG_A }
+    const recordId = randomUUID()
+    for (const entry of [scope, sibling]) {
+      await addProjection(recordId, entry)
+      await addToken(recordId, entry)
+    }
+
+    const em = makeEntityManager(db)
+    await purgeIndexedRecords(em, { ...scope, recordIds: [] })
+    expect(await tokenIds()).toHaveLength(2)
+    const missingOrg = { entityType: ENTITY, tenantId: TENANT, recordIds: [recordId] }
+    await expect(purgeIndexedRecords(em, missingOrg as PurgeIndexedRecordsOptions)).rejects.toThrow()
+    expect(await tokenIds()).toHaveLength(2)
+    await purgeIndexedRecords(em, { ...scope, recordIds: [recordId] })
+
+    for (const table of ['entity_indexes', 'search_tokens']) {
+      expect(await db.selectFrom(table).select('organization_id').execute())
+        .toEqual([{ organization_id: ORG_A }])
+    }
+  })
+
+  it('recounts persisted source and projection totals instead of seeding from a delta', async () => {
+    const scope = { entityType: ENTITY, tenantId: TENANT, organizationId: ORG_A }
+    const em = makeEntityManager(db)
+    const first = randomUUID()
+    const second = randomUUID()
+    const third = randomUUID()
+    for (const id of [first, second]) {
+      await sql`insert into retained_fixtures (id, tenant_id, organization_id)
+        values (${id}, ${TENANT}, ${ORG_A})`.execute(db)
+    }
+    await addProjection(first, scope)
+    await db.transaction().execute(async (trx) => {
+      await sql`insert into retained_fixtures (id, tenant_id, organization_id)
+        values (${third}, ${TENANT}, ${ORG_A})`.execute(trx)
+      await applyCoverageAdjustments(em, [{ ...scope, deltaBase: 1, deltaIndex: 1 }], { trx })
+      expect(await readCoverageSnapshot(trx, scope)).toMatchObject({ baseCount: 3, indexedCount: 1 })
+    })
+    expect(await readCoverageSnapshot(db, scope)).toMatchObject({ baseCount: 3, indexedCount: 1 })
+  })
 
   it('clears only the revisited projection and tokens for a configured exclusion', async () => {
     const environment = jest.replaceProperty(process, 'env', {

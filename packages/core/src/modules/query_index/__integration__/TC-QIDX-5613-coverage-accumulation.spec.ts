@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
-import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
+import { applyCoverageAdjustments, createCoverageAdjustments, writeCoverageCounts } from '../lib/coverage'
 import { resolveIntegrationDatabaseUrl } from '@open-mercato/core/helpers/integration/dbFixtures'
 
 /**
@@ -83,6 +83,7 @@ test.describe('TC-QIDX-5613: coverage counters accumulate in every scope', () =>
     ['null tenant and null organization', { tenantId: null, organizationId: null }],
   ] as const) {
     test(`accumulates sequential adjustments for a ${label} scope`, async () => {
+      await writeCoverageCounts(em(), { entityType, ...scope }, { baseCount: 0, indexedCount: 0 })
       for (let i = 0; i < 3; i += 1) await adjust(scope)
 
       const counts = await read(scope)
@@ -95,11 +96,12 @@ test.describe('TC-QIDX-5613: coverage counters accumulate in every scope', () =>
   test('composes overlapping adjustments instead of letting one overwrite the other', async () => {
     const scope = { tenantId: null, organizationId: ORGANIZATION_CONCURRENT }
 
+    await writeCoverageCounts(em(), { entityType, ...scope }, { baseCount: 0, indexedCount: 0 })
     await Promise.all(Array.from({ length: 5 }, () => adjust(scope)))
 
     const after = await read(scope)
-    expect(after.base_count, 'five concurrent first adjustments must total 5').toBe(5)
-    expect(after.indexed_count, 'five concurrent first adjustments must total 5').toBe(5)
+    expect(after.base_count, 'five concurrent adjustments must total 5').toBe(5)
+    expect(after.indexed_count, 'five concurrent adjustments must total 5').toBe(5)
     expect(after.row_count, 'overlapping adjustments must not fan out into duplicate rows').toBe(1)
   })
 })
