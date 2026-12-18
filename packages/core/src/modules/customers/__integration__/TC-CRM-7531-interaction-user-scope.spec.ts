@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -26,6 +27,7 @@ type Fixtures = {
   marker: string
   actor: Scope
   home: Scope
+  siblingScope: Scope
   foreignScope: Scope
   local: UserFixture
   sibling: UserFixture
@@ -77,10 +79,11 @@ async function withFixtures(request: APIRequestContext, run: (fixtures: Fixtures
       name: `${marker}-foreign`, tenantId,
     })
     const local = await createUser(home, 'local')
-    const sibling = await createUser({ token: superadminToken, tenantId: context.tenantId, organizationId: siblingOrganizationId }, 'sibling')
+    const siblingScope = { ...home, organizationId: siblingOrganizationId }
+    const sibling = await createUser(siblingScope, 'sibling')
     const foreignScope = { token: superadminToken, tenantId, organizationId: foreignOrganizationId }
     const foreign = await createUser(foreignScope, 'foreign')
-    await run({ marker, actor, home, foreignScope, local, sibling, foreign: [foreign], create })
+    await run({ marker, actor, home, siblingScope, foreignScope, local, sibling, foreign: [foreign], create })
   } finally {
     const errors: string[] = []
     for (const record of records.reverse()) {
@@ -381,3 +384,48 @@ for (const entityKind of ['people', 'companies'] as const) {
     })
   })
 }
+
+test('TC-CRM-7531: activity-only users can mutate bridged notes only in their organization', async ({ request }) => {
+  await withFixtures(request, async ({ actor, home, siblingScope, marker, create }) => {
+    const roleId = await create(home, '/api/auth/roles', { name: marker, tenantId: home.tenantId })
+    await setRoleAclFeatures(request, actor.token, {
+      roleId, features: ['customers.activities.manage'], organizations: [expectId(home.organizationId, 'home organization')],
+    })
+    const email = `${marker}-writer@example.com`
+    const password = `Qa1!${randomUUID()}`
+    await create(home, '/api/auth/users', {
+      email, password, name: marker, roles: [marker], tenantId: home.tenantId, organizationId: home.organizationId,
+    })
+    const person = { firstName: 'Activity', lastName: marker, displayName: marker }
+    const entityId = await create(home, '/api/customers/people', person)
+    const siblingPerson = await create(siblingScope, '/api/customers/people', person)
+    const canonical = await create(actor, INTERACTIONS, { entityId, interactionType: 'note', title: marker })
+    const privateEmail = await create(actor, INTERACTIONS, {
+      entityId, interactionType: 'email', title: marker, body: marker, visibility: 'private',
+      status: 'planned', scheduledAt: new Date(Date.now() + 86400000).toISOString(),
+    })
+    const siblingNote = await create(siblingScope, ACTIVITIES, {
+      entityId: siblingPerson, activityType: 'note', subject: marker,
+    })
+
+    await withCredentialIsolatedRequest(async (isolated) => {
+      const writer = { token: await getAuthToken(isolated, email, password) }
+      const write = (method: 'POST' | 'PUT' | 'DELETE', data: Record<string, unknown>) =>
+        scopedRequest(isolated, writer, method, ACTIVITIES, data)
+      for (const activityType of ['task', marker]) {
+        const response = await write('POST', { entityId, activityType, subject: marker })
+        expect(response.status()).toBe(400)
+        expect(await readJsonSafe(response)).toMatchObject({ code: 'activity_type_unavailable' })
+      }
+      for (const method of ['PUT', 'DELETE'] as const) {
+        const changes = method === 'PUT' ? { subject: 'Edited' } : {}
+        expect((await write(method, { id: canonical, ...changes })).status()).toBe(403)
+        expect((await write(method, { id: privateEmail, ...changes })).status()).toBe(404)
+        expect([403, 404]).toContain((await write(method, { id: siblingNote, ...changes })).status())
+      }
+      const bridged = await create(writer, ACTIVITIES, { entityId, activityType: 'note', subject: marker })
+      expect((await write('PUT', { id: bridged, subject: 'Edited' })).status()).toBe(200)
+      expect((await write('DELETE', { id: bridged })).status()).toBe(200)
+    })
+  })
+})
