@@ -122,7 +122,7 @@ async function loadDeliveredRecipientKeys(em: EntityManager, context: ApprovalEm
 }
 
 async function recordEmailDelivery(em: EntityManager, context: ApprovalEmailContext, recipientKey: string): Promise<void> {
-  const recipientEm = em.fork()
+  const recipientEm = em
   recipientEm.persist(recipientEm.create(CustomerPurchaseApprovalEmailDelivery, {
     tenantId: context.tenantId,
     organizationId: context.organizationId,
@@ -143,14 +143,22 @@ async function deliverApprovalEmail(
   recipient: ApprovalEmailRecipient,
   message: { subject: string; portalUrl: string; copy: ApprovalEmailCopy },
 ): Promise<void> {
-  await sendEmail({
-    to: recipient.email,
-    subject: message.subject,
-    react: ApprovalEmail({ portalUrl: message.portalUrl, copy: message.copy }),
-    tenantId: context.tenantId,
-    organizationId: context.organizationId,
+  await em.fork().transactional(async (deliveryEm) => {
+    const deliveryKey = JSON.stringify([context.tenantId, context.organizationId, context.approvalId, context.kind, recipient.id])
+    await deliveryEm.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+      `customer_groups_approval_email:${deliveryKey}`,
+    ])
+    const delivered = await loadDeliveredRecipientKeys(deliveryEm, context)
+    if (delivered.has(recipient.id)) return
+    await sendEmail({
+      to: recipient.email,
+      subject: message.subject,
+      react: ApprovalEmail({ portalUrl: message.portalUrl, copy: message.copy }),
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+    })
+    await recordEmailDelivery(deliveryEm, context, recipient.id)
   })
-  await recordEmailDelivery(em, context, recipient.id)
 }
 
 async function resolvePortalUrl(container: SoftResolver, organizationId: string): Promise<string> {

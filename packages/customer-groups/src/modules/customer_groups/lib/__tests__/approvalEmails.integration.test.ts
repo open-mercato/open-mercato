@@ -279,7 +279,7 @@ describeWithPostgres('approval e-mails on PostgreSQL', () => {
     expect((await ledgerRows(approval.id)).map((row) => row.recipient_key).sort()).toEqual([first.id, second.id].sort())
   }, CASE_TIMEOUT_MS)
 
-  it('ends two concurrent deliveries to one recipient with one row and no error', async () => {
+  it('sends one e-mail and records one row for concurrent deliveries to one recipient', async () => {
     const buyer = await seedBuyer(SCOPE, 1)
     const approval = await requestFor(buyer, 'buyer')
     await createCustomerPurchaseApprovalService(freshEm(), { customerGroupsService: groupsWithPolicy('buyer') }).decideApproval({
@@ -290,12 +290,16 @@ describeWithPostgres('approval e-mails on PostgreSQL', () => {
     })
     const payload = lastPayload('customer_groups.approval.approved', approval.id)
     const handle = createApprovalDecidedHandler('approved')
+    mockSendEmail.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
 
     await expect(Promise.all([
       handle(payload, contextFor(SCOPE, 'buyer')),
       handle(payload, contextFor(SCOPE, 'buyer')),
     ])).resolves.toEqual([undefined, undefined])
 
+    expect(mockSendEmail).toHaveBeenCalledTimes(1)
     expect(await ledgerRows(approval.id)).toEqual([
       { kind: 'approved', recipient_key: buyer.requester.actorId, organization_id: ORG_ID },
     ])

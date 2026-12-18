@@ -82,6 +82,8 @@ function makeEm(options: { delivered?: DeliveryRow[]; failFlushFor?: (row: Deliv
       deliveries.push(row)
     }),
   }
+  em.execute = jest.fn(async () => [])
+  em.transactional = async (handler: (transaction: EntityManager) => Promise<void>) => handler(em as unknown as EntityManager)
   em.fork = () => em
   return { em: em as unknown as EntityManager, deliveries, finds }
 }
