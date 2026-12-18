@@ -15,7 +15,8 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  *   tool ids, operational state with no tenant-authored content.
  * - `eleven_labs_conversation.context`, `invitee_ref`, `last_error`: encrypted call context, the
  *   invitee access reference (link-token hash, user or API key id) and unredacted runtime error text.
- * - `eleven_labs_webhook_receipt`: an idempotency ledger of provider deliveries, not tenant data.
+ * - `eleven_labs_webhook_receipt.tenant_id`: the idempotency ledger of provider deliveries returns only
+ *   its delivery identifiers, status and timestamps.
  */
 export const dataExit: DataExitModuleDeclaration = {
   exclude: {
@@ -70,6 +71,18 @@ export const dataExit: DataExitModuleDeclaration = {
           'ended_at',
           'created_at',
           'updated_at',
+        ],
+      },
+      'elevenlabs:eleven_labs_webhook_receipt': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'remote_conversation_id',
+          'event_type',
+          'received_at',
+          'processed_at',
+          'status',
+          'created_at',
         ],
       },
     },

@@ -35,7 +35,9 @@ describe('elevenlabs data-exit declaration', () => {
 
   it('projects only existing, non-secret columns in the GDPR return', () => {
     const entities = dataExit.gdprReturn?.entities ?? {}
-    expect(Object.keys(entities).sort()).toEqual([ELEVENLABS_ENTITY_IDS.binding, ELEVENLABS_ENTITY_IDS.conversation].sort())
+    expect(Object.keys(entities).sort()).toEqual(
+      [ELEVENLABS_ENTITY_IDS.binding, ELEVENLABS_ENTITY_IDS.conversation, ELEVENLABS_ENTITY_IDS.webhookReceipt].sort(),
+    )
     for (const [entityId, policy] of Object.entries(entities)) {
       const columns = columnsOf(entityId)
       for (const field of policy.allowFields) expect(columns).toContain(field)

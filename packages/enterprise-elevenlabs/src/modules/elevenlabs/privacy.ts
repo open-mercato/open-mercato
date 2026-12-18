@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'elevenlabs.conversations',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller sets voice call record periods according to the purpose of the call and applicable obligations.',
+      },
       subjectKinds: ['customers:person', 'auth:user'],
       identifierKinds: ['person_id', 'user_id'],
       tables: ['elevenlabs_conversations'],
