@@ -7,3 +7,8 @@
 - External skill URLs: none
 - Owner answer AV2b-D1 = A (2026-12-18, plan §7.3 RL-38): build on #13011; D-R5-AV2 superseded. Wave-6 tracker #13099.
 - #13081 (docs registry count) is open at run start; #13074 and #13055 conflict mechanically and are not touched.
+
+## 2026-12-18T10:16:51Z — checkpoint 1
+- Steps 1.1–1.5 landed (1e6844c4f0, 15bb4751ab, 277a9cd4ca, cfdafe5635, 573ae1bbf7). Targeted checks green; see checkpoint-1-checks.md.
+- Decision: availability declares `optionalRequires: ['notifications', 'sales']` (module-coupling R1); the notification link is omitted when sales is disabled.
+- Docs registry test: red only for the pre-existing customer_groups row (#13081 open).

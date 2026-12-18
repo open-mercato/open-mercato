@@ -1,24 +1,29 @@
 # Handoff — 2026-12-18-r5-av2b-commit-conversion
 
-**Last updated:** 2026-12-18T10:30:00Z
+**Last updated:** 2026-12-18T10:16:51Z
 **Branch:** feat/r5-av2b-commit-conversion
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit)
+**PR:** #13108 (draft)
+**Current phase/step:** Phase 2 Step 2.1
+**Last commit:** 573ae1bbf7
 
 ## What just happened
-- Run folder created; prerequisites (AV2a #12975, #13011, WS1 #12775, AV1 #12744, F1 #10011, notificationBuilder) confirmed on origin/main.
+- 1.1 spec amendments (AV2b-D1, lock order, recovery locks, notification rules, D-R5-AV2 superseded).
+- 1.2 wms \ helper shared by the gate, \, \.
+- 1.3 wms \ (covering claims, partial release, \ suffix, hold id in key).
+- 1.4 commit schema, \, notification type, i18n x5 + compat mirrors, docs registry row (count 97).
+- 1.5 \ helper; \ with labels.
+- Checkpoint 1 green (see checkpoint-1-checks.md); docs registry test red only for the pre-existing customer_groups gap (#13081).
 
 ## Next concrete action
-- Step 1.1: spec amendments.
+- Step 2.1: \ + \ command in lib/reservationCommands.ts and commands/reservations.ts.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: not needed (no UI beyond the notification settings list)
+- Dev runtime runnable: not needed (no UI)
 - Browser / UI checks: skipped — no UI change
-- Database/migration state: clean (no migration)
+- Database/migration state: clean (no migration); PG suites run only on testcontainers
 
 ## Worktree
 - Path: .ai/tmp/om-auto-create-pr-loop/r5-av2b-commit-conversion-20261218-105359
