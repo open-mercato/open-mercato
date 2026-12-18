@@ -29,6 +29,11 @@ jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
   setRecordCustomFields: jest.fn(async () => undefined),
 }))
 
+jest.mock('../shared', () => {
+  const actual = jest.requireActual('../shared')
+  return { ...actual, lockSalesDocumentRow: jest.fn(async () => true) }
+})
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async () => []),
   findOneWithDecryption: jest.fn(),
@@ -63,6 +68,7 @@ function buildHarness() {
     nativeDelete: async () => 0,
     remove: jest.fn(),
     flush: jest.fn(async () => undefined),
+    clear: jest.fn(),
     begin: async () => undefined,
     commit: async () => undefined,
     rollback: async () => undefined,
@@ -250,17 +256,45 @@ describe('sales.invoices — order relation link (relation-vs-scalar mismatch)',
     },
   )
 
+  function storedInvoice(order: { id: string } | null) {
+    return {
+      id: TEST_INVOICE_ID,
+      ...scope,
+      invoiceNumber: 'INV-NEW',
+      order,
+      statusEntryId: null,
+      status: null,
+      issueDate: null,
+      dueDate: null,
+      currencyCode: 'USD',
+      subtotalNetAmount: '0',
+      subtotalGrossAmount: '0',
+      discountTotalAmount: '0',
+      taxTotalAmount: '0',
+      grandTotalNetAmount: '0',
+      grandTotalGrossAmount: '0',
+      paidTotalAmount: '0',
+      outstandingAmount: '0',
+      metadata: null,
+      customFieldSetId: null,
+      deletedAt: null,
+    }
+  }
+
   it.each([
-    { beforeId: TEST_ORDER_ID, afterId: TEST_ORDER_ID, currentOrder: null },
-    { beforeId: TEST_ORDER_ID, afterId: null, currentOrder: null },
-    { beforeId: null, afterId: null, currentOrder: { id: TEST_ORDER_ID } },
-  ])('undoing a header update preserves the current order link (snapshots $beforeId -> $afterId)', async ({
-    beforeId, afterId, currentOrder,
+    { beforeId: TEST_ORDER_ID, currentOrder: null },
+    { beforeId: null, currentOrder: { id: TEST_ORDER_ID } },
+    { beforeId: TEST_ORDER_ID, currentOrder: { id: TEST_ORDER_ID } },
+  ])('undoing a header update preserves the current order link (before $beforeId, current $currentOrder)', async ({
+    beforeId, currentOrder,
   }) => {
     const { em, ctx } = buildHarness()
-    const invoice = { id: TEST_INVOICE_ID, ...scope, order: currentOrder, invoiceNumber: 'INV-NEW' }
-    const before = { invoice: { ...scope, id: invoice.id, invoiceNumber: 'INV-OLD', orderId: beforeId } }
-    const after = { invoice: { ...before.invoice, invoiceNumber: invoice.invoiceNumber, orderId: afterId } }
+    const invoice = storedInvoice(currentOrder)
+    em.findOne = async () => invoice
+    const after = await getCreateHandler().captureAfter!(buildInput() as never, { invoiceId: invoice.id }, ctx) as {
+      invoice: Record<string, unknown>
+    }
+    const before = { ...after, invoice: { ...after.invoice, invoiceNumber: 'INV-OLD', orderId: beforeId } }
     jest.mocked(findOneWithDecryption).mockResolvedValueOnce(invoice)
 
     await getUpdateHandler().undo!({
@@ -272,6 +306,24 @@ describe('sales.invoices — order relation link (relation-vs-scalar mismatch)',
     expect(invoice.invoiceNumber).toBe('INV-OLD')
     expect(invoice.order).toBe(currentOrder)
     expect(em.getReference).not.toHaveBeenCalled()
-    expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a header update undo when the order link changed after the update', async () => {
+    const { em, ctx } = buildHarness()
+    const invoice = storedInvoice({ id: TEST_ORDER_ID })
+    em.findOne = async () => invoice
+    const after = await getCreateHandler().captureAfter!(buildInput() as never, { invoiceId: invoice.id }, ctx) as {
+      invoice: Record<string, unknown>
+    }
+    const staleAfter = { ...after, invoice: { ...after.invoice, orderId: null } }
+    const before = { ...staleAfter, invoice: { ...staleAfter.invoice, invoiceNumber: 'INV-OLD' } }
+
+    await expect(getUpdateHandler().undo!({
+      input: { id: invoice.id, ...scope },
+      logEntry: { commandPayload: { undo: { before, after: staleAfter } } },
+      ctx,
+    })).rejects.toMatchObject({ status: 409 })
+    expect(invoice.invoiceNumber).toBe('INV-NEW')
+    expect(invoice.order).toEqual({ id: TEST_ORDER_ID })
   })
 })

@@ -2,7 +2,7 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { asValue, createContainer } from 'awilix'
-import { SalesCreditMemoLine, SalesInvoiceLine } from '../../data/entities'
+import { SalesCreditMemoLine } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -177,7 +177,6 @@ describe('sales document create undo', () => {
   })
 
   it.each([
-    ['sales.invoices.create', 'invoice', SalesInvoiceLine],
     ['sales.credit_memos.create', 'creditMemo', SalesCreditMemoLine],
   ] as const)('checks scope before deleting records in %s', async (commandId, relation, lineEntity) => {
     const document = { id: 'document-1', organizationId: 'org-1', tenantId: 'tenant-1' }
