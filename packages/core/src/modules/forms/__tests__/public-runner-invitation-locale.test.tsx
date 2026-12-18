@@ -210,7 +210,7 @@ describe('PublicFormRunnerPage (#12044)', () => {
     renderWithProviders(<PublicFormRunnerPage mode="personal" token="token" />, { supportedLocales })
 
     await waitFor(() => expect(formRunnerProps.length).toBeGreaterThan(0))
-    expect(document.title).toBe('Ankieta satysfakcji')
+    await waitFor(() => expect(document.title).toBe('Ankieta satysfakcji'))
     expect(localeCalls()).toHaveLength(0)
     expect(refresh).not.toHaveBeenCalled()
   })

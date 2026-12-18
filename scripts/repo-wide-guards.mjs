@@ -375,6 +375,21 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/storefront-ui',
+    workspaceDir: 'packages/storefront-ui',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/__tests__/guards/tokens.test.ts',
+        scans: 'apps/mercato globals.css — storefront tokens shared with the admin keep the admin values',
+      },
+      {
+        path: 'src/__tests__/guards/size-budget.test.ts',
+        scans: 'scripts/check-storefront-ui-budget.mjs — the 45 kB size budget and fixed dependency list',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/cart',
     workspaceDir: 'packages/cart',
     jestConfig: 'jest.config.cjs',
@@ -382,6 +397,17 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/cart/__tests__/session-binding-callers.test.ts',
         scans: 'every packages/* and apps/* source file — `cartService.unlock`/`markConverted` calls and `cart.unlock`/`cart.markConverted` dispatches that omit `checkoutSessionId` (TC-CART-LOCK-03, #12389)',
+      },
+    ],
+  },
+  {
+    workspace: '@open-mercato/ai-assistant',
+    workspaceDir: 'packages/ai-assistant',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/ai_assistant/lib/__tests__/generated-registry-loader.test.ts',
+        scans: 'apps/mercato/src/modules/agent_examples/ai-tools.ts — verifies isolated per-module bundling and read-only tool registration against the real app-module fixture (#12973)',
       },
     ],
   },
