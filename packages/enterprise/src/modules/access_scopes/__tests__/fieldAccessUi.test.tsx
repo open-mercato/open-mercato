@@ -33,9 +33,11 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({ useBackendChrome: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn(() => false) }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
+const runMutationMock = jest.fn(({ operation }: { operation: () => Promise<unknown> }) => operation())
+
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    runMutation: (input: { operation: () => Promise<unknown> }) => runMutationMock(input),
     retryLastMutation: jest.fn(async () => true),
   }),
 }))
@@ -215,6 +217,9 @@ describe('reveal action', () => {
     expect((await screen.findByTestId('field-reveal-value-value_amount')).textContent).toContain('1250.00')
     expect(apiCallMock).toHaveBeenCalledWith('/api/access_scopes/fields/reveal', expect.objectContaining({ method: 'POST' }))
     expect(JSON.parse(apiCallMock.mock.calls[0][1].body)).toEqual({ entityId: DEAL, recordId: RECORD, field: 'value_amount' })
+    expect(runMutationMock).toHaveBeenCalledWith(expect.objectContaining({
+      mutationPayload: { entityId: DEAL, recordId: RECORD, field: 'value_amount' },
+    }))
     fireEvent.click(screen.getByTestId('field-reveal-option-description'))
     fireEvent.click(screen.getByTestId('field-reveal-submit'))
     expect((await screen.findByTestId('field-reveal-error')).textContent).toContain('You cannot reveal this field.')

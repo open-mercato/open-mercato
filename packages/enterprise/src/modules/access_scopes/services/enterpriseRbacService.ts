@@ -6,6 +6,8 @@ import { RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/aut
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import {
   isReadHttpMethod,
@@ -214,7 +216,7 @@ export class EnterpriseRbacService extends RbacService {
 
   override async loadAclWithEntityManager(em: EntityManager, userId: string, scope: AclScope): Promise<AclResult> {
     if (userId.startsWith(API_KEY_PREFIX)) return super.loadAclWithEntityManager(em, userId, scope)
-    const context = await this.loadGrantContext(userId, scope.tenantId, false)
+    const context = await this.loadGrantContext(userId, scope.tenantId, em)
     if (!context) return super.loadAclWithEntityManager(em, userId, scope)
     return this.projectAcl(context, scope.organizationId)
   }
@@ -243,7 +245,7 @@ export class EnterpriseRbacService extends RbacService {
       const ownerId = await this.resolveApiKeyOwnerId(userId)
       return ownerId ? this.userHasAllFeaturesWithEntityManager(em, ownerId, required, scope) : true
     }
-    const context = await this.loadGrantContext(userId, scope.tenantId, false)
+    const context = await this.loadGrantContext(userId, scope.tenantId, em)
     if (!context) return super.userHasAllFeaturesWithEntityManager(em, userId, required, scope)
     return this.authorizeWithGrants(context, required, scope.organizationId)
   }
@@ -524,22 +526,38 @@ export class EnterpriseRbacService extends RbacService {
     return id.startsWith(API_KEY_PREFIX) ? this.resolveApiKeyOwnerId(id) : id
   }
 
-  private async loadGrantContext(
+  /**
+   * Grant snapshots are read on the primary (a replica lagging behind a revoked grant must never be
+   * cached as current), with sealed reads kept like the core ACL loader. With `transactionEm` the
+   * snapshot is read inside the caller's transaction and neither read from nor written to the cache.
+   */
+  private loadGrantContext(
     userId: string,
     scopeTenantId: string | null,
-    useCache = true,
+    transactionEm?: EntityManager,
   ): Promise<GrantContext | null> {
-    const tenantId = normalizeId(scopeTenantId) ?? await this.resolveUserTenantId(userId)
+    return runOnPrimary(() =>
+      runWithSealedReadsKept(() => this.loadGrantContextOnPrimary(userId, scopeTenantId, transactionEm), { driverOutage: true }),
+    )
+  }
+
+  private async loadGrantContextOnPrimary(
+    userId: string,
+    scopeTenantId: string | null,
+    transactionEm?: EntityManager,
+  ): Promise<GrantContext | null> {
+    const tenantId = normalizeId(scopeTenantId) ?? await this.resolveUserTenantId(userId, transactionEm)
     if (!tenantId) return null
     const cacheKey = `${SNAPSHOT_CACHE_PREFIX}:${userId}:${tenantId}`
+    const useCache = !transactionEm
     let snapshot: AccessScopeSnapshot | null = null
     if (useCache && this.accessScopeCache) {
       const cached = await this.accessScopeCache.get(cacheKey)
       if (isAccessScopeSnapshot(cached)) snapshot = cached
     }
     if (!snapshot) {
-      snapshot = await this.querySnapshot(userId, tenantId)
-      if (this.accessScopeCache) {
+      snapshot = await this.querySnapshot(userId, tenantId, transactionEm)
+      if (useCache && this.accessScopeCache) {
         await this.accessScopeCache.set(cacheKey, snapshot, {
           ttl: this.accessScopeTtlMs,
           tags: this.buildAccessScopeTags(userId, tenantId),
@@ -550,9 +568,9 @@ export class EnterpriseRbacService extends RbacService {
     return { userId, tenantId, snapshot: { ...snapshot, grants: snapshot.grants } }
   }
 
-  private async resolveUserTenantId(userId: string): Promise<string | null> {
+  private async resolveUserTenantId(userId: string, transactionEm?: EntityManager): Promise<string | null> {
     const user = await findOneWithDecryption(
-      this.accessScopeEm.fork(),
+      transactionEm ?? this.accessScopeEm.fork(),
       User,
       { id: userId },
       {},
@@ -561,9 +579,9 @@ export class EnterpriseRbacService extends RbacService {
     return normalizeId(user?.tenantId)
   }
 
-  private async querySnapshot(userId: string, tenantId: string): Promise<AccessScopeSnapshot> {
+  private async querySnapshot(userId: string, tenantId: string, transactionEm?: EntityManager): Promise<AccessScopeSnapshot> {
     const inert: AccessScopeSnapshot = { grants: null, descendants: {}, organizationOrder: [] }
-    const em = this.accessScopeEm.fork()
+    const em = transactionEm ?? this.accessScopeEm.fork()
     const user = await findOneWithDecryption(em, User, { id: userId }, {}, { tenantId: null, organizationId: null })
     if (!user) return inert
 
@@ -631,7 +649,10 @@ export class EnterpriseRbacService extends RbacService {
       })),
     }
     if (!hasApplicableGrantRows(assemblyInput)) return inert
-    const globalAcl = await super.loadAcl(userId, { tenantId, organizationId: null })
+    const globalScope = { tenantId, organizationId: null }
+    const globalAcl = transactionEm
+      ? await super.loadAclWithEntityManager(transactionEm, userId, globalScope)
+      : await super.loadAcl(userId, globalScope)
     if (globalAcl.isSuperAdmin && globalAcl.organizations === null) return inert
 
     const grants = assembleResolvedGrants(assemblyInput)

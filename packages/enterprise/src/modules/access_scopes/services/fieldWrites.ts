@@ -130,7 +130,7 @@ export const defaultLoadFieldWriteTargets: FieldWriteTargetLoader = async (conta
         plain = { ...row, ...(await decryptor.decryptEntityPayload(query.entityId, row, query.tenantId, organizationId, { em })) }
       } catch (error) {
         reportTelemetryError(error, { module: 'access_scopes', code: 'access_scopes.field_target_decrypt_failed' })
-        plain = { id, organization_id: organizationId }
+        throw error
       }
     }
     const stored: Record<string, unknown> = {}

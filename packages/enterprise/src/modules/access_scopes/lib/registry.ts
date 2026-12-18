@@ -32,6 +32,7 @@ export type AccessScopeEntityBindings = {
 
 export type AccessScopeRegistry = {
   invalid: boolean
+  failedEntityIds: ReadonlySet<string>
   dimensions: ReadonlyMap<string, Owned<AccessScopeDimension>>
   entities: ReadonlyMap<string, AccessScopeEntityBindings>
   routes: readonly Owned<AccessScopeRouteDeclaration>[]
@@ -51,6 +52,7 @@ const GLOBAL_KEY = '__openMercatoAccessScopesDeclarationRegistry__'
 function createRegistry(invalid: boolean): AccessScopeRegistry {
   return Object.freeze({
     invalid,
+    failedEntityIds: new Set<string>(),
     dimensions: new Map(),
     entities: new Map(),
     routes: Object.freeze([]),
@@ -117,6 +119,7 @@ function buildRegistry(entries: readonly AccessScopeDeclarationEntry[]): AccessS
   }
   return Object.freeze({
     invalid: false,
+    failedEntityIds: new Set<string>(),
     dimensions,
     entities: frozenEntities,
     routes: Object.freeze(routes),
@@ -173,8 +176,13 @@ export function assertAccessScopeDeclarationsAgainstMetadata(context: AccessScop
   writeState({ ...state, metadataChecked: true })
   const issues = validateAccessScopeDeclarations(state.entries, context)
   if (issues.length === 0) return
+  const failedEntityIds = new Set(issues.map((issue) => issue.entityId).filter((entityId): entityId is string => !!entityId))
+  if (failedEntityIds.size > 0) {
+    writeState({ ...state, metadataChecked: true, registry: Object.freeze({ ...state.registry, failedEntityIds }) })
+  }
   logger.error('Access scope declarations do not match entity metadata; affected bindings fail closed per entity', {
     issues: formatAccessScopeDeclarationIssues(issues),
+    failedEntityIds: [...failedEntityIds],
   })
 }
 
@@ -187,6 +195,18 @@ export function getAccessScopeRegistry(): AccessScopeRegistry {
     if (context) assertAccessScopeDeclarationsAgainstMetadata(context)
   }
   return readState()?.registry ?? invalidRegistry
+}
+
+/**
+ * Why principals must be denied on `entityId` regardless of grants: the registry could not be loaded
+ * (bootstrap failure or invalid declarations) or the entity's bindings failed the first-use metadata
+ * check. Null when the entity's declarations are usable.
+ */
+export function accessScopeRegistryDenialFor(entityId: string): string | null {
+  const registry = getAccessScopeRegistry()
+  if (registry.invalid) return 'access_scopes.invalid_registry'
+  if (registry.failedEntityIds.has(entityId)) return 'access_scopes.invalid_binding'
+  return null
 }
 
 export function getAccessScopeEntityBindings(entityId: string): AccessScopeEntityBindings | null {

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { RECORD_ACCESS_META_KEY } from '@open-mercato/shared/lib/access/types'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -37,6 +38,12 @@ export function readProtectedFields(record: unknown): ProtectedField[] {
   return [...byField.values()].sort((left, right) => compareCodeUnits(left.key, right.key))
 }
 
+type RevealMutationContext = {
+  retryLastMutation: () => Promise<boolean>
+  entityId: string
+  recordId: string
+}
+
 type RevealState =
   | { status: 'idle' }
   | { status: 'loading' }
@@ -62,6 +69,9 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
   const t = useT()
   const [selected, setSelected] = React.useState<string | null>(fields[0]?.key ?? null)
   const [states, setStates] = React.useState<Record<string, RevealState>>({})
+  const { runMutation, retryLastMutation } = useGuardedMutation<RevealMutationContext>({
+    contextId: `access_scopes.field-reveal:${recordId}`,
+  })
 
   React.useEffect(() => {
     if (!open) setStates({})
@@ -73,10 +83,14 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
     const fallback = t('access_scopes.fieldReveal.errors.reveal', 'Could not reveal the value.')
     let response: Awaited<ReturnType<typeof apiCall<AccessScopeFieldRevealResponse & { error?: string }>>>
     try {
-      response = await apiCall<AccessScopeFieldRevealResponse & { error?: string }>(FIELD_REVEAL_API, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entityId, recordId, field }),
+      response = await runMutation({
+        context: { retryLastMutation, entityId, recordId },
+        mutationPayload: { entityId, recordId, field },
+        operation: () => apiCall<AccessScopeFieldRevealResponse & { error?: string }>(FIELD_REVEAL_API, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entityId, recordId, field }),
+        }),
       })
     } catch (error) {
       const message = error instanceof Error && error.message.trim().length > 0 && !error.message.startsWith('[internal]')
@@ -93,7 +107,7 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
       ? response.result.error
       : fallback
     setStates((current) => ({ ...current, [field]: { status: 'error', message } }))
-  }, [entityId, recordId, t])
+  }, [entityId, recordId, retryLastMutation, runMutation, t])
 
   const labelOf = (key: string) => fieldLabel?.(key) ?? key
   const selectedState = selected ? states[selected] : undefined

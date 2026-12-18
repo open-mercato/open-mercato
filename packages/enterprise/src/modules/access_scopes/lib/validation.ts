@@ -36,6 +36,7 @@ export type AccessScopeDeclarationIssue = {
   moduleId: string
   code: AccessScopeDeclarationIssueCode
   message: string
+  entityId?: string
 }
 
 export type AccessScopeMetadataContext = {
@@ -51,7 +52,7 @@ const TEAM_SOURCE_KINDS: ReadonlySet<string> = new Set(['owner_team', 'record_te
 const FIELD_SENSITIVITIES: ReadonlySet<string> = new Set(['internal', 'confidential', 'restricted'])
 export const ACCESS_SCOPE_ORGANIZATION_COLUMN = 'organization_id'
 
-type IssueSink = (moduleId: string, code: AccessScopeDeclarationIssueCode, message: string) => void
+type IssueSink = (moduleId: string, code: AccessScopeDeclarationIssueCode, message: string, entityId?: string) => void
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
@@ -258,6 +259,9 @@ function validateRelationshipShape(moduleId: string, binding: AccessScopeRelatio
     || !isNonEmptyString(recordFeatures.read) || !isNonEmptyString(recordFeatures.write))) {
     report(moduleId, 'invalid_relationship', `${where} needs recordFeatures.read and recordFeatures.write to be feature ids`)
   }
+  if (recordFeatures === undefined && (binding.sharing === true || team?.kind === 'assignments')) {
+    report(moduleId, 'invalid_relationship', `${where} enables sharing or record assignments and needs recordFeatures, so their record checks keep the company scope`)
+  }
   if (binding.mode !== 'required') {
     report(moduleId, 'invalid_relationship', `${where} has mode "${String(binding.mode)}" (only "required" is supported)`)
   }
@@ -386,8 +390,10 @@ function computedFieldsOf(bindings: readonly AccessScopeBinding[], entityId: str
 function validateAgainstMetadata(
   entries: readonly AccessScopeDeclarationEntry[],
   context: AccessScopeMetadataContext,
-  report: IssueSink,
+  reportIssue: IssueSink,
 ): void {
+  let boundEntityId: string | undefined
+  const report: IssueSink = (moduleId, code, message) => reportIssue(moduleId, code, message, boundEntityId)
   const requireEntity = (moduleId: string, entityId: string, where: string): boolean => {
     if (context.hasEntity(entityId)) return true
     report(moduleId, 'unknown_entity', `${where} names unknown entity "${entityId}"`)
@@ -411,6 +417,7 @@ function validateAgainstMetadata(
     }
     for (const binding of declarations.bindings ?? []) {
       if (!isNonEmptyString(binding.entityId)) continue
+      boundEntityId = binding.entityId
       const where = `${binding.kind} binding on "${binding.entityId}"`
       if (!requireEntity(moduleId, binding.entityId, where)) continue
       if (binding.kind === 'restriction') {
@@ -447,6 +454,7 @@ function validateAgainstMetadata(
         requireColumns(moduleId, binding.entityId, [...binding.fields, ...sources], where)
       }
     }
+    boundEntityId = undefined
     for (const route of declarations.routes ?? []) {
       if (isNonEmptyString(route.entityId)) requireEntity(moduleId, route.entityId, `Route "${route.path}"`)
     }
@@ -461,7 +469,7 @@ export function validateAccessScopeDeclarations(
   context?: AccessScopeMetadataContext,
 ): AccessScopeDeclarationIssue[] {
   const issues: AccessScopeDeclarationIssue[] = []
-  const report: IssueSink = (moduleId, code, message) => issues.push({ moduleId, code, message })
+  const report: IssueSink = (moduleId, code, message, entityId) => issues.push({ moduleId, code, message, ...(entityId ? { entityId } : {}) })
   const wellFormed = entries.filter((entry) => {
     if (isNonEmptyString(entry?.moduleId) && entry.declarations && typeof entry.declarations === 'object') return true
     report(isNonEmptyString(entry?.moduleId) ? entry.moduleId : 'unknown', 'invalid_entry', 'Declaration entry needs a moduleId and a declarations object')

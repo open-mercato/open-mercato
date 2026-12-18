@@ -15,8 +15,10 @@ import {
   type AccessScopeDeclarationEntry,
   type AccessScopeDeclarations,
 } from '../lib/declarations'
+import { BOOTSTRAP_REGISTRATIONS_FAILED_KEY } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
 import { validateAccessScopeDeclarations, type AccessScopeMetadataContext } from '../lib/validation'
 import {
+  accessScopeRegistryDenialFor,
   assertAccessScopeDeclarationsAgainstMetadata,
   getAccessScopeEntityBindings,
   getAccessScopeRegistry,
@@ -72,6 +74,7 @@ const validDeclarations = defineAccessScopes({
       hierarchy: true,
       sharing: true,
       broadGrant: { read: 'example.deals.view_all' },
+      recordFeatures: { read: 'example.deals.view', write: 'example.deals.manage' },
     }),
     defineParentBinding({ entityId: 'example:deal_note', parent: { entityId: 'example:deal', column: 'deal_id' } }),
     defineFieldBinding({
@@ -218,7 +221,11 @@ describe('access scope declaration validation', () => {
     const relationshipCodes = (binding: Parameters<typeof defineRelationshipBinding>[0]) => codes({ bindings: [defineRelationshipBinding(binding)] })
     expect(relationshipCodes({ entityId: 'example:deal' })).toEqual(['invalid_relationship'])
     expect(relationshipCodes({ entityId: 'example:deal', team: { kind: 'owner_team' } })).toEqual(['invalid_relationship', 'invalid_relationship'])
-    expect(relationshipCodes({ entityId: 'example:deal', team: { kind: 'assignments' } })).toEqual([])
+    const recordFeatures = { read: 'example.deals.view', write: 'example.deals.manage' }
+    expect(relationshipCodes({ entityId: 'example:deal', team: { kind: 'assignments' }, recordFeatures })).toEqual([])
+    expect(relationshipCodes({ entityId: 'example:deal', team: { kind: 'assignments' } })).toEqual(['invalid_relationship'])
+    expect(relationshipCodes({ entityId: 'example:deal', owner: ['owner_user_id'], sharing: true })).toEqual(['invalid_relationship'])
+    expect(relationshipCodes({ entityId: 'example:deal', owner: ['owner_user_id'], sharing: true, recordFeatures })).toEqual([])
     expect(relationshipCodes({ entityId: 'example:deal', owner: ['owner_user_id'], broadGrant: { read: '' } })).toEqual(['invalid_relationship'])
     expect(codes({ bindings: [{ ...defineRelationshipBinding({ entityId: 'example:deal', owner: ['owner_user_id'] }), mode: 'advisory' as 'required' }] }))
       .toEqual(['invalid_relationship'])
@@ -294,6 +301,23 @@ describe('access scope registry', () => {
     const registry = getAccessScopeRegistry()
     expect(registry.invalid).toBe(false)
     expect(registry.entities.has('example:deal')).toBe(true)
+    expect([...registry.failedEntityIds]).toEqual(['example:missing'])
+    expect(accessScopeRegistryDenialFor('example:missing')).toBe('access_scopes.invalid_binding')
+    expect(accessScopeRegistryDenialFor('example:deal')).toBeNull()
+  })
+
+  test('a failed bootstrap makes every entity fail closed', () => {
+    registerAccessScopeDeclarationEntries([entry(validDeclarations)])
+    const globals = globalThis as Record<string, unknown>
+    const key = BOOTSTRAP_REGISTRATIONS_FAILED_KEY
+    const previous = globals[key]
+    globals[key] = true
+    try {
+      expect(accessScopeRegistryDenialFor('example:deal')).toBe('access_scopes.invalid_registry')
+      expect(accessScopeRegistryDenialFor('example:anything')).toBe('access_scopes.invalid_registry')
+    } finally {
+      globals[key] = previous
+    }
   })
 })
 

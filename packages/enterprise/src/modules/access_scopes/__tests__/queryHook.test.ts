@@ -336,4 +336,20 @@ describe('accessScopeQueryHook', () => {
     await expect(hook.decide(PRODUCT, principal('u-buyer', ['catalog.products.view'])))
       .resolves.toEqual({ kind: 'deny', reason: 'access_scopes.rbac_unavailable' })
   })
+
+  it('fails closed for principals when the registry is invalid or an entity failed its metadata check', async () => {
+    const denials: Record<string, string> = { [UNBOUND]: 'access_scopes.invalid_registry', [DEAL]: 'access_scopes.invalid_binding' }
+    const hook = createAccessScopeQueryHook({
+      resolveRbac: () => ({}),
+      resolveTable: tableOf,
+      bindingsOf,
+      registryDenialFor: (entityId) => denials[entityId] ?? null,
+    })
+    expect(hook.governs(UNBOUND)).toBe(true)
+    expect(hook.governs(DEAL)).toBe(true)
+    const subject = principal('u-buyer', ['customers.deals.view'])
+    await expect(hook.decide(UNBOUND, subject)).resolves.toEqual({ kind: 'deny', reason: 'access_scopes.invalid_registry' })
+    await expect(hook.decideWrite(DEAL, subject)).resolves.toEqual({ kind: 'deny', reason: 'access_scopes.invalid_binding' })
+    await expect(hook.decide(UNBOUND, systemAccessSubject(TENANT, 'test'))).resolves.toEqual({ kind: 'unrestricted' })
+  })
 })

@@ -7,7 +7,7 @@ import type {
   RowAccessDecision,
 } from '@open-mercato/shared/lib/access'
 import { buildAccessScopeDecisionTags } from '../lib/cacheTags'
-import { getAccessScopeEntityBindings, type AccessScopeEntityBindings } from '../lib/registry'
+import { accessScopeRegistryDenialFor, getAccessScopeEntityBindings, type AccessScopeEntityBindings } from '../lib/registry'
 import { featureFingerprint, normalizeRequiredFeatures } from '../lib/resolution'
 import {
   buildRowAccessDecision,
@@ -39,6 +39,7 @@ export type AccessScopeQueryHookDeps = {
   resolvePolicy?: (tenantId: string, entityId: string) => Promise<VisibilityPolicyRules | null>
   resolveReportingReach?: (tenantId: string, userId: string) => Promise<RelationshipHierarchyReach>
   bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
+  registryDenialFor?: (entityId: string) => string | null
   resolveExcludedIndexFields?: (entityId: string, tenantId: string) => Promise<string[]>
   ttlMs?: number
 }
@@ -105,6 +106,7 @@ export function shareAccessFor(sharing: boolean, mode: RowAccessMode, ownEntity:
 
 export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): AccessScopeRecordQueryHook {
   const bindingsOf = deps.bindingsOf ?? getAccessScopeEntityBindings
+  const registryDenialFor = deps.registryDenialFor ?? accessScopeRegistryDenialFor
   const ttl = deps.ttlMs ?? DEFAULT_TTL_MS
 
   const resolveRelationships = async (
@@ -180,14 +182,16 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
   }
 
   const decideFor = async (entityId: string, subject: AccessSubject, mode: RowAccessMode): Promise<RowAccessDecision> => {
-    if (!isEntityRowGoverned(bindingsOf(entityId))) return UNRESTRICTED
+    const denial = registryDenialFor(entityId)
+    if (!denial && !isEntityRowGoverned(bindingsOf(entityId))) return UNRESTRICTED
     if (subject.kind === 'system') return UNRESTRICTED
+    if (denial) return { kind: 'deny', reason: denial }
     return decidePrincipal(entityId, subject, mode)
   }
 
   return {
     governs(entityId) {
-      return isEntityRowGoverned(bindingsOf(entityId))
+      return registryDenialFor(entityId) !== null || isEntityRowGoverned(bindingsOf(entityId))
     },
     decide(entityId: string, subject: AccessSubject) {
       return decideFor(entityId, subject, 'read')

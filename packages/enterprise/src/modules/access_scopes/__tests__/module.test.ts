@@ -8,6 +8,9 @@ import { setup } from '../setup'
 import { eventsConfig } from '../events'
 import { extensions } from '../data/extensions'
 import { compareCodeUnits } from '../lib/resolution'
+import { collectDataExitDeclarations } from '@open-mercato/shared/modules/data-exit'
+import dataExit from '../data-exit'
+import fixtureDataExit from '../../access_scope_fixtures/data-exit'
 
 const SPEC_FEATURES = [
   'access_scopes.grants.view',
@@ -77,5 +80,15 @@ describe('access_scopes module skeleton', () => {
     expect(extensions.map((extension) => extension.base).sort()).toEqual(['auth:role', 'auth:user'])
     expect(extensions.every((extension) => extension.extension === 'access_scopes:access_scope_grant')).toBe(true)
     expect(extensions.every((extension) => extension.join.extensionKey === 'subject_id')).toBe(true)
+  })
+})
+
+describe('access scopes data exit', () => {
+  test('both modules ship a data-exit declaration that validates against the shared contract', () => {
+    const declarations = collectDataExitDeclarations([
+      { moduleId: 'access_scopes', declaration: dataExit },
+      { moduleId: 'access_scope_fixtures', declaration: fixtureDataExit },
+    ])
+    expect(declarations.map((entry) => entry.moduleId)).toEqual(['access_scopes', 'access_scope_fixtures'])
   })
 })

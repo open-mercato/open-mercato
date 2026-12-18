@@ -5,6 +5,7 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { concurrentCreateConflict, withUniqueViolationAs } from '../lib/uniqueConflicts'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -164,7 +165,7 @@ const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyU
       policy = em.create(AccessScopeVisibilityPolicy, { tenantId, entityId: input.entityId, ...stored })
       em.persist(policy)
     }
-    await em.flush()
+    await withUniqueViolationAs(() => em.flush(), concurrentCreateConflict)
     await emitPolicySideEffects(ctx, policy)
     await invalidateTenant(ctx, tenantId)
     return { id: policy.id, entityId: policy.entityId, updatedAt: policy.updatedAt.toISOString() }

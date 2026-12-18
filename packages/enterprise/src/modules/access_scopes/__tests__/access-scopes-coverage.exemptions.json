@@ -9,6 +9,7 @@
     "catalog.services.*": "Catalog services are a separate entity without a product binding.",
     "customers.addresses.*": "Addresses belong to people and companies, which are not bound.",
     "customers.companies.*": "Companies are not bound by an access scope binding.",
+    "customers.company_identifiers.*": "Company identifiers belong to companies, which are not bound.",
     "customers.email_conversation_shares.*": "Email conversation shares belong to people and companies, which are not bound.",
     "customers.interaction.recompute_next": "Internal projection refresh run by the system after an interaction change; it reads no request input.",
     "customers.labels.*": "Labels are tenant dictionaries assigned to people and companies, which are not bound.",

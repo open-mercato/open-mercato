@@ -39,7 +39,7 @@ function readBoundedRepeat(pattern: string, start: number): { end: number; unbou
 
 /**
  * Static guard against catastrophic backtracking: rejects backreferences, quantified groups that
- * contain a quantifier or an alternation (`(a+)+`, `(a|ab)*`), bounded repeats above the cap, more
+ * contain a quantifier (optional ones included) or an alternation (`(a+)+`, `(a?){24}`, `(a|ab)*`), bounded repeats above the cap, more
  * than one variable-length repeat (`*`, `+`, `{n,}`, `{n,m}` with m > n, as in `\d*\d*x`) and more
  * than a few optional `?` tokens. Inputs are also capped at `ACCESS_SCOPE_MASK_REGEX_INPUT_MAX`
  * characters before matching.
@@ -110,7 +110,7 @@ export function isMaskPatternSafe(pattern: string): boolean {
       if (pattern[index + 1] === '?' || pattern[index + 1] === '+') index += 1
       if (repeats && lastClosedGroup && (lastClosedGroup.hasQuantifier || lastClosedGroup.hasAlternation)) return false
       const frame = stack[stack.length - 1]
-      if (frame && repeats) frame.hasQuantifier = true
+      if (frame) frame.hasQuantifier = true
       lastClosedGroup = null
       continue
     }
@@ -159,7 +159,8 @@ function stringifyMaskInput(value: unknown): string | null {
 /**
  * Produces the masked form of a value. Deterministic for a given rule and value; `keep_last` and
  * the default mask use a constant-width prefix so the original length is never disclosed, and a
- * value not longer than twice the kept suffix shows no characters at all.
+ * value not longer than twice the kept suffix shows no characters at all. A regex rule that leaves
+ * the value unchanged (no match) falls back to the default mask so the plain value never shows.
  */
 export function applyMaskRule(rule: AccessScopeMaskRule | null | undefined, value: unknown): string {
   if (!rule) return ACCESS_SCOPE_DEFAULT_MASK
@@ -172,7 +173,8 @@ export function applyMaskRule(rule: AccessScopeMaskRule | null | undefined, valu
   if (text === null || text.length > ACCESS_SCOPE_MASK_REGEX_INPUT_MAX || validateMaskRule(rule) !== null) {
     return ACCESS_SCOPE_DEFAULT_MASK
   }
-  return text.replace(new RegExp(rule.pattern, 'g'), rule.replacement)
+  const masked = text.replace(new RegExp(rule.pattern, 'g'), rule.replacement)
+  return masked === text ? ACCESS_SCOPE_DEFAULT_MASK : masked
 }
 
 export function readMaskRule(value: unknown): AccessScopeMaskRule | null {

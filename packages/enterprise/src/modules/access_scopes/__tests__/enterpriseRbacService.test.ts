@@ -17,6 +17,7 @@ import {
   createEm,
   createHierarchy,
   featureMatrix,
+  grant,
   inertDataset,
   organizationMatrix,
   transportDataset,
@@ -46,6 +47,18 @@ describe('EnterpriseRbacService is inert without grants', () => {
         expect(enterpriseAccess.unrestricted).toBe(ossAccess.unrestricted)
         expect(enterpriseAccess.filterOrganizationIds(candidates)).toEqual(ossAccess.filterOrganizationIds(candidates))
       }
+    }
+  })
+
+  it('matches the OSS reading of a role ACL with an empty company list once an unrelated grant applies', async () => {
+    const data = inertDataset()
+    data.grants.push(grant({ subjectKind: 'user', subjectId: 'u-empty', featurePatterns: ['notes.view'], organizationIds: [ORG_A] }))
+    const oss = new RbacService(createEm(inertDataset()), undefined, createHierarchy(data))
+    const enterprise = new EnterpriseRbacService(createEm(data), undefined, createHierarchy(data))
+    for (const organizationId of organizationMatrix) {
+      const scope = { tenantId: TENANT, organizationId }
+      await expect(enterprise.userHasAllFeatures('u-empty', ['sales.view'], scope))
+        .resolves.toBe(await oss.userHasAllFeatures('u-empty', ['sales.view'], scope))
     }
   })
 

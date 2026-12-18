@@ -5,6 +5,7 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { withUniqueViolationAs } from '../lib/uniqueConflicts'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   AccessScopeRecordShare,
@@ -237,7 +238,7 @@ export function createRecordShareCommands(environmentFactory: RecordShareEnviron
       const em = forkEm(ctx)
       let created: AccessScopeRecordShare | null = null
       let existing: AccessScopeRecordShare | null = null
-      await withAtomicFlush(em, [
+      await withUniqueViolationAs(() => withAtomicFlush(em, [
         async () => {
           const [live] = await findLiveRecordShares(em, tenantId, input.entityId, [input.recordId], { grantee })
           if (!live) return
@@ -260,7 +261,7 @@ export function createRecordShareCommands(environmentFactory: RecordShareEnviron
           })
           em.persist(created)
         },
-      ], { transaction: true, label: 'access_scopes.record_shares.create' })
+      ], { transaction: true, label: 'access_scopes.record_shares.create' }), () => shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.exists))
       const effective = await env.isReadRestricted(tenantId, input.entityId)
       const kept = existing as AccessScopeRecordShare | null
       if (kept) return resultOf(kept, false, effective)

@@ -101,6 +101,12 @@ describe('mask rule validation', () => {
     '[a-z]+[a-z]+@',
     '\\d{0,30}\\d{0,30}x',
     'a?a?a?a?a?aaaaa',
+    '(a?){24}b',
+    '(?:a?){24}b',
+    '(a?a?a?a?){8}b',
+    '(.?){32}x',
+    '([a-z]?[a-z]?[a-z]?){10}!',
+    '(a{0,1}){32}b',
   ])('rejects the catastrophic or unbounded pattern %s', (pattern) => {
     expect(isMaskPatternSafe(pattern)).toBe(false)
   })
@@ -124,8 +130,14 @@ describe('mask rule validation', () => {
   test('an accepted pattern masks a capped input in linear time', () => {
     const started = Date.now()
     const masked = applyMaskRule({ kind: 'regex', pattern: '\\d*x', replacement: '' }, '1'.repeat(ACCESS_SCOPE_MASK_REGEX_INPUT_MAX))
-    expect(masked).toBe('1'.repeat(ACCESS_SCOPE_MASK_REGEX_INPUT_MAX))
+    expect(masked).toBe(ACCESS_SCOPE_DEFAULT_MASK)
     expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  test('a regex rule that does not match falls back to the default mask instead of the plain value', () => {
+    const rule = { kind: 'regex' as const, pattern: '\\d{4}$', replacement: '####' }
+    expect(applyMaskRule(rule, 'ACME-12')).toBe(ACCESS_SCOPE_DEFAULT_MASK)
+    expect(applyMaskRule(rule, 'ACME-1234')).toBe('ACME-####')
   })
 
   test('the zod schema reports unsafe patterns with a translatable message', () => {

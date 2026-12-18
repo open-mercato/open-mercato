@@ -6,6 +6,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { concurrentCreateConflict, withUniqueViolationAs } from '../lib/uniqueConflicts'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -257,7 +258,7 @@ const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput
       })
     }
     let created: AccessScopeFieldPolicy | null = null
-    await withAtomicFlush(em, [
+    await withUniqueViolationAs(() => withAtomicFlush(em, [
       () => {
         if (existing) {
           applyValues(existing, values)
@@ -272,7 +273,7 @@ const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput
         applyValues(created, values)
         em.persist(created)
       },
-    ], { transaction: true })
+    ], { transaction: true }), concurrentCreateConflict)
     const policy = (existing ?? created) as AccessScopeFieldPolicy | null
     if (!policy) throw new Error('[internal] field policy was not stored')
     await afterPolicyChange(ctx, policy, { exclusionChanged: !existing })
