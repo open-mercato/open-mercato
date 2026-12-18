@@ -314,7 +314,6 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     setTimezoneLabel(buildTimezoneLabel())
   }, [])
 
-
   const canManage = useCanManageInteractions()
 
   const openCreateEditor = React.useCallback(() => {

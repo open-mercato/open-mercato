@@ -53,7 +53,7 @@ describe('CalendarScreen timezone footer hydration', () => {
       ...options,
       timeZone: options?.timeZone ?? runtimeZone,
     }))
-    jest.spyOn(Date.prototype, 'getTimezoneOffset').mockImplementation(() => ({ UTC: 0, 'Europe/Warsaw': -60, 'Asia/Kolkata': -330 })[runtimeZone] ?? 0)
+    jest.spyOn(Date.prototype, 'getTimezoneOffset').mockImplementation(() => runtimeZone === 'Europe/Warsaw' ? -60 : runtimeZone === 'Asia/Kolkata' ? -330 : 0)
     container = document.createElement('div')
     document.body.appendChild(container)
     window.sessionStorage.clear()
