@@ -597,6 +597,33 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect(view.queryByText('This claim is closed.')).toBeNull()
   })
 
+  it('ignores a previous resolved closure when refreshed detail shows a new closure', async () => {
+    const previousClosedAt = '2026-06-17T10:00:00.000Z'
+    mockClaimResponses(
+      buildClaim({ status: 'closed', closedAt: previousClosedAt }),
+      null,
+      undefined,
+      [statusChange('previous-closure', 'resolved', 'closed', previousClosedAt)],
+    )
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    await waitFor(() => expect(trackerStepIds(view.container)).toContain('resolved:complete'))
+
+    mockClaimResponses(closedAfterRejectionClaim(), null, undefined, closedAfterRejectionEvents)
+    failTimelineRequests(1)
+    act(() => dispatchPortalReconnect())
+
+    expect(await view.findByText('This claim is closed.')).toBeTruthy()
+    expectNeutralClosedClaim(view)
+
+    act(() => dispatchPortalReconnect())
+
+    expect(await view.findByText('This claim was rejected.')).toBeTruthy()
+    expect(trackerStepIds(view.container)).toEqual(['received:complete', 'review:complete', 'decision:ended'])
+  })
+
   it('shows Replace and Delete on submitted claims and deletes a persisted portal attachment after confirmation', async () => {
     mockClaimResponses(buildClaim({ status: 'submitted' }))
 

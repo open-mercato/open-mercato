@@ -43,6 +43,7 @@ test.describe('TC-WC-9272: portal tracker of a rejected or cancelled claim shows
   let orgSlug: string | null = null
   let rejectedClaimId: string | null = null
   let cancelledClaimId: string | null = null
+  const claimIds: string[] = []
   const stamp = uniqueLabel('wc-9272')
   const staffNote = `Packaging shows drop damage ${stamp}`
 
@@ -56,6 +57,7 @@ test.describe('TC-WC-9272: portal tracker of a rejected or cancelled claim shows
     })
     const claimId = claim.id
     expect(claimId).toBeTruthy()
+    claimIds.push(claimId!)
     expect((await submitClaim(staff, adminToken!, claimId!, claim.updatedAt)).status()).toBe(200)
     return claimId!
   }
@@ -107,7 +109,7 @@ test.describe('TC-WC-9272: portal tracker of a rejected or cancelled claim shows
     orgSlug = (await readJsonSafe<{ items: Array<{ slug: string }> }>(organization))?.items[0]?.slug ?? null
     expect(orgSlug).toBeTruthy()
 
-    roleId = (await createCustomerRoleFixture(staff, adminToken, { features: ['portal.account.manage'] })).id
+    roleId = (await createCustomerRoleFixture(staff, adminToken, { features: ['portal.warranty_claims.view'] })).id
     companyId = await createCustomerCompanyFixture(staff, adminToken, `QA Ended tracker ${stamp}`)
     const user = await createCustomerUserFixture(staff, adminToken, { customerEntityId: companyId, roleIds: [roleId] })
     userId = user.id
@@ -128,8 +130,9 @@ test.describe('TC-WC-9272: portal tracker of a rejected or cancelled claim shows
         const claim = await readClaim(staff, adminToken, rejectedClaimId)
         if (claim.status === 'rejected') await moveClaim(rejectedClaimId, 'in_review')
       }
-      await cancelThenDeleteClaimIfPossible(staff, adminToken, rejectedClaimId)
-      await cancelThenDeleteClaimIfPossible(staff, adminToken, cancelledClaimId)
+      for (const claimId of claimIds) {
+        await cancelThenDeleteClaimIfPossible(staff, adminToken, claimId)
+      }
     } finally {
       try {
         await deleteCustomerUserFixture(staff, adminToken, userId)

@@ -213,10 +213,13 @@ function resolveClaimEnding(claim: PortalClaim, events: PortalClaimEvent[]): Cla
     }
   }
   const closure = claim.status === 'closed' ? findLastStatusChange(events, 'closed') : null
-  if (claim.status === 'closed' && !closure?.from) {
+  const closureOrigin = closure && (
+    !claim.closedAt || (closure.createdAt && Date.parse(closure.createdAt) >= Date.parse(claim.closedAt))
+  ) ? closure.from : null
+  if (claim.status === 'closed' && closureOrigin !== 'rejected' && closureOrigin !== 'resolved') {
     return { outcome: 'closed', endedAt: claim.closedAt, stoppedAtStatus: null }
   }
-  if (claim.status === 'rejected' || closure?.from === 'rejected') {
+  if (claim.status === 'rejected' || closureOrigin === 'rejected') {
     return {
       outcome: 'rejected',
       endedAt: findLastStatusChange(events, 'rejected')?.createdAt ?? null,
