@@ -1,16 +1,16 @@
 # Handoff — 2026-12-18-r5-ch1b-session-routes
 
-**Last updated:** 2026-12-18T10:10:00Z
+**Last updated:** 2026-12-18T09:58:58Z
 **Branch:** feat/r5-ch1b-session-routes
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13102 (draft)
+**Current phase/step:** Phase 2 Step 2.1
+**Last commit:** af64ec01d4 — buyer session routes
 
 ## What just happened
-- Run folder created; prerequisites on main verified (CH1a, CA3, CH0a, shared, upgrade actions).
+- Steps 1.1–1.5 landed (spec text, unique indexes, view and steps, plumbing, buyer routes); checkpoint 1 green.
 
 ## Next concrete action
-- Step 1.1: spec text (docs prerequisites of the wave-6 CH1b part).
+- Step 2.1: staff routes GET /sessions and GET /sessions/:id.
 
 ## Blockers / open questions
 - none

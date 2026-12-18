@@ -7,3 +7,9 @@
 - External skill URLs: none
 - Owner decisions applied: D-CH1b-1 = A (checkout.register-schedules at 0.12.0), D-CH1b-2 = A (no step skipping).
 - Prerequisites on origin/main bde665a5ee: all present (grep).
+
+## 2026-12-18T09:58:58Z — checkpoint 1 (Steps 1.1–1.5)
+- Draft PR #13102 opened and claimed (lock ref refs/om-locks/pr-13102, claim comment 7836617590).
+- Checkout unit suite and typecheck green; db:generate quiet for checkout after the @Unique fix.
+- Decision: mutation-guard resourceKind is `checkout.session` (the optimistic-lock resource kind, cart precedent `cart.cart`), logged as PLAN D7.
+- Decision: `completedSteps` never lists `review` (submit completes it); `availableTransitions` is empty once the session left `open`.
