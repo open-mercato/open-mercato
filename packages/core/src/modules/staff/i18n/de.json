@@ -2131,6 +2131,7 @@
   "staff.timesheets.errors.projectsKpis": "Projekt-KPIs konnten nicht geladen werden.",
   "staff.timesheets.errors.savePreference": "Zeiterfassungseinstellung konnte nicht gespeichert werden.",
   "staff.timesheets.errors.segmentCreate": "Zeiteintragssegment konnte nicht erstellt werden.",
+  "staff.timesheets.errors.segmentEndBeforeStart": "Ein Segment kann nicht enden, bevor es beginnt.",
   "staff.timesheets.errors.selectSingleOrganization": "Wählen Sie eine einzelne Organisation aus, um Ihre eigenen Zeiteinträge zu sehen.",
   "staff.timesheets.errors.staffMemberNotFound": "Mitarbeiter nicht gefunden oder nicht zugänglich.",
   "staff.timesheets.errors.taskAlreadyClaimed": "Jemand anderes hat diese Aufgabe bereits übernommen.",

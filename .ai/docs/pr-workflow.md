@@ -91,8 +91,9 @@ conventional-commit type as the starting point:
 
 ## Release lines and backports
 
-Every PR targets `main`, the next minor; released minors live on `release/vX.Y.x` and take fixes
-only (CONTRIBUTING.md § Releasing). A fix users of a released line need gets
+PRs target `main`, the next minor, by default. Released minors live on `release/vX.Y.x` and take fixes
+only. See the [release guide](../../CONTRIBUTING.md#releasing) for backports and urgent hotfixes.
+A fix users of a released line need gets
 `backport release/vX.Y.x` — the default for `priority-high`/`priority-extreme` bugs, security
 fixes and regressions that exist on that line; never for features or refactors. Find the newest
 line with `git branch -r --list 'origin/release/v*'`.
@@ -108,6 +109,9 @@ line with `git branch -r --list 'origin/release/v*'`.
   the release-line QA pass before each release covers backports (§ Batch QA). When the
   cherry-pick conflicted and was resolved by hand, the reviewer adds `needs-human-qa` to the
   backport PR so a tester looks at it in that pass; it does not block the merge.
+- If a conflicted backport has already merged, review the documented maintainer decision and
+  the forward-port disposition in the repair PR.
+  [Repairing a merged backport](../../CONTRIBUTING.md#repairing-a-merged-backport)
 - Auto-skills never push to `release/v*`, never merge into it outside a reviewed PR, and never
   dispatch Release cut, Release or Release publish, and never create or delete `v*` tags (a tag
   starts a publish) — those are maintainer actions.
