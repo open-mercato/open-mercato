@@ -26,16 +26,9 @@ import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-<<<<<<< HEAD
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
-=======
-import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
-import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { redactCliArgs, redactCliText } from './lib/cli-output'
-import { parseReinstallRedisConnection, resetRedisForReinstall } from './lib/redis-reinstall-reset'
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
@@ -1728,13 +1721,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       }
       pushUser('Superadmin', '👑', email, password)
       if (!skipDemoUsers) {
-<<<<<<< HEAD
-        pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
-        pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
-=======
         pushUser('Admin', '🧰', adminEmailDerived, derivedSecrets.adminPassword ?? password)
         pushUser('Employee', '👷', employeeEmailDerived, derivedSecrets.employeePassword ?? password)
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
       }
       console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
@@ -1743,21 +1731,11 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-<<<<<<< HEAD
-<<<<<<< HEAD
-          password: createdPasswords.get(entry.email.toLowerCase()) ?? password,
-=======
-          password: parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
-            ? '[redacted]'
-            : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
-=======
           password: integrationMode
             ? '[redacted]'
             : isProduction
-              ? entry.email.toLowerCase() === email.toLowerCase() ? resolveInitSuperadminDisplayPassword(entry.password) : '****'
+              ? entry.email.toLowerCase() === email.toLowerCase() ? 'as provided' : '****'
               : entry.password,
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
