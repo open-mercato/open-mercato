@@ -26,7 +26,7 @@ Add an opt-in union for API authentication. Preserve legacy boolean metadata and
 
 The typed modes leave the staff identity unset. Customer sessions are validated with the existing customer verifier, including tenant, organization, revocation, and token audience checks. The SSO module registers the canonical SCIM resolver through DI. The resolver owns token validation, the configured SCIM rate limiter, SSO configuration checks, and protocol responses. The handler retains route-specific authorization.
 
-The existing admission hooks may reject a typed authenticated request. Successful responses cannot short-circuit authentication in these modes. Custom routes may use their own admission and authentication semantics. The in-process staff AI caller rejects typed modes instead of invoking a handler without its declared dispatcher context.
+Admission hooks may reject a customer or SCIM request before authentication. Their successful responses cannot short-circuit those two modes. Custom routes may use their own admission and authentication semantics. The in-process staff AI caller rejects typed modes instead of invoking a handler without its declared dispatcher context.
 
 ## Data Models
 
