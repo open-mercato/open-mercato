@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec rev 6.6: re-land table, privacy paragraph, error codes and changelog | inline | todo | — |
+| 1 | 1.1 | Spec rev 6.6: re-land table, privacy paragraph, error codes and changelog | inline | done | 0ae727ff04 |
 | 2 | 2.1 | Conversation entities, schema migration, snapshot and data-exit allowlists | inline | todo | — |
 | 2 | 2.2 | Privacy class assisted_selling.conversations with export handler and DI key | inline | todo | — |
 | 2 | 2.3 | Encryption maps and the encryption-map backfill migration | inline | todo | — |
