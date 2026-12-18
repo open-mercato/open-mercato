@@ -1013,6 +1013,7 @@ test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org sc
     expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()
     superToken = await getAuthToken(request, 'superadmin')
 
+    const bootstrapToken = superToken
     const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
       token: superToken,
       data: { name: `QA GDPR Return ${randomUUID()}` },
@@ -1020,7 +1021,7 @@ test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org sc
     expect(tenantResponse.status()).toBe(201)
     const tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'Expected an isolated tenant ID')
     sharedCleanup.unshift((cleanupRequest) =>
-      deleteGeneralEntityIfExists(cleanupRequest, superToken, '/api/directory/tenants', tenantId),
+      deleteGeneralEntityIfExists(cleanupRequest, bootstrapToken, '/api/directory/tenants', tenantId),
     )
     expect(tenantId).not.toBe(getTokenContext(superToken).tenantId)
 
@@ -1030,14 +1031,34 @@ test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org sc
       name: ownName,
       tenantId,
     }
-    sharedCleanup.unshift((cleanupRequest) => deleteOrganizationIfExists(cleanupRequest, superToken, ownOrg.id))
+    sharedCleanup.unshift((cleanupRequest) => deleteOrganizationIfExists(cleanupRequest, bootstrapToken, ownOrg.id))
     const foreignName = `QA GDPR Foreign ${randomUUID()}`
     foreignOrg = {
       id: await createOrganizationFixture(request, superToken, { name: foreignName, tenantId }),
       name: foreignName,
       tenantId,
     }
-    sharedCleanup.unshift((cleanupRequest) => deleteOrganizationIfExists(cleanupRequest, superToken, foreignOrg.id))
+    sharedCleanup.unshift((cleanupRequest) => deleteOrganizationIfExists(cleanupRequest, bootstrapToken, foreignOrg.id))
+
+    const operatorName = `qa-gdpr17-operator-${randomUUID()}`
+    const operatorRoleId = await createRoleFixture(request, bootstrapToken, { name: operatorName, tenantId })
+    sharedCleanup.unshift((cleanupRequest) => deleteRoleIfExists(cleanupRequest, bootstrapToken, operatorRoleId))
+    const operatorAcl = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+      token: bootstrapToken,
+      data: { roleId: operatorRoleId, tenantId, isSuperAdmin: true, features: ['*'], organizations: null },
+    })
+    expect(operatorAcl.status()).toBe(200)
+    const operatorEmail = `${operatorName}@example.com`
+    const operatorPassword = `Aa123!${randomUUID()}`
+    const operatorId = await createUserFixture(request, bootstrapToken, {
+      email: operatorEmail,
+      password: operatorPassword,
+      organizationId: ownOrg.id,
+      roles: [operatorRoleId],
+    })
+    sharedCleanup.unshift((cleanupRequest) => deleteUserIfExists(cleanupRequest, bootstrapToken, operatorId))
+    superToken = await getAuthToken(request, operatorEmail, operatorPassword)
+    expect(getTokenContext(superToken).tenantId).toBe(tenantId)
 
     ;[ownReturnToken, foreignReturnToken] = await Promise.all([
       createScopedReturnUser(
