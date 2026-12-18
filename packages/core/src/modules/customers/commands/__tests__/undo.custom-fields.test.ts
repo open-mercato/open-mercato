@@ -114,6 +114,8 @@ function createMockContext(deps: {
           return em
         case 'dataEngine':
           return engine
+        case 'moduleConfigService':
+          return undefined
         case 'organizationHierarchyService':
           return { resolveAncestorIds: async () => [] }
         default:
