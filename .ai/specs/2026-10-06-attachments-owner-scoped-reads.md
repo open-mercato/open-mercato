@@ -97,6 +97,19 @@ Behaviour, in order:
    Cache writes happen in the background and a write failure is reported separately without
    changing the response. Vector input never reaches Sharp.
 
+   The shared local thumbnail cache reserves space before each write across all partitions and
+   attachments. It keeps at most 256 MiB of thumbnails and 2,048 files, evicting the oldest
+   renditions by modification time. The next admitted write also prunes existing cache files.
+   A writer skips caching if another writer holds the cache lock. If the owner exits abruptly,
+   an operator can remove the abandoned `storage/.cache/thumbnails/.write-lock` directory after
+   confirming that the writer has stopped. Cache reads and image rendering remain available.
+
+   The HTTP image route uses the existing rate limiter before database, storage or image work.
+   It allows 120 requests per minute per authenticated tenant/principal or trusted client IP.
+   Anonymous requests without a trusted client IP share a 600-per-minute bucket. The route
+   returns 429 with `Retry-After` on an exhausted budget and 503 when enabled rate limiting is
+   unavailable. These HTTP budgets do not apply to calls through `readScopedForOwner`.
+
 Every refusal after step 1 is a 404, with two exceptions: a refusal from the rendition pipeline
 keeps its status (400, 413 or 422, step 6), and a row whose partition has no `AttachmentPartition`
 record is a 500 (`[internal] Attachment partition is not configured`), a server misconfiguration
@@ -380,6 +393,9 @@ Regression proofs:
 
 ## Changelog
 
+- 2026-12-19 — #13178 adds HTTP rendition request budgets and bounds the shared local thumbnail
+  cache. Route tests exercise ordinary requests against mocked limiter decisions, and cache tests
+  verify cross-partition eviction, write contention and recovery after a failed write.
 - 2026-10-13 — Review: reconciled with the attachment access resolver design (#6726).
   `readScopedForOwner` is classified as a trusted, request-facing boundary that must refuse rows
   protected by a matching resolver requirement once resolvers ship; the resolver spec has the

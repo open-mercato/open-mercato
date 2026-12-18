@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+
 const mockSharp = jest.fn()
 jest.mock('sharp', () => ({
   __esModule: true,
@@ -56,11 +58,17 @@ const mockStorageDriverFactory = {
   })),
 }
 
+const mockRateLimiter = {
+  trustProxyDepth: 0,
+  consume: jest.fn(),
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (key: string) => {
       if (key === 'em') return mockEm
       if (key === 'storageDriverFactory') return mockStorageDriverFactory
+      if (key === 'rateLimiterService') return mockRateLimiter
       return null
     },
   })),
@@ -73,6 +81,61 @@ describe('attachments image route for an anonymous visitor', () => {
 
   beforeAll(async () => {
     GET = (await import('../image/[id]/[[...slug]]/route')).GET
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockRateLimiter.trustProxyDepth = 0
+    mockRateLimiter.consume.mockResolvedValue({ allowed: true })
+  })
+
+  it.each([
+    { depth: 0, key: 'anonymous', limit: '600' },
+    { depth: 1, key: 'ip:192.0.2.10', limit: '120' },
+  ])('enforces the anonymous budget with trusted proxy depth $depth', async ({ depth, key, limit }) => {
+    mockRateLimiter.trustProxyDepth = depth
+    mockRateLimiter.consume.mockResolvedValueOnce({ allowed: false, remainingPoints: 0, msBeforeNext: 1500 })
+    const request = new Request('http://localhost/api/attachments/image/global-logo?width=320', {
+      headers: { 'x-forwarded-for': '192.0.2.10' },
+    }) as Parameters<ImageRoute['GET']>[0]
+
+    const response = await GET(request, { params: Promise.resolve({ id: 'global-logo' }) })
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('2')
+    expect(response.headers.get('X-RateLimit-Limit')).toBe(limit)
+    expect(mockRateLimiter.consume).toHaveBeenCalledWith(key, expect.objectContaining({ duration: 60 }))
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockStorageDriverFactory.resolveForPartition).not.toHaveBeenCalled()
+    expect(mockSharp).not.toHaveBeenCalled()
+  })
+
+  it('uses the tenant and authenticated principal even with a trusted client IP', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce({ sub: 'reader', tenantId: 'tenant-1', orgId: 'org-1' })
+    mockRateLimiter.trustProxyDepth = 1
+    mockRateLimiter.consume.mockResolvedValueOnce({ allowed: false, remainingPoints: 0, msBeforeNext: 1000 })
+    const request = new Request('http://localhost/api/attachments/image/att-logo', {
+      headers: { 'x-forwarded-for': '192.0.2.10' },
+    }) as Parameters<ImageRoute['GET']>[0]
+
+    const response = await GET(request, { params: Promise.resolve({ id: 'att-logo' }) })
+
+    expect(response.status).toBe(429)
+    expect(mockRateLimiter.consume).toHaveBeenCalledWith(
+      'principal:tenant-1:reader', expect.objectContaining({ points: 120 }),
+    )
+    expect(mockSharp).not.toHaveBeenCalled()
+  })
+
+  it('returns 503 without rendering when the rate limiter is degraded', async () => {
+    mockRateLimiter.consume.mockResolvedValueOnce({ allowed: true, degraded: true })
+    const request = new Request('http://localhost/api/attachments/image/global-logo') as Parameters<ImageRoute['GET']>[0]
+
+    const response = await GET(request, { params: Promise.resolve({ id: 'global-logo' }) })
+
+    expect(response.status).toBe(503)
+    expect(mockStorageDriverFactory.resolveForPartition).not.toHaveBeenCalled()
+    expect(mockSharp).not.toHaveBeenCalled()
   })
 
   it.each([
