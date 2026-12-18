@@ -144,13 +144,16 @@ test('canonical row policy gates lock APIs and reauthorizes an already queued de
     await expect(page.getByText(`Lock RAF visible ${marker}`, { exact: true })).not.toBeVisible()
     await page.screenshot({ path: testInfo.outputPath('row-provider-revoked.png'), fullPage: true })
   } finally {
-    await queue.close()
-    if (instance && token && visibleId && lockToken) await fixtureRequest('POST', '/api/record_locks/release', { resourceKind: 'customers.deal', resourceId: visibleId, token: lockToken, reason: 'cancelled' })
-    await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::uuid[])', [tenantId, [marker, fieldMarker]]))
-    await deleteEntityIfExists(request, adminToken, '/api/customers/deals', hiddenId)
-    await deleteEntityIfExists(request, adminToken, '/api/customers/deals', visibleId)
-    await deleteUserIfExists(request, superToken, userId)
-    await deleteRoleIfExists(request, superToken, roleId)
-    await saveRecordLockSettings(request, superToken, previousSettings)
+    try {
+      await queue.close()
+      if (instance && token && visibleId && lockToken) await fixtureRequest('POST', '/api/record_locks/release', { resourceKind: 'customers.deal', resourceId: visibleId, token: lockToken, reason: 'cancelled' })
+      await withClient((client) => client.query('delete from notifications where tenant_id=$1 and source_entity_id=any($2::uuid[])', [tenantId, [marker, fieldMarker]]))
+      await deleteEntityIfExists(request, adminToken, '/api/customers/deals', hiddenId)
+      await deleteEntityIfExists(request, adminToken, '/api/customers/deals', visibleId)
+      await deleteUserIfExists(request, superToken, userId)
+      await deleteRoleIfExists(request, superToken, roleId)
+    } finally {
+      await saveRecordLockSettings(request, superToken, previousSettings)
+    }
   }
 })
