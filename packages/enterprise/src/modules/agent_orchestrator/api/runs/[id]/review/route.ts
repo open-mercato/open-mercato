@@ -81,8 +81,7 @@ export async function POST(req: Request, ctx: RouteContext) {
   const commandCtx: CommandRuntimeContext = {
     container,
     auth: {
-      sub: auth.sub,
-      tenantId: auth.tenantId,
+      ...auth,
       orgId: organizationId,
     } as CommandRuntimeContext['auth'],
     organizationScope: null,

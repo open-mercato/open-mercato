@@ -550,7 +550,7 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
             __paymentReconciliation: {
               version: 1,
               status: 'required',
-              detectedAt: expect.any(String),
+              detectedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
               observedStatus: 'failed',
               resolution: null,
             },

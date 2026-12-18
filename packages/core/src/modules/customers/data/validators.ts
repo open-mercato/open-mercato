@@ -429,8 +429,8 @@ export const tagCreateSchema = scopedSchema.extend({
     .max(80)
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().min(1).max(120),
-  color: z.string().max(30).optional(),
-  description: z.string().max(400).optional(),
+  color: z.string().max(30).optional().nullable(),
+  description: z.string().max(400).optional().nullable(),
 })
 
 export const tagUpdateSchema = z
@@ -1099,6 +1099,8 @@ export const personCompanyLinkDeleteSchema = scopedSchema
 export type PersonCompanyLinkCreateInput = z.infer<typeof personCompanyLinkCreateSchema>
 export type PersonCompanyLinkUpdateInput = z.infer<typeof personCompanyLinkUpdateSchema>
 export type PersonCompanyLinkDeleteInput = z.infer<typeof personCompanyLinkDeleteSchema>
+
+export { dealStatusVocabularySchema, saveDealStatusVocabularySchema } from './dealStatusVocabulary'
 
 export const DEAL_TIMELINE_SAVED_VIEW_VERSION = 1 as const
 
