@@ -298,6 +298,8 @@ Records each approval e-mail sent, so every recipient gets each e-mail exactly o
 
 Constraint: unique `(tenant_id, approval_id, kind, recipient_key)`. The subscriber skips a recipient that already has a row, and writes the row after `sendEmail` resolves. Only a crash between the send and the write can resend one e-mail. The migration that creates the table has a real `down()`.
 
+`approval_id` is a foreign key to `customer_purchase_approvals` with `on delete cascade`; `kind` has a check constraint. The table holds ids only and has no encryption map. It belongs to the privacy class `customer_groups.purchase_approvals`: erasing a portal user deletes the ledger rows whose `recipient_key` is that user (§8.4).
+
 ### 5.7 `CustomerAssortmentOverride` (`customer_assortment_overrides`) — added 2026-09-16
 
 One **optional** row per customer, carrying a catalog-visibility rule that applies to that customer alone, above and below whatever their groups grant. Absent row — the common case — means "this customer's assortment comes entirely from their groups," and resolves to a value byte-identical to the group-only result, which is what keeps that buyer sharing storefront cache entries with their group peers ([Buyer-Scoped Catalog Visibility](./2026-08-21-buyer-scoped-catalog-visibility.md) §3.7).
@@ -802,7 +804,7 @@ Everything Phases 3–4 add is additive. Nothing shipped in #6709 is renamed or 
 | Schedules | `expire-approvals` and `credit-exposure-audit` (§11) are registered by `seedDefaults` for new tenants and by the `configs` upgrade action `customer_groups.register-schedules` for existing tenants (#8822) | Additive |
 | Module dependency | Credit accounts resolve their currency with `resolveCurrency`, which reads `currencyPrecisionService` (`currencies` module) and has no ISO fallback; without it, or without an active currency row, `POST …/credit-accounts` answers `400 credit_currency_unsupported` (RL-13, §5.4). The former "2 dp assumed" fallback never shipped, so nothing existing changes | Deployment requirement |
 | Environment | Approval e-mails need `PLATFORM_PORTAL_BASE_URL` in production (§10.2). Documented in `UPGRADE_NOTES.md` and `apps/mercato/.env.example` (mirrored into the create-app template) | Deployment requirement |
-| Operator settings | `ModuleConfigService` keys `customer_groups.approval_expiry_days` and `customer_groups.approval_emails_enabled`, documented in the user docs (`apps/docs`) | Additive |
+| Operator settings | `ModuleConfigService` keys `customer_groups.approval_expiry_days`, `customer_groups.approval_emails_enabled` and `customer_groups.approval_email_locale` (tenant row, with a global row as the instance default), documented in the user docs (`apps/docs/docs/user-guide/customers/purchase-approvals.mdx`) | Additive |
 | ACL features | Five staff features, two portal features (§9.1) | Additive, then frozen |
 | API routes | New staff routes under `/api/customer_groups/customer-groups/`, new portal routes under `/api/customer_groups/portal/` (§9) | Additive |
 | Behaviour | Thresholds already stored on groups start to apply: Phase 2 stored `approval_required_above` and `min_order_value` but nothing read them. A threshold with no `terms_currency_code` is read in the organization's base currency (D-R5-37), so a single-currency tenant keeps working without a data change; carts in other currencies require approval (D-R5-4). Only an organization without a base currency sees every cart require approval. Recorded in `UPGRADE_NOTES.md` | Behaviour change, documented |
@@ -1004,7 +1006,7 @@ type ApprovalEventPayload = {   // approval.requested | .approved | .rejected | 
 |---|---|---|
 | `customer_groups.credit.limit_exceeded` | `credit.limit_exceeded`; also the `credit-exposure-audit` worker for a drifting account whose exposure is above its limit | The company's `account_manager` (`customers.CustomerEntityRole`); without one, staff holding `customer_groups.credit.manage` in the organization. Links to the order when `sourceType` is `'order'`, otherwise to the company |
 | `customer_groups.credit.reinstatement_refused` | A refused reinstatement (§6.5, D-R5-CG1), any reason | Same recipients as `credit.limit_exceeded`. Links to the order. For a `limit_exceeded` refusal it replaces the `credit.limit_exceeded` notification for that order, so the operator gets one notification |
-| `customer_groups.approval.requested` | `approval.requested` with policy `merchant` or `both` | Staff holding `customer_groups.approvals.decide` in the organization. Links to the company's detail page until the staff approvals page ships (D-R5-CG4) |
+| `customer_groups.approval.requested` | `approval.requested` with policy `merchant` or `both`, and the request is still pending | Staff holding `customer_groups.approvals.decide` in the organization. Links to the company's detail page until the staff approvals page ships (D-R5-CG4) |
 
 **E-mail to buyer-side users** through the shared `sendEmail` pipeline, with templates and i18n in this module:
 
@@ -1014,6 +1016,10 @@ type ApprovalEventPayload = {   // approval.requested | .approved | .rejected | 
 | `approval.approved`, `.rejected`, `.expired` | The requester, when a `customer_user` |
 
 The e-mail link points into the customer portal, built with `urlForCustomerOrg` (`customer_accounts/lib/customerUrl.ts`). That helper requires `PLATFORM_PORTAL_BASE_URL` in production and throws without it, so the variable is a deployment requirement of this feature (§8.4). Before sending a `requested` e-mail the subscriber re-reads the request and skips it when it is no longer pending. Each sent e-mail is recorded in the delivery ledger (§5.6a), so a redelivered event does not send it twice. A failed send calls `reportError`.
+
+**Re-check and failures (CG8).** Before either channel of `approval.requested` runs, the subscriber reads the request through `customerPurchaseApprovalService.getApproval`; when it is missing or no longer `pending` (derived expiry included), it sends neither the notification nor the e-mails. A failed recipient lookup, send or notification is reported and the subscriber rethrows, so the persistent bus redelivers; the ledger then sends only to recipients without a row. Recipient queries are scoped to the approval's tenant and organization, take active, non-deleted users ordered by id, and decrypt the address (`customer_accounts:customer_user`) before sending; a value that is not an address is skipped and reported.
+
+**Rendering (CG8).** The notification body and every e-mail show `amountGross` as `{amount} {currencyCode}`, the amount exactly as stored. E-mails are written in the tenant's `customer_groups.approval_email_locale` when it names a locale the platform serves, otherwise in the platform locale (`OM_FORCE_LOCALE`, else the default); portal users carry no language of their own. The e-mail links to the portal root of the approval's organization. The staff notification links to the company page (`/backend/customers/companies-v2/{customerId}`) when the `customers` module is enabled, and carries no link otherwise. The decision note is not in the e-mail; portal users read it in the portal (RL-35).
 
 E-mail is on by default and can be switched off per tenant through `ModuleConfigService` (key `customer_groups.approval_emails_enabled`), for integrators who notify through their own storefront (D-R5-6). Every eligible decider is notified; the first decision closes the slot (§6.6). A notification for a staff requester (`approval.decided`) is not declared in Release 5, because no Release 5 path creates a staff-requested approval (X7).
 
@@ -1368,6 +1374,16 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 ---
 
 ## 18) Changelog
+
+### 2026-12-18 (Release 5 re-landing step CG8 implemented, #13165)
+
+- CG8 implemented: the in-app type `customer_groups.approval.requested` for staff holding `customer_groups.approvals.decide` (policy `merchant` or `both`, organization-restricted, one notification per approval through its group key); the buyer-decider e-mails on `approval.requested` (policy `buyer` or `both`, requester excluded, at most 100) and the requester e-mail on `approval.approved`, `.rejected` and `.expired` (customer-user requesters only, never on `.withdrawn`); four persistent subscribers; the delivery ledger `customer_purchase_approval_email_deliveries` (§5.6a) with a real `down()`. `customer_purchase_approvals` keeps its 28 columns (no e-mail timestamps, B7).
+- Ledger kinds follow the status (`requested`, `approved`, `rejected`, `expired`); a row is written per recipient after `sendEmail` resolves, a racing second write is a no-op on the unique key, and the FK cascades with the approval. Sends run under `Promise.allSettled`; every failure is reported (`customer_groups.approval_email_failed`, `.approval_notification_failed`, `.approval_email_recipients_failed`, `.approval_email_recipient_unusable`, `.approval_event_scope_mismatch`) and the subscriber rethrows one `AggregateError`, so the bus redelivers.
+- Payload `amountGross` is read as a `MoneySnapshot` and shown everywhere as `{amount} {currencyCode}`, the snapshot amount exactly. Recipient queries filter tenant and organization, active and non-deleted users, ordered by id; addresses are decrypted (`customer_accounts:customer_user`) and a value that is not an address is skipped and reported. A payload whose scope differs from the subscriber scope is skipped and reported.
+- The staff notification links to `/backend/customers/companies-v2/{customerId}` when `customers` is enabled; the `customers` optional dependency is the one CG4 (#13134) declared.
+- Owner answers (2026-12-18, RL-46/RL-47): D-CG8-1 = C, e-mails use the tenant key `customer_groups.approval_email_locale` when it names a served locale, otherwise the platform locale. D-CG8-2 = A, the ledger table is in the `customer_groups.purchase_approvals` privacy class and a portal user's rows are deleted on erasure; data exit exports the rows without `recipient_key`. D-CG8-3 = A, one pending re-read through `getApproval` gates both the e-mails and the staff notification.
+- Docs: the notification-delivery registry row, the user guide page `user-guide/customers/purchase-approvals` (approver model, who is told how, `approval_expiry_days`, `approval_emails_enabled`, `approval_email_locale`, `PLATFORM_PORTAL_BASE_URL`), the `.env.example` comment and the upgrade-notes fragment.
+- Tests: unit suites for the recipients (real encryption), e-mails, notification, subscribers and privacy; a PostgreSQL ledger suite; Playwright TC-CGRP-038 for the decided e-mails. The `requested` channels cannot be driven over HTTP until the cart requests approvals (CA7). Batched RBAC checks stay a follow-up (#8461).
 
 ### 2026-12-18 (Release 5 re-landing step CG4 implemented, #13134)
 
