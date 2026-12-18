@@ -1859,8 +1859,24 @@ describe('init command failure output', () => {
 
   it('passes valid production credentials to auth setup without bypassing policy', async () => {
     const previousEnv = { ...process.env }
-<<<<<<< HEAD
-=======
+    jest.spyOn(console, 'error').mockImplementation()
+    jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({ authSetup })
+    process.env.NODE_ENV = 'production'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Unique-Owner-937!'
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users', '--skip-password-policy'])).toBe(0)
+      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Unique-Owner-937!']))
+      expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
+  it.each(['environment', 'argument', 'normalized production'])('keeps supplied production passwords out of init output (%s)', async (source) => {
+    const previousEnv = { ...process.env }
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
     const authSetup = jest.fn().mockResolvedValue(undefined)
@@ -1886,20 +1902,16 @@ describe('init command failure output', () => {
   it('reports the production owner password source and masks generated demo passwords', async () => {
     const previousEnv = { ...process.env }
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
     jest.spyOn(console, 'error').mockImplementation()
-    jest.spyOn(console, 'log').mockImplementation()
     const authSetup = jest.fn().mockResolvedValue(undefined)
     mockInitDependencies({ authSetup })
     process.env.NODE_ENV = 'production'
+    process.env.LC_ALL = 'en'
     process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Unique-Owner-937!'
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
     try {
       const mercato = await import('../mercato')
-<<<<<<< HEAD
-      expect(await mercato.run(['node', 'mercato', 'init', '--no-demo-users', '--skip-password-policy'])).toBe(0)
-      expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Unique-Owner-937!']))
-      expect(authSetup.mock.calls[0][0]).not.toContain('--skip-password-policy')
-=======
       expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
       const output = consoleLogSpy.mock.calls.map((args) => args.join(' ')).join('\n')
       expect(output).not.toContain('Unique-Owner-937!')
@@ -1909,7 +1921,6 @@ describe('init command failure output', () => {
       expect(output).not.toContain(process.env.OM_INIT_ADMIN_PASSWORD)
       expect(output).not.toContain(process.env.OM_INIT_EMPLOYEE_PASSWORD)
       expect(output).toContain('Password:  ****')
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
     } finally {
       process.env = previousEnv
     }
