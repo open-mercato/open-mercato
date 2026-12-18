@@ -3,6 +3,7 @@ import { fieldsetCodeRegex } from '@open-mercato/shared/modules/entities/validat
 import { compareDecimals, withDecimalCaps, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { DEFAULT_CHECKOUT_CUSTOMER_FIELDS } from '../lib/defaults'
 import { CHECKOUT_LINK_STATUSES } from '../lib/constants'
+import { CHECKOUT_SESSION_STEPS } from '../lib/sessionSteps'
 
 function normalizeBlankString(value: unknown): unknown {
   if (typeof value !== 'string') return value
@@ -314,44 +315,73 @@ function blankToUndefined(value: unknown): unknown {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-const optionalAddressText = z.preprocess(blankToUndefined, z.string().optional())
+const SESSION_TEXT_MAX = 255
+const SESSION_POSTAL_CODE_MAX = 32
+const SESSION_EMAIL_MAX = 254
+const SESSION_PHONE_MAX = 32
+const SESSION_LOCALE_MAX = 35
+const tooLongMessage = { message: 'checkout.validation.common.tooLong' }
+
+const optionalAddressText = z.preprocess(blankToUndefined, z.string().max(SESSION_TEXT_MAX, tooLongMessage).optional())
+const requiredAddressText = (max: number) =>
+  requiredTrimmedString('checkout.validation.common.required').max(max, tooLongMessage)
 
 export const checkoutSessionAddressSchema = z.object({
   name: optionalAddressText,
   companyName: optionalAddressText,
-  addressLine1: requiredTrimmedString('checkout.validation.common.required'),
+  addressLine1: requiredAddressText(SESSION_TEXT_MAX),
   addressLine2: optionalAddressText,
   buildingNumber: optionalAddressText,
   flatNumber: optionalAddressText,
-  city: requiredTrimmedString('checkout.validation.common.required'),
+  city: requiredAddressText(SESSION_TEXT_MAX),
   region: optionalAddressText,
-  postalCode: requiredTrimmedString('checkout.validation.common.required'),
+  postalCode: requiredAddressText(SESSION_POSTAL_CODE_MAX),
   country: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, {
     message: 'checkout.validation.common.invalidCountryCode',
   }),
 }).strict()
+
+const sessionEmailSchema = z.preprocess(
+  normalizeBlankString,
+  z
+    .string()
+    .max(SESSION_EMAIL_MAX, tooLongMessage)
+    .pipe(z.email({ message: 'checkout.validation.common.invalidEmail' }))
+    .nullable()
+    .optional(),
+)
+
+const sessionPhoneSchema = z.preprocess(
+  normalizeBlankString,
+  z.string().max(SESSION_PHONE_MAX, tooLongMessage).nullable().optional(),
+)
 
 export const checkoutSessionCreateSchema = z.object({
   source: z.literal('cart'),
 }).strict()
 
 export const checkoutSessionUpdateSchema = z.object({
-  email: optionalTrimmedString,
-  phone: optionalTrimmedString,
+  email: sessionEmailSchema,
+  phone: sessionPhoneSchema,
   shippingAddress: checkoutSessionAddressSchema.nullable().optional(),
   billingAddress: checkoutSessionAddressSchema.nullable().optional(),
   billingSameAsShipping: z.boolean().optional(),
-  locale: requiredTrimmedString('checkout.validation.common.required').optional(),
+  locale: requiredTrimmedString('checkout.validation.common.required').max(SESSION_LOCALE_MAX, tooLongMessage).optional(),
   consentFlags: z.record(z.string(), z.boolean()).optional(),
   termsAccepted: z.boolean().optional(),
 }).strict()
 
 export const checkoutSessionCancelSchema = z.object({}).strict()
 
+export const checkoutSessionStepSchema = z.object({
+  to: z.enum(CHECKOUT_SESSION_STEPS),
+}).strict()
+
 export type CheckoutSessionAddress = z.infer<typeof checkoutSessionAddressSchema>
 export type CheckoutSessionCreateInput = z.infer<typeof checkoutSessionCreateSchema>
 export type CheckoutSessionUpdateInput = z.infer<typeof checkoutSessionUpdateSchema>
 export type CheckoutSessionCancelInput = z.infer<typeof checkoutSessionCancelSchema>
+export type CheckoutSessionStepInput = z.infer<typeof checkoutSessionStepSchema>
 export type CustomerFieldDefinitionInput = z.infer<typeof customerFieldDefinitionSchema>
 export type PriceListItemInput = z.infer<typeof priceListItemSchema>
 export type CreateTemplateInput = z.infer<typeof createTemplateSchema>

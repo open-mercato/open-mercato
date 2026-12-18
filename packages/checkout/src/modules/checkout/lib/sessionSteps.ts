@@ -1,6 +1,6 @@
 import type { CheckoutSession, CheckoutSessionStep } from '../data/entities'
 
-export const CHECKOUT_SESSION_STEPS: readonly CheckoutSessionStep[] = ['contact', 'addresses', 'delivery', 'payment', 'review']
+export const CHECKOUT_SESSION_STEPS = ['contact', 'addresses', 'delivery', 'payment', 'review'] as const satisfies readonly CheckoutSessionStep[]
 
 export type CheckoutSessionStepState = Pick<
   CheckoutSession,

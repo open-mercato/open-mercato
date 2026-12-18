@@ -18,8 +18,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec text: §4.2, §5.2, §9.0, §9.2, §9.3, §12, §14a and §16 docs prerequisites | inline | done | c21b50c656 |
 | 1 | 1.2 | Unique indexes MikroORM 7 ignores: entities, snapshot, snapshot test | inline | done | d215cbba34 |
-| 1 | 1.3 | Session view and step rules (lib/sessionSteps.ts, lib/sessionView.ts) | inline | done | pending |
-| 1 | 1.4 | Session-route plumbing: cart-token read, resolveCurrentSession, §9.2 mapper, schema limits, rate-limit keyOverride and configs, i18n | inline | todo | — |
+| 1 | 1.3 | Session view and step rules (lib/sessionSteps.ts, lib/sessionView.ts) | inline | done | 283a4e3a2f |
+| 1 | 1.4 | Session-route plumbing: cart-token read, resolveCurrentSession, §9.2 mapper, schema limits, rate-limit keyOverride and configs, i18n | inline | done | pending |
 | 1 | 1.5 | Buyer routes: POST /sessions, GET/PATCH /current, /step, /cancel | inline | todo | — |
 | 2 | 2.1 | Staff routes: GET /sessions and GET /sessions/:id | inline | todo | — |
 | 2 | 2.2 | Expiry worker expire-checkout-sessions | inline | todo | — |
