@@ -45,6 +45,7 @@ for (const kind of ['orders', 'quotes'] as const) {
         const created = await apiRequestWithSelectedOrg(request, 'POST', `/api/sales/${kind}`, {
           token: superadminToken, selectedOrgId: organizationId,
           data: {
+            [kind === 'orders' ? 'orderNumber' : 'quoteNumber']: `QA-${randomUUID()}`,
             currencyCode: 'USD',
             lines: [{ currencyCode: 'USD', quantity: 1, name: `Scope ${randomUUID()}`, unitPriceNet: amount, unitPriceGross: amount }],
           },
@@ -56,9 +57,10 @@ for (const kind of ['orders', 'quotes'] as const) {
 
       const path = `/api/sales/dashboard/widgets/new-${kind}`
       const selectedOptions = { token: actor.token, selectedOrgId: parentId }
+      const allOptions = { token: actor.token, selectedOrgId: '__all__' }
       const parentPath = `${path}?organizationId=${parentId}&limit=20`
       await setUserAclVisibility(request, superadminToken, { userId: actor.userId, organizations: [parentId, childId], features })
-      const broad = await apiRequestWithSelectedOrg(request, 'GET', parentPath, selectedOptions)
+      const broad = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, allOptions)
       expect(broad.status()).toBe(200)
       const broadBody = await readJsonSafe<WidgetResult>(broad)
       expect(broadBody?.total).toBe(2)
@@ -67,6 +69,14 @@ for (const kind of ['orders', 'quotes'] as const) {
       expect(childDocument?.grossAmount).toBe('29')
       const childNumber = childDocument?.orderNumber ?? childDocument?.quoteNumber
       expect(childNumber).toBeTruthy()
+      expect(broadBody?.items.find((item) => item.id === documents[0].id)).not.toMatchObject(
+        kind === 'orders' ? { orderNumber: childNumber } : { quoteNumber: childNumber },
+      )
+      const broadParent = await apiRequestWithSelectedOrg(request, 'GET', parentPath, selectedOptions)
+      expect(broadParent.status()).toBe(200)
+      const broadParentBody = await readJsonSafe<WidgetResult>(broadParent)
+      expect(broadParentBody?.total).toBe(1)
+      expect(broadParentBody?.items.map((item) => item.id)).toEqual([documents[0].id])
 
       await setUserAclVisibility(request, superadminToken, { userId: actor.userId, organizations: [parentId], features })
       const directAcl = await withClient((client) => client.query<{ organizations_json: string[]; is_super_admin: boolean }>(
@@ -85,7 +95,7 @@ for (const kind of ['orders', 'quotes'] as const) {
         capabilities.push({ organizationId, ok: body?.ok === true })
       }
 
-      const narrowed = await apiRequestWithSelectedOrg(request, 'GET', parentPath, selectedOptions)
+      const narrowed = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, allOptions)
       expect(narrowed.status()).toBe(200)
       const narrowedBody = await readJsonSafe<WidgetResult>(narrowed)
       expect(narrowedBody?.total).toBe(1)
@@ -97,11 +107,11 @@ for (const kind of ['orders', 'quotes'] as const) {
 
       const child = await apiRequestWithSelectedOrg(request, 'GET', `${path}?organizationId=${childId}`, selectedOptions)
       expect(child.status()).toBe(403)
-      const all = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, { token: actor.token, selectedOrgId: '__all__' })
-      expect(all.status()).toBe(200)
-      const allBody = await readJsonSafe<WidgetResult>(all)
-      expect(allBody?.total).toBe(1)
-      expect(allBody?.items.map((item) => item.id)).toEqual([documents[0].id])
+      const selectedParent = await apiRequestWithSelectedOrg(request, 'GET', parentPath, selectedOptions)
+      expect(selectedParent.status()).toBe(200)
+      const selectedParentBody = await readJsonSafe<WidgetResult>(selectedParent)
+      expect(selectedParentBody?.total).toBe(1)
+      expect(selectedParentBody?.items).toEqual(narrowedBody?.items)
       const foreignTenant = await apiRequestWithSelectedOrg(request, 'GET', `${parentPath}&tenantId=${randomUUID()}`, selectedOptions)
       expect(foreignTenant.status()).toBe(403)
       const unauthenticated = await anonymous.get(parentPath)
@@ -109,7 +119,7 @@ for (const kind of ['orders', 'quotes'] as const) {
 
       await testInfo.attach('persisted-direct-acl-boundary', {
         contentType: 'application/json',
-        body: JSON.stringify({ kind, hierarchy: hierarchy.rows, directAcl: directAcl.rows, capabilities, broad: broadBody, narrowed: narrowedBody, all: allBody, childStatus: child.status(), tenantForgeryStatus: foreignTenant.status(), anonymousStatus: unauthenticated.status() }, null, 2),
+        body: JSON.stringify({ kind, hierarchy: hierarchy.rows, directAcl: directAcl.rows, capabilities, broadAllOrganizations: broadBody, broadSelectedParent: broadParentBody, narrowedAllOrganizations: narrowedBody, narrowedSelectedParent: selectedParentBody, childStatus: child.status(), tenantForgeryStatus: foreignTenant.status(), anonymousStatus: unauthenticated.status() }, null, 2),
       })
     } finally {
       for (const document of documents.reverse()) {
