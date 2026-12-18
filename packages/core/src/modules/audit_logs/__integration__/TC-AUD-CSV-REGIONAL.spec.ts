@@ -72,6 +72,11 @@ for (const locale of ['en', 'pl'] as const) {
       await page.goto('/backend/audit-logs')
       const exportButton = page.getByRole('button', { name: locale === 'pl' ? 'Eksportuj' : 'Export', exact: true })
       await expect(exportButton).toBeEnabled()
+      const notice = page.getByRole('region', { name: locale === 'pl' ? 'Informacja o Enterprise i RODO' : 'Enterprise GDPR notice' })
+      if (await notice.isVisible()) {
+        await notice.getByRole('button', { name: locale === 'pl' ? 'Zamknij' : 'Dismiss', exact: true }).click()
+        await expect(notice).toBeHidden()
+      }
       await exportButton.click()
       const menu = page.getByRole('menu')
       await expect(menu.getByText(locale === 'pl' ? 'CSV (przecinek)' : 'CSV (comma)', { exact: true })).toBeVisible()
@@ -121,6 +126,7 @@ for (const locale of ['en', 'pl'] as const) {
 }
 
 test('CSV modes retain self-only authorization and reject missing grants and invalid delimiters', async ({ request }) => {
+  expect((await request.get(EXPORT_PATH)).status()).toBe(401)
   const adminToken = await getAuthToken(request, 'admin')
   const fixture = await createAuditableDictionaryEntry(request, adminToken, { keyPrefix: 'regional-boundary' })
   let viewer: Awaited<ReturnType<typeof createMinimalRoleUser>> | undefined
@@ -139,7 +145,6 @@ test('CSV modes retain self-only authorization and reject missing grants and inv
       const noGrant = await exportActionLogs(request, denied.token, { ...filters, csvDelimiter })
       expect(noGrant.status()).toBe(403)
     }
-    expect((await request.get(EXPORT_PATH)).status()).toBe(401)
     expect((await exportActionLogs(request, adminToken, { csvDelimiter: 'tab' })).status()).toBe(400)
     const repeated = await apiRequest(request, 'GET', `${EXPORT_PATH}?csvDelimiter=comma&csvDelimiter=semicolon`, { token: adminToken })
     expect(repeated.status()).toBe(400)
