@@ -17,6 +17,7 @@ import {
   reindexSearchTokensForRecord,
 } from '../lib/indexer'
 import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
+import { filterIndexDocumentForStorage } from '../lib/document'
 import {
   loadQueryIndexRowScope,
   resolveQueryIndexRecordScope,
@@ -273,14 +274,14 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
             : freshDocQuery.where('organization_id', '=', organizationId)
           const freshRow = await freshDocQuery.executeTakeFirst()
           const freshDoc = freshRow && freshRow.deleted_at == null ? freshRow.doc : null
-          const currentTokenDoc = searchTokenDoc && freshDoc && resolvedDoc && isDeepStrictEqual(
+          const projectionStillCurrent = freshDoc && resolvedDoc && isDeepStrictEqual(
             JSON.parse(JSON.stringify(freshDoc)),
-            JSON.parse(JSON.stringify(resolvedDoc)),
-          ) ? searchTokenDoc : null
+            JSON.parse(JSON.stringify(filterIndexDocumentForStorage(resolvedDoc))),
+          )
           await reindexSearchTokensForRecord(em, {
             ...eventScope,
-            doc: freshDoc,
-            searchTokenDoc: currentTokenDoc,
+            doc: projectionStillCurrent ? resolvedDoc : freshDoc,
+            searchTokenDoc: projectionStillCurrent ? searchTokenDoc : null,
             trx,
           })
         })
