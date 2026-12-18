@@ -2178,11 +2178,13 @@ describe('init command failure output', () => {
 })
 
 describe('module command secret output', () => {
-  const originalEnv = process.env
+  const fixtureEnvironment = { ...process.env }
+  let originalEnv: NodeJS.ProcessEnv
 
   beforeEach(() => {
     jest.resetModules()
-    process.env = { ...originalEnv }
+    originalEnv = process.env
+    process.env = { ...fixtureEnvironment }
     jest.spyOn(console, 'log').mockImplementation()
     jest.spyOn(console, 'error').mockImplementation()
   })
