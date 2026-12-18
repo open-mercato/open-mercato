@@ -23,3 +23,14 @@
 Full Playwright suite: not run locally (shared machine, other wave-6 runners in their gates). CI's ephemeral-integration job is its first full run.
 Design-system pass: not applicable (no UI file touched).
 RLS inventory: unchanged (no new table).
+
+## After review fixes 3.1 and 3.2 (head after `fix(sales): run the update side effects before answering 503`)
+
+| Command | Result |
+|---------|--------|
+| core `tsc --noEmit` | ✅ |
+| `eslint` on the touched sales command and lib files | ✅ |
+| `yarn workspace @open-mercato/core test src/modules/sales` | ✅ 260 suites, 3055 passed |
+| `OM_PG_INTEGRATION=1` sales `*.integration.test.ts` | ✅ 13 suites, 94 passed (status-fence 12/12, including the new race and delete/undo cases) |
+
+The review fixes touch only `sales` command/lib code and tests (no contract, schema or package change), so the full gate above was not repeated.
