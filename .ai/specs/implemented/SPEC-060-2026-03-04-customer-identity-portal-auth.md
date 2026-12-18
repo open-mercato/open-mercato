@@ -1636,8 +1636,86 @@ The following capabilities are explicitly deferred from the current scope. They 
 - Exceeded limits trigger workflow engine (SPEC workflows module) for approval routing.
 - **No changes to `customer_accounts` RBAC needed**: Purchase limits are separate from feature-based RBAC. They operate on financial thresholds, not access permissions.
 
+<<<<<<< HEAD
 ## Changelog
 
+=======
+## Portal availability at API boundaries (#9162)
+
+The existing tenant-scoped `portal_enabled` boolean also gates customer authentication.
+`requireCustomerPortalEnabled` resolves the optional feature-toggle service through DI,
+uses the authenticated or stored-token tenant, and throws a dispatcher-supported
+`CrudHttpError(403)` when disabled. Missing service/toggle retains the existing enabled
+default. Invalid toggle configuration fails closed with 503; operational read failures
+propagate rather than granting access. Existing feature-toggle cache semantics apply.
+
+The shared live-user validation gates both API and server-cookie authentication before
+loading permissions. Protected Customer Accounts routes surface the HTTP denial.
+Optional identity lookups and server components receive an absent identity for disabled
+portals. Password login, signup,
+magic-link and password-reset requests check before account lookup or email delivery.
+Magic-link/email verification, password-reset confirmation and invitation acceptance
+check the stored credential's tenant before atomic consumption or account creation.
+Token/invitation service methods accept an optional final `beforeConsume` callback;
+existing callers retain their signatures and behavior. Session refresh checks the
+persisted user's tenant before refreshing. Logout remains available for revocation;
+staff administration and public domain-discovery endpoints retain their behavior.
+
+### Migration & Backward Compatibility for portal availability
+
+This intentionally narrows STABLE HTTP authentication behavior: requests that previously
+bypassed a disabled portal now return 403, including existing cookie/bearer sessions.
+Retaining the bypass as a compatibility bridge would retain the vulnerability. Route
+URLs, payloads, cookie names, JWT shape, ACL IDs, token TTLs and database schema remain
+unchanged. Operators who intentionally need customer API access must enable the portal
+for that tenant; clients must treat 403 as unavailable rather than retrying sign-in.
+Tokens blocked by this check remain unused and can be retried after re-enabling, subject
+to their original expiry. Existing accounts and sessions are neither deleted nor revoked.
+See the [security exception record](../../../upgrade-notes/security-exceptions/2026-11-15-disabled-portal-api.md) for migration guidance and pending human signoff.
+
+### Regression coverage
+
+- `api/__tests__/portal-access.route.test.ts`: all nine public/token/refresh entry points
+  reject before account, token, email, event or session writes; tenant isolation, optional
+  service/toggle defaults and configuration failures.
+- `__tests__/tenant-authentication.test.ts`: existing cookie/bearer sessions, SSR denial,
+  optional identity resolution, protected profile denial, re-enabling, real magic-link
+  consumption and invitation side-effect ordering.
+- `__tests__/customerTokenService.test.ts`: email/reset guards run before atomic updates.
+- `__integration__/TC-PORTAL-014-disabled-api.spec.ts`: isolated tenant/user/token/session
+  fixtures exercise HTTP 403 across auth routes and existing sessions, verify unused
+  tokens/unaccepted invitations/no signup, and prove a second enabled tenant still works.
+
+## Signup verification compatibility
+
+Signup and verification keep their existing response shapes, routes, and event IDs. The signup password becomes optional. The verification route accepts an optional new password. Integrations using token-only verification can send the customer to the existing password-reset or magic-link path. No schema migration is required.
+
+Invitation acceptance can retire an active, unverified registration that has never signed in within the invitation's organization. Acceptance creates a separate verified identity with the invitation's roles and scope. Verified, previously used, inactive, and other-organization accounts still conflict. Previously verified accounts retain their existing credentials.
+
+## Changelog
+
+### 2026-12-14 — Reset link retirement on password changes (#12569)
+
+Customer password changes retire the customer's unused password reset links in the same transaction, and issuing a reset link retires earlier unused ones. Reset confirmation now locks the user row before its link, so all customer credential flows lock the user row first. Renamed the migration section to Migration & Backward Compatibility.
+
+### 2026-12-10 — Scoped customer role validation (#7620)
+
+Role provisioning and both ACL sync paths safely collect module grants for custom role slugs. Registration respects an unmarked or retired local Buyer, and scoped grant synchronization covers tenant and organization isolation in the PostgreSQL CI suite.
+
+### 2026-12-07 — Organization-scoped default roles (#7620)
+
+Customer role lookups already use tenant and organization scope. Default role provisioning now follows that scope for organization creation, existing organizations, and self-signup. Existing role IDs and slugs and the tenant-wide uniqueness constraint are preserved. Additional built-in roles use reserved organization-specific slugs, and module default-feature declarations keep their canonical keys.
+
+The data backfill provisions missing role definitions and preserves existing role assignments. Staff can review historical cross-organization Buyer links and explicitly assign an appropriate local role after confirming intended access.
+
+### 2026-11-21 — Verified signup credentials (#9107)
+
+- Set the signup password through the verification link. Revoke previous sessions on first verification, defer CRM linking until verification, and let staff invitations replace pending registrations in their organization.
+
+### 2026-11-15
+- Enforce the existing portal availability setting at customer API/auth boundaries (#9162).
+
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 ### 2026-04-29 (v5 — Portal signup messaging alignment)
 - **Portal signup success UX fix**: The portal signup page no longer promises immediate login after a `202 Accepted` response. It now tells users to check email for next steps before signing in, which stays compatible with anti-enumeration responses, email verification, and tenants that require manual activation.
 - **Inactive login feedback**: The portal login page now surfaces inactive-account failures with a dedicated message instead of collapsing them into generic invalid-credentials feedback.

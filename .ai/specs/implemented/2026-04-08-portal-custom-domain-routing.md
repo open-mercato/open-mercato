@@ -173,13 +173,13 @@ Next.js Node Middleware (middleware.ts, runtime: 'nodejs', Next.js ≥ 15.2)
     ↓
 Catch-all layout: /app/(frontend)/[...slug]/layout.tsx
   1. Extract orgSlug from rewritten path: "acme"
-  2. Resolve Organization by slug (existing flow)
-  3. Render PortalLayoutShell (existing flow)
+  2. Resolve the active host mapping and match its tenant, organization, and current slug
+  3. Render PortalLayoutShell with the resolved organization
     ↓
 Page renders with branded portal. Browser URL remains: shop.acme.com/products
 ```
 
-### Request Flow: Platform Domain (unchanged)
+### Request Flow: Platform Domain
 
 ```
 Browser → openmercato.com/my-org/portal/products
@@ -188,8 +188,10 @@ Next.js Node Middleware (runtime: 'nodejs')
   1. Read Host header: "openmercato.com"
   2. Check: IS a platform domain → NextResponse.next() (pass through)
     ↓
-Existing catch-all layout + page routing (no changes)
+Catch-all layout and protected page gate resolve a single live organization by slug
 ```
+
+The directory lookup, frontend layout, and protected page gate share the same resolver. An active custom domain pins the organization and tenant before matching the current slug. A portal session must match both IDs on the resolved organization.
 
 ### Request Flow: API Calls on Custom Domain
 
@@ -1404,6 +1406,23 @@ These handles are declared via `useRegisteredComponent(handle, FallbackComponent
 
 ## Migration & Compatibility
 
+<<<<<<< HEAD
+=======
+### Migration & Backward Compatibility — mapping ownership (#9146)
+
+- Staff create and list responses can include `ownershipRecord` with a TXT `name` and `value` and `verificationExpiresAt` for unverified mappings. Clients publish the record and keep their routing configuration. Registrations expire 48 hours after creation and the existing two-domain organization limit is enforced transactionally.
+- A released verified or active hostname is unavailable to other tenants for seven days. The releasing tenant may register it again with a new mapping ID and TXT record. A failed attempt carries the original reservation through to its deadline. Unverified registrations without a prior reservation are reclaimed on expiry or deletion.
+- New hostnames must leave room for the `_om-verify.` label within the 253-character DNS limit. The migration returns legacy `active`, `verified` and `tls_failed` rows to pending and clears their verification. They cannot route or authorize TLS until mapping-specific TXT proof succeeds. Creation timestamps are retained; mappings more than 48 hours old must be registered again with a fresh TXT value. The migration reserves the hostname to its prior tenant for seven days and prevents pruning during that window so same-organization re-registration can rebind storefronts. Plan custom-domain downtime and use the platform portal URL while re-verifying. Restart all app, edge and worker instances before reopening traffic; versioned service cache keys ignore stored pre-TXT routing entries.
+- Retaining shared-target-only verification would preserve the security defect. See [the compatibility exception](../../../BACKWARD_COMPATIBILITY.md) and [upgrade instructions](../../../UPGRADE_NOTES.md#custom-domains-require-dns-ownership-proof-9146). Pause older app and worker writers during migration and cutover. Rollback must keep custom-domain traffic, TLS authorization and DNS/TLS workers disabled at the deployment boundary until a TXT-capable version is restored; pending status alone does not constrain an older verifier.
+- Regression coverage exercises TXT success and failure, concurrent registration, expired mappings, replacement reservations, staff list scoping, and migration and re-verification of legacy active/TLS candidates, expired legacy refusal, and pre-TXT cache rejection. The settings panel shows copyable DNS instructions and the registration deadline.
+
+### Migration & Backward Compatibility — organization slug ownership (#9140)
+
+The directory migration adds a case-insensitive unique index for undeleted organization slugs. It keeps the oldest organization for each colliding slug, using organization ID to break timestamp ties. It suffixes the other slugs while respecting existing live slugs and same-tenant deleted rows. The repair runs in a transaction that blocks organization writes until the index is in place.
+
+Directory create, update, and default seeding continue to suffix unavailable slugs. Explicit CLI provisioning continues to return `ORG_SLUG_EXISTS` for an unavailable slug, including a reservation made after its initial check. Operators should confirm which organizations keep their URLs, update links for renamed organizations, and refresh domain-routing caches. Rolling back the index preserves the repaired slugs.
+
+>>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 ### Migration & Backward Compatibility — bundled edge ports (#7833)
 
 The opt-in `starters/docker/compose.fullapp.traefik.yml` overlay resets the
@@ -1939,6 +1958,12 @@ None.
 ### 2026-11-02 — Target-organization domain management regression coverage
 
 `TC-CACC-DOMAIN-SCOPE-001` exercises persisted role ACLs and mappings through HTTP: organization A grants management while B remains visible; unfiltered and filtered lists isolate A; B create/delete/verify/health-check attempts leave rows unchanged; foreign-tenant IDs return not found; authorized A operations succeed. A cross-organization replacement ID is never persisted as a replacement relationship, and the existing B mapping survives the new mapping's deletion. Fixtures are created and cleaned within the scenario. Domain-route permission denials use the shared localized `api.errors.forbidden` message.
+
+### 2026-11-19 — Platform portal slug ownership (#9140)
+
+- Reserve live slugs across tenants and repair existing collisions in age order.
+- Share host and slug resolution between the public lookup, portal layout, and protected route gate.
+- Cover slug allocation, host binding, and session matching in the directory and portal regression suites.
 
 ### 2026-10-26 — Private ports behind bundled Traefik (#7833)
 - Reset app and optional collaboration host-port publications in the canonical
