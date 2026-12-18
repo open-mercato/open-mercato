@@ -785,7 +785,7 @@ dots, titles, capability/expiry/permission predicates and actions unchanged.
 
 - [x] 15.1 Verify fresh ownership/trust/head and preserve the original three-case spec, guards and source credits; run the exact preimage through the managed native runner. — exact8e6525; local3PASS/0fail/0flake/0skip, not a local red reproduction. Hosted native red remains separate evidence.
 - [x] 15.2 Apply only the five qualified Tag classNames and prove unchanged native3case green plus genuine touch, full-label/menu ratio1, no document overflow and measured row containment. — d41ebe256e; final unchanged3PASS/0flake/0skip, stable temporary native probe1PASS/0flake/0skip.
-- [ ] 15.3 Re-review the tiny delta, deliver to this existing PR, preserve original provenance/QA requirements, and clean all owned resources before exact lease CAS deletion LAST.
+- [x] 15.3 Re-review the tiny delta, deliver to this existing PR, preserve original provenance/QA requirements, and clean all owned resources before exact lease CAS deletion LAST. — ordinaryf5413443c0delivery,8safe immutable evidencefiles; owned runtime/PG/volumes/ports/processes/private checkout/deps/build/cache/probe removed. Terminal metadata/candidate/label handback precedes CASLAST; actual CAS readback belongs to the final root report.
 
 The local preimage result must remain visible alongside the hosted red; it is
 not permission to weaken an assertion, timeout, retry, viewport, runner,
@@ -826,3 +826,21 @@ records preserved. No public contract, provider runtime, shared primitive,
 original test/config/oracle/timeout/retry or dependency change. Full hosted CI,
 current independent approval and human batch QA remain unverified/unwaived;
 no CI wait, base merge, source closure or other PR action belongs to this run.
+
+### Phase 15 external terminal handback
+
+The existing PR received the ordinary non-force update; screenshots, safe
+geometry, all run distinctions and the scoped author-side source review were
+published to its existing evidence branch. No independent approval is implied.
+Both managed runtimes stopped through the supported own-checkout CLI. Their
+app/worker/browser PIDs, PostgreSQL containers, anonymous volumes, Ryuk and
+four app/database ports are gone. Owner-fenced private checkout, dependencies,
+generated/build outputs, headers, native probe and task caches are removed.
+Four long-lived developer services and shared browser/package caches remain.
+A pre-existing foreign transient was already absent during red runtime;
+this run never stopped/deleted it. Cleanup evidence discloses that distinction.
+
+The original candidate and only this run's in-progress label are released
+before exact expected-SHA lease deletion LAST. Root
+platform-mobile-watch-fix.md/json and hash-pinned raw evidence record the actual
+terminal readback. No source/PR mutation follows that final lease release.
