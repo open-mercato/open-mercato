@@ -1117,8 +1117,11 @@ describe('init command failure output', () => {
   beforeEach(() => {
     jest.restoreAllMocks()
     jest.resetModules()
-    process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
-    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'init-test-fallback-key'
+    process.env = {
+      ...originalInitEnvironment,
+      DATABASE_URL: 'postgres://postgres:secret@127.0.0.1:5432/open_mercato',
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'init-test-fallback-key',
+    }
   })
 
   afterEach(() => {
