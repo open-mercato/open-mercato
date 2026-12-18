@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test';
+import { readRequestCost } from '@open-mercato/core/helpers/integration/requestBudget';
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean';
 import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import {
   createPersonFixture,
@@ -136,12 +138,33 @@ test.describe('TC-CRM-025: Customer Interaction Adapters', () => {
         : [];
       expect(detailActivities.some((item) => item.id === activityId)).toBeTruthy();
 
+      const updateResponse = await apiRequest(request, 'PUT', '/api/customers/activities', {
+        token,
+        data: { id: activityId, subject: 'TC-CRM-025 edited adapter note' },
+      });
+      expect(updateResponse.status()).toBe(200);
+      expect(updateResponse.headers()['deprecation']).toBe('true');
+
       const deleteResponse = await apiRequest(request, 'DELETE', '/api/customers/activities', {
         token,
         data: { id: activityId },
       });
       expect(deleteResponse.ok()).toBeTruthy();
       expect(deleteResponse.headers()['deprecation']).toBe('true');
+
+      if (parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
+        const responses = { POST: createResponse, PUT: updateResponse, DELETE: deleteResponse };
+        for (const [method, response] of Object.entries(responses)) {
+          const cost = readRequestCost(response);
+          expect(cost, method).not.toBeNull();
+          expect(cost?.statements, method).toBeGreaterThan(0);
+          await test.info().attach(`legacy-activity-${method}-request-cost`, {
+            body: JSON.stringify(cost),
+            contentType: 'application/json',
+          });
+          console.info(`Legacy activity ${method} SQL statements: ${cost?.statements}`);
+        }
+      }
 
       const listAfterDelete = await apiRequest(request, 'GET', `/api/customers/activities?entityId=${personId}`, { token });
       expect(listAfterDelete.ok()).toBeTruthy();
