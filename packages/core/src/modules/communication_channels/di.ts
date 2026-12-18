@@ -17,7 +17,7 @@ import { ensureTestSeedAdapterRegistered } from './lib/test-seed'
 import { sendAsUser } from './lib/send-as-user'
 import { isSystemEmailTransportConfigured, sendSystemEmail } from './lib/system-email'
 import { resolveChannelTypeSafely } from './lib/resolve-channel-type'
-import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
+import { buildChannelInboxPredicate, resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
 import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
 import {
   createCommunicationChannelsPrivacyHandler,
@@ -73,6 +73,10 @@ function registerServices(container: AppContainer) {
     // module owns. Absent module or failed lookup reads as "internal thread",
     // which leaves the participant rule in force.
     communicationChannelsResolveChannelThreadAccess: asValue(resolveChannelThreadAccessSafely),
+    // Inbox-list counterpart (#6106): a SQL predicate over `messages as m` selecting
+    // inbound messages on unassigned conversations of channels the actor may work.
+    // Same optional-module, fail-closed contract: absent module = no widening.
+    communicationChannelsBuildChannelInboxPredicate: asValue(buildChannelInboxPredicate),
     communicationChannelsPrivacyHandler: asScopedService((scope) =>
       createCommunicationChannelsPrivacyHandler(
         scope.resolve<EntityManager>('em'),

@@ -117,7 +117,7 @@ describe('messages data-exit GDPR return declaration', () => {
   it('covers 100% of messages ORM entities and migration snapshot tables with disjoint policies and safe columns', () => {
     const { entities, snapshotTables } = loadMessagesOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(7)
+    expect(entities).toHaveLength(8)
 
     const declaredEntities = messagesDataExit.gdprReturn?.entities ?? {}
     const excludedEntities = messagesDataExit.exclude ?? {}
@@ -274,6 +274,27 @@ describe('messages data-exit GDPR return declaration', () => {
       'tenant_id',
     ])
     expect(result.omittedNestedPaths).toEqual(['action_data.actions'])
+  })
+
+  it('returns channel inbox status and timestamps without tenant metadata', () => {
+    const state = {
+      id: '30000000-0000-4000-8000-000000000001',
+      organization_id: ORG_ID,
+      message_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+      recipient_user_id: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
+      status: 'archived',
+      read_at: '2026-12-10T10:05:00.000Z',
+      archived_at: '2026-12-10T10:10:00.000Z',
+      deleted_at: null,
+      created_at: '2026-12-10T10:00:00.000Z',
+      updated_at: '2026-12-10T10:10:00.000Z',
+    }
+    const result = projectGdprReturnRecord(
+      { ...state, tenant_id: TENANT_ID },
+      messagesDataExit.gdprReturn!.entities!['messages:message_channel_inbox_state'],
+    )
+    expect(result.projected).toEqual(state)
+    expect(result.omittedFields).toEqual(['tenant_id'])
   })
 
   it('omits opaque entity_snapshot, transport errors, and recipient_hash on secondary messages tables', () => {
