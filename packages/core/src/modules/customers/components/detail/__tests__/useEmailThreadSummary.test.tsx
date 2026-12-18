@@ -1,0 +1,213 @@
+/**
+ * @jest-environment jsdom
+ */
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
+import { parseEmailThreadSummaryResponse, useEmailThreadSummary } from '../useEmailThreadSummary'
+
+const apiCallOrThrowMock = jest.fn()
+const reportErrorMock = jest.fn()
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
+  apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
+}))
+
+const INTERACTION_ID = '11111111-1111-4111-8111-111111111111'
+
+const SUMMARY_PAYLOAD = {
+  ok: true,
+  summary: 'The customer asked for a revised offer.\nThey expect a reply this week.',
+  sentiment: 'positive',
+  messageCount: 4,
+  generatedAt: '2026-12-18T10:00:00.000Z',
+  cached: false,
+}
+
+function httpError(status: number): Error {
+  return Object.assign(new Error(`Request failed (${status})`), { status })
+}
+
+function resolveApiWith(payload: unknown) {
+  apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 200, result: payload })
+}
+
+describe('useEmailThreadSummary', () => {
+  let unregisterReporter: () => void
+
+  beforeEach(() => {
+    apiCallOrThrowMock.mockReset()
+    reportErrorMock.mockReset()
+    unregisterReporter = registerTelemetryErrorReporter(reportErrorMock)
+  })
+
+  afterEach(() => {
+    unregisterReporter()
+  })
+
+  it('posts to the thread-summary route and shows the stored summary', async () => {
+    resolveApiWith(SUMMARY_PAYLOAD)
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    expect(result.current.showSummary).toBe(false)
+    act(() => result.current.toggle())
+    expect(result.current.loading).toBe(true)
+
+    await waitFor(() => expect(result.current.showSummary).toBe(true))
+    expect(result.current.loading).toBe(false)
+    expect(result.current.refusal).toBeNull()
+    expect(result.current.summary).toEqual({
+      summary: SUMMARY_PAYLOAD.summary,
+      sentiment: 'positive',
+      messageCount: 4,
+      generatedAt: '2026-12-18T10:00:00.000Z',
+      cached: false,
+    })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    const [url, init] = apiCallOrThrowMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe(`/api/customers/interactions/${INTERACTION_ID}/thread-summary`)
+    expect(init.method).toBe('POST')
+    expect(init.body).toBe('{}')
+  })
+
+  it('does not call the API again when toggling back and forth', async () => {
+    resolveApiWith(SUMMARY_PAYLOAD)
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.showSummary).toBe(true))
+    act(() => result.current.toggle())
+    expect(result.current.showSummary).toBe(false)
+    act(() => result.current.toggle())
+    expect(result.current.showSummary).toBe(true)
+    act(() => result.current.toggle())
+    act(() => result.current.toggle())
+
+    expect(result.current.showSummary).toBe(true)
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a second toggle while the first request is still running', async () => {
+    let release: (value: unknown) => void = () => {}
+    apiCallOrThrowMock.mockReturnValue(new Promise((resolve) => { release = resolve }))
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    act(() => result.current.toggle())
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      release({ ok: true, status: 200, result: SUMMARY_PAYLOAD })
+    })
+    expect(result.current.showSummary).toBe(true)
+  })
+
+  it.each(['unavailable', 'forbidden', 'empty', 'failed'] as const)(
+    'maps the %s refusal body to its reason and keeps the email visible',
+    async (reason) => {
+      resolveApiWith({ ok: false, reason })
+      const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+      act(() => result.current.toggle())
+      await waitFor(() => expect(result.current.refusal).toBe(reason))
+
+      expect(result.current.showSummary).toBe(false)
+      expect(result.current.summary).toBeNull()
+      expect(result.current.loading).toBe(false)
+      expect(reportErrorMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([404, 403, 422, 429])(
+    'maps an expected %i rejection to the failed reason without an error report',
+    async (status) => {
+      apiCallOrThrowMock.mockRejectedValue(httpError(status))
+      const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+      act(() => result.current.toggle())
+      await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+      expect(result.current.showSummary).toBe(false)
+      expect(result.current.loading).toBe(false)
+      expect(reportErrorMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([400, 500, 503])('maps a thrown %i response to the failed reason and reports it', async (status) => {
+    const error = httpError(status)
+    apiCallOrThrowMock.mockRejectedValue(error)
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(result.current.showSummary).toBe(false)
+    expect(result.current.loading).toBe(false)
+    expect(reportErrorMock).toHaveBeenCalledWith(error, {
+      module: 'customers',
+      code: 'customers.email_thread_summary_request_failed',
+      attributes: { interactionId: INTERACTION_ID, status },
+    })
+  })
+
+  it('retries after a failure and clears the hint once the summary arrives', async () => {
+    apiCallOrThrowMock.mockRejectedValueOnce(httpError(500))
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    resolveApiWith({ ...SUMMARY_PAYLOAD, cached: true })
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.showSummary).toBe(true))
+
+    expect(result.current.refusal).toBeNull()
+    expect(result.current.summary?.cached).toBe(true)
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('runs the request through the guarded mutation runner when one is provided', async () => {
+    resolveApiWith(SUMMARY_PAYLOAD)
+    const runMutation = jest.fn(<T,>(operation: () => Promise<T>) => operation())
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID, { runMutation }))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.showSummary).toBe(true))
+
+    expect(runMutation).toHaveBeenCalledTimes(1)
+    expect(runMutation.mock.calls[0][1]).toEqual({ id: INTERACTION_ID, operation: 'summarizeEmailThread' })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the failed reason when the guarded mutation blocks the call', async () => {
+    const runMutation = jest.fn(async () => {
+      throw new Error('[internal] save blocked')
+    })
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID, { runMutation }))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('parseEmailThreadSummaryResponse', () => {
+  it.each([
+    ['a missing payload', null],
+    ['a payload without ok', { summary: 'text', sentiment: 'neutral', messageCount: 1 }],
+    ['an unknown refusal reason', { ok: false, reason: 'rate_limited' }],
+    ['an unknown sentiment', { ...SUMMARY_PAYLOAD, sentiment: 'angry' }],
+    ['an empty summary', { ...SUMMARY_PAYLOAD, summary: '   ' }],
+    ['a non-numeric message count', { ...SUMMARY_PAYLOAD, messageCount: '4' }],
+  ])('treats %s as failed', (_label, payload) => {
+    expect(parseEmailThreadSummaryResponse(payload)).toEqual({ ok: false, reason: 'failed' })
+  })
+
+  it('accepts a summary without the optional fields', () => {
+    expect(parseEmailThreadSummaryResponse({ ok: true, summary: 'Short', sentiment: 'negative', messageCount: 2 })).toEqual({
+      ok: true,
+      summary: { summary: 'Short', sentiment: 'negative', messageCount: 2, generatedAt: null, cached: false },
+    })
+  })
+})

@@ -98,6 +98,7 @@ describe('customers data-exit GDPR return declaration', () => {
       'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash'],
       'customers:customer_company_profile': ['domain_hash'],
       'customers:customer_company_identifier': ['value_hash'],
+      'customers:customer_email_thread_summary': ['message_set_digest'],
     })
   })
 

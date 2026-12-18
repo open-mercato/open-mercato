@@ -142,7 +142,7 @@ describe('module-facts privacy metadata extraction and rendering', () => {
     expect(markdown).toContain('reason=Company entities; not a natural person')
 
     const json = JSON.parse(renderModuleFactsJson({ customers: facts }))
-    expect(json.customers.privacy.dataClasses[0].id).toBe('customers.people')
+    expect(json.customers.privacy.dataClasses.map((dataClass: { id: string }) => dataClass.id)).toContain('customers.people')
   })
 
   it('emits retentionSetting, supportedEraseModes, identifierKinds, and sanitized exemption reasons in directory rendering', () => {

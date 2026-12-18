@@ -35,6 +35,7 @@ import {
   CustomerDealPersonLink,
   CustomerDealStageTransition,
   CustomerEmailConversationShare,
+  CustomerEmailThreadSummary,
   CustomerEntity,
   CustomerEntityRole,
   CustomerInteraction,
@@ -408,6 +409,7 @@ export function createCustomersPrivacyHandler(
         em.count(CustomerEmailConversationShare, { personEntity: person.id, ...base }),
         em.count(CustomerDealPersonLink, { person: person.id }),
       ])
+      const emailThreadSummaries = await em.count(CustomerEmailThreadSummary, { entityId: person.id, ...base })
 
       const sections = [
         { key: 'person', records: 1 },
@@ -423,6 +425,7 @@ export function createCustomersPrivacyHandler(
         ...(entityRoles > 0 ? [{ key: 'entity_roles', records: entityRoles }] : []),
         ...(todoLinks > 0 ? [{ key: 'todo_links', records: todoLinks }] : []),
         ...(conversationShares > 0 ? [{ key: 'email_conversation_shares', records: conversationShares }] : []),
+        ...(emailThreadSummaries > 0 ? [{ key: 'email_thread_summaries', records: emailThreadSummaries }] : []),
         ...(dealLinks > 0 ? [{ key: 'deals', records: dealLinks }] : []),
       ]
 
@@ -695,6 +698,28 @@ export function createCustomersPrivacyHandler(
             sharedByUserId: share.sharedByUserId,
             createdAt: toIso(share.createdAt),
             deletedAt: toIso(share.deletedAt),
+          })),
+        })
+      }
+
+      const emailThreadSummaries = await findWithDecryption(
+        em,
+        CustomerEmailThreadSummary,
+        { entityId: person.id, ...base },
+        undefined,
+        decryptScope,
+      )
+      if (emailThreadSummaries.length > 0) {
+        sections.push({
+          key: 'email_thread_summaries',
+          records: emailThreadSummaries.map((row) => ({
+            id: row.id,
+            entityId: row.entityId,
+            locale: row.locale,
+            summary: row.summary,
+            sentiment: row.sentiment,
+            messageCount: row.messageCount,
+            createdAt: toIso(row.createdAt),
           })),
         })
       }

@@ -270,7 +270,7 @@ describe('CLI dist/agentic build outputs, agentic:init, and --update-harness par
           privacy?: { dataClasses: Array<{ id: string }> }
           ownedContracts?: { privacy?: Array<{ id: string; metadata?: Record<string, unknown> }> }
         }>
-        expect(parsed.customers?.privacy?.dataClasses[0]?.id).toBe('customers.people')
+        expect(parsed.customers?.privacy?.dataClasses.map((dataClass) => dataClass.id)).toContain('customers.people')
         expect(parsed.customers?.ownedContracts?.privacy).toEqual(
           expect.arrayContaining([
             expect.objectContaining({

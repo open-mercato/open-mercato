@@ -4,6 +4,7 @@ import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/
 import { EXTERNAL_EMAIL_BUDGET_SERVICE, type ExternalEmailBudgetService } from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { createMessageAuditRedactionProvider } from './lib/auditRedaction'
 import { checkExternalEmailBudget } from './lib/externalEmailBudget'
+import { MESSAGE_THREAD_READER, createMessageThreadReader, type MessageThreadReader } from './lib/messageThreadReader'
 import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './lib/privacy'
 
 export function register(container: AppContainer) {
@@ -17,6 +18,9 @@ export function register(container: AppContainer) {
     ),
     messagesPrivacyService: asScopedService((scope) =>
       createMessagesPrivacyService(scope.resolve<EntityManager>('em')),
+    ),
+    [MESSAGE_THREAD_READER]: asScopedService<MessageThreadReader>((scope) =>
+      createMessageThreadReader(scope.resolve<EntityManager>('em')),
     ),
   })
 }

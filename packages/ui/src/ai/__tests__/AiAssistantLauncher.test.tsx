@@ -70,6 +70,74 @@ describe('<AiAssistantLauncher>', () => {
     expect(screen.getByText('Catalog Assistant')).toBeInTheDocument()
   }, 60_000)
 
+  it('lists chat agents only and leaves object-mode agents out of the picker', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              { id: 'catalog.catalog_assistant', label: 'Catalog Assistant', executionMode: 'chat' },
+              { id: 'customers.account_assistant', label: 'Account Assistant' },
+              { id: 'customers.email_thread_summarizer', label: 'Email thread summarizer', executionMode: 'object' },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Open AI assistant' }).length).toBeGreaterThan(0)
+    })
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(AI_ASSISTANT_LAUNCHER_OPEN_EVENT))
+    })
+
+    expect(await screen.findByRole('dialog', { name: 'AI assistants' })).toBeInTheDocument()
+    expect(screen.getByText('Catalog Assistant')).toBeInTheDocument()
+    expect(screen.getByText('Account Assistant')).toBeInTheDocument()
+    expect(screen.queryByText('Email thread summarizer')).toBeNull()
+  }, 60_000)
+
+  it('renders nothing when the caller can only reach object-mode agents', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              { id: 'customers.email_thread_summarizer', label: 'Email thread summarizer', executionMode: 'object' },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(apiCallMock.mock.calls.some(([url]) => url === '/api/ai_assistant/ai/agents')).toBe(true)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByRole('button', { name: 'Open AI assistant' })).toBeNull()
+  }, 60_000)
+
   it('renders nothing and probes no endpoint when the AI assistant is unavailable', async () => {
     aiAvailableMock.mockReturnValue(false)
 

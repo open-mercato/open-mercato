@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerInteraction } from '../data/entities'
 import { resolveUserNames } from './userNames'
 import { buildEmailVisibilityMikroFilter } from './visibilityFilter'
@@ -131,6 +131,99 @@ function truncate(value: string | null): string | null {
   const collapsed = value.replace(/\s+/g, ' ').trim()
   if (collapsed.length <= PREVIEW_LENGTH) return collapsed
   return `${collapsed.slice(0, PREVIEW_LENGTH - 1)}…`
+}
+
+export type EmailThreadLinkContext = { occurredAt: Date | null; authorUserId: string | null }
+
+export type EmailThreadMessageEntry = {
+  message: PersonEmailMessage
+  threadKey: string
+  /** Author of an outbound message, not viewer-relative. Always null for inbound mail. */
+  authorUserId: string | null
+}
+
+export type BuildThreadMessageDtosOptions = {
+  messageById: ReadonlyMap<string, JsonRecord>
+  linkContextById: ReadonlyMap<string, EmailThreadLinkContext>
+  viewerUserId: string | null
+  authorNames: ReadonlyMap<string, string>
+}
+
+/**
+ * Turns already-chosen channel links into per-message DTOs, one per message.
+ * Shared by the Emails tab and the thread summary so both read a message the
+ * same way.
+ */
+export function buildThreadMessageDtos(
+  links: ReadonlyArray<JsonRecord>,
+  opts: BuildThreadMessageDtosOptions,
+): EmailThreadMessageEntry[] {
+  const entries: EmailThreadMessageEntry[] = []
+  for (const link of links) {
+    const linkId = typeof link.id === 'string' ? (link.id as string) : null
+    if (!linkId) continue
+    const direction: EmailThreadDirection = link.direction === 'outbound' ? 'outbound' : 'inbound'
+    // `authorUserId` on the interaction is the MAILBOX OWNER, which on an
+    // inbound message is the recipient, not the sender — so authorship is an
+    // outbound-only notion. Inbound senders are named by the `from` header.
+    const authorUserId = direction === 'outbound' ? opts.linkContextById.get(linkId)?.authorUserId ?? null : null
+    const authoredByViewer = !!opts.viewerUserId && !!authorUserId && authorUserId === opts.viewerUserId
+    const providerKey = typeof link.providerKey === 'string' ? (link.providerKey as string) : null
+    const payload = (link.channelPayload ?? null) as JsonRecord | null
+    const meta = (link.channelMetadata ?? null) as JsonRecord | null
+    const messageId = typeof link.messageId === 'string' ? (link.messageId as string) : null
+    const message = messageId ? opts.messageById.get(messageId) ?? null : null
+
+    // Outbound addresses live in channelMetadata; inbound in channelPayload.
+    // Prefer the direction-appropriate source, fall back to the other.
+    const primary = direction === 'outbound' ? meta : payload
+    const secondary = direction === 'outbound' ? payload : meta
+    const fromList = extractAddresses(primary?.from ?? secondary?.from)
+    const toList = extractAddresses(primary?.to ?? secondary?.to)
+    const ccList = extractAddresses(primary?.cc ?? secondary?.cc)
+
+    const subject = firstString(
+      primary?.subject,
+      secondary?.subject,
+      typeof message?.subject === 'string' ? message.subject : null,
+    )
+    const bodyText = firstString(
+      direction === 'outbound' ? meta?.bodyText : payload?.text,
+      direction === 'outbound' ? payload?.text : meta?.bodyText,
+      typeof message?.body === 'string' ? message.body : null,
+    )
+
+    const messageSentAt = message?.sentAt instanceof Date || typeof message?.sentAt === 'string'
+      ? new Date(message.sentAt)
+      : null
+    const sentAt = messageSentAt && !Number.isNaN(messageSentAt.getTime())
+      ? messageSentAt.toISOString()
+      : null
+
+    const threadKey =
+      (typeof message?.threadId === 'string' && message.threadId ? message.threadId : null) ??
+      (messageId ? `message:${messageId}` : `link:${linkId}`)
+
+    const dto: PersonEmailMessage = {
+      id: linkId,
+      messageId,
+      rfcMessageId: firstString(primary?.messageId, secondary?.messageId),
+      references: toStringArray(primary?.references, secondary?.references),
+      direction,
+      fromName: fromList[0]?.name ?? null,
+      fromEmail: fromList[0]?.email ?? null,
+      authoredByViewer,
+      authorName: authoredByViewer ? null : authorUserId ? opts.authorNames.get(authorUserId) ?? null : null,
+      to: toList.map((a) => a.email),
+      cc: ccList.map((a) => a.email),
+      subject,
+      bodyText,
+      sentAt,
+      providerKey,
+    }
+    entries.push({ message: dto, threadKey, authorUserId })
+  }
+  return entries
 }
 
 /**
@@ -271,82 +364,26 @@ export async function buildPersonEmailThreads(
   // ── (4) Build per-message DTOs grouped by thread ────────────────────────
   const threadsByKey = new Map<string, PersonEmailThread>()
 
-  for (const link of links) {
-    const linkId = typeof link.id === 'string' ? (link.id as string) : null
-    if (!linkId) continue
-    const direction: EmailThreadDirection = link.direction === 'outbound' ? 'outbound' : 'inbound'
-    // `authorUserId` on the interaction is the MAILBOX OWNER, which on an
-    // inbound message is the recipient, not the sender — so authorship is an
-    // outbound-only notion. Inbound senders are named by the `from` header.
-    const authorUserId = direction === 'outbound' ? linkIdByInteraction.get(linkId)?.authorUserId ?? null : null
-    const authoredByViewer = !!viewerUserId && !!authorUserId && authorUserId === viewerUserId
-    const providerKey = typeof link.providerKey === 'string' ? (link.providerKey as string) : null
-    const payload = (link.channelPayload ?? null) as JsonRecord | null
-    const meta = (link.channelMetadata ?? null) as JsonRecord | null
-    const messageId = typeof link.messageId === 'string' ? (link.messageId as string) : null
-    const message = messageId ? messageById.get(messageId) ?? null : null
-
-    // Outbound addresses live in channelMetadata; inbound in channelPayload.
-    // Prefer the direction-appropriate source, fall back to the other.
-    const primary = direction === 'outbound' ? meta : payload
-    const secondary = direction === 'outbound' ? payload : meta
-    const fromList = extractAddresses(primary?.from ?? secondary?.from)
-    const toList = extractAddresses(primary?.to ?? secondary?.to)
-    const ccList = extractAddresses(primary?.cc ?? secondary?.cc)
-
-    const subject = firstString(
-      primary?.subject,
-      secondary?.subject,
-      typeof message?.subject === 'string' ? message.subject : null,
-    )
-    const bodyText = firstString(
-      direction === 'outbound' ? meta?.bodyText : payload?.text,
-      direction === 'outbound' ? payload?.text : meta?.bodyText,
-      typeof message?.body === 'string' ? message.body : null,
-    )
-
-    const messageSentAt = message?.sentAt instanceof Date || typeof message?.sentAt === 'string'
-      ? new Date(message.sentAt)
-      : null
-    const sentAt = messageSentAt && !Number.isNaN(messageSentAt.getTime())
-      ? messageSentAt.toISOString()
-      : null
-
-    const threadKey =
-      (typeof message?.threadId === 'string' && message.threadId ? message.threadId : null) ??
-      (messageId ? `message:${messageId}` : `link:${linkId}`)
-
-    const dto: PersonEmailMessage = {
-      id: linkId,
-      messageId,
-      rfcMessageId: firstString(primary?.messageId, secondary?.messageId),
-      references: toStringArray(primary?.references, secondary?.references),
-      direction,
-      fromName: fromList[0]?.name ?? null,
-      fromEmail: fromList[0]?.email ?? null,
-      authoredByViewer,
-      authorName: authoredByViewer ? null : authorUserId ? authorNames.get(authorUserId) ?? null : null,
-      to: toList.map((a) => a.email),
-      cc: ccList.map((a) => a.email),
-      subject,
-      bodyText,
-      sentAt,
-      providerKey,
-    }
-
+  const entries = buildThreadMessageDtos(links, {
+    messageById,
+    linkContextById: linkIdByInteraction,
+    viewerUserId,
+    authorNames,
+  })
+  for (const { message: dto, threadKey } of entries) {
     const existing = threadsByKey.get(threadKey)
     if (existing) {
       existing.messages.push(dto)
     } else {
       threadsByKey.set(threadKey, {
         threadKey,
-        subject,
+        subject: dto.subject,
         preview: null,
         participants: [],
-        lastMessageAt: sentAt,
+        lastMessageAt: dto.sentAt,
         messageCount: 0,
-        providerKey,
-        lastDirection: direction,
+        providerKey: dto.providerKey,
+        lastDirection: dto.direction,
         messages: [dto],
       })
     }
@@ -480,4 +517,223 @@ export async function isMessageOnPersonEmailHistory(
   )
   const visible = await em.count(CustomerInteraction, interactionWhere as never)
   return visible > 0
+}
+
+const THREAD_READER_LIMIT = 200
+const THREAD_MESSAGE_CHUNK = 50
+const THREAD_LINK_BATCH = 500
+
+/** Structural view of the messages-owned `messageThreadReader` DI port. */
+export type EmailThreadMessageReader = {
+  listThreadMessageIds(
+    scope: { tenantId: string; organizationId: string | null },
+    messageId: string,
+    options?: { limit?: number },
+  ): Promise<{ threadKey: string; messages: Array<{ id: string; updatedAt: string | null }> } | null>
+}
+
+export type EmailThreadWindowEntry = {
+  messageId: string
+  updatedAt: string | null
+  linkId: string
+  authorUserId: string | null
+  occurredAt: Date | null
+}
+
+export type EmailThreadMembership =
+  | { ok: true; threadKey: string; window: EmailThreadWindowEntry[] }
+  | { ok: false; reason: 'unavailable' | 'not_found' }
+
+export type ResolveEmailThreadMembershipOptions = {
+  /** The clicked email interaction. Its own readability is the caller's check. */
+  anchor: { entityId: string; externalMessageId: string }
+  tenantId: string
+  organizationId: string
+  viewerUserId: string | null
+  sharedConversations?: ConversationShareGrant[]
+  sharedChannelIds?: string[]
+  /** `null` when the messages module is not registered. */
+  threadReader: EmailThreadMessageReader | null
+  /** Record-level read guard for interaction ids (`customers:customer_interaction`). */
+  filterReadableInteractionIds: (ids: readonly string[]) => Promise<string[]>
+  windowSize: number
+}
+
+function isMissingEntityMetadata(error: unknown): boolean {
+  return error instanceof Error && error.name === 'MetadataError'
+}
+
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = []
+  for (let index = 0; index < items.length; index += size) chunks.push(items.slice(index, index + size))
+  return chunks
+}
+
+/**
+ * The summary window of the anchor email's thread as THIS viewer sees it: the
+ * latest `windowSize` messages of the thread that are anchored to the same CRM
+ * record and pass the timeline's email-visibility rule and the record guard.
+ *
+ * Ids only. No message body, link payload or interaction title is selected, so
+ * a cache hit decrypts no email content. The window order is the thread
+ * reader's (newest first), which makes it deterministic and lets the walk stop
+ * as soon as the window is full.
+ */
+export async function resolveEmailThreadMembership(
+  em: EntityManager,
+  opts: ResolveEmailThreadMembershipOptions,
+): Promise<EmailThreadMembership> {
+  const { tenantId, organizationId } = opts
+  const dscope = { tenantId, organizationId }
+  if (!opts.threadReader) return { ok: false, reason: 'unavailable' }
+
+  let anchorLink: JsonRecord | null
+  try {
+    anchorLink = (await findOneWithDecryption(
+      em,
+      'MessageChannelLink' as never,
+      { id: opts.anchor.externalMessageId, tenantId, organizationId } as never,
+      { fields: ['id', 'messageId'], disableIdentityMap: true } as never,
+      dscope,
+    )) as JsonRecord | null
+  } catch (error) {
+    if (isMissingEntityMetadata(error)) return { ok: false, reason: 'unavailable' }
+    throw error
+  }
+  const anchorMessageId = typeof anchorLink?.messageId === 'string' ? anchorLink.messageId : null
+  if (!anchorMessageId) return { ok: false, reason: 'not_found' }
+
+  const thread = await opts.threadReader.listThreadMessageIds(dscope, anchorMessageId, { limit: THREAD_READER_LIMIT })
+  if (!thread) return { ok: false, reason: 'not_found' }
+
+  const visibility = buildEmailVisibilityMikroFilter({
+    currentUserId: opts.viewerUserId,
+    userFeatures: undefined,
+    sharedConversations: opts.sharedConversations,
+    sharedChannelIds: opts.sharedChannelIds,
+  })
+  const window: EmailThreadWindowEntry[] = []
+
+  for (const messages of chunk(thread.messages, THREAD_MESSAGE_CHUNK)) {
+    const links = (await findWithDecryption(
+      em,
+      'MessageChannelLink' as never,
+      { messageId: { $in: messages.map((message) => message.id) }, tenantId, organizationId } as never,
+      { fields: ['id', 'messageId'], disableIdentityMap: true } as never,
+      dscope,
+    )) as JsonRecord[]
+    const messageIdByLinkId = new Map<string, string>()
+    for (const link of links) {
+      if (typeof link.id === 'string' && typeof link.messageId === 'string') {
+        messageIdByLinkId.set(link.id, link.messageId)
+      }
+    }
+
+    const interactions: Array<Pick<CustomerInteraction, 'id' | 'externalMessageId' | 'occurredAt' | 'authorUserId'>> = []
+    for (const linkIds of chunk(Array.from(messageIdByLinkId.keys()), THREAD_LINK_BATCH)) {
+      const interactionWhere: JsonRecord = {
+        entity: opts.anchor.entityId,
+        interactionType: 'email',
+        deletedAt: null,
+        tenantId,
+        organizationId,
+        externalMessageId: { $in: linkIds },
+      }
+      Object.assign(interactionWhere, visibility)
+      const rows = await findWithDecryption(
+        em,
+        CustomerInteraction,
+        interactionWhere as never,
+        { fields: ['id', 'externalMessageId', 'occurredAt', 'authorUserId'], disableIdentityMap: true } as never,
+        dscope,
+      )
+      interactions.push(...rows)
+    }
+    if (interactions.length === 0) continue
+
+    const readableIds = new Set(
+      await opts.filterReadableInteractionIds(interactions.map((interaction) => interaction.id)),
+    )
+    const chosenByMessageId = new Map<string, EmailThreadWindowEntry>()
+    for (const interaction of interactions) {
+      const linkId = interaction.externalMessageId
+      if (!linkId || !readableIds.has(interaction.id)) continue
+      const messageId = messageIdByLinkId.get(linkId)
+      if (!messageId) continue
+      const current = chosenByMessageId.get(messageId)
+      if (current && current.linkId <= linkId) continue
+      chosenByMessageId.set(messageId, {
+        messageId,
+        updatedAt: null,
+        linkId,
+        authorUserId: interaction.authorUserId ?? null,
+        occurredAt: interaction.occurredAt ?? null,
+      })
+    }
+
+    for (const message of messages) {
+      const chosen = chosenByMessageId.get(message.id)
+      if (!chosen) continue
+      window.push({ ...chosen, updatedAt: message.updatedAt })
+      if (window.length >= opts.windowSize) return { ok: true, threadKey: thread.threadKey, window }
+    }
+  }
+
+  return { ok: true, threadKey: thread.threadKey, window }
+}
+
+export type LoadEmailThreadWindowMessagesOptions = {
+  window: readonly EmailThreadWindowEntry[]
+  tenantId: string
+  organizationId: string
+}
+
+/**
+ * Loads and decrypts the content of a summary window, in window order (newest
+ * first). Called only when a summary has to be generated. The entries carry
+ * the viewer-independent `authorUserId`; the viewer-relative DTO fields are
+ * built with no viewer and no names, and callers must not use them.
+ */
+export async function loadEmailThreadWindowMessages(
+  em: EntityManager,
+  opts: LoadEmailThreadWindowMessagesOptions,
+): Promise<EmailThreadMessageEntry[]> {
+  const { window, tenantId, organizationId } = opts
+  if (window.length === 0) return []
+  const dscope = { tenantId, organizationId }
+  const [links, messages] = await Promise.all([
+    findWithDecryption(
+      em,
+      'MessageChannelLink' as never,
+      { id: { $in: window.map((entry) => entry.linkId) }, tenantId, organizationId } as never,
+      undefined,
+      dscope,
+    ) as Promise<JsonRecord[]>,
+    findWithDecryption(
+      em,
+      'Message' as never,
+      { id: { $in: window.map((entry) => entry.messageId) }, tenantId, organizationId } as never,
+      undefined,
+      dscope,
+    ) as Promise<JsonRecord[]>,
+  ])
+  const linkById = new Map<string, JsonRecord>()
+  for (const link of links) {
+    if (typeof link.id === 'string') linkById.set(link.id, link)
+  }
+  const messageById = new Map<string, JsonRecord>()
+  for (const message of messages) {
+    if (typeof message.id === 'string') messageById.set(message.id, message)
+  }
+  const orderedLinks = window
+    .map((entry) => linkById.get(entry.linkId))
+    .filter((link): link is JsonRecord => !!link)
+  return buildThreadMessageDtos(orderedLinks, {
+    messageById,
+    linkContextById: new Map(
+      window.map((entry) => [entry.linkId, { occurredAt: entry.occurredAt, authorUserId: entry.authorUserId }]),
+    ),
+    viewerUserId: null,
+    authorNames: new Map(),
+  })
 }
