@@ -4,11 +4,11 @@ Status: in-progress
 
 ## Goal
 
-New Orders and New Quotes must exclude documents in descendant organizations where the actor lacks canonical document and widget permission, including an explicit parent selection.
+Enforce the Sales widget factory's internal invariant that every concrete resolved organization is canonically authorized, including singleton and expanded arrays. Preserve the current public API's exact organization selection and broad All-organizations behavior. Native execution did not establish the public explicit-parent disclosure originally inferred from the source reproduction.
 
 ## Scope
 
-Base: fresh main `4139028d1fbd3404244d08530f03b4db39b54b1b`. Correct `resolveContext` in the shared Sales widget factory; add both-handler canonical RBAC regressions and native parent/child direct-ACL coverage. This implements the completed independent round-three B1 finding on merged #12984 (reviewer run `21eccb07`). Preserve its authorship and earlier R1/R2/R3 attributions; this new PR does not replay those changes.
+Base: fresh main `4139028d1fbd3404244d08530f03b4db39b54b1b`. Harden `resolveContext` in the shared Sales widget factory; add both-handler canonical RBAC regressions and native parent/child direct-ACL boundary coverage. This responds to the internal raw-scope B1 reproduction from completed independent round three on merged #12984 (reviewer run `21eccb07`); its public reachability extrapolation was not established through the real widget scope adapter. Preserve its authorship and earlier R1/R2/R3 attributions; this new PR does not replay those changes.
 
 Non-goals: record locks, providers, notifications, permissions/schema/public contracts, production dependencies, governance, original PR or release-branch edits. No merge or waiver.
 
