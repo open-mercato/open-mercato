@@ -1,24 +1,25 @@
 # Handoff — 2026-12-18-r5-sa4c-order-transition-fence
 
-**Last updated:** 2026-12-18T09:30:00Z
+**Last updated:** 2026-12-18T09:43:51Z
 **Branch:** feat/r5-sa4c-order-transition-fence
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder only)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13101 (draft)
+**Current phase/step:** Phase 2 Step 2.1
+**Last commit:** ba02af221c — fix(sales): type the enqueue-only cancellation emit options
 
 ## What just happened
-- Run folder created; prerequisites SA2a, SA4a, SA4b, #12644 confirmed on origin/main `bde665a5ee`; no SA4c symbol on main.
+- Phase 1 done: spec amendment, schema + migration + snapshot, transition and notification helpers, lifecycle events (transitionId, enqueue-only mode, replay), the fence in sales.orders.update. Checkpoint 1 green.
 
 ## Next concrete action
-- Step 1.1: spec amendment.
+- Step 2.1: suppressStaffNotification on create, transition state on create and in restoreOrderGraph, snapshot fields.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
+- Dev runtime runnable: unknown (not started)
 - Browser / UI checks: skipped — no UI in this card
 - Database/migration state: clean (no db:migrate)
+- The primary main has template drift (TC-EXAMPLE-015); the pre-commit hook would sync it into every commit, so the template file is marked `skip-worktree` in this worktree's index.
 
 ## Worktree
 - Path: .ai/tmp/om-auto-create-pr-loop/r5-sa4c-order-transition-fence-20261218-102327

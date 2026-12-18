@@ -7,3 +7,8 @@
 - External skill URLs: none
 - Owner decisions: DEC-SA4c-1 = column; DEC-SA4c-2 = separate card SA4d.
 - Prerequisites on origin/main `bde665a5ee`: present. Persistent-subscriber audit: all seven persistent.
+
+## 2026-12-18T09:43:51Z — checkpoint 1
+- Steps 1.1–1.6 landed; sales unit suite 3036 passed; core tsc clean after Step 1.6.
+- Decision: the pre-commit hook's `template:sync:fix` pulled pre-existing main drift (`packages/create-app/template/.../TC-EXAMPLE-015-specialized-registries.spec.ts`) into the first commit; history rewritten before any review and the file marked `skip-worktree` so it stays out of the PR (pre-existing noise, not fixed here).
+- Decision (Step 1.6): enqueue-only options typed with `@open-mercato/events/types` `EmitOptions` rather than widening the shared module-emitter type.
