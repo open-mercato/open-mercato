@@ -1,0 +1,699 @@
+{
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "maxTouchPoints": 0,
+  "geometry": [
+    {
+      "label": "Push wygas\u0142 \u2014 zarejestruj ponownie, aby wznowi\u0107 dostarczanie",
+      "child": {
+        "x": 160.671875,
+        "y": 693,
+        "width": 68.046875,
+        "height": 96,
+        "top": 693,
+        "bottom": 789,
+        "left": 160.671875,
+        "right": 228.71875
+      },
+      "tag": {
+        "x": 141.671875,
+        "y": 688,
+        "width": 96.046875,
+        "height": 106,
+        "top": 688,
+        "bottom": 794,
+        "left": 141.671875,
+        "right": 237.71875
+      },
+      "cell": {
+        "x": 125.671875,
+        "y": 679.5,
+        "width": 128.046875,
+        "height": 122.5,
+        "top": 679.5,
+        "bottom": 802,
+        "left": 125.671875,
+        "right": 253.71875
+      },
+      "row": {
+        "x": -809,
+        "y": 679.5,
+        "width": 1309.59375,
+        "height": 122.5,
+        "top": 679.5,
+        "bottom": 802,
+        "left": -809,
+        "right": 500.59375
+      },
+      "previous": {
+        "x": -809,
+        "y": 620.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 620.5,
+        "bottom": 679.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "next": null,
+      "ports": [
+        {
+          "node": "DIV",
+          "rect": {
+            "x": 21,
+            "y": 297,
+            "width": 348,
+            "height": 505,
+            "top": 297,
+            "bottom": 802,
+            "left": 21,
+            "right": 369
+          },
+          "clientWidth": 348,
+          "scrollWidth": 1310,
+          "scrollLeft": 830,
+          "overflowX": "auto",
+          "overflowY": "auto"
+        }
+      ],
+      "intersection": {
+        "ratio": 1,
+        "rect": {
+          "x": 160.671875,
+          "y": 693,
+          "width": 68.046875,
+          "height": 96,
+          "top": 693,
+          "right": 228.71875,
+          "bottom": 789,
+          "left": 160.671875
+        }
+      },
+      "computed": {
+        "height": "106px",
+        "minHeight": "24px",
+        "whiteSpace": "normal",
+        "paddingTop": "4px",
+        "paddingBottom": "4px"
+      },
+      "overflow": 0
+    },
+    {
+      "label": "Push aktywny",
+      "child": {
+        "x": 160.671875,
+        "y": 634,
+        "width": 68.046875,
+        "height": 32,
+        "top": 634,
+        "bottom": 666,
+        "left": 160.671875,
+        "right": 228.71875
+      },
+      "tag": {
+        "x": 141.671875,
+        "y": 629,
+        "width": 96.046875,
+        "height": 42,
+        "top": 629,
+        "bottom": 671,
+        "left": 141.671875,
+        "right": 237.71875
+      },
+      "cell": {
+        "x": 125.671875,
+        "y": 620.5,
+        "width": 128.046875,
+        "height": 59,
+        "top": 620.5,
+        "bottom": 679.5,
+        "left": 125.671875,
+        "right": 253.71875
+      },
+      "row": {
+        "x": -809,
+        "y": 620.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 620.5,
+        "bottom": 679.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "previous": {
+        "x": -809,
+        "y": 561.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 561.5,
+        "bottom": 620.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "next": {
+        "x": -809,
+        "y": 679.5,
+        "width": 1309.59375,
+        "height": 122.5,
+        "top": 679.5,
+        "bottom": 802,
+        "left": -809,
+        "right": 500.59375
+      },
+      "ports": [
+        {
+          "node": "DIV",
+          "rect": {
+            "x": 21,
+            "y": 297,
+            "width": 348,
+            "height": 505,
+            "top": 297,
+            "bottom": 802,
+            "left": 21,
+            "right": 369
+          },
+          "clientWidth": 348,
+          "scrollWidth": 1310,
+          "scrollLeft": 830,
+          "overflowX": "auto",
+          "overflowY": "auto"
+        }
+      ],
+      "intersection": {
+        "ratio": 1,
+        "rect": {
+          "x": 160.671875,
+          "y": 634,
+          "width": 68.046875,
+          "height": 32,
+          "top": 634,
+          "right": 228.71875,
+          "bottom": 666,
+          "left": 160.671875
+        }
+      },
+      "computed": {
+        "height": "42px",
+        "minHeight": "24px",
+        "whiteSpace": "normal",
+        "paddingTop": "4px",
+        "paddingBottom": "4px"
+      },
+      "overflow": 0
+    },
+    {
+      "label": "Push aktywny",
+      "child": {
+        "x": 160.671875,
+        "y": 575,
+        "width": 68.046875,
+        "height": 32,
+        "top": 575,
+        "bottom": 607,
+        "left": 160.671875,
+        "right": 228.71875
+      },
+      "tag": {
+        "x": 141.671875,
+        "y": 570,
+        "width": 96.046875,
+        "height": 42,
+        "top": 570,
+        "bottom": 612,
+        "left": 141.671875,
+        "right": 237.71875
+      },
+      "cell": {
+        "x": 125.671875,
+        "y": 561.5,
+        "width": 128.046875,
+        "height": 59,
+        "top": 561.5,
+        "bottom": 620.5,
+        "left": 125.671875,
+        "right": 253.71875
+      },
+      "row": {
+        "x": -809,
+        "y": 561.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 561.5,
+        "bottom": 620.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "previous": {
+        "x": -809,
+        "y": 470.5,
+        "width": 1309.59375,
+        "height": 91,
+        "top": 470.5,
+        "bottom": 561.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "next": {
+        "x": -809,
+        "y": 620.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 620.5,
+        "bottom": 679.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "ports": [
+        {
+          "node": "DIV",
+          "rect": {
+            "x": 21,
+            "y": 297,
+            "width": 348,
+            "height": 505,
+            "top": 297,
+            "bottom": 802,
+            "left": 21,
+            "right": 369
+          },
+          "clientWidth": 348,
+          "scrollWidth": 1310,
+          "scrollLeft": 830,
+          "overflowX": "auto",
+          "overflowY": "auto"
+        }
+      ],
+      "intersection": {
+        "ratio": 1,
+        "rect": {
+          "x": 160.671875,
+          "y": 575,
+          "width": 68.046875,
+          "height": 32,
+          "top": 575,
+          "right": 228.71875,
+          "bottom": 607,
+          "left": 160.671875
+        }
+      },
+      "computed": {
+        "height": "42px",
+        "minHeight": "24px",
+        "whiteSpace": "normal",
+        "paddingTop": "4px",
+        "paddingBottom": "4px"
+      },
+      "overflow": 0
+    },
+    {
+      "label": "Push nieudany \u2014 u\u017cywam odpytywania",
+      "child": {
+        "x": 160.671875,
+        "y": 484,
+        "width": 68.046875,
+        "height": 64,
+        "top": 484,
+        "bottom": 548,
+        "left": 160.671875,
+        "right": 228.71875
+      },
+      "tag": {
+        "x": 141.671875,
+        "y": 479,
+        "width": 96.046875,
+        "height": 74,
+        "top": 479,
+        "bottom": 553,
+        "left": 141.671875,
+        "right": 237.71875
+      },
+      "cell": {
+        "x": 125.671875,
+        "y": 470.5,
+        "width": 128.046875,
+        "height": 91,
+        "top": 470.5,
+        "bottom": 561.5,
+        "left": 125.671875,
+        "right": 253.71875
+      },
+      "row": {
+        "x": -809,
+        "y": 470.5,
+        "width": 1309.59375,
+        "height": 91,
+        "top": 470.5,
+        "bottom": 561.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "previous": {
+        "x": -809,
+        "y": 411.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 411.5,
+        "bottom": 470.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "next": {
+        "x": -809,
+        "y": 561.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 561.5,
+        "bottom": 620.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "ports": [
+        {
+          "node": "DIV",
+          "rect": {
+            "x": 21,
+            "y": 297,
+            "width": 348,
+            "height": 505,
+            "top": 297,
+            "bottom": 802,
+            "left": 21,
+            "right": 369
+          },
+          "clientWidth": 348,
+          "scrollWidth": 1310,
+          "scrollLeft": 830,
+          "overflowX": "auto",
+          "overflowY": "auto"
+        }
+      ],
+      "intersection": {
+        "ratio": 1,
+        "rect": {
+          "x": 160.671875,
+          "y": 484,
+          "width": 68.046875,
+          "height": 64,
+          "top": 484,
+          "right": 228.71875,
+          "bottom": 548,
+          "left": 160.671875
+        }
+      },
+      "computed": {
+        "height": "74px",
+        "minHeight": "24px",
+        "whiteSpace": "normal",
+        "paddingTop": "4px",
+        "paddingBottom": "4px"
+      },
+      "overflow": 0
+    },
+    {
+      "label": "Sterowany push",
+      "child": {
+        "x": 160.671875,
+        "y": 425,
+        "width": 68.046875,
+        "height": 32,
+        "top": 425,
+        "bottom": 457,
+        "left": 160.671875,
+        "right": 228.71875
+      },
+      "tag": {
+        "x": 141.671875,
+        "y": 420,
+        "width": 96.046875,
+        "height": 42,
+        "top": 420,
+        "bottom": 462,
+        "left": 141.671875,
+        "right": 237.71875
+      },
+      "cell": {
+        "x": 125.671875,
+        "y": 411.5,
+        "width": 128.046875,
+        "height": 59,
+        "top": 411.5,
+        "bottom": 470.5,
+        "left": 125.671875,
+        "right": 253.71875
+      },
+      "row": {
+        "x": -809,
+        "y": 411.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 411.5,
+        "bottom": 470.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "previous": {
+        "x": -809,
+        "y": 337,
+        "width": 1309.59375,
+        "height": 74.5,
+        "top": 337,
+        "bottom": 411.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "next": {
+        "x": -809,
+        "y": 470.5,
+        "width": 1309.59375,
+        "height": 91,
+        "top": 470.5,
+        "bottom": 561.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "ports": [
+        {
+          "node": "DIV",
+          "rect": {
+            "x": 21,
+            "y": 297,
+            "width": 348,
+            "height": 505,
+            "top": 297,
+            "bottom": 802,
+            "left": 21,
+            "right": 369
+          },
+          "clientWidth": 348,
+          "scrollWidth": 1310,
+          "scrollLeft": 830,
+          "overflowX": "auto",
+          "overflowY": "auto"
+        }
+      ],
+      "intersection": {
+        "ratio": 1,
+        "rect": {
+          "x": 160.671875,
+          "y": 425,
+          "width": 68.046875,
+          "height": 32,
+          "top": 425,
+          "right": 228.71875,
+          "bottom": 457,
+          "left": 160.671875
+        }
+      },
+      "computed": {
+        "height": "42px",
+        "minHeight": "24px",
+        "whiteSpace": "normal",
+        "paddingTop": "4px",
+        "paddingBottom": "4px"
+      },
+      "overflow": 0
+    },
+    {
+      "label": "Po\u0142\u0105czenie push nie dzia\u0142a",
+      "child": {
+        "x": 160.671875,
+        "y": 350,
+        "width": 68.046875,
+        "height": 48,
+        "top": 350,
+        "bottom": 398,
+        "left": 160.671875,
+        "right": 228.71875
+      },
+      "tag": {
+        "x": 141.671875,
+        "y": 345,
+        "width": 96.046875,
+        "height": 58,
+        "top": 345,
+        "bottom": 403,
+        "left": 141.671875,
+        "right": 237.71875
+      },
+      "cell": {
+        "x": 125.671875,
+        "y": 337,
+        "width": 128.046875,
+        "height": 74.5,
+        "top": 337,
+        "bottom": 411.5,
+        "left": 125.671875,
+        "right": 253.71875
+      },
+      "row": {
+        "x": -809,
+        "y": 337,
+        "width": 1309.59375,
+        "height": 74.5,
+        "top": 337,
+        "bottom": 411.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "previous": null,
+      "next": {
+        "x": -809,
+        "y": 411.5,
+        "width": 1309.59375,
+        "height": 59,
+        "top": 411.5,
+        "bottom": 470.5,
+        "left": -809,
+        "right": 500.59375
+      },
+      "ports": [
+        {
+          "node": "DIV",
+          "rect": {
+            "x": 21,
+            "y": 297,
+            "width": 348,
+            "height": 505,
+            "top": 297,
+            "bottom": 802,
+            "left": 21,
+            "right": 369
+          },
+          "clientWidth": 348,
+          "scrollWidth": 1310,
+          "scrollLeft": 830,
+          "overflowX": "auto",
+          "overflowY": "auto"
+        }
+      ],
+      "intersection": {
+        "ratio": 1,
+        "rect": {
+          "x": 160.671875,
+          "y": 350,
+          "width": 68.046875,
+          "height": 48,
+          "top": 350,
+          "right": 228.71875,
+          "bottom": 398,
+          "left": 160.671875
+        }
+      },
+      "computed": {
+        "height": "58px",
+        "minHeight": "24px",
+        "whiteSpace": "normal",
+        "paddingTop": "4px",
+        "paddingBottom": "4px"
+      },
+      "overflow": 0
+    }
+  ],
+  "triggerRect": {
+    "x": 320.59375,
+    "y": 725,
+    "width": 32,
+    "height": 32
+  },
+  "tapEvents": [
+    {
+      "type": "pointerdown",
+      "trusted": true,
+      "pointerType": "touch"
+    },
+    {
+      "type": "touchstart",
+      "trusted": true,
+      "pointerType": null
+    },
+    {
+      "type": "pointerup",
+      "trusted": true,
+      "pointerType": "touch"
+    },
+    {
+      "type": "touchend",
+      "trusted": true,
+      "pointerType": null
+    },
+    {
+      "type": "click",
+      "trusted": true,
+      "pointerType": "touch"
+    }
+  ],
+  "menuProof": {
+    "intersection": 1,
+    "rect": {
+      "x": 159.375,
+      "y": 552,
+      "width": 188.21875,
+      "height": 32,
+      "top": 552,
+      "right": 347.59375,
+      "bottom": 584,
+      "left": 159.375
+    },
+    "menuRect": {
+      "x": 154.375,
+      "y": 483,
+      "width": 198.21875,
+      "height": 234,
+      "top": 483,
+      "right": 352.59375,
+      "bottom": 717,
+      "left": 154.375
+    },
+    "overflow": 0,
+    "events": [
+      {
+        "type": "pointerdown",
+        "trusted": true,
+        "pointerType": "touch"
+      },
+      {
+        "type": "touchstart",
+        "trusted": true,
+        "pointerType": null
+      },
+      {
+        "type": "pointerup",
+        "trusted": true,
+        "pointerType": "touch"
+      },
+      {
+        "type": "touchend",
+        "trusted": true,
+        "pointerType": null
+      },
+      {
+        "type": "click",
+        "trusted": true,
+        "pointerType": "touch"
+      }
+    ]
+  }
+}
