@@ -1,25 +1,23 @@
 # Handoff — 2026-12-18-r5-sa3-quote-approval-binding
 
-**Last updated:** 2026-12-18T18:55:57Z
+**Last updated:** 2026-12-18T21:59:15Z
 **Branch:** feat/r5-sa3-quote-approval-binding
-**PR:** https://github.com/open-mercato/open-mercato/pull/13164 (draft)
-**Current phase/step:** all Steps done (1.1 to 2.5); next is the final gate
-**Last commit:** 7bfa64e1a1
+**PR:** https://github.com/open-mercato/open-mercato/pull/13164 (ready, `review`)
+**Current phase/step:** complete (all Steps done, including 3.1-review-fix)
+**Last commit:** e2f6bb8cbf
 
 ## What just happened
-- Steps 1.1 to 2.5 landed; checkpoint 1 green (sales unit suite, core tsc, i18n sync, lint on touched files).
+- Final gate green (pre-existing failures only, outside sales); Playwright TC-SALES-R5-SA3 2/2.
+- `om-auto-review-pr --autofix`: merged main (spec §18 conflict with CG4), fixed 2 minors + 1 test gap, declined 4 with reasons.
 
 ## Next concrete action
-- Final gate (`final-gate-checks.md`), then the PR body, labels, `om-auto-review-pr 13164 --autofix`, ready, lock release.
+- Independent approval and QA (`needs-qa`); CI on the new head.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: not started in this worktree (shared machine)
-- Browser / UI checks: Playwright TC-SALES-R5-SA3 in an ephemeral env at the final gate
 - Database/migration state: clean (no db:migrate run)
 
 ## Worktree
-- Path: .ai/tmp/om-auto-create-pr-loop/r5-sa3-quote-approval-binding-20261218-193401
-- Created this run: yes
+- Removed at run end.

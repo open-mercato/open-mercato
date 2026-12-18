@@ -26,7 +26,7 @@
 | 2 | 2.3 | Playwright spec TC-SALES-R5-SA3 | inline | done | ccf78e2448 |
 | 2 | 2.4 | Upgrade-note fragment | inline | done | 2a97eb1de7 |
 | 2 | 2.5 | Checkpoint fix: resolve the approval reader only for a quote that carries a requirement | inline | done | 7bfa64e1a1 |
-| 3 | 3.1-review-fix | Review fixes: page refusal only for 4xx, legacy flag kept gated across updates, lookup-throw test, drop inline comment and cast | inline | done | pending |
+| 3 | 3.1-review-fix | Review fixes: page refusal only for 4xx, legacy flag kept gated across updates, lookup-throw test, drop inline comment and cast | inline | done | e2f6bb8cbf |
 
 ## Goal
 
