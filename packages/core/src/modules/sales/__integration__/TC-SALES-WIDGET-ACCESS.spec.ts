@@ -46,7 +46,8 @@ for (const { document, visibleWidget, hiddenWidget, deniedDocument } of widgetCa
   })
 }
 
-test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document grants', async ({ request }) => {
+test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document grants', async ({ request }, testInfo) => {
+  const fixtureFrom = new Date().toISOString()
   const superadminToken = await getAuthToken(request, 'superadmin')
   const homeFeatures = [...widgetGrants, 'sales.orders.view', 'sales.quotes.view']
   const actor = await createMultiOrgAdmin(request, { label: 'sales-widget-organizations', features: homeFeatures })
@@ -84,14 +85,6 @@ test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document gra
 
     const token = await getAuthToken(request, actor.email, actor.password)
     const options = { token, selectedOrgId: actor.homeOrgId }
-    const orders = '/api/sales/dashboard/widgets/new-orders'
-    const quotes = '/api/sales/dashboard/widgets/new-quotes'
-    const siblingScope = `?organizationId=${encodeURIComponent(siblingOrgId)}`
-
-    expect((await apiRequestWithSelectedOrg(request, 'GET', orders, options)).status()).toBe(200)
-    expect((await apiRequestWithSelectedOrg(request, 'GET', `${orders}${siblingScope}`, options)).status()).toBe(403)
-    expect((await apiRequestWithSelectedOrg(request, 'GET', `${quotes}${siblingScope}`, options)).status()).toBe(200)
-
     for (const organizationId of [actor.homeOrgId, siblingOrgId]) {
       for (const kind of ['orders', 'quotes'] as const) {
         const created = await apiRequestWithSelectedOrg(request, 'POST', `/api/sales/${kind}`, {
@@ -107,10 +100,28 @@ test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document gra
       }
     }
     const allOptions = { token, selectedOrgId: '__all__' }
+    const fixtureTo = new Date(Date.now() + 60_000).toISOString()
+    const widgetQuery = new URLSearchParams({
+      limit: '20',
+      datePeriod: 'custom',
+      customFrom: fixtureFrom,
+      customTo: fixtureTo,
+    })
+    const orders = `/api/sales/dashboard/widgets/new-orders?${widgetQuery.toString()}`
+    const quotes = `/api/sales/dashboard/widgets/new-quotes?${widgetQuery.toString()}`
+    const siblingScope = `&organizationId=${encodeURIComponent(siblingOrgId)}`
+    const widgetResponses: Array<{ kind: string; body: unknown }> = []
+
+    expect((await apiRequestWithSelectedOrg(request, 'GET', orders, options)).status()).toBe(200)
+    expect((await apiRequestWithSelectedOrg(request, 'GET', `${orders}${siblingScope}`, options)).status()).toBe(403)
+    expect((await apiRequestWithSelectedOrg(request, 'GET', `${quotes}${siblingScope}`, options)).status()).toBe(200)
+
     for (const [kind, path] of [['orders', orders], ['quotes', quotes]] as const) {
-      const response = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, allOptions)
+      const response = await apiRequestWithSelectedOrg(request, 'GET', path, allOptions)
       expect(response.status()).toBe(200)
-      const body = await readJsonSafe<{ items: Array<{ id: string }> }>(response)
+      const body = await readJsonSafe<{ items: Array<{ id: string }>; dateRange: { from: string; to: string } }>(response)
+      expect(body?.dateRange).toEqual({ from: fixtureFrom, to: fixtureTo })
+      widgetResponses.push({ kind, body })
       const ids = body?.items.map((item) => item.id) ?? []
       for (const document of documents.filter((candidate) => candidate.kind === kind)) {
         if (kind === 'quotes' || document.organizationId === actor.homeOrgId) expect(ids).toContain(document.id)
@@ -118,6 +129,10 @@ test('TC-SALES-WIDGET-ACCESS: an explicit organization uses its own document gra
       }
     }
     expect((await apiRequestWithSelectedOrg(request, 'GET', `${orders}${siblingScope}`, allOptions)).status()).toBe(403)
+    await testInfo.attach('role-matrix-boundary', {
+      contentType: 'application/json',
+      body: JSON.stringify({ fixtureFrom, fixtureTo, documents, widgetResponses }, null, 2),
+    })
 
   } finally {
     for (const document of documents.reverse()) {

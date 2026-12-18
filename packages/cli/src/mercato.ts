@@ -17,12 +17,17 @@ import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from 
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
 import { applyEnterpriseGdprStartupNotice } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
+import {
+  assertTenantEncryptionKeyConfigured,
+  DEV_SERVER_CHILD_ENV,
+} from '@open-mercato/shared/lib/encryption/keyRequirement'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createCliMaintenanceClient } from './lib/db/maintenance-client'
-import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+export { isHelpRequest } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
@@ -32,6 +37,7 @@ import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { parseReinstallRedisConnection, resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
@@ -374,18 +380,10 @@ const SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND = new Map<string, string[]>([
   ['seeds:load', ['--key']],
 ])
 
-function redactSensitiveModuleCliArgs(args: string[], commandKey: string): string[] {
+function getSensitiveModuleCliOptions(commandKey: string): ReadonlySet<string> {
   const sensitive = new Set(SENSITIVE_MODULE_CLI_OPTIONS)
   for (const option of SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND.get(commandKey) ?? []) sensitive.add(option)
-  return args.map((argument, index) => {
-    const separatorIndex = argument.indexOf('=')
-    if (separatorIndex > 0) {
-      const option = argument.slice(0, separatorIndex)
-      if (sensitive.has(option)) return `${option}=****`
-    }
-    if (index > 0 && sensitive.has(args[index - 1]!)) return '****'
-    return argument
-  })
+  return sensitive
 }
 
 function formatInitFailureMessage(error: unknown): string {
@@ -1187,10 +1185,6 @@ async function buildAllModules(): Promise<Module[]> {
   return all
 }
 
-export function isHelpRequest(args: string[]): boolean {
-  return args.some((arg) => arg === '--help' || arg === '-h')
-}
-
 // Top-level commands that return before the module dispatcher and therefore never reach its
 // generic help branch. Without an entry here, `mercato init --help` runs a full install.
 const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
@@ -1248,17 +1242,6 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
-const encryptionPolicyServiceCommands = new Set([
-  'server:start',
-  'queue:worker',
-  'scheduler:start',
-  'search:worker',
-  'ai_assistant:mcp:serve',
-  'ai_assistant:mcp:serve-http',
-  'workflows:start-worker',
-  'channel_discord:start-gateway',
-])
-
 export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
@@ -1267,9 +1250,9 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
   await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
-  if (!helpRequested && encryptionPolicyServiceCommands.has(`${first}:${second}`)) {
+  const serverStart = first === 'server' && second === 'start'
+  if (!helpRequested && (serverStart || isEncryptionPolicyServiceCommand(first, second))) {
     const { assertEncryptionKeyPolicy, isPublishedEncryptionKeyError } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
-    const serverStart = first === 'server' && second === 'start'
     if (serverStart) delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
     try {
       assertEncryptionKeyPolicy(serverStart ? { ...process.env, NODE_ENV: 'production' } : process.env)
@@ -1841,32 +1824,29 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         }
       }
 
-      const adminPasswordOverride = derivedSecrets.adminPassword
-      const employeePasswordOverride = derivedSecrets.employeePassword
-      const createdUsers: Array<{ label: string; icon: string; email: string }> = []
-      const createdPasswords = new Map<string, string>()
-      const pushUser = (label: string, icon: string, value: string | null, passwordValue: string) => {
+      const createdUsers: Array<{ label: string; icon: string; email: string; password: string }> = []
+      const pushUser = (label: string, icon: string, value: string | null, password: string) => {
         if (!value) return
         if (createdUsers.some((entry) => entry.email.toLowerCase() === value.toLowerCase())) return
-        createdUsers.push({ label, icon, email: value })
-        createdPasswords.set(value.toLowerCase(), passwordValue)
+        createdUsers.push({ label, icon, email: value, password })
       }
-      const superadminDisplayPassword = resolveInitSuperadminDisplayPassword(password)
-      const resolveDemoDisplayPassword = (override: string | null) =>
-        !override || override === password ? superadminDisplayPassword : override
-      pushUser('Superadmin', '👑', email, superadminDisplayPassword)
+      pushUser('Superadmin', '👑', email, password)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived, resolveDemoDisplayPassword(adminPasswordOverride))
-        pushUser('Employee', '👷', employeeEmailDerived, resolveDemoDisplayPassword(employeePasswordOverride))
+        pushUser('Admin', '🧰', adminEmailDerived, derivedSecrets.adminPassword ?? password)
+        pushUser('Employee', '👷', employeeEmailDerived, derivedSecrets.employeePassword ?? password)
       }
+      console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
+      const integrationMode = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-          password: parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
+          password: integrationMode
             ? '[redacted]'
-            : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
+            : isProduction
+              ? entry.email.toLowerCase() === email.toLowerCase() ? resolveInitSuperadminDisplayPassword(entry.password) : '****'
+              : entry.password,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
@@ -1878,7 +1858,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
       return 0
     } catch (error: unknown) {
-      console.error('❌ Initialization failed:', formatInitFailureMessage(error))
+      console.error('❌ Initialization failed:', redactCliText(formatInitFailureMessage(error), parts))
       return 1
     } finally {
       await initializationSession?.close().catch(() => undefined)
@@ -3028,6 +3008,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '1'
               applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
@@ -3130,7 +3111,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager worker auto-spawn enabled - starting workers for all queues...')
-                    const workerProcess = spawn('node', [mercatoBin, 'queue', 'worker', '--all'], {
+                    const workerProcess = spawn(process.execPath, [mercatoBin, 'queue', 'worker', '--all'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3156,7 +3137,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager scheduler auto-spawn enabled - starting scheduler polling engine...')
-                    const schedulerProcess = spawn('node', [mercatoBin, 'scheduler', 'start'], {
+                    const schedulerProcess = spawn(process.execPath, [mercatoBin, 'scheduler', 'start'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3231,6 +3212,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
           const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
           // runs no events worker, keeping process.env and runtimeEnv in sync.
@@ -3521,14 +3503,17 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput
   if (!quietCommandWrapper) console.log('')
   const started = Date.now()
+  const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
   if (!quietCommandWrapper) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
-    const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
-    console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
+    const loggedArgs = redactCliArgs(rest, sensitiveOptions)
+      .map((argument, index) => argument === rest[index] ? commandArgs[index]! : argument)
+    console.log(`🚀 Running ${modName}:${cmdName} ${redactCliText(loggedArgs.join(' '), [], {})}`)
   }
   try {
+    if (isEncryptionPolicyServiceCommand(modName, cmdName)) assertTenantEncryptionKeyConfigured()
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })
@@ -3537,8 +3522,13 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       console.log(`⏱️ Done in ${ms}ms`)
     }
     return commandExitCode
-  } catch (e: any) {
-    const message = formatCliFailureMessage(modName, cmdName, e)
+  } catch (error: unknown) {
+    const message = redactCliText(
+      formatCliFailureMessage(modName, cmdName, error),
+      rest,
+      process.env,
+      sensitiveOptions,
+    )
     if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS === 'json') {
       process.stderr.write(JSON.stringify({
         schemaVersion: 1,
