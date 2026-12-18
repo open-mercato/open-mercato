@@ -23,8 +23,8 @@
 | 1 | 1.5 | Buyer routes: POST /sessions, GET/PATCH /current, /step, /cancel | inline | done | af64ec01d4 |
 | 2 | 2.1 | Staff routes: GET /sessions and GET /sessions/:id | inline | done | 56e5377587 |
 | 2 | 2.2 | Expiry worker expire-checkout-sessions | inline | done | bf22a191f5 |
-| 2 | 2.3 | Real-PostgreSQL expiry suite and test:pg-integration regex | inline | done | pending |
-| 2 | 2.4 | Schedules for every tenant: ensureCheckoutSessionSchedules, setup.ts, checkout.register-schedules upgrade action | inline | todo | — |
+| 2 | 2.3 | Real-PostgreSQL expiry suite and test:pg-integration regex | inline | done | e35a1bdb31 |
+| 2 | 2.4 | Schedules for every tenant: ensureCheckoutSessionSchedules, setup.ts, checkout.register-schedules upgrade action | inline | done | pending |
 | 2 | 2.5 | Integration specs TC-CHKT-053…056, upgrade-notes fragment, spec changelog | inline | todo | — |
 
 ## Goal
@@ -56,6 +56,7 @@ The link branch of `POST /sessions` (CH3); delivery-options, delivery, payment-m
 - D8. Plan §7.6: `checkout_transactions` and `checkout_links.slug` unique indexes declared with `@Index({ options: { unique: true } })` (ignored by MikroORM 7) become `@Unique` under their deployed names; snapshot refreshed, no SQL.
 - D9. `GET /sessions/:id` returns at most 500 events, oldest first, plus `canViewPii` (as the transactions routes do); `GET /sessions` caps `pageSize` at 100 rather than refusing a larger one, matching `GET /transactions`.
 - D10. The 429 body message is the new `checkout.sessions.errors.rate_limited` key (5 locales), not an English literal.
+- D11. `stableUuidFromString` and the scheduler guard move from `setup.ts` to `lib/scheduling.ts` so the transaction-expiry and session-expiry registrations share them; the transaction schedule is unchanged. The upgrade-actions `shippedUpgradeActions.ts` helper is not touched: `@open-mercato/upgrade-actions` has no dependency on `@open-mercato/checkout`, and adding one is out of scope.
 
 ## Risks
 
