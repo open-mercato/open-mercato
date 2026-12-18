@@ -52,7 +52,12 @@ import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/cur
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { SHIPMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
-import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
+import {
+  applyOrderStatusTransitionState,
+  emitOrderLifecycleEventsForTransition,
+  notifyStaffOfCreatedOrder,
+  type OrderStatusTransition,
+} from '../lib/orderLifecycleEvents'
 import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -486,6 +491,36 @@ async function loadOrder(
   return order
 }
 
+function assertOrderPaymentsNotFullyRefunded(
+  order: SalesOrder,
+  translate: Awaited<ReturnType<typeof resolveTranslations>>['translate'],
+  amountDecimalPlaces: number = DEFAULT_AMOUNT_DECIMAL_PLACES,
+): void {
+  const refundedAmount = parseDecimal(order.refundedTotalAmount) ?? toDecimal(0)
+  const paidAmount = parseDecimal(order.paidTotalAmount) ?? toDecimal(0)
+  const grandTotal = parseDecimal(order.grandTotalGrossAmount) ?? toDecimal(0)
+  const isFullyRefunded =
+    refundedAmount.gt(0) &&
+    coversGrandTotal(refundedAmount, paidAmount, amountDecimalPlaces) &&
+    coversGrandTotal(refundedAmount, grandTotal, amountDecimalPlaces)
+  if (isFullyRefunded) {
+    throw new CrudHttpError(422, {
+      error: translate(
+        'sales.shipments.create_order_refunded',
+        "Cannot create a shipment: the order's payments have been fully refunded.",
+      ),
+    })
+  }
+}
+
+async function lockAndReloadOrder(em: EntityManager, order: SalesOrder): Promise<SalesOrder> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
+  await lockOrderBeforeLines(em, order)
+  const locked = await findOneWithDecryption(em, SalesOrder, { id: order.id, deletedAt: null, ...scope }, { refresh: true }, scope)
+  if (!locked) throw notFound('sales.shipments.not_found')
+  return locked
+}
+
 async function loadShippedTotals(
   em: EntityManager,
   order: SalesOrder,
@@ -619,8 +654,9 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
-      const order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
+      let order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
       ensureSameScope(order, input.organizationId, input.tenantId)
       const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
       if (input.shippingMethodId) {
@@ -639,6 +675,14 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      order = await lockAndReloadOrder(tx, order)
+      await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+        code: order.currencyCode,
+        tenantId: order.tenantId,
+        organizationId: order.organizationId,
+      })
+      assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
       await assertShipmentOrderStatusAllowed(tx, order, input.documentStatusEntryId)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
         const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
@@ -738,6 +782,9 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
@@ -762,6 +809,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     })
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,
@@ -830,10 +878,21 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for sales.shipments.create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const { translate } = await resolveTranslations()
     await em.transactional(async (tx) => {
+      const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+      await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
+      const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId, ...scope }, { refresh: true }, scope)
+      if (order) {
+        const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+          code: order.currencyCode,
+          tenantId: order.tenantId,
+          organizationId: order.organizationId,
+        })
+        assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
+      }
       await assertShipmentItemsStillShippable(tx, after)
       await restoreShipmentSnapshot(tx, after)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId }, {}, { tenantId: after.tenantId, organizationId: after.organizationId })
       await tx.flush()
       if (order) {
         await recomputeFulfilledQuantities(tx, order)
@@ -887,6 +946,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     const { translate } = await resolveTranslations()
 
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
       const shipmentEntity = await findOneWithDecryption(
         tx,
@@ -1065,6 +1125,9 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
@@ -1116,6 +1179,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     })
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
       dataEngine,

@@ -65,7 +65,6 @@ import {
 } from '../lib/upload-limits'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AttachmentQuotaService } from '../lib/quota-service'
 import { resolveAttachmentsUploadRateLimitConfig } from '../lib/ocrLimits'
 import { checkRateLimit, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -411,10 +410,7 @@ async function uploadAttachment(req: Request) {
   const tags = parseFormTags(form.get('tags'))
   const assignmentsFromForm = parseFormAssignments(form.get('assignments'))
   const primaryOwner = { type: entityId.trim(), id: recordId.trim() }
-  let metadata = mergeAttachmentMetadata(null, {
-    assignments: entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner),
-    tags,
-  })
+  const assignments = entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner)
 
   const em = container.resolve('em') as EntityManager
   const dataEngine = container.resolve('dataEngine')
@@ -439,7 +435,7 @@ async function uploadAttachment(req: Request) {
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const scopedAuth = { ...auth, orgId }
-  metadata = withUploadProvenance(metadata, scopedAuth)
+  const metadata = withUploadProvenance(mergeAttachmentMetadata(null, { assignments, tags }), scopedAuth)
   await assertUploadOwnerAccess({
     auth, container, em, scope: { tenantId, organizationId: orgId },
     owners: [primaryOwner, ...assignmentsFromForm],
@@ -561,15 +557,16 @@ async function uploadAttachment(req: Request) {
   }
   const attachmentId = randomUUID()
   assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
-  const proposedAttachment = {
-    id: attachmentId, entityId, recordId, partitionCode: partition.code,
-    tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
-    storageMetadata: metadata,
-  }
+  // Creating an attachment adds owner links. Apply the same manage policy as reassignment
+  // to the proposed row and every destination before reserving quota or storing bytes.
   const ownerAccess = await evaluateAttachmentAccess({
     auth: scopedAuth, context: createAttachmentAccessContext(container), em, partition,
-    attachment: proposedAttachment,
-    action: 'reassign', requireAuthForPublic: true, requireParentEntityAccess: true,
+    attachment: {
+      id: attachmentId, entityId, recordId, partitionCode: partition.code,
+      tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
+      storageMetadata: metadata,
+    },
+    action: 'create', requireAuthForPublic: true, requireParentEntityAccess: true,
     requireAllParentEntities: true,
   })
   if (!ownerAccess.ok) {
@@ -702,29 +699,45 @@ async function uploadAttachment(req: Request) {
     }
   }
 
+  const att = em.create(Attachment, {
+    id: attachmentId,
+    entityId,
+    recordId,
+    organizationId: orgId,
+    tenantId: auth.tenantId!,
+    fileName: displayName,
+    mimeType: fileMimeType,
+    fileSize: buf.length,
+    partitionCode: partition.code,
+    storageDriver: uploadDriver.key || partition.storageDriver || 'local',
+    storagePath: storedPath,
+    url: buildAttachmentFileUrl(attachmentId),
+    content: extractedContent,
+    storageMetadata: metadata,
+  })
   // Persist the attachment row and its custom-field values atomically so a
   // custom-field failure cannot leave behind a committed orphan attachment.
-  let att: Attachment
   try {
-    att = await em.transactional(async (tx) => {
+    await em.transactional(async (tx) => {
+      // Recheck owner access at the commit boundary (#8891 review) — the early
+      // check above ran before storage/OCR; an editor's share or the owner
+      // itself can be revoked/archived while that work was in flight. Use a
+      // fresh context so this evaluation never reuses the earlier subject or
+      // resolver cache. `commitBoundary: true` tells a resolver that owns a
+      // locking protocol for its aggregate (e.g. Documents' pessimistic write
+      // lock on archive/share mutations) to take that same lock on `tx` here,
+      // so this recheck is serialized against those mutations rather than
+      // racing them with a plain read (#8975 review).
       await assertAttachmentOwnerAccess({
         em: tx,
         context: createAttachmentAccessContext(container),
         auth: scopedAuth,
-        attachment: proposedAttachment,
-        action: 'reassign',
+        attachment: att,
+        action: 'create',
         commitBoundary: true,
         requireAllParentEntities: true,
       })
-      const attachment = tx.create(Attachment, {
-        ...proposedAttachment,
-        fileSize: buf.length,
-        storageDriver: uploadDriver.key || partition.storageDriver || 'local',
-        storagePath: storedPath,
-        url: buildAttachmentFileUrl(attachmentId),
-        content: extractedContent,
-      })
-      await tx.persist(attachment).flush()
+      await tx.persist(att).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({
           dataEngine,
@@ -738,7 +751,6 @@ async function uploadAttachment(req: Request) {
       if (quotaReservation) {
         await attachmentQuotaService!.completeAttachment(quotaReservation.id, quotaReservation.leaseToken, tx)
       }
-      return attachment
     })
   } catch (error) {
     try {
@@ -749,11 +761,11 @@ async function uploadAttachment(req: Request) {
       }
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
-      getTelemetryRuntime()?.reportError(cleanupError, { module: 'attachments', code: 'attachments.upload_compensation_failed' })
     }
+    // A commit-boundary owner-access denial must still surface as the usual
+    // non-disclosing access error (e.g. 404), not the generic 500 below.
     if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     logger.error('Failed to persist attachment with custom attributes', { err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.upload_persistence_failed' })
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 

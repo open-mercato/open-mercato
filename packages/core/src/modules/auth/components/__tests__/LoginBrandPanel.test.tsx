@@ -7,6 +7,13 @@ function renderStyle() {
   return container.querySelector('style')!
 }
 
+function getBrandBackground(rules: CSSRuleList) {
+  const panelRule = Array.from(rules).find(
+    (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText === '.om-login-brand-panel',
+  )
+  return panelRule?.style.getPropertyValue('background') ?? ''
+}
+
 describe('LoginBrandPanel', () => {
   it('renders a single static layered radial-gradient panel without blur filters or animations', () => {
     const { container, getByTestId } = render(<LoginBrandPanel />)
@@ -24,6 +31,23 @@ describe('LoginBrandPanel', () => {
     expect(css).toContain('var(--brand-yellow)')
     expect(css).toContain('var(--brand-violet)')
     expect(css).toContain('var(--card)')
+  })
+
+  it('keeps full-strength brand colors within the five-layer paint budget in both orientations', () => {
+    const rules = renderStyle().sheet!.cssRules
+    const portrait = Array.from(rules).find(
+      (rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.conditionText === '(orientation: portrait)',
+    )
+
+    const landscapeBackground = getBrandBackground(rules)
+    const portraitBackground = portrait ? getBrandBackground(portrait.cssRules) : ''
+    expect(landscapeBackground).not.toBe(portraitBackground)
+    for (const background of [landscapeBackground, portraitBackground]) {
+      expect(background.match(/radial-gradient\(/g)).toHaveLength(5)
+      for (const token of ['--brand-lime', '--brand-yellow', '--brand-violet']) {
+        expect(background).toMatch(new RegExp(`var\\(${token}\\) [1-9]\\d?%, transparent\\)`))
+      }
+    }
   })
 
   it('scopes every autofill selector to the login page', () => {

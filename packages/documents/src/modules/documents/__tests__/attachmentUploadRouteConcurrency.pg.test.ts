@@ -23,7 +23,7 @@
  * assertion can never leave a contender's transaction open.
  *
  * Runs in the CI real-Postgres lane (`yarn workspace @open-mercato/documents
- * test:multi-instance`, OM_PG_INTEGRATION=1), which starts a disposable
+ * test:pg-integration`, OM_PG_INTEGRATION=1), which starts a disposable
  * container. Alternatively point OM_DOCUMENTS_PG_URL at a throwaway database.
  */
 import 'reflect-metadata'

@@ -93,7 +93,7 @@ describe('attachment upload commit-boundary recheck vs. concurrent Documents mut
 
   function buildResolverInput(em: unknown, commitBoundary: boolean): AttachmentAccessInput {
     return Object.freeze({
-      action: 'reassign',
+      action: 'create',
       subject: Object.freeze({
         auth: Object.freeze({
           sub: EDITOR_ID, userId: EDITOR_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID,

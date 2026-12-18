@@ -1,12 +1,13 @@
 ---
-surface: "Generic attachment upload POST /api/attachments (STABLE §7)"
+pr: 8975
+surface: "Generic attachment upload POST /api/attachments and AttachmentAccessAction (STABLE §7, §2)"
 classification: STABLE
 waiver_by: pending
 spec: .ai/specs/2026-10-01-attachment-access-resolvers.md
 ---
 
-## Attachment upload owner authorization (#8891)
+## Attachment uploads honor owner access resolvers (2026-11-07, #8891)
 
-An upload can retain a protected owner association after the caller loses the right to create it. The generic route evaluates `reassign` for every owner before storage and at commit. A compatibility bridge that still accepts the old write would preserve the authorization gap.
+STABLE §7 and §2: the generic upload now evaluates the #6726/#6829 owner access resolvers with a new `create` action for the primary owner and every assignment, before storage and again at the commit boundary. A generic upload now returns the same not-found response as reads when a matching resolver denies it: a `documents:document` the caller cannot edit, a customer deal the caller cannot view, or a message the caller does not take part in. A deprecation bridge would keep accepting those uploads.
 
-The named core-team acknowledgment and personal exact-head authorization and concurrency QA remain pending. See the [source review](https://github.com/open-mercato/open-mercato/pull/8975#pullrequestreview-6004454500), [upgrade instructions](../unreleased/2026-11-07-attachment-upload-owner-access.md) and [specification](../../.ai/specs/2026-10-01-attachment-access-resolvers.md#generic-upload-owner-authorization-8891).
+Named human maintainer waiver of deprecation steps 1–3 is pending. See the [upgrade guide](../unreleased/2026-11-07-attachment-upload-owner-access.md) and [compatibility rationale](../../.ai/specs/2026-10-01-attachment-access-resolvers.md#generic-upload-create-action-2026-11-07-8891).

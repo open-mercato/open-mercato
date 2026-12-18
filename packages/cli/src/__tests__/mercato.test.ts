@@ -3597,6 +3597,62 @@ describe('server start managed process exits', () => {
     else process.env.OM_EVENTS_EXTERNAL_WORKER = originalExternalWorker
   })
 
+  it.each([
+    { hostname: '127.0.0.1', expectedArgs: ['--hostname', '127.0.0.1'] },
+    { hostname: undefined, expectedArgs: [] },
+    { hostname: '   ', expectedArgs: [] },
+  ])('builds the production bind arguments with OM_SERVER_HOSTNAME=$hostname', async ({ hostname, expectedArgs }) => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      AUTO_SPAWN_WORKERS: 'false',
+      HOSTNAME: 'container-hostname',
+      PORT: '4321',
+      OM_SERVER_KEEP_ALIVE_TIMEOUT_MS: '65000',
+    })
+    if (hostname === undefined) delete process.env.OM_SERVER_HOSTNAME
+    else process.env.OM_SERVER_HOSTNAME = hostname
+    jest.spyOn(console, 'log').mockImplementation()
+    mockServerFileSystem()
+    jest.doMock('../lib/resolver', () => ({
+      resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
+    }))
+    jest.doMock('../lib/server-start-lock', () => ({
+      acquireServerStartLock: () => ({ release: jest.fn() }),
+    }))
+    jest.doMock('child_process', () =>
+      buildMockChildProcessModule(() => ({ code: null, signal: 'SIGTERM' })),
+    )
+    const signalListeners = (['SIGINT', 'SIGTERM'] as const).map((signal) => ({
+      signal,
+      listeners: new Set(process.listeners(signal)),
+    }))
+
+    try {
+      const { run } = await import('../mercato')
+      const { spawn } = await import('child_process')
+      expect(await run(['node', 'mercato', 'server', 'start'])).toBe(0)
+      expect(spawn).toHaveBeenCalledTimes(1)
+      expect(spawn).toHaveBeenCalledWith(
+        'node',
+        [
+          expect.stringContaining(path.join('next', 'dist', 'bin', 'next')),
+          'start',
+          '--keepAliveTimeout',
+          '65000',
+          ...expectedArgs,
+        ],
+        expect.objectContaining({ env: expect.objectContaining({ PORT: '4321' }) }),
+      )
+    } finally {
+      environment.restore()
+      for (const { signal, listeners } of signalListeners) {
+        for (const listener of process.listeners(signal)) {
+          if (!listeners.has(listener)) process.off(signal, listener)
+        }
+      }
+    }
+  })
+
   it('preserves a database adapter installed by app bootstrap for CLI dispatch and scheduler probes', async () => {
     const { registerDatabaseRuntimeAdapter } = await import('@open-mercato/shared/lib/db/runtime')
     const mercato = await import('../mercato')

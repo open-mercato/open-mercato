@@ -24,11 +24,14 @@ import { WmsReservationService } from '@open-mercato/core/modules/wms/lib/wmsRes
 import { AvailabilityPolicy, AvailabilityReservation } from '../../data/entities'
 import { createPolicyResolutionService } from '../policyResolution'
 import {
+  commitAvailability,
   releaseAvailability,
   reserveAvailability,
+  type CommitAvailabilityResult,
   type ReleaseAvailabilityResult,
   type ReserveAvailabilityResult,
 } from '../reservationCommands'
+import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant } from './reservationCatalogFixture'
 import '../../commands/reservations'
 
 type RecordedEvent = { eventId: string; payload: Record<string, unknown> }
@@ -217,6 +220,7 @@ describeWithPostgres('availability.reserve and availability.release on real Post
 
   async function seedProfile(scope: Scope, catalogProductId: string, catalogVariantId: string, safetyStock = 0): Promise<void> {
     const em = activeOrm().em.fork()
+    await seedCatalogVariant(em, scope, catalogProductId, catalogVariantId)
     em.create(ProductInventoryProfile, {
       ...scope,
       catalogProductId,
@@ -298,6 +302,26 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     return typeof row.warehouse === 'string' ? row.warehouse : row.warehouse.id
   }
 
+  async function expireLikeTheSweep(scope: Scope, idempotencyKey: string): Promise<void> {
+    await activeOrm().em.fork().transactional(async (trx) => {
+      const affected = await trx.nativeUpdate(
+        AvailabilityReservation,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId, idempotencyKey, status: 'active' },
+        { status: 'expired', statusReason: 'ttl', updatedAt: new Date() },
+      )
+      if (affected === 0) throw new Error('[internal] the hold was not active')
+      const [hold] = await trx.find(AvailabilityReservation, { tenantId: scope.tenantId, organizationId: scope.organizationId, idempotencyKey })
+      const wmsService = new WmsReservationService()
+      for (const reservationId of hold.wmsReservationIds) {
+        await wmsService.releaseInTransaction(trx as EntityManager, callerCtx(scope), { ...scope, reservationId, reason: 'ttl' })
+      }
+    })
+  }
+
+  function commitInput(scope: Scope, idempotencyKey: string, orderId: string = randomUUID()) {
+    return { tenantId: scope.tenantId, organizationId: scope.organizationId, idempotencyKey, orderId }
+  }
+
   beforeAll(async () => {
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16-alpine')
@@ -318,6 +342,7 @@ describeWithPostgres('availability.reserve and availability.release on real Post
       pool: { min: 0, max: PARALLEL_CALLERS * 3 + 4 },
     })) as TestOrm
     await orm.schema.create()
+    await orm.em.fork().execute(CATALOG_VARIANTS_TABLE_SQL)
     availabilityProviderRegistry.register({ id: 'wms', getAvailability: async () => ({ byItem: {} }) })
     container = buildContainer()
   }, 180_000)
@@ -595,6 +620,64 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     expect(holdAfter.statusReason).toBe('checkout_abandoned')
   }, CASE_TIMEOUT_MS)
 
+  it('recovers with a fresh order reserve when the sweep already expired the hold', async () => {
+    const scope = newScope()
+    const variant = await seedStockedVariant(scope, { quantityOnHand: 4 })
+    const input = reserveInput(scope, [itemFor(variant, 2)])
+    expect((await reserveAvailability(container, input)).reserved).toBe(true)
+    await expireLikeTheSweep(scope, input.idempotencyKey)
+    expect(await reservedQuantity(scope, variant.catalogVariantId)).toBe(0)
+    const orderId = randomUUID()
+
+    const result = await commitAvailability(container, commitInput(scope, input.idempotencyKey, orderId))
+
+    expect(result).toEqual<CommitAvailabilityResult>({ reservationId: expect.any(String), status: 'recovered', shortfall: [] })
+    expect(await reservedQuantity(scope, variant.catalogVariantId)).toBe(2)
+    const orderRows = await wmsRows(scope, { sourceType: 'order', status: 'active' })
+    expect(orderRows.map((row) => row.sourceId)).toEqual([orderId])
+    expect(orderRows[0].expiresAt ?? null).toBeNull()
+  }, CASE_TIMEOUT_MS)
+
+  it('returns stock_lost and holds nothing new when the sweep won and the stock is gone', async () => {
+    const scope = newScope()
+    const variant = await seedStockedVariant(scope, { quantityOnHand: 2 })
+    const input = reserveInput(scope, [itemFor(variant, 2)])
+    expect((await reserveAvailability(container, input)).reserved).toBe(true)
+    await expireLikeTheSweep(scope, input.idempotencyKey)
+    await activeOrm().em.fork().nativeUpdate(
+      InventoryBalance,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId, catalogVariantId: variant.catalogVariantId },
+      { quantityOnHand: '0' },
+    )
+    const orderId = randomUUID()
+
+    const result = await commitAvailability(container, commitInput(scope, input.idempotencyKey, orderId))
+
+    expect(result.status).toBe('stock_lost')
+    expect(result.shortfall).toEqual([
+      { catalogProductId: variant.catalogProductId, catalogVariantId: variant.catalogVariantId, requested: 2, available: 0 },
+    ])
+    const [hold] = await holdRows(scope)
+    expect(hold).toMatchObject({ status: 'stock_lost', orderId, statusReason: 'stock_lost_after_payment' })
+    expect(await wmsRows(scope, { sourceType: 'order' })).toHaveLength(0)
+    expect(eventsNamed('availability.shortfall.detected')).toHaveLength(1)
+  }, CASE_TIMEOUT_MS)
+
+  it('changes nothing when a committed hold is released', async () => {
+    const scope = newScope()
+    const variant = await seedStockedVariant(scope, { quantityOnHand: 5 })
+    const input = reserveInput(scope, [itemFor(variant, 2)])
+    expect((await reserveAvailability(container, input)).reserved).toBe(true)
+    await commitAvailability(container, commitInput(scope, input.idempotencyKey))
+    mockRecordedEvents.length = 0
+
+    const released = await releaseAvailability(container, releaseInput(scope, input.idempotencyKey))
+
+    expect(released).toMatchObject({ status: 'committed', released: false })
+    expect(await reservedQuantity(scope, variant.catalogVariantId)).toBe(2)
+    expect(reservationEventIds()).toEqual([])
+  }, CASE_TIMEOUT_MS)
+
   it('gives two holds of one session with an identical allocation their own wms rows, so releasing one keeps the other (RL-36)', async () => {
     const scope = newScope()
     const variant = await seedStockedVariant(scope, { quantityOnHand: 5 })
@@ -664,11 +747,12 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     expect(eventsNamed('availability.reservation.released')).toHaveLength(1)
   }, CASE_TIMEOUT_MS)
 
-  it('answers 403 from both commands when the caller scope differs from the input scope and changes nothing', async () => {
+  it('answers 403 from every command when the caller scope differs from the input scope and changes nothing', async () => {
     const scope = newScope()
     const variant = await seedStockedVariant(scope, { quantityOnHand: 5 })
     const reserve = commandHandler<ReserveAvailabilityResult>('availability.reserve')
     const release = commandHandler<ReleaseAvailabilityResult>('availability.release')
+    const commit = commandHandler<CommitAvailabilityResult>('availability.commit')
     const otherTenant = newScope()
     const otherOrganization = { tenantId: scope.tenantId, organizationId: randomUUID() }
     const input = reserveInput(scope, [itemFor(variant, 1)])
@@ -684,6 +768,8 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     for (const outsider of [otherTenant, otherOrganization]) {
       const refusedRelease = await settle(release.execute(releaseInput(scope, input.idempotencyKey), callerCtx(outsider)))
       expect(refusedRelease).toEqual({ ok: false, error: expect.objectContaining({ status: 403 }) })
+      const refusedCommit = await settle(commit.execute(commitInput(scope, input.idempotencyKey), callerCtx(outsider)))
+      expect(refusedCommit).toEqual({ ok: false, error: expect.objectContaining({ status: 403 }) })
     }
     const [hold] = await holdRows(scope)
     expect(hold.status).toBe('active')
@@ -711,6 +797,10 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     const releasedFromB = await releaseAvailability(container, releaseInput(organizationB, onlyAKey))
 
     expect(releasedFromB).toEqual<ReleaseAvailabilityResult>({ reservationId: null, status: 'not_found', released: false })
+    await expect(commitAvailability(container, commitInput(organizationB, onlyAKey))).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'reservation_not_found' },
+    })
     expect((await holdRows(organizationA)).map((hold) => hold.status)).toEqual(['active', 'active'])
     expect(await reservedQuantity(organizationA, variantA.catalogVariantId)).toBe(2)
     expect(await reservedQuantity(organizationB, variantB.catalogVariantId)).toBe(2)

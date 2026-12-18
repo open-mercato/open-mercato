@@ -244,7 +244,8 @@ describe('evaluateAttachmentParentEntityAccess', () => {
 })
 
 describe('mapAttachmentActionToParentAction', () => {
-  it('requires the parent manage feature when owner links change', () => {
+  it('requires the parent manage feature for every owner-link mutation, including upload create', () => {
+    expect(mapAttachmentActionToParentAction('create')).toBe('manage')
     expect(mapAttachmentActionToParentAction('reassign')).toBe('manage')
     expect(mapAttachmentActionToParentAction('delete')).toBe('manage')
     expect(mapAttachmentActionToParentAction('read')).toBe('view')

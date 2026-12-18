@@ -1,7 +1,41 @@
-## Generic attachment uploads recheck owner access (#8891)
+---
+pr: 8975
+---
 
-`POST /api/attachments` checks the caller’s permission to add an attachment to the primary owner and each assignment. If the owner’s policy denies the write after storage starts, the upload transaction is rolled back and the stored object and quota reservation are cleaned up under the existing recovery protocol.
+## Attachment owner access covers upload (#8891)
 
-Clients should handle 403, 404 and 504 responses and refresh the owner’s permissions before retrying. Generic uploads to Documents require edit access to every linked document. Use the Documents attachment endpoint when the file belongs in the editor’s attachment list. Customers owners use their record-kind manage grant, message owners require sender access, and Sync Excel owners require `sync_excel.run` and an in-scope upload.
+`POST /api/attachments` let a caller set the primary `entityId`/`recordId`, or a secondary
+`assignments` entry, to a `documents:document` owner without going through the owner-access check the
+#6726/#6829 framework already enforces for reads, reassignment and deletion — bypassing the
+authorization Documents' own dedicated upload route (`POST /api/documents/[id]/attachments`,
+`attachmentService.createScoped`) already applies. `AttachmentAccessAction` gains a new `'create'`
+member, evaluated against the normalized primary owner and every assignment right after the upload's
+partition is resolved — before any quota reservation or storage write — and again inside the persisting
+transaction. Documents' existing resolver (`documents.document-attachments`) now treats `create` the
+same as `reassign`/`delete` (requires `canEdit`, not just `canView`), so a viewer/commenter share, a
+missing document, an archived document, or an out-of-scope document all deny the upload with the same
+`404` (`document_not_found`) the read paths already return.
 
-Both upload checks dispatch `reassign`, so existing resolver action filters still apply. When `commitBoundary` is true, use `input.em` and take the same aggregate lock that guards edits to the owner. Operators should deploy the updated owner modules and regenerate the attachment registrations together, then verify the affected clients with their scoped grants. No database migration is required.
+An authorized editor, the document's owner, and a `documents.manage` holder are unaffected. The same
+`create` evaluation runs every other registered owner resolver that matches the upload's owners:
+
+- `customers:customer_deal` (`customers.deal-attachments`): the caller needs `customers.deals.view` and
+  a live deal in the upload's tenant and organization, else `404` (`customer_record_not_found`).
+- `customers:customer_entity`: the same read check applies, but the stricter manage check from #12327
+  already runs first, so contact uploads see no further change.
+- `messages:message`: the caller must be the sender or a recipient of the message (the composer's own
+  draft uploads keep working), else `404` (`message_not_found`).
+
+Uploads whose owners no resolver covers are unaffected. This runs alongside the customer and
+sales-order upload permission check from #12327; it does not change read access to existing attachments.
+
+- **Module authors:** a resolver that declares an explicit `actions` array should add `'create'` if it
+  wants to authorize generic uploads targeting its owner type; a resolver with no `actions` array
+  (matching every action, like Documents') should confirm its `resolve()` handles `create` the way it
+  wants (most should treat it like `reassign`). When `commitBoundary` is `true`, `input.em` is the
+  persisting transaction; a resolver that guards its aggregate with a pessimistic lock should take that
+  lock on `input.em` there.
+- **API clients:** a generic upload that previously succeeded against a `documents:document` the caller
+  cannot edit, a customer deal the caller cannot view, or a message the caller does not take part in now
+  answers `404`. Use Documents' own upload route for document attachments.
+- No database migration is required.

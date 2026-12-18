@@ -22,6 +22,7 @@ import {
   emitPendingApprovalEvents,
   isCustomerPurchaseApprovalServiceError,
   type ApprovalActor,
+  type ApprovalView,
   type CommerceScope,
   type CustomerPurchaseApprovalServiceError,
   type PendingApprovalEvent,
@@ -170,7 +171,10 @@ describeWithPostgres('customerPurchaseApprovalService on PostgreSQL', () => {
 
   async function rawRow(id: string) {
     const rows = await freshEm().execute<Array<Record<string, unknown>>>(
-      `select status, buyer_decision, merchant_decision, merchant_decision_note, buyer_decision_note,
+      `select id, tenant_id, organization_id, customer_id, status, buyer_decision, merchant_decision,
+              buyer_decided_by_actor_type, buyer_decided_by_actor_id, buyer_decided_at,
+              merchant_decided_by_actor_type, merchant_decided_by_actor_id, merchant_decided_at,
+              decided_at, updated_at, merchant_decision_note, buyer_decision_note,
               amount_gross_amount::text as amount, amount_gross_currency_code as currency,
               amount_gross_currency_decimal_places as places, expires_at, created_at, (select now()) as db_now
          from customer_purchase_approvals where id = ?`,
@@ -178,6 +182,53 @@ describeWithPostgres('customerPurchaseApprovalService on PostgreSQL', () => {
     )
     expect(rows).toHaveLength(1)
     return rows[0]
+  }
+
+  const pendingSlot = { decision: 'pending', decidedBy: null, decidedAt: null, note: null }
+
+  function expectBuyerApproved(view: ApprovalView, buyer: Buyer) {
+    expect(view.buyer).toEqual({
+      decision: 'approved',
+      decidedBy: { actorType: 'customer_user', actorId: buyer.approver.actorId },
+      decidedAt: expect.any(String),
+      note: null,
+    })
+  }
+
+  function expectMerchantRejected(view: ApprovalView, merchant: ApprovalActor) {
+    expect(view.status).toBe('rejected')
+    expect(view.merchant).toEqual({
+      decision: 'rejected', decidedBy: merchant, decidedAt: expect.any(String), note: null,
+    })
+    expect(view.decidedAt).toBe(view.merchant.decidedAt)
+  }
+
+  async function expectRejectedRowAndEvent(view: ApprovalView, buyer: Buyer, merchant: ApprovalActor) {
+    expectMerchantRejected(view, merchant)
+    expect(view).toMatchObject({ customerId: buyer.companyId, approvalPolicy: 'both' })
+    const row = await rawRow(view.id)
+    expect(row).toMatchObject({
+      id: view.id, tenant_id: TENANT_ID, organization_id: ORG_ID, customer_id: buyer.companyId,
+      status: 'rejected', buyer_decision: view.buyer.decision, merchant_decision: 'rejected',
+      buyer_decided_by_actor_type: view.buyer.decidedBy?.actorType ?? null,
+      buyer_decided_by_actor_id: view.buyer.decidedBy?.actorId ?? null,
+      merchant_decided_by_actor_type: merchant.actorType, merchant_decided_by_actor_id: merchant.actorId,
+    })
+    expect(row.buyer_decided_at === null ? null : new Date(row.buyer_decided_at as Date).toISOString()).toBe(view.buyer.decidedAt)
+    expect(new Date(row.merchant_decided_at as Date).toISOString()).toBe(view.merchant.decidedAt)
+    expect(new Date(row.decided_at as Date).toISOString()).toBe(view.decidedAt)
+    expect(emittedIds()).toEqual(['customer_groups.approval.rejected'])
+    expect(mockEmitCustomerGroupsEvent).toHaveBeenCalledWith(
+      'customer_groups.approval.rejected',
+      expect.objectContaining({
+        tenantId: TENANT_ID, organizationId: ORG_ID, customerId: buyer.companyId,
+        approvalId: view.id, subjectId: view.subjectId, subjectType: 'cart', approvalPolicy: 'both',
+        status: 'rejected', buyerDecision: view.buyer.decision, merchantDecision: 'rejected',
+        requestedBy: { actorType: 'customer_user', actorId: buyer.requester.actorId },
+        decidedBy: merchant, recipientUserIds: [buyer.requester.actorId],
+      }),
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
   }
 
   async function errorOf(promise: Promise<unknown>): Promise<CustomerPurchaseApprovalServiceError> {
@@ -394,22 +445,167 @@ describeWithPostgres('customerPurchaseApprovalService on PostgreSQL', () => {
     }
   }, CASE_TIMEOUT_MS)
 
+  it('(c1) buyer fully returns pending before merchant rejection, without response aliasing', async () => {
+    const buyer = await seedBuyer()
+    const merchant = staff()
+    const { approval } = await serviceFor(freshEm(), 'both').requestApproval(requestInput(buyer))
+    mockEmitCustomerGroupsEvent.mockClear()
+
+    const approved = await serviceFor(raceDatabase().em.fork(), 'both').decideApproval({
+      scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: buyer.approver,
+    })
+    expectBuyerApproved(approved, buyer)
+    expect(approved).toMatchObject({ status: 'pending', merchant: pendingSlot, decidedAt: null })
+    expect(await rawRow(approval.id)).toMatchObject({
+      status: 'pending', buyer_decision: 'approved', buyer_decided_by_actor_type: 'customer_user',
+      buyer_decided_by_actor_id: buyer.approver.actorId, merchant_decision: 'pending',
+      merchant_decided_by_actor_type: null, merchant_decided_by_actor_id: null, merchant_decided_at: null, decided_at: null,
+    })
+    expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+
+    const rejected = await serviceFor(raceDatabase().em.fork(), 'both').decideApproval({
+      scope: SCOPE, approvalId: approval.id, decision: 'rejected', actor: merchant,
+    })
+    expectBuyerApproved(rejected, buyer)
+    await expectRejectedRowAndEvent(rejected, buyer, merchant)
+    const reread = await serviceFor(freshEm(), 'both').getApproval({ scope: SCOPE, approvalId: approval.id })
+    expect(reread).toEqual(rejected)
+    expect(approved).toMatchObject({ status: 'pending', merchant: pendingSlot, decidedAt: null })
+    expect(approved.buyer).toEqual(rejected.buyer)
+  }, CASE_TIMEOUT_MS)
+
+  it('(c2) merchant rejection fully completes before buyer CAS: no buyer write or second event', async () => {
+    const buyer = await seedBuyer()
+    const merchant = staff()
+    const { approval } = await serviceFor(freshEm(), 'both').requestApproval(requestInput(buyer))
+    mockEmitCustomerGroupsEvent.mockClear()
+
+    const rejected = await serviceFor(raceDatabase().em.fork(), 'both').decideApproval({
+      scope: SCOPE, approvalId: approval.id, decision: 'rejected', actor: merchant,
+    })
+    expect(rejected.buyer).toEqual(pendingSlot)
+    await expectRejectedRowAndEvent(rejected, buyer, merchant)
+    const beforeApprove = await rawRow(approval.id)
+    const error = await errorOf(serviceFor(raceDatabase().em.fork(), 'both').decideApproval({
+      scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: buyer.approver,
+    }))
+    expect(error).toMatchObject({
+      code: 'approval_not_pending',
+      details: {
+        status: 'rejected', buyer: { decision: 'pending', decidedBy: null, decidedAt: null },
+        merchant: { decision: 'rejected', decidedBy: merchant, decidedAt: rejected.merchant.decidedAt },
+      },
+    })
+    const afterApprove = await rawRow(approval.id)
+    expect(afterApprove).toEqual({ ...beforeApprove, db_now: afterApprove.db_now })
+    await expectRejectedRowAndEvent(rejected, buyer, merchant)
+  }, CASE_TIMEOUT_MS)
+
+  it('(c3) buyer CAS commits before merchant rejection, then buyer reload returns the rejected row', async () => {
+    const buyer = await seedBuyer()
+    const merchant = staff()
+    const { approval } = await serviceFor(freshEm(), 'both').requestApproval(requestInput(buyer))
+    mockEmitCustomerGroupsEvent.mockClear()
+    let releaseBuyer = () => {}
+    let signalCas = (_state: { won: boolean; joined: boolean }) => {}
+    const paused = new Promise<{ won: boolean; joined: boolean }>((resolve) => { signalCas = resolve })
+    const resume = new Promise<void>((resolve) => { releaseBuyer = resolve })
+    class PausedBuyerService extends DefaultCustomerPurchaseApprovalService {
+      protected async finishTransition(
+        scope: CommerceScope,
+        approvalId: string,
+        won: boolean,
+        joined: boolean,
+        buildEvent: (row: CustomerPurchaseApproval) => PendingApprovalEvent | null,
+      ): Promise<ApprovalView> {
+        signalCas({ won, joined })
+        await resume
+        return super.finishTransition(scope, approvalId, won, joined, buildEvent)
+      }
+    }
+    const delayed = new PausedBuyerService(raceDatabase().em.fork(), { customerGroupsService: groupsWithPolicy('both') })
+    const outcome = delayed.decideApproval({
+      scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: buyer.approver,
+    }).then(
+      (value) => ({ status: 'fulfilled', value } as const),
+      (reason: unknown) => ({ status: 'rejected', reason } as const),
+    )
+    let rejected: ApprovalView | undefined
+    let midpoint: Record<string, unknown> | undefined
+    try {
+      const barrier = await Promise.race([paused, outcome.then((result) => {
+        if (result.status === 'rejected') throw result.reason
+        throw new Error('[internal] buyer returned before its CAS barrier')
+      })])
+      expect(barrier).toEqual({ won: true, joined: false })
+      midpoint = await rawRow(approval.id)
+      expect(midpoint).toMatchObject({
+        status: 'pending', buyer_decision: 'approved', buyer_decided_by_actor_type: 'customer_user',
+        buyer_decided_by_actor_id: buyer.approver.actorId, buyer_decided_at: expect.anything(),
+        merchant_decision: 'pending', merchant_decided_by_actor_type: null,
+        merchant_decided_by_actor_id: null, merchant_decided_at: null, decided_at: null,
+      })
+      expect(mockEmitCustomerGroupsEvent).not.toHaveBeenCalled()
+      rejected = await serviceFor(raceDatabase().em.fork(), 'both').decideApproval({
+        scope: SCOPE, approvalId: approval.id, decision: 'rejected', actor: merchant,
+      })
+      expectBuyerApproved(rejected, buyer)
+      await expectRejectedRowAndEvent(rejected, buyer, merchant)
+    } finally {
+      releaseBuyer()
+      await outcome
+    }
+    const approved = await outcome
+    expect(approved.status).toBe('fulfilled')
+    if (approved.status !== 'fulfilled') throw approved.reason
+    expect(approved.value.status).toBe('rejected')
+    expectBuyerApproved(approved.value, buyer)
+    expectMerchantRejected(approved.value, merchant)
+    expect(approved.value).toEqual(rejected)
+    expect(approved.value.buyer.decidedAt).toBe(new Date(midpoint!.buyer_decided_at as Date).toISOString())
+    await expectRejectedRowAndEvent(approved.value, buyer, merchant)
+  }, CASE_TIMEOUT_MS)
+
   it('(c) approve against reject under policy both: rejected and one event', async () => {
     const buyer = await seedBuyer()
+    const merchant = staff()
     const { approval } = await serviceFor(freshEm(), 'both').requestApproval(requestInput(buyer))
     mockEmitCustomerGroupsEvent.mockClear()
 
     const outcomes = await Promise.allSettled([
       serviceFor(raceDatabase().em.fork(), 'both').decideApproval({ scope: SCOPE, approvalId: approval.id, decision: 'approved', actor: buyer.approver }),
-      serviceFor(raceDatabase().em.fork(), 'both').decideApproval({ scope: SCOPE, approvalId: approval.id, decision: 'rejected', actor: staff() }),
+      serviceFor(raceDatabase().em.fork(), 'both').decideApproval({ scope: SCOPE, approvalId: approval.id, decision: 'rejected', actor: merchant }),
     ])
 
     expect((await rawRow(approval.id)).status).toBe('rejected')
     expect(emittedIds()).toEqual(['customer_groups.approval.rejected'])
     const [approve, reject] = outcomes
     expect(reject).toMatchObject({ status: 'fulfilled', value: { status: 'rejected' } })
-    if (approve.status === 'fulfilled') expect(approve.value.status).toBe('pending')
-    else expect(approve.reason).toMatchObject({ code: 'approval_not_pending', details: { status: 'rejected' } })
+    if (reject.status !== 'fulfilled') throw reject.reason
+    expectMerchantRejected(reject.value, merchant)
+    if (approve.status === 'fulfilled') {
+      expectBuyerApproved(approve.value, buyer)
+      expectBuyerApproved(reject.value, buyer)
+      expect(approve.value.buyer).toEqual(reject.value.buyer)
+      if (approve.value.status === 'pending') {
+        expect(approve.value.merchant).toEqual(pendingSlot)
+        expect(approve.value.decidedAt).toBeNull()
+      } else {
+        expectMerchantRejected(approve.value, merchant)
+        expect(approve.value).toEqual(reject.value)
+      }
+    } else {
+      expect(isCustomerPurchaseApprovalServiceError(approve.reason)).toBe(true)
+      expect(approve.reason).toMatchObject({
+        code: 'approval_not_pending',
+        details: {
+          status: 'rejected', buyer: { decision: 'pending', decidedBy: null, decidedAt: null },
+          merchant: { decision: 'rejected', decidedBy: merchant, decidedAt: reject.value.merchant.decidedAt },
+        },
+      })
+      expect(reject.value.buyer).toEqual(pendingSlot)
+    }
+    await expectRejectedRowAndEvent(reject.value, buyer, merchant)
   }, CASE_TIMEOUT_MS)
 
   it('(d) a decision against the expiry job at the boundary: exactly one transition lands', async () => {

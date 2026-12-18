@@ -119,8 +119,8 @@ it('marks only the commit-boundary authorization check and forwards the caller e
     },
   })] }])
 
-  expect(await evaluate({ action: 'reassign', em: entityManager })).toMatchObject({ ok: true })
-  expect(await evaluate({ action: 'reassign', em: entityManager, commitBoundary: true })).toMatchObject({ ok: true })
+  expect(await evaluate({ action: 'create', em: entityManager })).toMatchObject({ ok: true })
+  expect(await evaluate({ action: 'create', em: entityManager, commitBoundary: true })).toMatchObject({ ok: true })
 
   expect(observed[0].em).toBe(entityManager)
   expect(observed[0].commitBoundary).toBeUndefined()

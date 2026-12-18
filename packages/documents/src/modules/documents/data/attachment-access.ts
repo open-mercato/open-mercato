@@ -10,7 +10,7 @@ import { loadScopedDocument, resolveActiveSubjectRoleIds, resolvePermission } fr
 const ownerIdSchema = z.string().uuid()
 const resolverId = 'documents.document-attachments'
 
-const EDIT_ACTIONS: ReadonlySet<AttachmentAccessInput['action']> = new Set(['reassign', 'delete'])
+const EDIT_ACTIONS: ReadonlySet<AttachmentAccessInput['action']> = new Set(['create', 'reassign', 'delete'])
 
 async function capabilitiesForDocument(input: AttachmentAccessInput, documentId: string): Promise<DocumentCapabilities | null> {
   const { subject, container, cache, signal, em, commitBoundary } = input
@@ -78,7 +78,11 @@ export const attachmentAccessResolvers: AttachmentAccessResolver[] = [{
     const requireEvery = input.action !== 'read' && input.action !== 'render'
     const requiresEdit = EDIT_ACTIONS.has(input.action)
     const documentIds = [...new Set(targets.map((target) => target.recordId.toLowerCase()))]
-      .sort((left, right) => left.localeCompare(right, 'en'))
+      .sort((left, right) => {
+      if (left < right) return -1
+      if (left > right) return 1
+      return 0
+    })
     let visible = false
     for (const documentId of documentIds) {
       const capabilities = await capabilitiesForDocument(input, documentId)

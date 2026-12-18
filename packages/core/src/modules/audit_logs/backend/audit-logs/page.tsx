@@ -13,6 +13,7 @@ import { ActionLogDetailsDialog } from '../../components/ActionLogDetailsDialog'
 import type { AccessLogItem, AccessLogRetentionPolicy } from '../../components/AccessLogsTable'
 import { AccessLogsTable } from '../../components/AccessLogsTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
+import type { DataTableExportConfig } from '@open-mercato/ui/backend/DataTable'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('audit_logs').child({ component: 'audit-logs-page' })
@@ -270,6 +271,20 @@ export default function AuditLogsPage() {
     router.replace(query ? `${pathname}?${query}` : pathname)
   }, [pathname, router, searchParams])
 
+  const exporter = React.useMemo<DataTableExportConfig>(() => ({
+    disabled: loading,
+    sections: (['comma', 'semicolon'] as const).map((delimiter) => ({
+      title: t(`audit_logs.export.${delimiter}`),
+      description: t('audit_logs.export.description'),
+      formats: ['csv'],
+      getUrl: () => {
+        const params = new URLSearchParams({ csvDelimiter: delimiter })
+        if (undoableOnly) params.set('undoableOnly', 'true')
+        return `/api/audit_logs/audit-logs/actions/export?${params.toString()}`
+      },
+    })),
+  }), [loading, undoableOnly, t])
+
   const headerExtras = (
     <>
       {renderRefreshButton()}
@@ -309,6 +324,7 @@ export default function AuditLogsPage() {
             onRefresh={() => loadWithState(actionsPage, actionsPageSize, accessPage, accessPageSize)}
             isLoading={loading}
             headerExtras={headerExtras}
+            exporter={exporter}
             onUndoError={handleUndoError}
             onRedoError={handleRedoError}
             pagination={{

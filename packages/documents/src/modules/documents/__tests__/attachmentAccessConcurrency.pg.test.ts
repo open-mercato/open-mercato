@@ -14,7 +14,7 @@
  * contention is PostgreSQL's — not a fixture.
  *
  * Runs in the CI real-Postgres lane (`yarn workspace @open-mercato/documents
- * test:multi-instance`, OM_PG_INTEGRATION=1), which starts a disposable
+ * test:pg-integration`, OM_PG_INTEGRATION=1), which starts a disposable
  * container. Alternatively point OM_DOCUMENTS_PG_URL at a throwaway database
  * — the suite creates its own tables via `orm.schema.refresh()`, never a
  * development or shared one.
@@ -123,7 +123,7 @@ maybe('attachment upload commit-boundary recheck vs. concurrent Documents mutati
 
   function buildResolverInput(em: EntityManager, commitBoundary: boolean): AttachmentAccessInput {
     return Object.freeze({
-      action: 'reassign',
+      action: 'create',
       subject: Object.freeze({
         auth: Object.freeze({
           sub: EDITOR_ID, userId: EDITOR_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID,
@@ -193,7 +193,7 @@ maybe('attachment upload commit-boundary recheck vs. concurrent Documents mutati
     assignmentRecordId: string,
   ): AttachmentAccessInput {
     return Object.freeze({
-      action: 'reassign',
+      action: 'create',
       subject: Object.freeze({
         auth: Object.freeze({
           sub: EDITOR_ID, userId: EDITOR_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID,
