@@ -24,7 +24,8 @@
 | 2 | 2.1 | The gate in POST /api/sales/quotes/accept: 409 quote_requires_approval, OpenAPI, i18n | inline | done | 1c97f62d87 |
 | 2 | 2.2 | Public quote page shows the server's refusal message | inline | done | 87d67e4967 |
 | 2 | 2.3 | Playwright spec TC-SALES-R5-SA3 | inline | done | ccf78e2448 |
-| 2 | 2.4 | Upgrade-note fragment | inline | done | pending |
+| 2 | 2.4 | Upgrade-note fragment | inline | done | 2a97eb1de7 |
+| 2 | 2.5 | Checkpoint fix: resolve the approval reader only for a quote that carries a requirement | inline | done | pending |
 
 ## Goal
 

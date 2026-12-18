@@ -139,15 +139,19 @@ export async function POST(req: Request) {
       // quote flagged only through `metadata` predates it and fails closed. The approval is
       // re-read through this locked transaction, so a 409 rolls back with the quote `sent`.
       const legacyMetadataRequiresApproval = extractPendingApprovalClaim(quote.metadata)?.required === true
-      const gate = await evaluateQuoteApprovalGate({
-        rawRequirement: quote.approvalRequirement ?? (legacyMetadataRequiresApproval ? { legacyUnboundRequirement: true } : null),
-        quote,
-        lookupApproval: createQuoteApprovalLookup(
-          container,
-          { tenantId: quote.tenantId, organizationId: quote.organizationId },
-          trx,
-        ),
-      })
+      const rawRequirement =
+        quote.approvalRequirement ?? (legacyMetadataRequiresApproval ? { legacyUnboundRequirement: true } : null)
+      const gate = rawRequirement
+        ? await evaluateQuoteApprovalGate({
+            rawRequirement,
+            quote,
+            lookupApproval: createQuoteApprovalLookup(
+              container,
+              { tenantId: quote.tenantId, organizationId: quote.organizationId },
+              trx,
+            ),
+          })
+        : 'not_required'
       if (gate === 'unsatisfied') {
         throw new CrudHttpError(409, {
           error: translate(
