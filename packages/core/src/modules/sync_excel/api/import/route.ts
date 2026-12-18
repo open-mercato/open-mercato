@@ -210,13 +210,9 @@ export async function POST(request: Request) {
       status: run.status,
     }), { status: 201 })
   } catch (error) {
-<<<<<<< HEAD
-=======
     if (isSyncRunOverlapError(error)) {
       return NextResponse.json({ error: 'A sync_excel import is already in progress for this entity type.' }, { status: 409 })
     }
-    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     const message = error instanceof Error ? error.message : String(error)
     const stack = error instanceof Error ? error.stack : undefined
     logger.error('Unhandled error starting import', { message, stack })

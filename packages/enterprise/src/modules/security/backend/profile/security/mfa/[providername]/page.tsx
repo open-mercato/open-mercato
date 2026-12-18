@@ -10,7 +10,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useMfaStatus } from '../../../../../components/hooks/useMfaStatus'
 import type { MfaMethod } from '../../../../../types'
-import { FormHeader } from '@open-mercato/ui/backend/forms/FormHeader.tsx'
+import { FormHeader } from '@open-mercato/ui/backend/forms/FormHeader'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { useProviderDetailsComponent } from '../../../../../components/mfa-ui-registry'
 
@@ -24,11 +24,7 @@ function MfaProviderMethodsPageContent({ params }: MfaProviderMethodsPageProps) 
   const t = useT()
   const router = useRouter()
   const providerType = (params?.providername ?? '').trim()
-<<<<<<< HEAD
-  const { loading, saving, providers, methods, removeMethod, reload } = useMfaStatus()
-=======
-  const { loading, loadError, saving, providers, methods, removeMethod, reload } = useMfaStatus(providerType)
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+  const { loading, saving, providers, methods, removeMethod, reload } = useMfaStatus(providerType)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const provider = React.useMemo(() => {

@@ -1,8 +1,5 @@
-<<<<<<< HEAD
-=======
 jest.mock('../../../lib/mfa-sudo', () => ({ requireMfaEnrollmentSudo: jest.fn().mockResolvedValue(undefined) }))
 import { User } from '@open-mercato/core/modules/auth/data/entities'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { generateRegistrationOptions, verifyRegistrationResponse } from '@simplewebauthn/server'
 import { emitSecurityEvent } from '../../../events'

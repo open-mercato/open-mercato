@@ -2,41 +2,15 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import PaymentGatewaysPage from '../page'
 
 const mockApiCall = jest.fn()
+const mockCapture = jest.fn()
 const mockFlash = jest.fn()
-<<<<<<< HEAD
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 
 const LOAD_ERROR = 'Failed to load payment transactions'
-=======
-const mockCapture = jest.fn()
-const mockTranslate = jest.fn((key: string, fallback?: string, params?: Record<string, unknown>) => {
-  const template = fallback ?? key
-  return params
-    ? template.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? ''))
-    : template
-})
-
-const LOAD_ERROR = 'Failed to load payment transactions'
-type TableProps = {
-  data?: Array<Record<string, unknown>>
-  error?: React.ReactNode
-  isLoading?: boolean
-  columns: Array<{ accessorKey?: string; enableSorting?: boolean }>
-  sortable?: boolean
-  manualSorting?: boolean
-  sorting?: SortingState
-  onSortingChange?: (sorting: SortingState) => void
-  onRowClick?: (row: Record<string, unknown>) => void
-  pagination: { onPageChange: (page: number) => void }
-  onFiltersApply: (filters: Record<string, string>) => void
-  onRowClick?: (row: Record<string, unknown>) => void
-}
-let mockTableProps: TableProps
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -57,24 +31,11 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: { data?: Array<Record<string, unknown>>; error?: React.ReactNode; isLoading?: boolean }) => (
+  DataTable: (props: { data?: Array<Record<string, unknown>>; error?: React.ReactNode; isLoading?: boolean; onRowClick?: (row: Record<string, unknown>) => void }) => (
     <div data-testid="transactions-table" data-loading={String(Boolean(props.isLoading))}>
       {props.error ? <div data-testid="table-error">{props.error}</div> : null}
-      <div data-testid="row-count">{(props.data ?? []).length}</div>
-<<<<<<< HEAD
-=======
       <button onClick={() => props.data?.[0] && props.onRowClick?.(props.data[0])}>Select transaction</button>
-      <button onClick={() => props.onSortingChange?.([{ id: 'amount', desc: false }])}>Sort amount</button>
-      <button onClick={() => props.onSortingChange?.([{ id: 'amount', desc: true }])}>Reverse amount</button>
-      <button onClick={() => props.onSortingChange?.([])}>Clear sort</button>
-      <button onClick={() => props.pagination.onPageChange(2)}>Next page</button>
-      <button onClick={() => props.onFiltersApply({ providerKey: 'mock', status: 'captured' })}>Filter</button>
-      {(props.data ?? []).map((row) => (
-        <button key={String(row.id)} onClick={() => props.onRowClick?.(row)}>
-          Select {String(row.id)}
-        </button>
-      ))}
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+      <div data-testid="row-count">{(props.data ?? []).length}</div>
     </div>
   ),
 }))

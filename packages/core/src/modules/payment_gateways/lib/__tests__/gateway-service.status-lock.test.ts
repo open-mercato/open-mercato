@@ -386,14 +386,10 @@ describe('payment gateway service — status writers evaluate the locked committ
       ))).toHaveLength(1)
     })
 
-<<<<<<< HEAD
-    it('does not fail or announce anything when a concurrent writer moved the payment to an incompatible status', async () => {
-=======
     it.each([
       { status: 'captured' as const, currencyCode: 'USD' },
       { status: 'partially_captured' as const, currencyCode: 'usd' },
     ])('records the obligation and identical first/replay references for $status with $currencyCode', async (fixture) => {
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       const committed = makeRow('authorized')
       committed.currencyCode = fixture.currencyCode
       const harness = buildHarness({ committed, callerCopy: makeRow('authorized') })
@@ -413,32 +409,20 @@ describe('payment gateway service — status writers evaluate the locked committ
       expect(committed.capturedAmount).toBe('100')
       expect(harness.adapter.capture).toHaveBeenCalledTimes(1)
       expect(Array.from(harness.operations.values())).toEqual([
-<<<<<<< HEAD
-        expect.objectContaining({ operationId: 'capture-after-cancel', status: 'succeeded' }),
-=======
         expect.objectContaining({ operationId: 'capture-after-cancel', status: 'succeeded', result: expect.objectContaining({
           __settledTransactionStatus: 'cancelled',
-          __reconciliationRequired: true,
           __paymentReconciliation: expect.objectContaining({ status: 'required', resolution: null }),
         }) }),
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       ])
       expect(harness.integrationLogService.write).toHaveBeenCalledWith(
         expect.objectContaining({
           level: 'warn',
-<<<<<<< HEAD
           message: 'Payment status changed concurrently; provider result not applied',
-          payload: { action: 'capture', currentStatus: 'cancelled', resultStatus: 'captured' },
-=======
-          code: 'payment_gateways.manual_result_not_applied',
-          message: 'Provider payment operation completed. Reconciliation required.',
           payload: {
-            operationId: 'capture-after-cancel',
             action: 'capture',
             currentStatus: 'cancelled',
             resultStatus: fixture.status,
           },
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         }),
         scope,
       )

@@ -12,10 +12,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { registerDomainSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import type { DomainMappingService, ResolveResult } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { DomainMapping } from '@open-mercato/core/modules/customer_accounts/data/entities'
@@ -121,8 +118,6 @@ export async function GET(req: Request) {
   })
 }
 
-<<<<<<< HEAD
-=======
 async function invalidPayloadResponse(error: z.ZodError) {
   const { translate } = await resolveTranslations()
   const issues = error.flatten((issue) =>
@@ -136,7 +131,6 @@ async function invalidPayloadResponse(error: z.ZodError) {
   )
 }
 
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
@@ -146,33 +140,13 @@ export async function POST(req: Request) {
 
   const body = await readJsonSafe(req, {})
   const parsed = registerDomainSchema.safeParse(body)
-  if (!parsed.success) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid request', issues: parsed.error.flatten() },
-      { status: 400 },
-    )
-  }
+  if (!parsed.success) return invalidPayloadResponse(parsed.error)
   const allowed = await rbac.userHasAllFeatures(auth.sub, [FEATURE], {
     tenantId: auth.tenantId,
     organizationId: parsed.data.organizationId,
   })
   if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
-<<<<<<< HEAD
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId: parsed.data.organizationId,
-    userId: auth.sub,
-    resourceKind: 'customer_accounts.domain_mapping',
-    resourceId: parsed.data.organizationId,
-    operation: 'create',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data as unknown as Record<string, unknown>,
-  })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
-=======
   const registrationGuardInput = {
     resourceKind: 'customer_accounts.domain_mapping',
     resourceId: parsed.data.organizationId,
@@ -208,16 +182,12 @@ export async function POST(req: Request) {
     })
     if (!updated.success) return invalidPayloadResponse(updated.error)
     registrationInput = updated.data
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   }
 
   const service = container.resolve('domainMappingService') as DomainMappingService
 
   let entity: DomainMapping
   try {
-    // service.register normalizes hostname internally — guards may have
-    // returned modifiedPayload but the typed runner doesn't expose it,
-    // so we rely on the service for the canonical form.
     entity = await service.register({
       ...registrationInput,
       tenantId: auth.tenantId,
@@ -245,24 +215,8 @@ export async function POST(req: Request) {
     })
   }
 
-<<<<<<< HEAD
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: parsed.data.organizationId,
-      userId: auth.sub,
-      resourceKind: 'customer_accounts.domain_mapping',
-      resourceId: entity.id,
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
-=======
   registrationGuardInput.resourceId = entity.id
   await guardResult.runAfterSuccess(entity.id)
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   return NextResponse.json({ ok: true, domainMapping: serializeRecord(entity) }, { status: 201 })
 }
@@ -287,18 +241,22 @@ export async function DELETE(req: Request) {
   })
   if (!allowed) return NextResponse.json({ ok: false, error: 'Forbidden' }, { status: 403 })
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: auth.tenantId,
-    organizationId: existing.organizationId,
-    userId: auth.sub,
-    resourceKind: 'customer_accounts.domain_mapping',
-    resourceId: id,
-    operation: 'delete',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId: existing.organizationId,
+      userId: auth.sub,
+    },
+    input: {
+      resourceKind: 'customer_accounts.domain_mapping',
+      resourceId: id,
+      operation: 'delete',
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) {
+    return guardResult.response
   }
 
   try {
@@ -314,19 +272,7 @@ export async function DELETE(req: Request) {
     throw error
   }
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: existing.organizationId,
-      userId: auth.sub,
-      resourceKind: 'customer_accounts.domain_mapping',
-      resourceId: id,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true })
 }

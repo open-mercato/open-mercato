@@ -409,7 +409,6 @@ type OfferSnapshot = {
   isActive: boolean;
   updatedAt?: string;
   custom?: Record<string, unknown>;
-  translations?: DeletedTranslationSnapshot[];
 };
 
 async function resolveScopedTaxRate(
@@ -814,14 +813,10 @@ function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean
 }
 
 type OfferReplaySnapshots = { before: OfferSnapshot[]; after: OfferSnapshot[] };
-<<<<<<< HEAD
 type OfferReplay = OfferReplaySnapshots & {
   rewrite?: { original: OfferInput[]; effective: OfferInput[] };
 };
-const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown }>();
-=======
 const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown; offerChanges: unknown }>();
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 function readStoredRedoInput(logEntry: CommandUndoLogEntry) {
   return parseObjectLike(parseObjectLike(logEntry.commandPayload)?.__redoInput);
@@ -870,8 +865,22 @@ async function restoreOffersFromSnapshot(
   const isUnchangedSince = (
     offer: CatalogOffer | undefined,
     expected: OfferSnapshot,
-<<<<<<< HEAD
-  ) => !!offer && offerSnapshotsEqual(serializeOffer(offer), expected);
+  ) => {
+    const observed = offer && current.get(offer.id);
+    return !!observed && offerSnapshotsEqual(observed, expected);
+  };
+  const recordReplayEffect = (
+    id: string,
+    action: OfferChangeEffect["action"],
+    next?: OfferSnapshot,
+  ) => {
+    if (!versionedIds.has(id)) return;
+    effects?.push({
+      id,
+      action,
+      custom: buildCustomFieldResetMap(next?.custom, current.get(id)?.custom),
+    });
+  };
   const removalCandidates = existing.filter((offer) => {
     const expected = baselineById.get(offer.id);
     return expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected);
@@ -892,40 +901,8 @@ async function restoreOffersFromSnapshot(
   for (const offer of removalCandidates) {
     if (pricedOfferIds.has(offer.id)) continue;
     em.remove(offer);
+    recordReplayEffect(offer.id, "deleted");
     removedIds.add(offer.id);
-=======
-  ) => {
-    const observed = offer && current.get(offer.id);
-    return !!observed && offerSnapshotsEqual(observed, expected);
-  };
-  const recordReplayEffect = (
-    id: string,
-    action: OfferChangeEffect["action"],
-    next?: OfferSnapshot,
-  ) => {
-    if (!versionedIds.has(id)) return;
-    effects?.push({
-      id,
-      action,
-      custom: buildCustomFieldResetMap(next?.custom, current.get(id)?.custom),
-      translationsHandled: action === "deleted" && wereDeletedTranslationsCaptured(em),
-    });
-  };
-  const remaining: CatalogOffer[] = [];
-  for (const offer of existing) {
-    const expected = baselineById.get(offer.id);
-    if (expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected)) {
-      if (versionedIds.has(offer.id)) {
-        const translations = await captureDeletedTranslations(em, scope, [{ entityType: E.catalog.catalog_offer, entityId: offer.id }]);
-        const currentSnapshot = current.get(offer.id);
-        if (currentSnapshot && translations.length) currentSnapshot.translations = translations;
-      }
-      em.remove(offer);
-      recordReplayEffect(offer.id, "deleted");
-    } else {
-      remaining.push(offer);
-    }
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   }
   if (removedIds.size) await em.flush();
   const remaining = existing.filter((offer) => !removedIds.has(offer.id));
@@ -1017,10 +994,6 @@ async function restoreOffersFromSnapshot(
     em.persist(target);
     remaining.push(target);
     recordReplayEffect(target.id, "created", snap);
-    if (snap.translations?.length) {
-      await em.flush();
-      await restoreDeletedTranslations(em, scope, snap.translations);
-    }
   }
   if (captureReplay && beforeReplay) {
     const applied = new Map(effects?.map((effect) => [effect.id, effect]) ?? []);
@@ -1040,25 +1013,16 @@ function resolveOfferReplay(
   logEntry: CommandUndoLogEntry,
   product: CatalogProduct,
   offers: OfferInput[] | undefined,
-<<<<<<< HEAD
-): OfferReplay | null {
-  if (offers === undefined) return null;
-=======
   offerChanges: ProductOfferChanges | undefined,
-): OfferReplaySnapshots | null {
+): OfferReplay | null {
   const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
   if (sourceInput) {
-    const originalOffers = productUpdateSchema.shape.offers.parse(sourceInput.offers);
-    if (!isDeepStrictEqual(cloneJson(offers), cloneJson(originalOffers))) {
-      throw new Error("[internal] offer input was modified during product update redo");
-    }
     const originalChanges = productUpdateSchema.shape.offerChanges.parse(sourceInput.offerChanges);
     if (!isDeepStrictEqual(offerChanges, originalChanges)) {
       throw new Error("[internal] offer changes were modified during product update redo");
     }
   }
   if (offers === undefined && offerChanges === undefined) return null;
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
   const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
@@ -1074,8 +1038,7 @@ function resolveOfferReplay(
   ensureSameScope(before, product.organizationId, product.tenantId);
   ensureSameScope(after, product.organizationId, product.tenantId);
   const replay: OfferReplay = { before: before.offers, after: after.offers };
-  const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
-  if (sourceInput) {
+  if (sourceInput && offers !== undefined) {
     const original = productUpdateSchema.shape.offers.safeParse(sourceInput.offers).data;
     if (!isDeepStrictEqual(cloneJson(offers), cloneJson(original))) {
       replay.rewrite = { original: original ?? [], effective: offers };
@@ -1104,7 +1067,6 @@ function normalizeOfferInput(product: CatalogProduct, input: OfferInput): Omit<O
         : null,
     metadata: input.metadata ? cloneJson(input.metadata) : null,
     isActive: input.isActive !== false,
-<<<<<<< HEAD
   };
 }
 
@@ -1139,12 +1101,8 @@ async function syncOffers(
 ): Promise<void> {
   if (!inputs) return;
   const normalized = inputs.map((input) => ({ id: input.id, ...normalizeOfferInput(product, input) }));
-  const existing = await em.find(CatalogOffer, { product });
-=======
-  }));
   const scope = offerProductScope(product);
   const existing = await findWithDecryption(em, CatalogOffer, scope, {}, scope);
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   const claimed = new Set<string>();
   const channelMap = new Map<string, CatalogOffer>();
   for (const offer of existing) {
@@ -2127,331 +2085,11 @@ const updateProductCommand = {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
     const { translate } = await resolveTranslations();
-<<<<<<< HEAD
-    const record = await findOneWithDecryption(em, CatalogProduct, {
-      id: parsed.id,
-      deletedAt: null,
-      ...commandScopeWhere(ctx),
-    });
-    if (!record)
-      throw new CrudHttpError(404, {
-        error: translate("catalog.errors.productNotFound", "Catalog product not found"),
-      });
-    const organizationId = parsed.organizationId ?? record.organizationId;
-    const tenantId = parsed.tenantId ?? record.tenantId;
-    ensureTenantScope(ctx, tenantId);
-    ensureOrganizationScope(ctx, organizationId);
-    ensureSameScope(record, organizationId, tenantId);
-    const offerReplay = redoLogEntry
-      ? resolveOfferReplay(redoLogEntry, record, parsed.offers)
-      : null;
-    // Re-validate range constraints against the merged record state: a partial
-    // update may carry only one half of a (min, max) or (from, until) pair
-    // while the other half is stored — payload-level zod cannot see it.
-    const mergedRangeViolation = (() => {
-      const minOrderQty =
-        parsed.minOrderQty !== undefined
-          ? (parsed.minOrderQty ?? null)
-          : (record.minOrderQty ?? null);
-      const maxOrderQty =
-        parsed.maxOrderQty !== undefined
-          ? (parsed.maxOrderQty ?? null)
-          : (record.maxOrderQty ?? null);
-      if (minOrderQty != null && maxOrderQty != null && maxOrderQty < minOrderQty) {
-        return {
-          field: "maxOrderQty",
-          key: "catalog.products.validation.orderQtyRange",
-          fallback: "Maximum order quantity cannot be lower than the minimum.",
-        };
-      }
-      const launchAt =
-        parsed.launchAt !== undefined
-          ? (parsed.launchAt ?? null)
-          : (record.launchAt ?? null);
-      const endOfLifeAt =
-        parsed.endOfLifeAt !== undefined
-          ? (parsed.endOfLifeAt ?? null)
-          : (record.endOfLifeAt ?? null);
-      if (launchAt && endOfLifeAt && endOfLifeAt < launchAt) {
-        return {
-          field: "endOfLifeAt",
-          key: "catalog.products.validation.lifecycleDateRange",
-          fallback: "End of life cannot be before the launch date.",
-        };
-      }
-      const availableFrom =
-        parsed.availableFrom !== undefined
-          ? (parsed.availableFrom ?? null)
-          : (record.availableFrom ?? null);
-      const availableUntil =
-        parsed.availableUntil !== undefined
-          ? (parsed.availableUntil ?? null)
-          : (record.availableUntil ?? null);
-      if (availableFrom && availableUntil && availableUntil < availableFrom) {
-        return {
-          field: "availableUntil",
-          key: "catalog.products.validation.availabilityDateRange",
-          fallback: "Available until cannot be before available from.",
-        };
-      }
-      return null;
-    })();
-    if (mergedRangeViolation) {
-      const message = translate(
-        mergedRangeViolation.key,
-        mergedRangeViolation.fallback,
-      );
-      throw new CrudHttpError(400, {
-        error: message,
-        fieldErrors: { [mergedRangeViolation.field]: message },
-        details: [
-          {
-            path: [mergedRangeViolation.field],
-            message,
-            code: "invalid",
-            origin: "validation",
-          },
-        ],
-      });
-    }
-    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
-    const lookupEm = em.fork();
-    const taxRateProvided =
-      parsed.taxRateId !== undefined || parsed.taxRate !== undefined;
-    const resolvedTaxRate = taxRateProvided
-      ? await resolveScopedTaxRate(
-          lookupEm,
-          parsed.taxRateId ?? null,
-          parsed.taxRate,
-          organizationId,
-          tenantId,
-        )
-      : null;
-    record.organizationId = organizationId;
-    record.tenantId = tenantId;
-
-    if (parsed.title !== undefined) record.title = parsed.title;
-    if (parsed.subtitle !== undefined)
-      record.subtitle = parsed.subtitle ?? null;
-    if (parsed.description !== undefined)
-      record.description = parsed.description ?? null;
-    if (parsed.sku !== undefined) record.sku = parsed.sku ?? null;
-    if (parsed.handle !== undefined) record.handle = parsed.handle ?? null;
-    if (taxRateProvided) {
-      record.taxRateId = resolvedTaxRate?.taxRateId ?? null;
-      record.taxRate = resolvedTaxRate?.taxRate ?? null;
-    }
-    if (parsed.productType !== undefined)
-      record.productType = parsed.productType;
-    if (parsed.statusEntryId !== undefined)
-      record.statusEntryId = parsed.statusEntryId ?? null;
-    if (parsed.primaryCurrencyCode !== undefined) {
-      record.primaryCurrencyCode = parsed.primaryCurrencyCode ?? null;
-    }
-    const uomDefaultsTouched =
-      hasDefaultUnit ||
-      hasDefaultSalesUnit ||
-      parsed.defaultUnit !== undefined ||
-      parsed.defaultSalesUnit !== undefined ||
-      parsed.organizationId !== undefined ||
-      parsed.tenantId !== undefined;
-    if (uomDefaultsTouched) {
-      const resolvedUnits = await resolveProductUnitDefaults(lookupEm, {
-        organizationId,
-        tenantId,
-        defaultUnit: hasDefaultUnit
-          ? (requestedDefaultUnit as string | null | undefined)
-          : parsed.defaultUnit !== undefined
-            ? parsed.defaultUnit
-            : record.defaultUnit,
-        defaultSalesUnit: hasDefaultSalesUnit
-          ? (requestedDefaultSalesUnit as string | null | undefined)
-          : parsed.defaultSalesUnit !== undefined
-            ? parsed.defaultSalesUnit
-            : record.defaultSalesUnit,
-      });
-      await ensureBaseUnitCanBeRemoved(lookupEm, {
-        productId: record.id,
-        organizationId,
-        tenantId,
-        defaultUnit: resolvedUnits.defaultUnit,
-        defaultSalesUnit: resolvedUnits.defaultSalesUnit,
-      });
-      record.defaultUnit = resolvedUnits.defaultUnit;
-      record.defaultSalesUnit = resolvedUnits.defaultSalesUnit;
-    }
-    if (parsed.defaultSalesUnitQuantity !== undefined) {
-      record.defaultSalesUnitQuantity =
-        toNumericString(parsed.defaultSalesUnitQuantity) ?? "1";
-    }
-    if (parsed.uomRoundingScale !== undefined) {
-      record.uomRoundingScale = parsed.uomRoundingScale;
-    }
-    if (parsed.uomRoundingMode !== undefined) {
-      record.uomRoundingMode = parsed.uomRoundingMode;
-    }
-    const unitPriceInput = resolveUnitPriceInput(parsed);
-    if (unitPriceInput.enabledProvided) {
-      record.unitPriceEnabled = unitPriceInput.enabled ?? false;
-      if (!record.unitPriceEnabled) {
-        record.unitPriceReferenceUnit = null;
-        record.unitPriceBaseQuantity = null;
-      }
-    }
-    if (unitPriceInput.referenceProvided && record.unitPriceEnabled) {
-      record.unitPriceReferenceUnit = unitPriceInput.referenceUnit ?? null;
-    }
-    if (unitPriceInput.baseProvided && record.unitPriceEnabled) {
-      record.unitPriceBaseQuantity = unitPriceInput.baseQuantity ?? null;
-    }
-    if (parsed.defaultMediaId !== undefined) {
-      record.defaultMediaId = parsed.defaultMediaId ?? null;
-    }
-    if (parsed.defaultMediaUrl !== undefined) {
-      record.defaultMediaUrl = parsed.defaultMediaUrl ?? null;
-    }
-    const metadataProvided =
-      rawInput &&
-      typeof rawInput === "object" &&
-      Object.prototype.hasOwnProperty.call(rawInput, "metadata");
-    const { schema: optionSchemaDefinition, metadata: sanitizedMetadata } =
-      extractOptionSchemaInput(parsed);
-    const measurements = extractMeasurementsFromMetadata(sanitizedMetadata);
-    const normalizedDimensions =
-      parsed.dimensions !== undefined
-        ? normalizeDimensionsInput(parsed.dimensions)
-        : measurements.dimensions;
-    const weightValueFromInput =
-      parsed.weightValue === null
-        ? null
-        : parsed.weightValue !== undefined
-          ? toNumericString(parsed.weightValue)
-          : measurements.weightValue !== null
-            ? toNumericString(measurements.weightValue)
-            : null;
-    const weightUnitFromInput =
-      parsed.weightUnit !== undefined
-        ? (parsed.weightUnit ?? null)
-        : (measurements.weightUnit ?? null);
-    const weightProvided =
-      parsed.weightValue !== undefined ||
-      parsed.weightUnit !== undefined ||
-      measurements.weightValue !== null ||
-      measurements.weightUnit !== null;
-    if (normalizedDimensions !== null || parsed.dimensions !== undefined) {
-      record.dimensions = normalizedDimensions
-        ? cloneJson(normalizedDimensions)
-        : null;
-    }
-    if (weightProvided) {
-      record.weightValue = weightValueFromInput;
-      record.weightUnit = weightUnitFromInput;
-    }
-    if (metadataProvided) {
-      record.metadata = measurements.metadata
-        ? cloneJson(measurements.metadata)
-        : null;
-    }
-    if (parsed.optionSchemaId !== undefined) {
-      if (!parsed.optionSchemaId) {
-        record.optionSchemaTemplate = null;
-      } else {
-        const optionTemplate = await requireOptionSchemaTemplate(
-          lookupEm,
-          parsed.optionSchemaId,
-          { tenantId, organizationId },
-          translate("catalog.errors.optionSchemaNotFound", "Option schema not found"),
-        );
-        ensureSameScope(optionTemplate, organizationId, tenantId);
-        record.optionSchemaTemplate = optionTemplate;
-      }
-    }
-    if (optionSchemaDefinition) {
-      await assignOptionSchemaTemplate(
-        em,
-        lookupEm,
-        record,
-        optionSchemaDefinition,
-        optionSchemaDefinition.name ?? parsed.title ?? record.title,
-      );
-    }
-    if (parsed.customFieldsetCode !== undefined) {
-      record.customFieldsetCode = parsed.customFieldsetCode ?? null;
-    }
-    if (parsed.isConfigurable !== undefined)
-      record.isConfigurable = parsed.isConfigurable;
-    if (parsed.isActive !== undefined) record.isActive = parsed.isActive;
-    if (parsed.countryOfOriginCode !== undefined)
-      record.countryOfOriginCode = parsed.countryOfOriginCode ?? null;
-    if (parsed.pkwiuCode !== undefined)
-      record.pkwiuCode = parsed.pkwiuCode ?? null;
-    if (parsed.cnCode !== undefined) record.cnCode = parsed.cnCode ?? null;
-    if (parsed.hsCode !== undefined) record.hsCode = parsed.hsCode ?? null;
-    if (parsed.taxClassificationCode !== undefined)
-      record.taxClassificationCode = parsed.taxClassificationCode ?? null;
-    if (parsed.gtuCodes !== undefined)
-      record.gtuCodes = parsed.gtuCodes ?? null;
-    if (parsed.ageMin !== undefined) record.ageMin = parsed.ageMin ?? null;
-    if (parsed.isExciseGood !== undefined)
-      record.isExciseGood = parsed.isExciseGood;
-    if (parsed.exciseCategory !== undefined)
-      record.exciseCategory = parsed.exciseCategory ?? null;
-    if (parsed.requiresPrescription !== undefined)
-      record.requiresPrescription = parsed.requiresPrescription;
-    if (parsed.hazmatClass !== undefined)
-      record.hazmatClass = parsed.hazmatClass ?? null;
-    if (parsed.unNumber !== undefined)
-      record.unNumber = parsed.unNumber ?? null;
-    if (parsed.hazmatPackingGroup !== undefined)
-      record.hazmatPackingGroup = parsed.hazmatPackingGroup ?? null;
-    if (parsed.containsLithiumBattery !== undefined)
-      record.containsLithiumBattery = parsed.containsLithiumBattery;
-    if (parsed.launchAt !== undefined)
-      record.launchAt = parsed.launchAt ?? null;
-    if (parsed.endOfLifeAt !== undefined)
-      record.endOfLifeAt = parsed.endOfLifeAt ?? null;
-    if (parsed.availableFrom !== undefined)
-      record.availableFrom = parsed.availableFrom ?? null;
-    if (parsed.availableUntil !== undefined)
-      record.availableUntil = parsed.availableUntil ?? null;
-    if (parsed.minOrderQty !== undefined)
-      record.minOrderQty = parsed.minOrderQty ?? null;
-    if (parsed.maxOrderQty !== undefined)
-      record.maxOrderQty = parsed.maxOrderQty ?? null;
-    if (parsed.orderQtyIncrement !== undefined)
-      record.orderQtyIncrement = parsed.orderQtyIncrement ?? null;
-    if (parsed.requiresShipping !== undefined)
-      record.requiresShipping = parsed.requiresShipping;
-    if (parsed.isQuoteOnly !== undefined)
-      record.isQuoteOnly = parsed.isQuoteOnly;
-    if (parsed.seoTitle !== undefined)
-      record.seoTitle = parsed.seoTitle ?? null;
-    if (parsed.seoDescription !== undefined)
-      record.seoDescription = parsed.seoDescription ?? null;
-    if (parsed.canonicalUrl !== undefined)
-      record.canonicalUrl = parsed.canonicalUrl ?? null;
-    let replayedOffers: OfferReplaySnapshots | undefined;
-    try {
-      await withAtomicFlush(
-        em,
-        [
-          () => em.flush(),
-          () => {
-            if (!offerReplay) return syncOffers(em, record, parsed.offers);
-            return restoreOffersFromSnapshot(
-              em,
-              record,
-              resolveRewrittenOfferSnapshots(record, offerReplay),
-              offerReplay.before,
-              (snapshots) => {
-                replayedOffers = snapshots;
-=======
     let record!: CatalogProduct;
     let offerPlan: OfferChangePlan | undefined;
-    let offerReplay: OfferReplaySnapshots | null = null;
+    let offerReplay: OfferReplay | null = null;
     let replayedOffers: OfferReplaySnapshots | undefined;
     let offerSnapshots: OfferChangesSnapshot[] | undefined;
-    let offerTranslationsHandled = false;
     const offerEffects: OfferChangeEffect[] = [];
     await withAtomicFlush(em, [
       async () => {
@@ -2546,7 +2184,6 @@ const updateProductCommand = {
                 message,
                 code: "invalid",
                 origin: "validation",
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
               },
             ],
           });
@@ -2557,7 +2194,6 @@ const updateProductCommand = {
         const resolvedTaxRate = taxRateProvided
           ? await resolveScopedTaxRate(
               lookupEm,
-              resolveCatalogCommerceLookup(ctx.container),
               parsed.taxRateId ?? null,
               parsed.taxRate,
               organizationId,
@@ -2699,15 +2335,6 @@ const updateProductCommand = {
               { tenantId, organizationId },
               translate("catalog.errors.optionSchemaNotFound", "Option schema not found"),
             );
-<<<<<<< HEAD
-          },
-          () => syncCategoryAssignments(em, record, parsed.categoryIds),
-          () => syncProductTags(em, record, parsed.tags),
-        ],
-        { transaction: true },
-      );
-    } catch (error) {
-=======
             ensureSameScope(optionTemplate, organizationId, tenantId);
             record.optionSchemaTemplate = optionTemplate;
           }
@@ -2770,10 +2397,6 @@ const updateProductCommand = {
           record.requiresShipping = parsed.requiresShipping;
         if (parsed.isQuoteOnly !== undefined)
           record.isQuoteOnly = parsed.isQuoteOnly;
-        if (parsed.omnibusExempt !== undefined)
-          record.omnibusExempt = parsed.omnibusExempt ?? false;
-        if (parsed.firstListedAt !== undefined)
-          record.firstListedAt = parsed.firstListedAt ?? null;
         if (parsed.seoTitle !== undefined)
           record.seoTitle = parsed.seoTitle ?? null;
         if (parsed.seoDescription !== undefined)
@@ -2785,11 +2408,11 @@ const updateProductCommand = {
       () => em.flush(),
       async () => {
         if (offerReplay) {
-          await restoreOffersFromSnapshot(em, record, offerReplay.after, offerReplay.before, (snapshots) => {
+          await restoreOffersFromSnapshot(em, record, resolveRewrittenOfferSnapshots(record, offerReplay), offerReplay.before, (snapshots) => {
             replayedOffers = snapshots;
           }, offerEffects);
         } else if (offerPlan) {
-          offerTranslationsHandled = await applyOfferChanges(em, record, offerPlan);
+          await applyOfferChanges(em, record, offerPlan);
         } else {
           await syncOffers(em, record, parsed.offers);
         }
@@ -2822,34 +2445,20 @@ const updateProductCommand = {
       },
     ], { transaction: true, label: "catalog.products.update" }).catch(async (error: unknown) => {
       if (isDuplicateOfferChannel(error)) await duplicateOfferChannel();
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       await rethrowProductUniqueConstraint(error);
     });
     if (offerPlan) {
       for (const { record: removed, custom: removedCustom, afterSuccess } of offerPlan.deletes) {
         offerEffects.push({
           id: removed.id, action: "deleted", custom: buildCustomFieldResetMap(removedCustom, undefined),
-          afterSuccess, translationsHandled: offerTranslationsHandled,
+          afterSuccess,
         });
       }
       for (const entry of offerPlan.upserts) {
         offerEffects.push({ id: entry.id, action: entry.record ? "updated" : "created", custom: entry.custom, afterSuccess: entry.afterSuccess });
       }
     }
-<<<<<<< HEAD
-    if (custom && Object.keys(custom).length) {
-      await setCustomFieldsIfAny({
-        dataEngine,
-        entityId: E.catalog.catalog_product,
-        recordId: record.id,
-        organizationId: record.organizationId,
-        tenantId: record.tenantId,
-        values: custom,
-      });
-    }
-=======
     await commitOfferEffects(ctx, dataEngine, offerProductScope(record), offerEffects);
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     await emitProductCrudChange({
       dataEngine,
       action: "updated",
@@ -2883,10 +2492,7 @@ const updateProductCommand = {
     const after = snapshots.after as ProductSnapshot | undefined;
     if (!before || !after) return null;
     const replayedOffers = replayedProductOffers.get(result);
-    const publicOffers = result?.offerChangesProtocol && replayedOffers && {
-      before: replayedOffers.before.map(({ translations: _translations, ...offer }) => offer),
-      after: replayedOffers.after.map(({ translations: _translations, ...offer }) => offer),
-    };
+    const publicOffers = result?.offerChangesProtocol && replayedOffers;
     const { translate } = await resolveTranslations();
     // buildChanges compares with strict !== — array fields need a serialized
     // comparison or every update would emit a phantom gtuCodes diff.

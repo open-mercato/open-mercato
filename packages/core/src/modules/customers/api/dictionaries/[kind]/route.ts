@@ -16,10 +16,7 @@ import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionarie
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadRoleTypeUsageMap, resolveRoleTypeUsageKey } from '../../../lib/roleTypeUsage'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -42,6 +39,7 @@ const postSchema = z.object({
   color: colorSchema.or(z.null()).optional(),
   icon: iconSchema.or(z.null()).optional(),
   behavior: calendarEventTypeBehaviorSchema.nullable().optional(),
+  createOnly: z.boolean().optional(),
 })
 
 export const dictionaryQuerySchema = z.object({
@@ -223,24 +221,6 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
     const context = await resolveDictionaryRouteContext(req)
     const organizationId = requireDictionaryWriteOrganizationId(context, ctx.params?.kind)
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
-<<<<<<< HEAD
-    const body = postSchema.parse(await readJsonSafe(req, {}))
-    const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.dictionary_entry',
-      resourceId: '',
-      operation: 'create',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: body,
-    })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
-=======
-    const organizationId = requireDictionaryOrganizationId(context, mappedKind)
     let body = postSchema.parse(await readJsonSafe(req, {}))
     const scope = { tenantId: context.tenantId, organizationId }
     const resolveTarget = async (payload: typeof body) => {
@@ -280,7 +260,6 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
     }
     if (!guard.ok) {
       return guard.response
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     }
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } =
@@ -294,12 +273,9 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
           color: body.color,
           icon: body.icon,
           behavior: body.behavior,
-<<<<<<< HEAD
-=======
           ...(body.createOnly ? { createOnly: true } : {}),
           expectedOperation: target.operation,
           expectedEntryId: target.resourceId,
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         },
         ctx: context.ctx,
       })) as CommandExecuteResult<{ entryId: string; mode: 'created' | 'updated' | 'unchanged' }>
@@ -314,23 +290,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       organizationIds: [entry.organizationId],
     })
 
-<<<<<<< HEAD
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: entry.id,
-        operation: 'create',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
-=======
     await guard.runAfterSuccess(entry.id)
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
     const response = NextResponse.json(
       {

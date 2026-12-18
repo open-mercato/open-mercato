@@ -23,7 +23,7 @@ export async function GET(request: Request, context?: { auth?: AuthContext | nul
   try {
     organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status, headers: error.headers })
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     throw error
   }
   if (!organizationId) return NextResponse.json({ error: translate('payment_gateways.reconciliation.errors.unauthorized') }, { status: 401 })

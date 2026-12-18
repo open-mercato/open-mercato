@@ -118,16 +118,11 @@ export function readString(value: unknown): string | null {
 }
 
 export async function mapMfaError(error: unknown): Promise<NextResponse> {
-<<<<<<< HEAD
-  if (isCrudHttpError(error)) {
-    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status })
-=======
   if (isSudoRequiredError(error)) {
     return NextResponse.json(error.body, { status: error.statusCode })
   }
   if (isCrudHttpError(error)) {
-    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status, headers: error.headers })
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status, headers: 'headers' in error && error.headers instanceof Headers ? error.headers : undefined })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

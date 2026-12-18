@@ -57,7 +57,7 @@ function buildHarness() {
     count: jest.fn(async () => 0),
     execute: jest.fn(async () => []),
     flush: jest.fn(async () => undefined),
-    transactional: jest.fn(async (callback: (manager: unknown) => Promise<unknown>) => callback(em)),
+    transactional: jest.fn(async (callback: (manager: unknown) => Promise<unknown>): Promise<unknown> => callback(em)),
   }
   const service = new MfaService(em as never, registry, defaultSecurityModuleConfig)
   const confirmMethod = jest.spyOn(service, 'confirmMethod')

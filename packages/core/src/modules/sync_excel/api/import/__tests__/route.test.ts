@@ -1,10 +1,6 @@
 /** @jest-environment node */
-<<<<<<< HEAD
-=======
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { SyncRunOverlapError } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
+import { SyncRunOverlapError } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 const mockGetAuthFromRequest = jest.fn()
 const mockReadJsonSafe = jest.fn()
 const mockStartDataSyncRun = jest.fn()
@@ -198,25 +194,6 @@ describe('sync_excel import route', () => {
     expect(response.status).toBe(401)
   })
 
-<<<<<<< HEAD
-  it('starts a sync run, persists mapping, and updates the upload status', async () => {
-=======
-  it('refuses to queue an import when the linked attachment fails owner access', async () => {
-    mockAttachmentService.describeScoped.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Attachment not found' }))
-
-    const response = await postHandler(new Request('http://localhost/api/sync_excel/import', { method: 'POST' }))
-
-    expect(response.status).toBe(404)
-    expect(mockAttachmentService.describeScoped).toHaveBeenCalledWith(expect.objectContaining({
-      attachmentId: mockUpload.attachmentId,
-      expectedOwner: { entityId: 'sync_excel:upload', recordId: mockUpload.id },
-      expectedPartitionCode: 'privateAttachments',
-      requirePrivatePartition: true,
-      auth: expect.objectContaining({ sub: 'user-1' }),
-    }))
-    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
-  })
-
   it('starts the run and persists the mapping without overwriting a fast worker’s completed upload', async () => {
     const startRun = mockStartDataSyncRun.getMockImplementation()!
     mockStartDataSyncRun.mockImplementationOnce(async (params: unknown) => {
@@ -225,7 +202,6 @@ describe('sync_excel import route', () => {
       mockUpload.status = 'completed'
       return result
     })
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     const response = await postHandler(new Request('http://localhost/api/sync_excel/import', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

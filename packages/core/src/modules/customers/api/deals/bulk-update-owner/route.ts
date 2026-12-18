@@ -2,6 +2,8 @@ import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
@@ -60,26 +62,31 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     ownerUserId: parsed.data.ownerUserId,
   }
   const container = await createRequestContainer()
-
-<<<<<<< HEAD
-  // Mutation-guard contract for custom write routes — see comment on bulk-update-stage
-  // route for full rationale. Per-record locks are enforced inside the worker (per id).
-  // The guard at the bulk-entry point is best-effort: failures (e.g. a guard that
-  // expects a single-record id, or transient lock-table errors) must NOT take the whole
-  // bulk enqueue down — swallow so the bulk job still gets queued.
-  let guardResult: Awaited<ReturnType<typeof validateCrudMutationGuard>> = null
+  let organizationId: string | null
   try {
-    guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-      resourceKind: 'customers.deal',
-      resourceId: ids.join(','),
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: { ids, ownerUserId: parsed.data.ownerUserId },
-=======
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (scopeError) {
+    if (!isCrudHttpError(scopeError)) throw scopeError
+    return NextResponse.json(
+      responseSchema.parse({
+        ok: false,
+        progressJobId: null,
+        message: translate('customers.errors.organization_forbidden', 'Organization not accessible'),
+      }),
+      { status: scopeError.status },
+    )
+  }
+  if (!organizationId) {
+    return NextResponse.json(
+      responseSchema.parse({
+        ok: false,
+        progressJobId: null,
+        message: translate('customers.errors.unauthorized', 'Unauthorized'),
+      }),
+      { status: 401 },
+    )
+  }
+
   const tenantId = auth.tenantId
   const sameIdSet = (left: string[], right: string[]) =>
     left.length === right.length && left.every((id) => right.includes(id))
@@ -95,7 +102,6 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         mutationPayload: currentPayload,
       },
       legacyOperation: 'custom',
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     })
 
   let guard = await validate(payload)
@@ -171,7 +177,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       },
       {
         tenantId: auth.tenantId,
-        organizationId: auth.orgId,
+        organizationId,
         userId: auth.sub,
       },
     )
@@ -189,20 +195,11 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
       ids,
       ownerUserId: payload.ownerUserId,
       scope: {
-        organizationId: auth.orgId,
+        organizationId,
         tenantId: auth.tenantId,
         userId: auth.sub,
       },
-<<<<<<< HEAD
     })
-=======
-    }, resolveRouteAccessSubject({
-      request: req,
-      auth,
-      requiredFeatures: metadata.POST.requireFeatures,
-      effectiveOrganizationId: organizationId,
-    })))
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   } catch (error) {
     // See bulk-update-stage route for rationale: without this guard the progress
     // job hangs in `pending` because the worker will never pick it up after a
@@ -218,7 +215,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
         },
         {
           tenantId: auth.tenantId,
-          organizationId: auth.orgId,
+          organizationId,
           userId: auth.sub,
         },
       )
@@ -228,24 +225,7 @@ async function postImpl(req: Request, translate: TranslateWithFallbackFn): Promi
     throw error
   }
 
-<<<<<<< HEAD
-  // After-success half of the mutation-guard contract — see bulk-update-stage route.
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-      resourceKind: 'customers.deal',
-      resourceId: ids.join(','),
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
-=======
   await guard.runAfterSuccess(ids.join(','))
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   return NextResponse.json(
     responseSchema.parse({

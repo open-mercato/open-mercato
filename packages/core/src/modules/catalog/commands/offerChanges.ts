@@ -1,9 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import {
-  captureDeletedTranslations,
-  wereDeletedTranslationsCaptured,
-  type DeletedTranslationSnapshot,
-} from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -65,7 +60,6 @@ export function isDuplicateOfferChannel(error: unknown): boolean {
 
 export type OfferAuditSnapshot = OfferChangesSnapshot & {
   custom: Record<string, unknown>
-  translations?: DeletedTranslationSnapshot[]
 }
 
 export function snapshotVersionedOffer(offer: CatalogOffer): OfferChangesSnapshot {
@@ -113,7 +107,10 @@ async function guardOfferChange(
   else headers.delete(OPTIMISTIC_LOCK_HEADER_NAME)
   const result = await runRouteMutationGuards({
     container: ctx.container,
-    req: { method: operation === 'create' ? 'POST' : operation === 'delete' ? 'DELETE' : 'PUT', headers },
+    req: new Request(ctx.request.url, {
+      method: operation === 'create' ? 'POST' : operation === 'delete' ? 'DELETE' : 'PUT',
+      headers,
+    }),
     auth: {
       userId: ctx.auth.sub,
       tenantId: scope.tenantId,
@@ -131,7 +128,6 @@ export type OfferChangeEffect = {
   action: 'created' | 'updated' | 'deleted'
   custom: Record<string, unknown>
   afterSuccess?: (id: string) => Promise<void>
-  translationsHandled?: boolean
 }
 
 export async function planOfferChanges(
@@ -207,15 +203,6 @@ export async function applyOfferChanges(
   product: CatalogProduct,
   plan: OfferChangePlan,
 ) {
-  if (plan.deletes.length) {
-    const translations = await captureDeletedTranslations(em, offerProductScope(product), plan.deletes.map(({ record }) => ({
-      entityType: E.catalog.catalog_offer, entityId: record.id,
-    })))
-    for (const translation of translations) {
-      const snapshot = plan.snapshots.get(translation.entityId)
-      if (snapshot) (snapshot.translations ??= []).push(translation)
-    }
-  }
   for (const { record } of plan.deletes) em.remove(record)
   if (plan.deletes.length) await em.flush()
   for (const { record, channelId } of plan.upserts) {
@@ -239,7 +226,6 @@ export async function applyOfferChanges(
     if (record) target.updatedAt = nextCatalogVersion(target.updatedAt)
     else em.persist(target)
   }
-  return wereDeletedTranslationsCaptured(em)
 }
 
 export async function commitOfferEffects(
@@ -248,9 +234,9 @@ export async function commitOfferEffects(
   scope: Scope,
   effects: OfferChangeEffect[],
 ) {
-  for (const { id, action, custom, afterSuccess, translationsHandled } of effects) {
+  for (const { id, action, custom, afterSuccess } of effects) {
     await setCustomFieldsIfAny({ dataEngine, entityId: E.catalog.catalog_offer, recordId: id, ...scope, values: custom })
-    await emitCatalogQueryIndexEvent(ctx, { entityType: E.catalog.catalog_offer, recordId: id, ...scope, action, translationsHandled })
+    await emitCatalogQueryIndexEvent(ctx, { entityType: E.catalog.catalog_offer, recordId: id, ...scope, action })
     await afterSuccess?.(id)
   }
 }

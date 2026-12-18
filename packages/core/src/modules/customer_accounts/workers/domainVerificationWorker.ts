@@ -1,8 +1,4 @@
-<<<<<<< HEAD
-=======
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { runCustomerMaintenanceTenant } from '../database'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 
@@ -31,9 +27,7 @@ export default async function handle(_job: QueuedJob, ctx: HandlerContext): Prom
   const expiredScopes = await service.findExpiredMappingScopes()
   for (const scope of expiredScopes) {
     try {
-      await runCustomerMaintenanceTenant(scope, ctx, (container) =>
-        container.resolve<DomainMappingService>('domainMappingService').pruneExpiredMappings(scope),
-      )
+      await service.pruneExpiredMappings(scope)
     } catch (error) {
       getTelemetryRuntime()?.reportError(error, {
         module: 'customer_accounts',

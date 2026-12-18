@@ -79,13 +79,8 @@ export default function PasskeyProviderDetails({
 
     setLoading(true)
     try {
-<<<<<<< HEAD
-      const optionsResult = await readApiResultOrThrow<RegisterOptionsResponse>(
-        '/api/security/mfa/provider/passkey',
-=======
       const optionsResult = await mutateMfa<RegisterOptionsResponse>(
-        buildMfaApiPath(apiBase, 'provider', 'passkey'),
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+        '/api/security/mfa/provider/passkey',
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -99,13 +94,8 @@ export default function PasskeyProviderDetails({
         optionsJSON: (optionsResult.clientData ?? {}) as never,
       })
 
-<<<<<<< HEAD
-      await readApiResultOrThrow<RegisterResponse>(
-        '/api/security/mfa/provider/passkey',
-=======
       await mutateMfa<RegisterResponse>(
-        buildMfaApiPath(apiBase, 'provider', 'passkey'),
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+        '/api/security/mfa/provider/passkey',
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -129,11 +119,7 @@ export default function PasskeyProviderDetails({
     } finally {
       setLoading(false)
     }
-<<<<<<< HEAD
-  }, [label, onMethodAdded, t])
-=======
-  }, [apiBase, label, mutateMfa, onMethodAdded, t])
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+  }, [label, mutateMfa, onMethodAdded, t])
 
   const configuredCount = methods.length
   const keysLabel = configuredCount === 1

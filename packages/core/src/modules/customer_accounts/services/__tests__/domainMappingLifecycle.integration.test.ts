@@ -21,7 +21,7 @@ describeWithPostgres('custom domain lifecycle on PostgreSQL', () => {
   const previousTarget = process.env.CUSTOM_DOMAIN_CNAME_TARGET
   const routingTarget = 'edge.example.test'
   let container: StartedTestContainer | undefined
-  let orm: Awaited<ReturnType<typeof MikroORM.init>> | undefined
+  let orm: MikroORM | undefined
 
   function database() {
     if (!orm) throw new Error('[internal] Domain mapping test database is unavailable')

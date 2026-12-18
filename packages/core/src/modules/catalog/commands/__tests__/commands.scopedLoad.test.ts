@@ -122,6 +122,9 @@ function buildEm() {
     populate: jest.fn(async () => undefined),
     remove: jest.fn(),
     persist: jest.fn(),
+    begin: jest.fn(),
+    commit: jest.fn(),
+    rollback: jest.fn(),
     flush: jest.fn(async () => undefined),
     fork: jest.fn(),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
@@ -195,81 +198,6 @@ describe('catalog write commands load records inside the caller scope (#3825)', 
     store = new Map()
   })
 
-<<<<<<< HEAD
-=======
-  it('returns a translated 404 when an offer disappears before the delete lock', async () => {
-    seed(TENANT_A, ORG_A)
-    const ctx = buildCtx()
-    const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
-    em.begin.mockImplementationOnce(async () => { store.set('CatalogOffer', []) })
-    const handler = loadCommand('catalog.offers.delete')
-    await expect(handler.execute({ id: OFFER_ID }, ctx)).rejects.toMatchObject({
-      status: 404,
-      body: { error: 'Nie znaleziono' },
-    })
-    expect(captureDeletedTranslations).not.toHaveBeenCalled()
-    expect(em.remove).not.toHaveBeenCalled()
-    expect(em.rollback).toHaveBeenCalledTimes(1)
-  })
-
-  it('consumes offer translations only in the delete transaction and keeps them out of the public snapshot', async () => {
-    seed(TENANT_A, ORG_A)
-    const ctx = buildCtx()
-    const handler = loadCommand('catalog.offers.delete')
-    const input = { id: OFFER_ID }
-    await handler.prepare?.(input, ctx)
-    expect(captureDeletedTranslations).not.toHaveBeenCalled()
-    const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
-    const translations = [{ id: 'translation-1', translations: { pl: { title: 'Oferta' } } }]
-    captureDeletedTranslations.mockResolvedValueOnce(translations)
-    const beforeTransactionalWrite = jest.fn(async (transactionalEm: unknown, finalInput: unknown) => {
-      expect(transactionalEm).toBe(em)
-      expect(em.begin).toHaveBeenCalledTimes(1)
-      expect(em.remove).not.toHaveBeenCalled()
-      const snapshots = await handler.prepare?.(finalInput, { ...ctx, transactionalEm })
-      const log = await handler.buildLog({ snapshots, ctx })
-      expect(log.snapshotBefore).not.toHaveProperty('translations')
-      expect(log.payload).toMatchObject({ undo: { before: { translations } } })
-    })
-    expect(handler.prepareSnapshotInsideTransaction).toBe(true)
-    await handler.execute(input, { ...ctx, beforeTransactionalWrite })
-    expect(beforeTransactionalWrite).toHaveBeenCalledWith(em, input)
-    expect(captureDeletedTranslations).toHaveBeenCalledWith(em, { tenantId: TENANT_A, organizationId: ORG_A }, [
-      { entityType: 'catalog:catalog_offer', entityId: OFFER_ID },
-    ])
-    expect(em.remove.mock.invocationCallOrder[0]).toBeLessThan(em.commit.mock.invocationCallOrder[0])
-  })
-
-  it('captures cascade-deleted offer translations during product hard-delete prepare', async () => {
-    seed(TENANT_A, ORG_A)
-    const { findWithDecryption } = jest.requireMock('@open-mercato/shared/lib/encryption/find') as {
-      findWithDecryption: jest.Mock
-    }
-    findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
-      const name = entityName(entity)
-      if (name === 'CatalogProductVariant') return store.get(name) ?? []
-      if (name === 'CatalogOffer') {
-        expect(where).toEqual({ product: PRODUCT_ID, tenantId: TENANT_A, organizationId: ORG_A })
-        return store.get(name) ?? []
-      }
-      return []
-    })
-    const ctx = buildCtx()
-    const em = ctx.container.resolve('em') as ReturnType<typeof buildEm>
-    try {
-      const handler = loadCommand('catalog.products.delete')
-      await handler.prepare?.({ id: PRODUCT_ID }, { ...ctx, transactionalEm: em })
-      expect(captureDeletedTranslations).toHaveBeenCalledWith(em, { tenantId: TENANT_A, organizationId: ORG_A }, [
-        { entityType: 'catalog:catalog_product', entityId: PRODUCT_ID },
-        { entityType: 'catalog:catalog_product_variant', entityId: VARIANT_ID },
-        { entityType: 'catalog:catalog_offer', entityId: OFFER_ID },
-      ])
-    } finally {
-      findWithDecryption.mockImplementation(async () => [])
-    }
-  })
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   it.each(COMMANDS)("%s treats another tenant's record as not found", async (commandId, id) => {
     seed(TENANT_B, ORG_B)
     const handler = loadCommand(commandId)

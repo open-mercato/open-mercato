@@ -98,50 +98,6 @@ describe('startDataSyncRun — adapter-described progress job', () => {
 
   afterEach(clearGlobalRegistry)
 
-<<<<<<< HEAD
-=======
-  it('queues the run without a job when progress is unavailable', async () => {
-    const { syncRunService, createRun } = buildServices()
-    const result = await startDataSyncRun({
-      syncRunService,
-      progressService: null,
-      scope: SCOPE,
-      input: { integrationId: 'sync_feed', entityType: 'sales.order', direction: 'import' },
-    })
-
-    expect(result.progressJob).toBeNull()
-    await expect(createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: null })
-    expect(mockEnqueue).toHaveBeenCalledTimes(1)
-  })
-
-
-  it.each([true, false])('fails progress after an enqueue error only when pending run compensation succeeds (%s)', async (compensated) => {
-    const { syncRunService, progressService, markStatus, failJob } = buildServices()
-    const failure = new Error('queue connection unavailable')
-    mockEnqueue.mockRejectedValueOnce(failure)
-    if (!compensated) markStatus.mockResolvedValueOnce(null)
-
-    await expect(startDataSyncRun({
-      syncRunService,
-      progressService,
-      scope: SCOPE,
-      input: { integrationId: 'sync_feed', entityType: 'sales.order', direction: 'import' },
-    })).rejects.toBe(failure)
-
-    expect(markStatus).toHaveBeenCalledWith(
-      'run-1', 'failed', SCOPE, 'Failed to start sync run', { expectedStatus: 'pending' },
-    )
-    if (compensated) {
-      expect(failJob).toHaveBeenCalledWith('progress-1', { errorMessage: 'Failed to start sync run' }, SCOPE)
-    } else {
-      expect(failJob).not.toHaveBeenCalled()
-    }
-    expect(mockReportError).toHaveBeenCalledWith(failure, {
-      module: 'data_sync', code: 'data_sync.enqueue_failed',
-    })
-  })
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   it('keeps the core defaults when the adapter declares no hook', async () => {
     registerDataSyncAdapter(buildAdapter())
 

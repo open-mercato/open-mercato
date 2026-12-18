@@ -396,7 +396,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, ...resolvedScope, deletedAt: null },
+    { id: warehouseId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -422,19 +422,18 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
 }
 
 async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
-  const resolvedScope = scope ?? resolveScope(ctx)
   const lot = await findOneWithDecryption(
     em,
     InventoryLot,
     {
       id: lotId,
       catalogVariantId,
-      tenantId: resolvedScope.tenantId,
-      organizationId: resolvedScope.organizationId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       deletedAt: null,
     },
     { lockMode: LockMode.PESSIMISTIC_READ },
-    resolvedScope,
+    scope,
   )
   if (!lot) {
     const { translate } = await resolveTranslations()
@@ -794,6 +793,7 @@ async function findExactBalanceForUpdate(
     InventoryBalance,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -906,7 +906,6 @@ async function createBalanceBucket(em: EntityManager, scope: Scope, input: Balan
     const { t } = await resolveTranslations()
     throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
   }
-<<<<<<< HEAD
   if (!moveSource && input.lotId) {
     const lot = await findOneWithDecryption(
       em,
@@ -925,9 +924,6 @@ async function createBalanceBucket(em: EntityManager, scope: Scope, input: Balan
       throw new CrudHttpError(422, { error: 'invalid_lot' })
     }
   }
-=======
-  if (beforeCreate) await beforeCreate()
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,

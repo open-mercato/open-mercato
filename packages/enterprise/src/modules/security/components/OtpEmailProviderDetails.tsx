@@ -67,13 +67,8 @@ export default function OtpEmailProviderDetails({
     setLoading(true)
     setError(null)
     try {
-<<<<<<< HEAD
-      const setup = await readApiResultOrThrow<OtpSetupResponse>(
-        '/api/security/mfa/provider/otp_email',
-=======
       const setup = await mutateMfa<OtpSetupResponse>(
-        buildMfaApiPath(apiBase, 'provider', 'otp_email'),
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+        '/api/security/mfa/provider/otp_email',
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -83,10 +78,6 @@ export default function OtpEmailProviderDetails({
       if (!setup.setupId) {
         throw new Error(t('security.api.errors.mfaRequestFailed'))
       }
-<<<<<<< HEAD
-      await readApiResultOrThrow<OtpConfirmResponse>(
-        '/api/security/mfa/provider/otp_email',
-=======
       setSetupId(setup.setupId)
       setCode('')
     } catch (failure) {
@@ -94,7 +85,7 @@ export default function OtpEmailProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [apiBase, configuredMethod, loading, mutateMfa, t])
+  }, [configuredMethod, loading, mutateMfa, t])
 
   const confirmSetup = React.useCallback(async () => {
     if (!setupId || loading || !/^\d{6}$/.test(code)) return
@@ -102,8 +93,7 @@ export default function OtpEmailProviderDetails({
     setError(null)
     try {
       await mutateMfa<OtpConfirmResponse>(
-        buildMfaApiPath(apiBase, 'provider', 'otp_email'),
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+        '/api/security/mfa/provider/otp_email',
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -122,11 +112,7 @@ export default function OtpEmailProviderDetails({
     } finally {
       setLoading(false)
     }
-<<<<<<< HEAD
-  }, [configuredMethod, loading, onMethodsChanged, t])
-=======
-  }, [apiBase, code, loading, mutateMfa, onMethodsChanged, setupId, t])
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+  }, [code, loading, mutateMfa, onMethodsChanged, setupId, t])
 
   return (
     <section className="space-y-4 rounded-lg border border-border bg-card p-4 text-foreground">

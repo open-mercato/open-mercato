@@ -15,7 +15,7 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }))
-jest.mock('@open-mercato/ui/backend/forms/FormHeader.tsx', () => ({
+jest.mock('@open-mercato/ui/backend/forms/FormHeader', () => ({
   FormHeader: ({ title }: { title: string }) => <h1>{title}</h1>,
 }))
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({

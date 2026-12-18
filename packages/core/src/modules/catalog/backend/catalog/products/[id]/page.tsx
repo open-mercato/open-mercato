@@ -148,7 +148,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@open-mercato/ui/primitives/dialog";
-import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog.tsx";
+import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('catalog')

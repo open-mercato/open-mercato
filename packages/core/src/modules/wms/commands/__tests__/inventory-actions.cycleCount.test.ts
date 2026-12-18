@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { LockMode } from '@mikro-orm/core'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -55,7 +56,7 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
-    execute: jest.fn(),
+    execute: jest.fn().mockResolvedValue([]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     transactional: jest.fn(),
@@ -80,7 +81,7 @@ function createCtx(em: ReturnType<typeof createEm>) {
     organizationScope: null,
     selectedOrganizationId: ORG,
     organizationIds: [ORG],
-  }
+  } as unknown as CommandRuntimeContext
 }
 
 describe('wms inventory cycle count command', () => {
@@ -496,7 +497,7 @@ describe('wms inventory cycle count command', () => {
         const em = createEm()
         const balance = buildBalance('102', '10')
         mockLookups(balance)
-        const outcome = await handler!.execute!(
+        const outcome = await Promise.resolve(handler!.execute!(
           {
             organizationId: ORG,
             tenantId: TENANT,
@@ -509,7 +510,7 @@ describe('wms inventory cycle count command', () => {
             performedBy: USER_ID,
           },
           createCtx(em),
-        ).then(() => 'ok', (error: CrudHttpError) => error.body?.error)
+        )).then(() => 'ok', (error: CrudHttpError) => error.body?.error)
         return { outcome, balance }
       }
 

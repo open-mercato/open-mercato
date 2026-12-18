@@ -28,12 +28,7 @@ export type MfaVerifyContext = {
 
 export type MfaProviderRuntimeContext = {
   request?: Request
-<<<<<<< HEAD
-=======
   commandContext?: Pick<CommandRuntimeContext, 'auth' | 'container'>
-  audience?: MfaProviderAudience
-  webauthn?: MfaProviderWebAuthnOverride
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 }
 
 export type MfaProviderUser = {

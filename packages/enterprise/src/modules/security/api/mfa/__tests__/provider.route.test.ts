@@ -18,7 +18,7 @@ jest.mock('../_shared', () => ({
   resolveMfaRequestContext: jest.fn(),
 }))
 
-const mockedResolveMfaRequestContext = resolveMfaRequestContext as jest.MockedFunction<typeof resolveMfaRequestContext>
+const mockedResolveMfaRequestContext = resolveMfaRequestContext as unknown as jest.MockedFunction<() => Promise<ReturnType<typeof buildContext>>>
 const mockedMapMfaError = mapMfaError as jest.MockedFunction<typeof mapMfaError>
 const mockedAuthorizeMfaEnrollmentMutation = authorizeMfaEnrollmentMutation as jest.MockedFunction<
   typeof authorizeMfaEnrollmentMutation
@@ -40,7 +40,7 @@ function buildContext() {
       confirmMethod: jest.fn(async () => ({ recoveryCodes: ['ABCDE12345'] })),
     },
     mfaVerificationService: {} as never,
-  } as never
+  }
 }
 
 describe('security MFA provider route', () => {
@@ -203,8 +203,8 @@ describe('MFA provider errors from a separate runtime', () => {
   })
 
   test('POST preserves the status and headers of a cross-bundle limiter error', async () => {
-    const limiterError = new CrudHttpError(429, { error: 'rate_limited' }, { headers: { 'Retry-After': '60' } })
-    const foreignError = { ...limiterError }
+    const limiterError = new CrudHttpError(429, { error: 'rate_limited' })
+    const foreignError = { ...limiterError, headers: new Headers({ 'Retry-After': '60' }) }
     expect(foreignError).not.toBeInstanceOf(CrudHttpError)
 
     const context = buildContext()
