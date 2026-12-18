@@ -20,7 +20,7 @@
 | 1 | 1.3-coupling-fix | Optional customers dependency for the company link (owner RL-48 option b) | inline | done | be20b6ad3f |
 | 1 | 1.4 | Credit panel create, edit and adjust dialogs | inline | done | 0ee788b61c |
 | 2 | 2.1 | TC-CGRP-037 credit panel UI spec | inline | done | 4633beda26 |
-| 2 | 2.2 | Spec changelog entry | inline | done | (this commit) |
+| 2 | 2.2 | Spec changelog entry | inline | done | 56c2856c3f |
 
 ## Goal
 
