@@ -82,6 +82,31 @@ type AcquireResponse = {
   code?: string
 }
 
+<<<<<<< HEAD
+=======
+export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_unavailable' as const
+export const RECORD_LOCK_RECORD_NOT_FOUND_CODE = 'record_not_found' as const
+
+const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
+
+const recordLockTranslators = new Map<symbol, TranslateFn>()
+
+function getRecordLockTranslator(): TranslateFn | undefined {
+  return Array.from(recordLockTranslators.values()).at(-1)
+}
+
+export function translateRecordLockMessage(key: string, fallback: string): string {
+  return getRecordLockTranslator()?.(key, fallback) ?? fallback
+}
+
+export function resolveValidationUnavailableMessage(): string {
+  return getRecordLockTranslator()?.(
+    RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY,
+    'Lock validation is temporarily unavailable. Try saving again in a moment.',
+  ) ?? RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
+}
+
+>>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 type ValidateResponse = {
   ok: boolean
   status?: number
@@ -801,6 +826,20 @@ export default function RecordLockingWidget({
         ? currentState.latestActionLogId
         : (payload.latestActionLogId ?? null)
       if (!call.ok) {
+        if (call.status === 404 && payload.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+          setRecordLockFormState(formId, {
+            formId,
+            resourceKind,
+            resourceId,
+            acquired: false,
+            lock: null,
+            currentUserId: payload.currentUserId ?? null,
+            heartbeatSeconds: payload.heartbeatSeconds ?? 15,
+            latestActionLogId,
+            allowForceUnlock: false,
+          })
+          return
+        }
         const defaultMessage = call.status === 403
           ? t('api.errors.forbidden', 'Forbidden')
           : t('record_locks.errors.acquire_failed', 'Failed to load record lock status.')
@@ -1633,6 +1672,7 @@ export async function validateBeforeSave(
     ? undefined
     : (state?.pendingConflictId ?? state?.conflict?.id ?? undefined)
   const conflictId = isUuid(rawConflictId) ? rawConflictId : undefined
+<<<<<<< HEAD
   const call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1647,6 +1687,35 @@ export async function validateBeforeSave(
       mutationPayload: data,
     }),
   })
+=======
+  let call: ApiCallResult<ValidateResponse>
+  try {
+    call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        resourceKind,
+        resourceId,
+        method: 'PUT',
+        token: state?.lock?.token ?? undefined,
+        baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
+        conflictId,
+        resolution,
+        mutationPayload: data,
+      }),
+    })
+  } catch (error) {
+    logger.warn('Record lock validation request failed', { err: error })
+    reportTelemetryError(error, { module: 'record_locks', code: 'record_locks.validate_request_failed' })
+    return { ok: false, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
+  if (call.status >= 500 && !call.result?.conflict) {
+    return { ok: false, status: call.status, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
+  if (call.status === 404 && call.result?.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+    return { ok: false, status: 404, code: RECORD_LOCK_RECORD_NOT_FOUND_CODE, lock: null }
+  }
+>>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
   const payload = call.result ?? { ok: false }
   if (payload.ok) {
     const nextResolution = resolution === 'normal' ? 'normal' : resolution

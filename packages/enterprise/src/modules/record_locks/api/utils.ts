@@ -14,6 +14,11 @@ export type RecordLocksApiContext = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
   auth: RecordLocksAuth
   organizationId: string | null
+<<<<<<< HEAD
+=======
+  hasReadScope: boolean
+  organizationScope?: OrganizationScope
+>>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
   recordLockService: RecordLockService
 }
 
@@ -39,6 +44,11 @@ export async function resolveRecordLocksApiContext(req: Request): Promise<Record
     container,
     auth: auth as RecordLocksAuth,
     organizationId,
+<<<<<<< HEAD
+=======
+    hasReadScope: !scope.selectionRejected,
+    organizationScope: scope,
+>>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
     recordLockService,
   }
 }

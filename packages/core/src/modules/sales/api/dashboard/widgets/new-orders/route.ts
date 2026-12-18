@@ -22,6 +22,7 @@ const { GET, metadata, openApi } = makeDashboardWidgetRoute({
   cacheId: 'sales:new-orders',
   cacheTags: ['widget-data:sales:orders'],
   feature: 'sales.widgets.new-orders',
+  documentViewFeature: 'sales.orders.view',
   itemSchema: orderItemSchema,
   errorPrefix: 'sales.widgets.newOrders',
   openApi: {

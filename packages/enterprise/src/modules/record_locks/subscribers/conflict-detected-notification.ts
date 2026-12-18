@@ -10,6 +10,7 @@ import {
   resolveRecordResourceLink,
 } from '../lib/notificationHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { RecordLockService } from '../lib/recordLockService'
 
 const logger = createLogger('record_locks').child({ subscriber: 'conflict-detected-notification' })
 
@@ -76,6 +77,7 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
   if (!notificationsEnabled) return
 
   try {
+<<<<<<< HEAD
     const em = (ctx.resolve('em') as EntityManager).fork()
     const incomingLog = payload.incomingActionLogId
       ? await findOneWithDecryption(
@@ -85,6 +87,28 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
           undefined,
           { tenantId: payload.tenantId, organizationId: payload.organizationId ?? null },
         )
+=======
+    const organizationId = payload.organizationId ?? null
+    const recordLockService = ctx.resolve<RecordLockService>('recordLockService')
+    if (!await recordLockService.canReadTarget({
+      userId: payload.conflictActorUserId,
+      resourceKind: payload.resourceKind,
+      resourceId: payload.resourceId,
+      tenantId: payload.tenantId,
+      organizationId,
+    })) return
+
+    const history = payload.incomingActionLogId
+      ? ctx.resolve<ActionLogHistoryService | undefined>('actionLogHistoryService', { allowUnregistered: true })
+      : undefined
+    const incomingLog = history && payload.incomingActionLogId
+      ? await history.findResourceHistoryById({
+          tenantId: payload.tenantId,
+          resourceKind: payload.resourceKind,
+          resourceId: payload.resourceId,
+          organization: { mode: 'exact', organizationId },
+        }, payload.incomingActionLogId)
+>>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
       : null
     const changesJson = readActionLogChanges(incomingLog)
     const changedFields = changesJson

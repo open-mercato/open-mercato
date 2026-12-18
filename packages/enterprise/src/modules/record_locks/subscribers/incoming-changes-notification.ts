@@ -1,5 +1,10 @@
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
+<<<<<<< HEAD
+=======
+import { isNotificationsModuleAvailable } from '../lib/notificationsAvailability'
+import type { RecordLockService } from '../lib/recordLockService'
+>>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 import {
   resolveRecordLockNotificationType,
   resolveRecordResourceLink,
@@ -33,6 +38,11 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
     : []
   if (!recipientUserIds.length) return
 
+<<<<<<< HEAD
+=======
+  if (!(await isNotificationsModuleAvailable(ctx))) return
+  const recordLockService = ctx.resolve<RecordLockService>('recordLockService')
+>>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
   const notificationService = resolveNotificationService(ctx)
   const typeDef = resolveRecordLockNotificationType('record_locks.incoming_changes.available')
   if (!typeDef) return
@@ -42,13 +52,29 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
     ? payload.changedFields
     : '-'
 
-  for (const recipientUserId of recipientUserIds) {
+  const authorizedRecipientIds = await recordLockService.filterTargetReaders({
+    resourceKind: payload.resourceKind,
+    resourceId: payload.resourceId,
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId ?? null,
+  }, recipientUserIds)
+
+  const recipientChanges = await recordLockService.projectTargetNotificationChanges({
+    resourceKind: payload.resourceKind, resourceId: payload.resourceId,
+    tenantId: payload.tenantId, organizationId: payload.organizationId ?? null,
+  }, authorizedRecipientIds, {
+    changedFields,
+    changedRowsJson: typeof payload.changedRowsJson === 'string' ? payload.changedRowsJson : '',
+  })
+
+  for (const recipientUserId of authorizedRecipientIds) {
+    const changes = recipientChanges.get(recipientUserId) ?? { changedFields: '-', changedRowsJson: '' }
     const notificationInput = buildNotificationFromType(typeDef, {
       recipientUserId,
       bodyVariables: {
         resourceKind: payload.resourceKind,
-        changedFields,
-        changedRowsJson: typeof payload.changedRowsJson === 'string' ? payload.changedRowsJson : '',
+        changedFields: changes.changedFields,
+        changedRowsJson: changes.changedRowsJson,
       },
       sourceEntityType: 'record_locks:incoming_change',
       sourceEntityId: payload.incomingActionLogId ?? undefined,
