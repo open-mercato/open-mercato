@@ -151,6 +151,7 @@ export interface AiConversationSharedPayload {
   ownerUserId: string
   participantUserId: string
   role: string
+  recipientUserIds?: string[]
 }
 
 export interface AiConversationUnsharedPayload {
@@ -159,6 +160,7 @@ export interface AiConversationUnsharedPayload {
   organizationId: string | null
   ownerUserId: string
   participantUserId: string
+  recipientUserIds?: string[]
 }
 
 /**
