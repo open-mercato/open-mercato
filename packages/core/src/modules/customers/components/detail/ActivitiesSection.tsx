@@ -71,7 +71,7 @@ function normalizeLegacyActivity(activity: ActivitySummary): InteractionSummary 
     dealTitle: activity.dealTitle ?? null,
     customValues: activity.customValues ?? null,
     createdAt: activity.createdAt,
-    updatedAt: activity.createdAt,
+    updatedAt: activity.updatedAt ?? activity.createdAt,
   }
 }
 
