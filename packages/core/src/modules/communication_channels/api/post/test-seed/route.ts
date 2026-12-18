@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -114,6 +115,14 @@ const connectChannelSchema = z.object({
    * without inventing one (#4975).
    */
   providerFlavor: z.enum(['email', 'chat']).optional(),
+  /**
+   * Connect the channel as a tenant-wide shared channel (`user_id = NULL`) instead
+   * of a personal one owned by the caller. A conversation on a shared channel has
+   * no default assignee, so its inbound messages are the "unassigned" ones the
+   * inbox lists for every operator (#6106); a personal channel routes every
+   * inbound message to its owner.
+   */
+  shared: z.boolean().optional(),
   /**
    * TEST-ONLY: rewrite the connected stub channel's `provider_key` to this value.
    *
@@ -517,6 +526,14 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (body.action === 'connect-channel') {
+    if (body.shared) {
+      const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+      const canConnect = await rbac.userHasAllFeatures(userId, ['communication_channels.connect_tenant_channel'], {
+        tenantId,
+        organizationId,
+      })
+      if (!canConnect) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
     const stamp = Date.now()
     const commandBus = container.resolve('commandBus') as CommandBus
     const isChatFlavor = body.providerFlavor === 'chat'
@@ -536,7 +553,7 @@ export async function POST(req: Request): Promise<Response> {
       displayName:
         body.displayName ?? `Test Seed ${isChatFlavor ? 'Chat ' : ''}Channel ${stamp}`,
       credentials,
-      userId,
+      userId: body.shared ? null : userId,
       scope: { tenantId, organizationId },
     }
     const { result } = await commandBus.execute<
