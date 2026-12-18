@@ -26,6 +26,10 @@ type BuildChannelInboxPredicate = (
  * No query runs here. The returned predicate is a SQL fragment the caller embeds in
  * its own query, so there is no thread-id scan, no cap and no per-request lookup.
  */
+export function hasChannelInboxHub(container: SoftResolver): boolean {
+  return typeof tryResolve<BuildChannelInboxPredicate>(container, 'communicationChannelsBuildChannelInboxPredicate') === 'function'
+}
+
 export async function resolveChannelInboxPredicate(
   container: SoftResolver,
   scope: ChannelInboxScope,

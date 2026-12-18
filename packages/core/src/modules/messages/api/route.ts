@@ -29,7 +29,8 @@ import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
   resolveMessageChannelThreadAccess,
 } from '../lib/channelThreadAccess'
-import { resolveChannelInboxPredicate } from '../lib/channelThreadWidening'
+import { hasChannelInboxHub, resolveChannelInboxPredicate } from '../lib/channelThreadWidening'
+import { pruneIneligibleChannelInboxStates } from '../lib/channelInboxRecipient'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMessageActionData } from '../lib/actions'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
@@ -225,6 +226,9 @@ export async function GET(req: Request) {
 
   const em = ctx.container.resolve('em') as EntityManager
   const db = getDb(em)
+  if (isChannelInboxFolder && scope.userId && scope.tenantId && (channelInboxPredicate || hasChannelInboxHub(ctx.container))) {
+    await pruneIneligibleChannelInboxStates(em, scope, channelInboxPredicate)
+  }
   const attachmentsAvailable = await isAttachmentsModuleAvailable(em)
 
   const searchIds = input.search

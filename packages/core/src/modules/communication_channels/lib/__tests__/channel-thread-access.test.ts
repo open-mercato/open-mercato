@@ -102,6 +102,51 @@ describe('resolveChannelThreadAccess (#5535)', () => {
     expect(mockFind.mock.calls[0][3]).toEqual({ orderBy: { createdAt: 'ASC', id: 'ASC' } })
   })
 
+  it('denies access when the conversation is assigned to another operator', async () => {
+    mockFind
+      .mockResolvedValueOnce([{ ...MAPPING, assignedUserId: 'colleague-1' }])
+      .mockResolvedValueOnce([SHARED_CHANNEL])
+
+    const result = await resolveChannelThreadAccess(
+      makeContainer(),
+      SCOPE,
+      { messageThreadId: 'thread-1' },
+      { ...OPERATOR, features: ['*'] },
+    )
+
+    expect(result).toMatchObject({ channelId: 'ch-1', canAccess: false })
+  })
+
+  it('grants access to the operator assigned to the conversation', async () => {
+    mockFind
+      .mockResolvedValueOnce([{ ...MAPPING, assignedUserId: OPERATOR.userId.toUpperCase() }])
+      .mockResolvedValueOnce([SHARED_CHANNEL])
+
+    const result = await resolveChannelThreadAccess(
+      makeContainer(),
+      SCOPE,
+      { messageThreadId: 'thread-1' },
+      OPERATOR,
+    )
+
+    expect(result).toMatchObject({ channelId: 'ch-1', canAccess: true })
+  })
+
+  it('denies access on a mixed thread when any mapping is assigned to another operator', async () => {
+    mockFind
+      .mockResolvedValueOnce([MAPPING, { ...PERSONAL_MAPPING, assignedUserId: 'colleague-1' }])
+      .mockResolvedValueOnce([SHARED_CHANNEL, PERSONAL_CHANNEL])
+
+    const result = await resolveChannelThreadAccess(
+      makeContainer(),
+      SCOPE,
+      { messageThreadId: 'thread-1' },
+      OPERATOR,
+    )
+
+    expect(result).toMatchObject({ canAccess: false })
+  })
+
   it('denies thread access when one mapped channel cannot be resolved in scope', async () => {
     mockFind.mockResolvedValueOnce([PERSONAL_MAPPING, MAPPING]).mockResolvedValueOnce([SHARED_CHANNEL])
 

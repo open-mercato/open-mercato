@@ -181,6 +181,33 @@ describe('ensureChannelInboxRecipient (#6106)', () => {
     expect(harness.writeEm.flush).not.toHaveBeenCalled()
   })
 
+  it('prunes stale channel state when the message is no longer eligible or messages.view is revoked', async () => {
+    const nativeDelete = jest.fn(async () => 1)
+    const ineligible = makeHarness({ eligible: false })
+    Object.assign(ineligible.em, { nativeDelete })
+
+    await expect(run(ineligible)).resolves.toBeNull()
+    expect(nativeDelete).toHaveBeenCalledWith(MessageChannelInboxState, {
+      tenantId: SCOPE.tenantId,
+      organizationId: SCOPE.organizationId,
+      recipientUserId: SCOPE.userId,
+      messageId: MESSAGE_ID,
+    })
+
+    nativeDelete.mockClear()
+    canUseChannelThreadFallbackMock.mockResolvedValue(false)
+    const revoked = makeHarness({ eligible: true })
+    Object.assign(revoked.em, { nativeDelete })
+
+    await expect(run(revoked)).resolves.toBeNull()
+    expect(nativeDelete).toHaveBeenCalledWith(MessageChannelInboxState, {
+      tenantId: SCOPE.tenantId,
+      organizationId: SCOPE.organizationId,
+      recipientUserId: SCOPE.userId,
+      messageId: MESSAGE_ID,
+    })
+  })
+
   it('does nothing without a user or tenant', async () => {
     const harness = makeHarness({ eligible: true })
 

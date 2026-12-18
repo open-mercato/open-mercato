@@ -28,6 +28,8 @@ import { snapshotsEqual } from '@open-mercato/shared/lib/commands/helpers'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserAcl } from '@open-mercato/core/modules/auth/data/entities'
@@ -456,6 +458,18 @@ const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
     await rbacService.invalidateTenantCache(input.tenantId)
     // Sidebar nav caches depend on RBAC; invalidate tenant scope nav caches
     await deleteCacheTags(ctx, [`rbac:tenant:${input.tenantId}`])
+    try {
+      const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+        ctx.container,
+        'messagesClearChannelInboxStates',
+      )
+      if (clearChannelInboxStates) {
+        const em = (ctx.container.resolve('em') as EntityManager).fork()
+        await clearChannelInboxStates.pruneForTenant(em, ctx.container, input.tenantId)
+      }
+    } catch {
+      // Optional cross-module channel-state cleanup must not abort an ACL update.
+    }
   },
   snapshotWhenAbsent: () => null,
   // Looked up by id alone: the entry already names this role through
@@ -511,6 +525,18 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
     const rbacService = ctx.container.resolve('rbacService') as RbacService
     await rbacService.invalidateUserCache(input.userId)
     await deleteCacheTags(ctx, [`rbac:user:${input.userId}`])
+    try {
+      const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+        ctx.container,
+        'messagesClearChannelInboxStates',
+      )
+      if (clearChannelInboxStates) {
+        const em = (ctx.container.resolve('em') as EntityManager).fork()
+        await clearChannelInboxStates.pruneForTenant(em, ctx.container, input.tenantId, input.userId)
+      }
+    } catch {
+      // Optional cross-module channel-state cleanup must not abort an ACL update.
+    }
   },
   // Clearing removes the row, so an absent row is the real post-state here.
   snapshotWhenAbsent: (input) => (input.clear ? { ...EMPTY_ACL_SNAPSHOT } : null),
