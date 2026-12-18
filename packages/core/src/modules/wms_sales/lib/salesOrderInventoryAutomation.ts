@@ -157,7 +157,7 @@ export async function isSalesOrderCancelled(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   })
-  return isCancelledOrderStatus(order?.status)
+  return isCancelledOrderStatus(order?.status) || isCancelledOrderStatus(order?.fulfillment_status)
 }
 
 async function loadOrderLinesViaQueryEngine(
