@@ -1,3 +1,4 @@
+import type { EmitOptions as EventBusEmitOptions } from '@open-mercato/events/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -55,13 +56,14 @@ async function enqueueOrderCancelledEvent(
   transition: { previousStatus: string | null; status: string | null },
 ): Promise<void> {
   const payload = buildOrderLifecyclePayload('sales.order.cancelled', order, transition)
+  const enqueueOnly: EventBusEmitOptions = {
+    persistent: true,
+    deliverInline: false,
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+  }
   try {
-    await emitSalesEvent('sales.order.cancelled', payload, {
-      persistent: true,
-      deliverInline: false,
-      tenantId: order.tenantId,
-      organizationId: order.organizationId,
-    })
+    await emitSalesEvent('sales.order.cancelled', payload, enqueueOnly)
   } catch (err) {
     logger.warn('order cancellation event enqueue failed', { orderId: order.id, err })
     reportTelemetryError(err, {

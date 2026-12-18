@@ -19,6 +19,7 @@
 | 1 | 1.3 | Order status transition helper and the staff notification helper | inline | done | 9fe6cc0944 |
 | 1 | 1.4 | Lifecycle events: transitionId, the enqueue-only cancel mode and the cancellation replay | inline | done | 75fee5dc3b |
 | 1 | 1.5 | Fenced sales.orders.update: 409 order_status_conflict, replay, 503 order_event_not_enqueued | inline | done | 5c6bcad1b7 |
+| 1 | 1.6 | Typecheck fix: type the enqueue-only emit options with the event bus EmitOptions | inline | done | 89b638e2de |
 | 2 | 2.1 | suppressStaffNotification on create, transition state on create and undo restore | inline | todo | — |
 | 2 | 2.2 | Transition state on the payment and shipment status writes | inline | todo | — |
 | 2 | 2.3 | OpenAPI: the new inputs and the 409/503 answers on the order routes | inline | todo | — |
@@ -57,6 +58,8 @@
 - **1.3 Order status transition helper and the staff notification helper.** `lib/orderStatusTransition.ts`; unit test `lib/__tests__/orderStatusTransition.test.ts`.
 - **1.4 Lifecycle events: transitionId, the enqueue-only cancel mode and the cancellation replay.** `lib/orderLifecycleEvents.ts`; additions to `lib/__tests__/orderLifecycleEvents.test.ts`.
 - **1.5 Fenced sales.orders.update: 409 order_status_conflict, replay, 503 order_event_not_enqueued.** Fence right after `lockOrderForTotalsWrite`, replay under the lock, the transition helper after `applyDocumentUpdate`, awaited enqueue after commit, deferred notification after commit; i18n in 5 locales; unit test `commands/__tests__/documents.status-fence.test.ts`.
+
+- **1.6 Typecheck fix: type the enqueue-only emit options with the event bus EmitOptions.** The module emitter's `EmitOptions` (`@open-mercato/shared`) does not declare `deliverInline`; the bus forwards it unchanged, so the options are typed with `@open-mercato/events/types` `EmitOptions` instead of widening the shared type (found at checkpoint 1).
 
 ### Phase 2 — the other paths, proofs, docs
 
