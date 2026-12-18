@@ -196,3 +196,30 @@ describe('command registry registration', () => {
     expect(commandRegistry.get('test.command.sibling')).not.toBeNull()
   })
 })
+
+describe('command ids of renamed modules', () => {
+  afterEach(() => {
+    commandRegistry.clear()
+  })
+
+  it('resolves a legacy command id stored in the audit log to the renamed handler', async () => {
+    const execute = jest.fn(async () => 'set')
+    registerCommand({ id: 'ledger_dimensions.dimensions.set', execute })
+
+    expect(commandRegistry.has('journal_entry_line_dimensions.dimensions.set')).toBe(true)
+    expect(commandRegistry.get('journal_entry_line_dimensions.dimensions.set')?.id).toBe('ledger_dimensions.dimensions.set')
+    expect((await commandRegistry.load('journal_entry_line_dimensions.dimensions.set'))?.id).toBe('ledger_dimensions.dimensions.set')
+    expect(commandRegistry.get('journal_entry_line_dimensions_extra.dimensions.set')).toBeNull()
+  })
+
+  it('loads the renamed handler lazily through its exact loader', async () => {
+    const load = jest.fn(async () => {
+      registerCommand({ id: 'ledger_dimensions.dimensions.set', execute: jest.fn(async () => 'set') })
+    })
+    registerCommandLoaders([{ id: 'ledger_dimensions.dimensions.set', moduleId: 'ledger_dimensions', load }])
+
+    expect(commandRegistry.has('journal_entry_line_dimensions.dimensions.set')).toBe(true)
+    expect((await commandRegistry.load('journal_entry_line_dimensions.dimensions.set'))?.id).toBe('ledger_dimensions.dimensions.set')
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+})
