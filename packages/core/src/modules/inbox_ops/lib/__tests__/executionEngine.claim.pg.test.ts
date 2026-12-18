@@ -219,6 +219,21 @@ describeWithPostgres('inbox_ops execution claim against disposable real PostgreS
     })
   })
 
+  it('stores a failed execution of a claimed action', async () => {
+    const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
+    grantFeatures(PEOPLE_FEATURE)
+    commandBusExecute.mockRejectedValue(new Error('Person service rejected the contact'))
+
+    const result = await executeAction(seeded.staleAction, makeContext(seeded))
+
+    expect(result).toEqual(expect.objectContaining({ success: false }))
+    await expect(readStoredAction(seeded.actionId)).resolves.toEqual({
+      status: 'failed',
+      execution_error: expect.stringContaining('Person service rejected the contact'),
+      created_entity_id: null,
+    })
+  })
+
   it('checks the payload an edit committed while the claim waited for the row lock', async () => {
     const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
     grantFeatures(PEOPLE_FEATURE)

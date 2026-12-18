@@ -15,7 +15,7 @@ export function normalizeContactTypeFields(payload: Record<string, unknown>): Re
   return normalized
 }
 
-const CONTACT_TYPE_FIELD_BY_ACTION: Partial<Record<string, 'type' | 'contactType'>> = {
+const CONTACT_TYPE_FIELD_BY_ACTION: Partial<Record<InboxActionType, 'type' | 'contactType'>> = {
   create_contact: 'type',
   link_contact: 'contactType',
   log_activity: 'contactType',
@@ -29,7 +29,7 @@ export function normalizeContactActionPayload(
   actionType: string,
   payload: Record<string, unknown>,
 ): Record<string, unknown> {
-  const field = CONTACT_TYPE_FIELD_BY_ACTION[actionType]
+  const field = CONTACT_TYPE_FIELD_BY_ACTION[actionType as InboxActionType]
   const value = field ? payload[field] : undefined
   if (!field || typeof value !== 'string') return payload
   return { ...payload, [field]: value.toLowerCase() }
