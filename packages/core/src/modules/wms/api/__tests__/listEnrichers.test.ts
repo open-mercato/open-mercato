@@ -25,6 +25,7 @@ import {
   attachInventoryProfileCatalogLabelsToListItems,
   attachLocationLabelsToListItems,
   attachProductLabelsToListItems,
+  attachReservationAllocationStateToListItems,
   attachReservationSourceLabelsToListItems,
   attachVariantLabelsToListItems,
   attachVendorLabelsToListItems,
@@ -382,4 +383,57 @@ it('keeps historical order reservations readable with Sales disabled', async () 
 
   expect(queryEngine.query).not.toHaveBeenCalled()
   expect(payload.items).toEqual([item])
+})
+
+describe('attachReservationAllocationStateToListItems', () => {
+  it('loads reservation metadata in the selected organization and exposes only allocation_state', async () => {
+    const queryEngine = createQueryEngine([
+      { id: 'res-allocated', metadata: { allocationState: 'allocated', allocatedBuckets: [{ quantity: 8 }] } },
+      { id: 'res-reserved', metadata: { allocationState: 'reserved' } },
+      { id: 'res-legacy', metadata: null },
+      { id: 'res-string', metadata: JSON.stringify({ allocationState: 'allocated' }) },
+      { id: 'res-invalid', metadata: '{not-json' },
+    ])
+    const payload = {
+      items: ['res-allocated', 'res-reserved', 'res-legacy', 'res-string', 'res-invalid', 'res-missing']
+        .map((id): Record<string, unknown> => ({ id, status: id === 'res-string' ? 'released' : 'active' })),
+    }
+
+    await attachReservationAllocationStateToListItems(payload, {
+      ...createCtx(queryEngine),
+      selectedOrganizationId: 'org-selected',
+      organizationIds: ['org-selected'],
+    })
+
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
+    expect(queryEngine.query).toHaveBeenCalledWith(
+      E.wms.inventory_reservation,
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-selected',
+        organizationIds: ['org-selected'],
+        fields: ['id', 'metadata'],
+        filters: { id: { $in: payload.items.map((item) => item.id) } },
+      }),
+    )
+    expect(payload.items.map((item) => item.allocation_state)).toEqual([
+      'allocated',
+      'reserved',
+      'reserved',
+      'allocated',
+      'reserved',
+      undefined,
+    ])
+    for (const item of payload.items) {
+      expect(item).not.toHaveProperty('metadata')
+    }
+  })
+
+  it('is a no-op for an empty payload', async () => {
+    const queryEngine = createQueryEngine([])
+    const payload = { items: [] }
+    await attachReservationAllocationStateToListItems(payload, createCtx(queryEngine))
+    expect(payload.items).toEqual([])
+    expect(queryEngine.query).not.toHaveBeenCalled()
+  })
 })

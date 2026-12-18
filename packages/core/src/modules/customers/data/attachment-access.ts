@@ -31,7 +31,7 @@ function ownerResolver(
     targetEntity,
     targetPartition: '*',
     async resolve(input) {
-      const isManageAction = input.action === 'delete' || input.action === 'reassign'
+      const isManageAction = input.action === 'delete' || input.action === 'reassign' || input.action === 'create'
       const denied = isManageAction ? manageRequired : notFound
       const { tenantId, organizationId } = input.subject
       if (!tenantId || !organizationId) return denied

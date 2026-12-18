@@ -49,8 +49,14 @@ const BALANCE_ID_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
 type Row = Record<string, unknown>
 
 function createEm(options: { activeVariants?: Row[]; warehouseRows?: Row[] } = {}) {
-  const execute = jest.fn(async (sql: string) => {
-    if (sql.includes('catalog_product_variants')) return options.activeVariants ?? []
+  const activeVariants = options.activeVariants ?? [{ id: VARIANT_ID, product_id: PRODUCT_ID }]
+  const execute = jest.fn(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('catalog_product_variants')) {
+      if (!sql.includes('for key share')) return activeVariants
+      const [variantId, organizationId, tenantId] = params
+      if (organizationId !== ORG || tenantId !== TENANT) return []
+      return activeVariants.filter((variant) => variant.id === variantId)
+    }
     if (sql.includes('wms_inventory_balances')) return options.warehouseRows ?? [{ warehouse_id: WAREHOUSE_A }]
     return []
   })
@@ -200,6 +206,17 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     expect(firstSql?.[1]).toEqual([TENANT, ORG, VARIANT_ID])
   })
 
+  it('rejects a missing catalog variant even when a balance remains', async () => {
+    const service = new WmsReservationService()
+    const em = createEm({ activeVariants: [] })
+    mockStore({ balances: [makeBalance()] })
+
+    await expect(service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([
+      { key: 'a', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 1, mode: 'exact' },
+    ]))).rejects.toThrow('insufficient_stock')
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
   it('narrows the candidate warehouses to warehouseIds', async () => {
     const service = new WmsReservationService()
     const em = createEm()
@@ -275,6 +292,23 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
         makeBalance({ id: 'b3', lot: { id: 'lot-deleted', status: 'available', expiresAt: null, deletedAt: new Date('2024-01-01') }, quantityOnHand: '10' }),
         makeBalance({ id: 'b4', lot: { id: 'lot-hold', status: 'hold', expiresAt: null }, quantityOnHand: '10' }),
         makeBalance({ id: 'b5', lot: { id: 'lot-expired', status: 'available', expiresAt: new Date('2000-01-01') }, quantityOnHand: '10' }),
+      ],
+    })
+
+    const result = await service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([
+      { key: 'a', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 2, mode: 'exact' },
+    ]))
+
+    expect(result).toEqual({ ok: false, lines: [{ key: 'a', requested: 2, sellable: 1 }] })
+  })
+
+  it('does not count stock in an archived location', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    mockStore({
+      balances: [
+        makeBalance({ id: 'b1', quantityOnHand: '1' }),
+        makeBalance({ id: 'b2', location: { id: 'loc-archived', type: 'bin', deletedAt: new Date('2024-01-01') }, quantityOnHand: '10' }),
       ],
     })
 

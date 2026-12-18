@@ -981,6 +981,7 @@
   "agent_orchestrator.evalSets.import.success": "평가 세트를 가져왔습니다: 케이스 신규 {createdCases}, 업데이트 {updatedCases}, 변경 없음 {unchangedCases}; 어서션 신규 {createdAssertions}, 업데이트 {updatedAssertions}.",
   "agent_orchestrator.evalSets.import.title": "평가 세트 가져오기",
   "agent_orchestrator.evalSets.import.tooLarge": "평가 세트 파일이 너무 큽니다.",
+  "agent_orchestrator.facts.deal": "거래",
   "agent_orchestrator.files.contextEstimate": "컨텍스트 추정치",
   "agent_orchestrator.files.copied": "파일을 클립보드에 복사했습니다.",
   "agent_orchestrator.files.copy": "Copy",

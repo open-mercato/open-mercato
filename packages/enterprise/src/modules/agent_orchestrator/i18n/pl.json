@@ -981,6 +981,7 @@
   "agent_orchestrator.evalSets.import.success": "Zaimportowano zestaw ewaluacyjny: przypadki — nowe {createdCases}, zaktualizowane {updatedCases}, bez zmian {unchangedCases}; asercje — nowe {createdAssertions}, zaktualizowane {updatedAssertions}.",
   "agent_orchestrator.evalSets.import.title": "Importuj zestaw ewaluacyjny",
   "agent_orchestrator.evalSets.import.tooLarge": "Plik zestawu ewaluacyjnego jest za duży.",
+  "agent_orchestrator.facts.deal": "Szansa sprzedaży",
   "agent_orchestrator.files.contextEstimate": "Szacunek kontekstu",
   "agent_orchestrator.files.copied": "Plik skopiowany do schowka.",
   "agent_orchestrator.files.copy": "Kopiuj",

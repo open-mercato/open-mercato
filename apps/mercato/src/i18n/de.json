@@ -1478,6 +1478,7 @@
   "upgrades.loading": "Upgrade wird geladen…",
   "upgrades.runFailed": "Die Upgrade-Aktion konnte nicht ausgeführt werden.",
   "upgrades.scopeRequired": "Wähle eine Organisation und einen Tenant, um dieses Upgrade anzuwenden.",
+  "upgrades.tenantScopeRequired": "Für diese Upgrade-Aktion ist mandantenweite Konfigurationsberechtigung erforderlich.",
   "upgrades.v0313.cta": "Beispielhafte Daten, Währungen und Workflows installieren",
   "upgrades.v0313.loading": "Installiere…",
   "upgrades.v0313.message": "Version {{version}} wurde installiert. Beispielhafte Daten, Währungen und Workflows installieren.",

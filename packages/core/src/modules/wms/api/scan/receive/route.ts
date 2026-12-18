@@ -23,6 +23,8 @@ const successSchema = z.object({
   movementIds: z.array(z.string().uuid()),
   putawayTaskIds: z.array(z.string().uuid()),
   receivedQty: z.number().optional(),
+  appliedQty: z.number().nonnegative().optional(),
+  attemptReplayed: z.boolean().optional(),
   asnUpdatedAt: z.string().datetime().optional(),
 })
 const errorSchema = z.object({ error: z.string() })
@@ -75,12 +77,16 @@ export async function POST(request: Request) {
         movementIds: string[]
         putawayTaskIds: string[]
         receivedQty?: number
+        appliedQty?: number
+        attemptReplayed?: boolean
         asnUpdatedAt?: string
       }) => ({
         ok: true,
         movementIds: result.movementIds,
         putawayTaskIds: result.putawayTaskIds,
         receivedQty: result.receivedQty,
+        appliedQty: result.appliedQty,
+        attemptReplayed: result.attemptReplayed,
         asnUpdatedAt: result.asnUpdatedAt,
       }),
     })
@@ -103,7 +109,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive ASN line from scanned location/lot codes',
       description:
-        'Resolves scanned location (and optional lot) codes, then executes the same command path as POST /api/wms/asns/:id/receive. Organization is taken from the authenticated session scope, not the request body. Both QC-pass and QC-fail require absolute targetReceivedQty for retry-safe attempts (optional idempotencyKey is an extra stabilizer only).',
+        'Resolves scanned location and optional lot codes, then executes the same command as POST /api/wms/asns/:id/receive. The authenticated session provides the organization. Both QC outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed.',
       requestBody: { contentType: 'application/json', schema: scanReceiveSchema },
       responses: [{ status: 200, description: 'ASN line received', schema: successSchema }],
       errors: [

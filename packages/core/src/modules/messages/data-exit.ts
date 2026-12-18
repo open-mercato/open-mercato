@@ -65,6 +65,20 @@ export const dataExit: DataExitModuleDeclaration = {
           'created_at',
         ],
       },
+      'messages:message_channel_inbox_state': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'message_id',
+          'recipient_user_id',
+          'status',
+          'read_at',
+          'archived_at',
+          'deleted_at',
+          'created_at',
+          'updated_at',
+        ],
+      },
       'messages:message_object': {
         allowFields: [
           'id',

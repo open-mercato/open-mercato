@@ -32,6 +32,7 @@ const em = { fork: jest.fn(), getConnection: jest.fn(() => ({ execute: executeMo
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'moduleConfigService') return undefined
     if (name === 'em') return em
     if (name === 'queryEngine') return { query: queryMock }
     if (name === 'rbacService') return { resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock }

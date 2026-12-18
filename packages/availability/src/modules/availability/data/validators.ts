@@ -176,6 +176,16 @@ export const availabilityReleaseInputSchema = scopedSchema.extend({
   reason: z.string().trim().min(1).max(120),
 })
 
+/**
+ * `availability.commit` input (§4.1). The key has the bounds of `reserve`; the order id is a uuid,
+ * lowercased like Postgres returns it, so a replay matches the stored `order_id`.
+ */
+export const availabilityCommitInputSchema = scopedSchema.extend({
+  idempotencyKey: availabilityReservationKeySchema,
+  orderId: uuid().transform((value) => value.toLowerCase()),
+})
+
 export type AvailabilityReserveInput = z.infer<typeof availabilityReserveInputSchema>
 export type AvailabilityReserveRawInput = z.input<typeof availabilityReserveInputSchema>
 export type AvailabilityReleaseInput = z.infer<typeof availabilityReleaseInputSchema>
+export type AvailabilityCommitInput = z.infer<typeof availabilityCommitInputSchema>

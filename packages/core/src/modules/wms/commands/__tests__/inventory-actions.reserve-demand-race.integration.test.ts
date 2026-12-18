@@ -120,6 +120,10 @@ describeWithPostgres('wms inventory reserve demand race against real PostgreSQL'
     const variantId = randomUUID()
 
     const em = orm.em.fork()
+    await em.execute(
+      'insert into catalog_product_variants (id, organization_id, tenant_id, deleted_at) values (?, ?, ?, null)',
+      [variantId, scope.organizationId, scope.tenantId],
+    )
     const warehouseA = em.create(Warehouse, { ...scope, name: 'Warehouse A', code: 'WH-A' })
     const warehouseB = em.create(Warehouse, { ...scope, name: 'Warehouse B', code: 'WH-B' })
     const locationA = em.create(WarehouseLocation, { ...scope, warehouse: warehouseA, code: 'BIN-A', type: 'bin' })

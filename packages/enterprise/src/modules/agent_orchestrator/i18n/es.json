@@ -981,6 +981,7 @@
   "agent_orchestrator.evalSets.import.success": "Conjunto de evaluación importado: casos {createdCases} nuevos, {updatedCases} actualizados, {unchangedCases} sin cambios; aserciones {createdAssertions} nuevas, {updatedAssertions} actualizadas.",
   "agent_orchestrator.evalSets.import.title": "Importar conjunto de evaluación",
   "agent_orchestrator.evalSets.import.tooLarge": "El archivo del conjunto de evaluación es demasiado grande.",
+  "agent_orchestrator.facts.deal": "Oportunidad",
   "agent_orchestrator.files.contextEstimate": "Estimación de contexto",
   "agent_orchestrator.files.copied": "Archivo copiado al portapapeles.",
   "agent_orchestrator.files.copy": "Copiar",

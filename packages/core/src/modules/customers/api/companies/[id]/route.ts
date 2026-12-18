@@ -33,6 +33,7 @@ import {
 } from '../../../lib/customFieldRouting'
 import { isOpenInteractionStatus, TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus'
 import { isOpenDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { DEAL_STATUS_VOCABULARY_RESOURCE_KIND, resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import {
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
   EXAMPLE_TODO_SOURCE,
@@ -102,7 +103,8 @@ const COMPANY_DETAIL_CACHE_RESOURCE_KINDS = [
 ] as const
 
 function buildCompanyDetailCacheTags(tenantId: string | null, organizationId: string | null): string[] {
-  const tags = new Set<string>()
+  const vocabularyResource = canonicalizeResourceTag(DEAL_STATUS_VOCABULARY_RESOURCE_KIND) ?? DEAL_STATUS_VOCABULARY_RESOURCE_KIND
+  const tags = new Set<string>(buildCollectionTags(vocabularyResource, tenantId, [null]))
   for (const resourceKind of COMPANY_DETAIL_CACHE_RESOURCE_KINDS) {
     const resource = canonicalizeResourceTag(resourceKind) ?? resourceKind
     for (const tag of buildCollectionTags(resource, tenantId, [organizationId])) {
@@ -1015,8 +1017,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       .map((value) => (value instanceof Date ? value.toISOString() : typeof value === 'string' ? value : ''))
       .filter((value) => value.length > 0),
   )
-  const activeDeals = deals.filter((deal) => isOpenDealStatus(deal.status))
-  const wonDeals = deals.filter((deal) => isWonDealStatus(deal.status))
+  const { vocabulary } = await resolveDealStatusVocabulary(container, company.tenantId)
+  const activeDeals = deals.filter((deal) => isOpenDealStatus(deal.status, vocabulary))
+  const wonDeals = deals.filter((deal) => isWonDealStatus(deal.status, vocabulary))
   const activeDealsValue = activeDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
   const ltvValue = wonDeals.length
     ? wonDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
@@ -1168,6 +1171,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
                     authorName: activity.authorUserId ? userMap.get(activity.authorUserId)?.name ?? null : null,
                     authorEmail: activity.authorUserId ? userMap.get(activity.authorUserId)?.email ?? null : null,
                     createdAt: activity.createdAt.toISOString(),
+                    updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
                     appearanceIcon: activity.appearanceIcon ?? null,
                     appearanceColor: activity.appearanceColor ?? null,
                   })),
@@ -1416,6 +1420,7 @@ const companyDetailResponseSchema = z.object({
       authorName: z.string().nullable().optional(),
       authorEmail: z.string().nullable().optional(),
       createdAt: z.string(),
+      updatedAt: z.string().nullable().optional(),
       appearanceIcon: z.string().nullable().optional(),
       appearanceColor: z.string().nullable().optional(),
     }),
