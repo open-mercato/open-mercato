@@ -6,7 +6,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 
 type MfaProviderListRowProps = {
   title: string
-  /** @deprecated The row no longer renders a description; the prop is accepted and ignored. */
+  /** @deprecated The row no longer renders a description; the prop is accepted and ignored. earliest-removal=0.13.0 */
   description?: string
   icon: React.ReactNode
   badge?: React.ReactNode
