@@ -67,9 +67,11 @@ describe('CalendarScreen timezone footer hydration', () => {
   })
 
   it.each([
-    { browserZone: 'Europe/Warsaw', expected: 'Europe/Warsaw (GMT+1)' },
-    { browserZone: 'Asia/Kolkata', expected: 'Asia/Kolkata (GMT+5:30)' },
-  ])('hydrates UTC server HTML in a $browserZone browser', async ({ browserZone, expected }) => {
+    { browserZone: 'Europe/Warsaw', expectedOffset: 'GMT+1' },
+    { browserZone: 'Asia/Kolkata', expectedOffset: 'GMT+5:30' },
+  ])('hydrates UTC server HTML in a $browserZone browser', async ({ browserZone, expectedOffset }) => {
+    const resolvedZone = new Intl.DateTimeFormat('en', { timeZone: browserZone }).resolvedOptions().timeZone
+    const expected = `${resolvedZone} (${expectedOffset})`
     runtimeZone = 'UTC'
     const serverHtml = renderToString(calendar())
     runtimeZone = browserZone
