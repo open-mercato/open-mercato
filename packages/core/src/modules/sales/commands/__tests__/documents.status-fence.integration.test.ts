@@ -106,7 +106,10 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
     }
   }, 30_000)
 
+  const flushedEntityChanges: Array<{ action?: string; id?: string }> = []
+
   beforeEach(() => {
+    flushedEntityChanges.length = 0
     createForFeatureMock.mockClear()
     emitSalesEventMock.mockReset()
     emitSalesEventMock.mockResolvedValue(undefined)
@@ -156,7 +159,7 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
     const container = createContainer()
     container.register({
       em: asValue(em),
-      dataEngine: asValue({ markOrmEntityChange: () => undefined, flushOrmEntityChanges: async () => undefined }),
+      dataEngine: asValue(recordingDataEngine()),
       eventBus: asValue({ emit: async () => undefined, emitEvent: async () => undefined }),
       actionLogService: asValue(new ActionLogService(em)),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
@@ -173,6 +176,19 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
       organizationIds: [scope.organizationId],
       ...(beforeTransactionalWrite ? { beforeTransactionalWrite } : {}),
     } as CommandRuntimeContext
+  }
+
+  function recordingDataEngine() {
+    const pending: Array<{ action?: string; id?: string }> = []
+    return {
+      markOrmEntityChange: (change: { action?: string; identifiers?: { id?: string } }) => {
+        pending.push({ action: change.action, id: change.identifiers?.id })
+      },
+      flushOrmEntityChanges: async () => {
+        flushedEntityChanges.push(...pending.splice(0, pending.length))
+      },
+      drainPendingOrmEntityChanges: () => pending.splice(0, pending.length),
+    }
   }
 
   async function createOrder(bus: CommandBus, seeded: Seeded, input: Record<string, unknown> = {}): Promise<string> {
@@ -309,6 +325,7 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
     expect(cancelled?.status).toBe('canceled')
     expect(cancelled?.cancellationTransitionId).toEqual(expect.stringMatching(UUID_PATTERN))
     expect(await updateLogs(orderId)).toBe(0)
+    expect(flushedEntityChanges).toContainEqual({ action: 'updated', id: orderId })
     const [refused] = emitted('sales.order.cancelled')
     expect(refused.options).toEqual({ persistent: true, deliverInline: false, ...seeded.scope })
     expect(refused.payload.transitionId).toBe(cancelled?.cancellationTransitionId)
@@ -409,6 +426,53 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
 
     const unsuppressedId = await createOrder(bus, seeded)
     expect(createdNotifications(unsuppressedId)).toBe(1)
+  }, 60_000)
+
+  it('f2. sends the deferred notification once when a payment confirm races a fenced update confirm', async () => {
+    const seeded = await seedScope()
+    const bus = new CommandBus()
+    const orderId = await createOrder(bus, seeded, { suppressStaffNotification: true })
+
+    const outcomes = await Promise.allSettled([
+      update(bus, seeded.scope, { id: orderId, statusEntryId: seeded.statuses.confirmed, expectedStatusEntryId: seeded.statuses.draft }),
+      bus.execute('sales.payments.create', {
+        input: {
+          ...seeded.scope,
+          orderId,
+          amount: '5.00',
+          currencyCode: 'USD',
+          statusEntryId: seeded.statuses.pendingPayment,
+          documentStatusEntryId: seeded.statuses.confirmed,
+        },
+        ctx: buildCtx(seeded.scope),
+      }),
+    ])
+
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled').length).toBeGreaterThanOrEqual(1)
+    expect((await readOrder(orderId))).toMatchObject({ status: 'confirmed', staffNotificationDeferred: false })
+    expect(createdNotifications(orderId)).toBe(1)
+  }, 60_000)
+
+  it('f3. keeps the owed notification across delete and undo, and mints a new id for a cancelled restore', async () => {
+    const seeded = await seedScope()
+    const bus = new CommandBus()
+    const draftId = await createOrder(bus, seeded, { suppressStaffNotification: true })
+    const removed = await bus.execute('sales.orders.delete', { input: { body: { id: draftId } }, ctx: buildCtx(seeded.scope) })
+    await bus.undo(removed.logEntry!.undoToken!, buildCtx(seeded.scope))
+    expect(await readOrder(draftId)).toMatchObject({ status: 'draft', staffNotificationDeferred: true })
+    expect(createdNotifications(draftId)).toBe(0)
+    await update(bus, seeded.scope, { id: draftId, statusEntryId: seeded.statuses.confirmed, expectedStatusEntryId: seeded.statuses.draft })
+    expect(createdNotifications(draftId)).toBe(1)
+
+    const cancelledId = await createOrder(bus, seeded)
+    await update(bus, seeded.scope, { id: cancelledId, statusEntryId: seeded.statuses.canceled, expectedStatusEntryId: seeded.statuses.draft })
+    const firstTransitionId = (await readOrder(cancelledId))?.cancellationTransitionId
+    const removedCancelled = await bus.execute('sales.orders.delete', { input: { body: { id: cancelledId } }, ctx: buildCtx(seeded.scope) })
+    await bus.undo(removedCancelled.logEntry!.undoToken!, buildCtx(seeded.scope))
+    const restored = await readOrder(cancelledId)
+    expect(restored?.status).toBe('canceled')
+    expect(restored?.cancellationTransitionId).toEqual(expect.stringMatching(UUID_PATTERN))
+    expect(restored?.cancellationTransitionId).not.toBe(firstTransitionId)
   }, 60_000)
 
   it.each([

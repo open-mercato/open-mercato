@@ -7635,6 +7635,7 @@ const updateOrderCommand = {
       "updated",
     );
     if (cancellationNotEnqueued) {
+      if (ctx.transactionLifetime === undefined) await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       const { translate } = await resolveTranslations();
       throw orderEventNotEnqueuedError(translate);
     }

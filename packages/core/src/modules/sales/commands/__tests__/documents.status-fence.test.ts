@@ -142,9 +142,10 @@ function makeEm(order: OrderRecord, timeline: string[]) {
 function makeCtx(em: unknown, beforeTransactionalWrite?: (em: unknown, input?: unknown) => Promise<void>) {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
   const markOrmEntityChange = jest.fn()
+  const flushOrmEntityChanges = jest.fn(async () => undefined)
   container.register({
     em: asValue(em),
-    dataEngine: asValue({ markOrmEntityChange }),
+    dataEngine: asValue({ markOrmEntityChange, flushOrmEntityChanges }),
   })
   return {
     ctx: {
@@ -156,6 +157,7 @@ function makeCtx(em: unknown, beforeTransactionalWrite?: (em: unknown, input?: u
       beforeTransactionalWrite,
     } as never,
     markOrmEntityChange,
+    flushOrmEntityChanges,
   }
 }
 
@@ -242,7 +244,7 @@ describe('sales.orders.update — matching fence', () => {
     const order = makeOrder()
     const em = makeEm(order, timeline)
     emitSalesEventMock.mockRejectedValueOnce(new Error('[internal] queue unavailable'))
-    const { ctx, markOrmEntityChange } = makeCtx(em)
+    const { ctx, markOrmEntityChange, flushOrmEntityChanges } = makeCtx(em)
 
     await expect(
       updateHandler().execute(
@@ -259,6 +261,7 @@ describe('sales.orders.update — matching fence', () => {
     expect(order.status).toBe('canceled')
     expect(order.cancellationTransitionId).toMatch(UUID_PATTERN)
     expect(markOrmEntityChange).toHaveBeenCalled()
+    expect(flushOrmEntityChanges).toHaveBeenCalledTimes(1)
     expect(invalidateCrudCacheMock).toHaveBeenCalledTimes(1)
   })
 })
@@ -435,5 +438,23 @@ describe('sales.orders.update — deferred staff notification', () => {
     await updateHandler().execute({ id: ORDER_ID, statusEntryId: CONFIRMED_ENTRY_ID, comments: 'again' }, makeCtx(em).ctx)
 
     expect(createForFeatureMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('sales.orders.update — the 503 inside a caller transaction', () => {
+  it('leaves the queued side effects to the transaction owner', async () => {
+    const order = makeOrder()
+    const em = makeEm(order, [])
+    emitSalesEventMock.mockRejectedValueOnce(new Error('[internal] queue unavailable'))
+    const { ctx, flushOrmEntityChanges } = makeCtx(em)
+
+    await expect(
+      updateHandler().execute(
+        { id: ORDER_ID, statusEntryId: CANCELED_ENTRY_ID, expectedStatusEntryId: DRAFT_ENTRY_ID },
+        { ...(ctx as object), transactionLifetime: {} } as never,
+      ),
+    ).rejects.toMatchObject({ status: 503 })
+
+    expect(flushOrmEntityChanges).not.toHaveBeenCalled()
   })
 })

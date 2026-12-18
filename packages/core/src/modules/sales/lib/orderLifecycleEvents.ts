@@ -215,6 +215,6 @@ export async function notifyStaffOfCreatedOrder(ctx: CommandRuntimeContext, orde
       })
     }
   } catch (err) {
-    logger.error('sales.orders.create failed to create notification', { err })
+    logger.error('sales order staff notification failed', { err, orderId: order.id })
   }
 }

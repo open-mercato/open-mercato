@@ -330,6 +330,31 @@ describe('order lifecycle events from payment and shipment status writes', () =>
       expect(createForFeature).not.toHaveBeenCalled()
     })
 
+    it.each([
+      ['sales.payments.update'],
+      ['sales.shipments.update'],
+    ])('%s that cancels the order mints a transition id and carries it on the event', async (commandId) => {
+      const order: Record<string, unknown> = { ...makeOrder('confirmed'), cancellationTransitionId: null }
+      const payment = { id: PAYMENT_ID, ...scope, order, status: 'received', amount: '40', capturedAmount: '0', refundedAmount: '0' }
+      const shipment = { id: SHIPMENT_ID, ...scope, order, status: 'shipped', deletedAt: null }
+      ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) => {
+        if (where?.id === PAYMENT_ID) return payment
+        if (where?.id === SHIPMENT_ID) return shipment
+        return order
+      })
+      const id = commandId === 'sales.payments.update' ? PAYMENT_ID : SHIPMENT_ID
+
+      await run(commandId, { ...scope, id, documentStatusEntryId: CANCELED_ENTRY_ID }, [])
+
+      expect(order.status).toBe('canceled')
+      expect(order.cancellationTransitionId).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/))
+      expect(emitSalesEventMock).toHaveBeenCalledWith(
+        'sales.order.cancelled',
+        expect.objectContaining({ transitionId: order.cancellationTransitionId }),
+        TRUSTED_OPTIONS,
+      )
+    })
+
     it('sales.shipments.create that confirms a deferred draft sends the owed staff notification once', async () => {
       const order: Record<string, unknown> = { ...makeOrder('draft'), staffNotificationDeferred: true }
       ;(findOneWithDecryption as jest.Mock).mockResolvedValue(order)

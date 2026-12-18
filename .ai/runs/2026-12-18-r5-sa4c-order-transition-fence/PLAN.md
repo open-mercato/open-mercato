@@ -27,6 +27,7 @@
 | 2 | 2.5 | Playwright API spec TC-SALES-R5-SA4c | inline | done | f7e2e2741d |
 | 2 | 2.6 | Upgrade note fragment and spec changelog entry | inline | done | 0b795d5ccf |
 | 3 | 3.1-review-fix | Move the transition helpers into lib/orderLifecycleEvents.ts (Enterprise Contribution Guard: no new non-test core module files) | inline | done | 1bf6ad9ea9 |
+| 3 | 3.2-review-fix | Flush the side effects before the 503, more transition-state tests, subscriber and optimistic-lock notes | inline | done | b896896f16 |
 
 ## Goal
 
@@ -75,7 +76,7 @@
 
 - Plan §7.6 "undoing an order delete … promotion usage stays reverted": closed. `emitOrderLifecycleEventsForTransition` emits `sales.order.revived` for `restoredFromDeletion` to any live status (`lib/orderLifecycleEvents.ts` L61–77); `undoOrderGraph` passes `restoredFromDeletion` (`commands/documents.ts` L5604–5618 on `bde665a5ee`); subscribers `promotions/subscribers/order-revived-usage-reinstate.ts`, `customer_groups/subscribers/order-revived-credit.ts`, `wms_sales/subscribers/sales-order-revived-rehold.ts`.
 - The `wms` half of "Durable cancellation event": `releaseInventoryForCancelledOrder` re-reads the order under the per-order lock and skips a live order (`wms_sales/lib/salesOrderInventoryAutomation.ts`, WS1 #12775). No wms change.
-- Every subscriber of `sales.order.cancelled` and every wildcard subscriber is persistent (checked on `bde665a5ee`): `wms_sales/sales-order-cancelled-release.ts`, `customer_groups/order-cancelled-credit.ts`, `promotions/order-cancelled-usage-revert.ts`, `business_rules/crud-rule-trigger.ts`, `workflows/event-trigger.ts`, `agent_orchestrator/process-event-trigger.ts`, `webhooks/outbound-dispatch.ts`. So an enqueue-only emit (`deliverInline: false`) skips no subscriber.
+- Every subscriber of `sales.order.cancelled` and every wildcard subscriber is persistent (checked on `bde665a5ee`): `wms_sales/sales-order-cancelled-release.ts`, `customer_groups/order-cancelled-credit.ts`, `promotions/order-cancelled-usage-revert.ts`, `business_rules/crud-rule-trigger.ts`, `workflows/event-trigger.ts`, `agent_orchestrator/process-event-trigger.ts`, `webhooks/outbound-dispatch.ts`. So an enqueue-only emit (`deliverInline: false`) skips no `sales.order.cancelled` subscriber; the ephemeral `sales.order.*` WMS enricher-cache invalidator is covered by the same request's `sales.order.updated`.
 
 ## Card vs spec differences (rule R4 — the spec wins)
 
@@ -86,6 +87,10 @@
 - `transitionId` is minted on every path that writes a cancelled status (update, create as cancelled, the undo re-cancel or a restore from deletion as cancelled, the payment and shipment `documentStatusEntryId` writes), not only on the fenced cancel.
 - The deferred notification is claimed by the same helper on every confirming path (update, undo restore, payments, shipments), under the row lock that path already holds (`lockOrderForTotalsWrite`, `lockOrderForUndo`, `lockOrdersForPaymentProjection`, `assertShipmentOrderStatusAllowed`).
 - A `503` is raised out of `execute` after the commit and the other post-commit effects, so the command bus writes no audit entry for that cancel; the status-change note records it, and the caller's retry is a replay that writes nothing.
+- Review fix 3.2: the bus treats any throw from `execute` as a rollback (it drains the queued CRUD side effects and records the operation `rolled_back`), so before the `503` the command flushes its own side effects (`flushCrudSideEffects`, skipped inside a caller's transaction, whose owner flushes or rolls back). The operation record still reads `rolled_back` and no audit entry or undo exists for that cancel; the spec's 503 clarification accepts the audit gap.
+- Ephemeral `sales.order.*` subscribers (`wms:invalidate-enricher-cache-sales-order`) do not run for the enqueue-only fenced emit or the replay (spec §10: no subscriber on the caller's path); the same request's `sales.order.updated` CRUD event still invalidates that cache, and a replay changes nothing.
+- The optimistic-lock header is checked inside `lockOrderForTotalsWrite`, before the fence; fenced callers do not send it (documented, ordering unchanged).
+- Declined in review: a restore from deletion as cancelled mints a new `transitionId` (the card's rule: it re-enters cancelled from a deleted order, whose delete already emitted `sales.order.deleted`); a bulk import with `skipNotifications` that confirms a deferred order drops the owed notification, as a bulk create drops the create notification.
 - An order cancelled before this release has no stored `transitionId`; its replay omits it and mints none (the replay writes nothing).
 - A redo replays the logged input, fence included; a redo whose fence no longer matches answers `409`.
 - An order created as `confirmed` with `suppressStaffNotification` is notified at create (that is its first confirmation).
