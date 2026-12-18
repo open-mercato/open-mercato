@@ -179,3 +179,11 @@ Validation runner: explicitly commissioned local Node24 scoped reproduction and 
 - [x] Reproduce the mobile interception and narrow the People filter assertions to actual rows. Preserve pointer navigation, the child URL check, and stale unlink coverage.
 - [x] Verify both failing scenarios in headless Chromium against disposable PostgreSQL. TC-CRM-088 and HIER-UI-003 passed together without retries. The isolated TimeInput harness passed 14/14.
 - [ ] Confirm hosted CI on the follow-up commit and obtain independent review. Human QA remains outstanding.
+
+### Phase 12: Bounded inherited purge error wording correction (76ab1638)
+
+- [ ] 12.1 Add a numeric42 guard-rewrite regression first; record actual whole custom-route-guard-payloads Jest wrong-key failure, preserving every existing oracle.
+- [ ] 12.2 Distinguish missing/null/empty guarded entityType from provided-invalid values with localized400 copy and five locale keys; pass the whole regression file and scoped type/lint/locale checks.
+- [ ] 12.3 Re-review the bounded fix under the same claim, publish ordinary existing-PR commits and honest evidence, preserve remaining CI/independent approval/humanQA gates, then clean owned resources and release the exact owned claim last.
+
+This correction addresses @haxiorz's inherited Medium feedback from PR12884 review6391957689, confirmed in PR12983 review6403597192 on source1b7e. Only purge.ts, the five existing query_index locale JSONs, the existing custom-route guard regression file and this plan may change. Schema/OpenAPI, initial request handling, guards, targets, scopes and effects remain unchanged. Historical1b7e hosted nine-command and34-owned-case evidence remains attributed to1b7e; focused local commissioned proof does not replace new-head CI or independent native approval/humanQA. Phases6.4 and11 remain pending for their actual outstanding obligations.
