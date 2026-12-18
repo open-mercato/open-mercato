@@ -784,7 +784,7 @@ dots, titles, capability/expiry/permission predicates and actions unchanged.
 ### Phase 15: Qualify the bounded mobile layout correction
 
 - [x] 15.1 Verify fresh ownership/trust/head and preserve the original three-case spec, guards and source credits; run the exact preimage through the managed native runner. — exact8e6525; local3PASS/0fail/0flake/0skip, not a local red reproduction. Hosted native red remains separate evidence.
-- [ ] 15.2 Apply only the five qualified Tag classNames and prove unchanged native3case green plus genuine touch, full-label/menu ratio1, no document overflow and measured row containment.
+- [x] 15.2 Apply only the five qualified Tag classNames and prove unchanged native3case green plus genuine touch, full-label/menu ratio1, no document overflow and measured row containment. — d41ebe256e; final unchanged3PASS/0flake/0skip, stable temporary native probe1PASS/0flake/0skip.
 - [ ] 15.3 Re-review the tiny delta, deliver to this existing PR, preserve original provenance/QA requirements, and clean all owned resources before exact lease CAS deletion LAST.
 
 The local preimage result must remain visible alongside the hosted red; it is
@@ -793,3 +793,36 @@ shared primitive or provider. The temporary native probe is disposable and
 will not ship. Historical15native passes still belong to9ec48e290b; this
 follow-up does not establish another whole-bundle QA round, current independent
 approval, full hosted CI or human batch QA.
+
+### Phase 15 verification
+
+Runner: own-source private checkout, Node24.22.3/Yarn4.17.1, exact immutable
+lockfile, repository-managed disposable PostgreSQL and headless Chromium.
+All six Enterprise flags and CRUD caching stay true. Package build, generate,
+rebuild, initialization, production app compilation, normal Next TypeScript
+(102s), readiness, encryption and credential guards passed; no bypass flag.
+Scoped ESLint:0errors,2pre-existing untouched Hook-dependency warnings.
+
+The original native watch spec is byte-identical (SHA25632989abc95df37f8b698fb0ceb4ecd25be9ea0bdafd0dde8155b27560183a02f).
+The first candidate run had2passes+1mobile flake (badge ratio0.5 for5000ms,
+retry passed); retain that failure and screenshot. A justified unchanged
+repeat then passed all3cases/0retry/0flake/0skip with fresh fixtures, including
+the API matrix, exact full Polish label, menu, overflow and401/403/404/privacy.
+Do not conflate these runs or claim stable hosted CI from the clean repeat.
+
+The paired temporary native probe SHA25631dd056f1d22eb9407d1f50c0b1dd08808f721abdae3424185ebe0cd80ac22b2
+failed containment on both preimage attempts and passed once after the fix.
+Its earlier fixture setup error (5rows versus required6) is retained separately.
+All6labels/5branches now fit Tag/row geometry: expired child96px/Tag106px
+(previously96px/24px), active32/42, failed64/74, push-driven32/42 and
+push-driven-failed48/58. Each label and the menu has intersection ratio1;
+document overflow0. Actual390x844 isMobile/hasTouch context recorded trusted
+touch pointerdown/up, touchstart/end and click from one trigger.tap(), no
+keyboard event or fallback/force. Actual screenshots were inspected.
+
+This remains a five-class correction, with predicates, full translations,
+variants, dots, titles, permissions, actions, all other source and all12credit
+records preserved. No public contract, provider runtime, shared primitive,
+original test/config/oracle/timeout/retry or dependency change. Full hosted CI,
+current independent approval and human batch QA remain unverified/unwaived;
+no CI wait, base merge, source closure or other PR action belongs to this run.
