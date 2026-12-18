@@ -297,7 +297,7 @@ describe('profile communication channels — push column and poll action', () =>
     )
     expect(
       screen.getByText('Push expired — re-register to resume delivery').closest('[data-slot="tag"]'),
-    ).toHaveClass('max-w-60')
+    ).toHaveClass('max-w-60', 'h-auto', 'min-h-6', 'whitespace-normal')
     unmount()
 
     renderCell(
@@ -309,7 +309,7 @@ describe('profile communication channels — push column and poll action', () =>
         pushStatus: 'failed',
       }),
     )
-    expect(screen.getByText('Push failed — using polling').closest('[data-slot="tag"]')).toHaveClass('max-w-60')
+    expect(screen.getByText('Push failed — using polling').closest('[data-slot="tag"]')).toHaveClass('max-w-60', 'h-auto', 'min-h-6', 'whitespace-normal')
   })
 
   it('keeps a live Gmail watch as "Push active" without a re-register action', () => {

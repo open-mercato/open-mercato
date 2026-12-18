@@ -173,6 +173,21 @@ describe('customers api utils - withScopedPayload', () => {
     expect(scoped.organizationId).toBe('payload-org')
   })
 
+  it.each(['org-a', 'org-b'])('accepts a persisted record in authorized %s with All organizations selected', (organizationId) => {
+    const ctx: ScopedContext = {
+      auth: { sub: 'actor', tenantId: 'tenant-1' },
+      container: {} as ScopedContext['container'],
+      selectedOrganizationId: null,
+      organizationIds: ['org-a', 'org-b'],
+      organizationScope: { tenantId: 'tenant-1', selectedId: null, allowedIds: ['org-a', 'org-b'], filterIds: ['org-a', 'org-b'] },
+    }
+    expect(withScopedPayload({ id: 'record', organizationId }, ctx, translate)).toEqual({
+      id: 'record', organizationId, tenantId: 'tenant-1',
+    })
+    expect(() => withScopedPayload({ id: 'record', organizationId: 'denied-org' }, ctx, translate)).toThrow(CrudHttpError)
+    expect(() => withScopedPayload({ id: 'record', organizationId, tenantId: 'other-tenant' }, ctx, translate)).toThrow(CrudHttpError)
+  })
+
   it('allows missing organization when explicitly disabled', () => {
     const ctx = {
       auth: { tenantId: 'tenant-1', orgId: null },
