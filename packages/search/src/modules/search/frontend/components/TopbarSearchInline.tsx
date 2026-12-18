@@ -186,6 +186,9 @@ export function TopbarSearchInline({
   // Cmd/Ctrl+K expands + focuses the input
   React.useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      // A page with its own Cmd+K (such as the workflow editor's command
+      // palette) handles it first and calls preventDefault; leave it to that page.
+      if (event.defaultPrevented) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         expandAndFocus()

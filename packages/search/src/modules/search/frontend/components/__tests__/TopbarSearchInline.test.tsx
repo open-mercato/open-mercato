@@ -310,3 +310,36 @@ describe('TopbarSearchInline search feedback', () => {
     expect(screen.queryByRole('combobox')).toBeNull()
   })
 })
+
+describe('TopbarSearchInline Cmd+K shortcut', () => {
+  function renderCollapsed() {
+    render(
+      <I18nProvider locale="en" dict={{}}>
+        <TopbarSearchInline embeddingConfigured missingConfigMessage="" />
+      </I18nProvider>,
+    )
+  }
+
+  it('expands the field on Cmd+K', () => {
+    renderCollapsed()
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+
+    expect(screen.getByRole('combobox')).toBeTruthy()
+  })
+
+  it('leaves Cmd+K to a page that already handled it', () => {
+    renderCollapsed()
+    const claim = (event: KeyboardEvent) => event.preventDefault()
+    window.addEventListener('keydown', claim, true)
+
+    try {
+      fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    } finally {
+      window.removeEventListener('keydown', claim, true)
+    }
+
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open global search' })).toBeTruthy()
+  })
+})

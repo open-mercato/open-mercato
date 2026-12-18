@@ -199,6 +199,8 @@ export function GlobalSearchDialog({
 
   React.useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      // A page with its own Cmd+K handles it first; leave it to that page.
+      if (event.defaultPrevented) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setOpen((prev) => !prev)
