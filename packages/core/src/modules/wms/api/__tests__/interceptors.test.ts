@@ -119,10 +119,10 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
     { interceptor: variantInterceptor, entityId: E.catalog.catalog_product_variant, target: 'variant' },
   ])('keeps the committed $target write successful when the profile sync fails afterwards', async ({ interceptor, entityId, target }) => {
     const failure = new Error('numeric field overflow')
-    syncCatalogInventoryProfileMock.mockRejectedValueOnce(failure)
     syncCatalogInventoryProfileMock.mockClear()
     mockReportError.mockClear()
     mockLoggerError.mockClear()
+    syncCatalogInventoryProfileMock.mockRejectedValueOnce(failure)
     const { context } = contextWithFeatures(true)
     const request = requestWithIntent(entityId)
     const before = await interceptor.before!(request, context)
@@ -153,10 +153,10 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
     { interceptor: productInterceptor, entityId: E.catalog.catalog_product, target: 'product' },
     { interceptor: variantInterceptor, entityId: E.catalog.catalog_product_variant, target: 'variant' },
   ])('reports nothing when the $target profile sync succeeds', async ({ interceptor, entityId, target }) => {
-    syncCatalogInventoryProfileMock.mockResolvedValueOnce(undefined)
     syncCatalogInventoryProfileMock.mockClear()
     mockReportError.mockClear()
     mockLoggerError.mockClear()
+    syncCatalogInventoryProfileMock.mockResolvedValueOnce(undefined)
     const { context } = contextWithFeatures(true)
     const request = requestWithIntent(entityId)
     const before = await interceptor.before!(request, context)
