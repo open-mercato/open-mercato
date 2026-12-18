@@ -24,10 +24,11 @@ type PutawayTaskListResponse = {
 }
 
 test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the tenant', () => {
-  test('rejects an unknown assignee and keeps the task unassigned', async ({ request }) => {
+  test('rejects an unknown assignee, keeps the task unassigned, and accepts tenant users', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
+    const employeeUserId = getTokenScope(await getAuthToken(request, 'employee')).userId
     const suffix = randomUUID().slice(0, 8)
     const restoreAdminAcl = await ensureRoleFeatures(request, superadminToken, scope.tenantId, 'admin', [
       'wms.view',
@@ -108,12 +109,14 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
       expect(await readJsonSafe<{ error?: string }>(rejected)).toMatchObject({ error: 'putaway_assignee_not_found' })
       expect(await readAssignee()).toBeNull()
 
-      const accepted = await apiRequest(request, 'POST', assignPath, {
-        token: adminToken,
-        data: { organizationId: scope.organizationId, tenantId: scope.tenantId, assignedTo: scope.userId },
-      })
-      expect(accepted.status()).toBe(200)
-      expect(await readAssignee()).toBe(scope.userId)
+      for (const assignedTo of [employeeUserId, scope.userId]) {
+        const accepted = await apiRequest(request, 'POST', assignPath, {
+          token: adminToken,
+          data: { organizationId: scope.organizationId, tenantId: scope.tenantId, assignedTo },
+        })
+        expect(accepted.status()).toBe(200)
+        expect(await readAssignee()).toBe(assignedTo)
+      }
     } finally {
       if (taskId) {
         await apiRequest(request, 'POST', `/api/wms/putaway-tasks/${taskId}/cancel`, {

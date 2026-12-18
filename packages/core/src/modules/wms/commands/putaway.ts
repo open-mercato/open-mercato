@@ -243,7 +243,7 @@ async function assertPutawayAssigneeExists(
     User,
     { id: assignedTo, tenantId: scope.tenantId, deletedAt: null },
     undefined,
-    scope,
+    { tenantId: scope.tenantId },
   )
   if (!user) throw new CrudHttpError(400, { error: 'putaway_assignee_not_found' })
 }

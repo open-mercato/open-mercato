@@ -151,7 +151,7 @@ describe('wms.putaway-tasks.assign — assignee must be a user of the task tenan
       User,
       { id: TENANT_USER_ID, tenantId: TENANT, deletedAt: null },
       undefined,
-      expect.objectContaining({ tenantId: TENANT, organizationId: ORG }),
+      { tenantId: TENANT },
     )
   })
 
