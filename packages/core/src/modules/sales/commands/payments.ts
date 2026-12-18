@@ -59,6 +59,7 @@ import {
 import { PAYMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
 import { emitOrderLifecycleEventsForTransition, type OrderStatusTransition } from '../lib/orderLifecycleEvents'
+import { applyOrderStatusTransitionState, notifyStaffOfCreatedOrder } from '../lib/orderStatusTransition'
 import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
 import { hasRecurringPeriods } from '../lib/recurrenceStore'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
@@ -695,6 +696,7 @@ const createPaymentCommand: CommandHandler<
       ? await resolveOperationKeyCurrency(ctx.container, scope, input.currencyCode)
       : null
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const committed = await em.transactional(async (tx) => {
       const order = assertFound(
         await findOneWithDecryption(tx, SalesOrder, { id: orderId }, {}, scope),
@@ -783,6 +785,9 @@ const createPaymentCommand: CommandHandler<
         statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
         tx.persist(order)
       }
@@ -951,6 +956,7 @@ const createPaymentCommand: CommandHandler<
     const { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore } = committed
 
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
@@ -1179,6 +1185,7 @@ const updatePaymentCommand: CommandHandler<
     // leave the payment and its allocations partially committed (#2336).
     const scope: PaymentScope = { tenantId: payment.tenantId, organizationId: payment.organizationId }
     let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const { lockedOrders, orderTotals } = await em.transactional(async (tx) => {
       const lockedOrders = await lockPaymentOrders(
         tx,
@@ -1250,6 +1257,9 @@ const updatePaymentCommand: CommandHandler<
         statusTransition = { order: currentOrder, previousStatus: lockedOrderStatus }
         currentOrder.statusEntryId = input.documentStatusEntryId ?? null
         currentOrder.status = orderStatus
+        if (applyOrderStatusTransitionState(currentOrder, { previousStatus: lockedOrderStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = currentOrder
+        }
         currentOrder.updatedAt = new Date()
         tx.persist(currentOrder)
       }
@@ -1440,6 +1450,7 @@ const updatePaymentCommand: CommandHandler<
       return { lockedOrders, orderTotals }
     })
     if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
 
     const nextOrderId = resolveRefId(payment.order)
