@@ -11,6 +11,7 @@ import { uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
   apiRequestWithSelectedOrg,
+  createOrganizationFixture,
   createRoleFixture,
   createUserFixture,
   deleteOrganizationIfExists,
@@ -19,7 +20,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import type { DataExitContext, ModuleDataExitDeclaration } from '@open-mercato/shared/modules/data-exit'
 import { parseExportArgs } from '../lib/cliArgs'
@@ -992,8 +993,8 @@ test('TC-PRIVACY-017: Data Exit workspace supports GDPR tenant return dry run, s
 
 test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org scope, omissions, and unresolved provider source', () => {
   let superToken = ''
-  let ownOrg: OrgRef & { remove: () => Promise<unknown> }
-  let foreignOrg: OrgRef & { remove: () => Promise<unknown> }
+  let ownOrg: OrgRef
+  let foreignOrg: OrgRef
   let ownReturnToken = ''
   let foreignReturnToken = ''
   let ownFixtures: WaveOrgFixtureBundle
@@ -1012,9 +1013,30 @@ test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org sc
     expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()
     superToken = await getAuthToken(request, 'superadmin')
 
-    ownOrg = await createExportOrganization(request, superToken)
+    const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
+      token: superToken,
+      data: { name: `QA GDPR Return ${randomUUID()}` },
+    })
+    expect(tenantResponse.status()).toBe(201)
+    const tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'Expected an isolated tenant ID')
+    sharedCleanup.unshift((cleanupRequest) =>
+      deleteGeneralEntityIfExists(cleanupRequest, superToken, '/api/directory/tenants', tenantId),
+    )
+    expect(tenantId).not.toBe(getTokenContext(superToken).tenantId)
+
+    const ownName = `QA GDPR Own ${randomUUID()}`
+    ownOrg = {
+      id: await createOrganizationFixture(request, superToken, { name: ownName, tenantId }),
+      name: ownName,
+      tenantId,
+    }
     sharedCleanup.unshift((cleanupRequest) => deleteOrganizationIfExists(cleanupRequest, superToken, ownOrg.id))
-    foreignOrg = await createExportOrganization(request, superToken)
+    const foreignName = `QA GDPR Foreign ${randomUUID()}`
+    foreignOrg = {
+      id: await createOrganizationFixture(request, superToken, { name: foreignName, tenantId }),
+      name: foreignName,
+      tenantId,
+    }
     sharedCleanup.unshift((cleanupRequest) => deleteOrganizationIfExists(cleanupRequest, superToken, foreignOrg.id))
 
     ;[ownReturnToken, foreignReturnToken] = await Promise.all([
@@ -1097,7 +1119,7 @@ test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org sc
 
     await drainIntegrationQueue('data-exit-run')
     const detail = await waitForTerminal(request, ownReturnToken, runId)
-    expect(detail.run.status).toBe('completed')
+    expect(detail.run.status, JSON.stringify(detail)).toBe('completed')
     expect(detail.parts.length).toBeGreaterThan(0)
 
     const { entries, manifestRaw, manifest } = await downloadRunArchiveEntries(
@@ -1779,7 +1801,7 @@ test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org sc
 
     await drainIntegrationQueue('data-exit-run')
     const detail = await waitForTerminal(request, ownReturnToken, runId)
-    expect(detail.run.status).toBe('completed')
+    expect(detail.run.status, JSON.stringify(detail)).toBe('completed')
     expect(detail.parts.length).toBeGreaterThan(0)
 
     const { entries, manifestRaw, manifest } = await downloadRunArchiveEntries(
@@ -1965,7 +1987,7 @@ test.describe.serial('TC-PRIVACY-017: live owner projection waves, tenant/org sc
 
     await drainIntegrationQueue('data-exit-run')
     const detail = await waitForTerminal(request, superToken, runId)
-    expect(detail.run.status).toBe('completed')
+    expect(detail.run.status, JSON.stringify(detail)).toBe('completed')
     expect(detail.parts.length).toBeGreaterThan(0)
 
     const { entries, manifestRaw, manifest } = await downloadRunArchiveEntries(
