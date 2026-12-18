@@ -1,7 +1,7 @@
 import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
-import { CATALOG_VARIANT_LABELS_ENDPOINT } from '../../lib/catalogVariantLabels'
+import { CATALOG_VARIANT_LABELS_ENDPOINT } from './catalogVariantLookup'
 
 type PagedResponse<T> = {
   items: T[]

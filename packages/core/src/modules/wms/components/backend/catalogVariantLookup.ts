@@ -1,5 +1,5 @@
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { CATALOG_VARIANT_LABELS_ENDPOINT } from '../../lib/catalogVariantLabels'
+export const CATALOG_VARIANT_LABELS_ENDPOINT = '/api/wms/catalog-variant-labels'
 
 export type CatalogVariantLookupCall<Row> = {
   ok: boolean

@@ -44,8 +44,8 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
-import { CATALOG_VARIANT_LABEL_TOO_MANY_IDS } from '../../../lib/catalogVariantLabels'
-import { GET, metadata } from '../route'
+import { CATALOG_VARIANT_LABEL_TOO_MANY_IDS } from '../../../lib/listLabelLookup'
+import { GET, metadata } from '../../get/catalog-variant-labels'
 
 const createRequestContainerMock = createRequestContainer as jest.Mock
 const getAuthFromRequestMock = getAuthFromRequest as jest.Mock
@@ -78,7 +78,7 @@ describe('GET /api/wms/catalog-variant-labels', () => {
   })
 
   it('requires wms.view and does not require catalog read', () => {
-    expect(metadata.GET).toEqual({ requireAuth: true, requireFeatures: ['wms.view'] })
+    expect(metadata).toEqual({ path: '/wms/catalog-variant-labels', requireAuth: true, requireFeatures: ['wms.view'] })
   })
 
   it('scopes the lookup to the session and returns only label fields', async () => {
@@ -177,6 +177,15 @@ describe('GET /api/wms/catalog-variant-labels', () => {
       code: 'organization_scope_required',
     })
     expect(query).not.toHaveBeenCalled()
+  })
+
+  it('keeps invalid query-engine output out of request validation errors', async () => {
+    query.mockResolvedValueOnce({ items: [], total: -1 })
+
+    const response = await GET(new Request('http://localhost/api/wms/catalog-variant-labels'))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({ error: 'Internal server error' })
   })
 
   it('reports an unexpected lookup failure without a record payload', async () => {

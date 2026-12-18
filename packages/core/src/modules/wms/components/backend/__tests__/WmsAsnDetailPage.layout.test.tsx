@@ -79,7 +79,8 @@ jest.mock('../useWmsInventoryMutationAccess', () => ({
   }),
 }))
 
-jest.mock('../useAsnDetailLabelCache', () => ({
+jest.mock('../asnReceivingLinesLoader', () => ({
+  ...jest.requireActual('../asnReceivingLinesLoader'),
   useAsnDetailLabelCache: () => ({}),
 }))
 

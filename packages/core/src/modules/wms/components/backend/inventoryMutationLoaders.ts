@@ -2,7 +2,7 @@ import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
-import { CATALOG_VARIANT_LABELS_ENDPOINT } from '../../lib/catalogVariantLabels'
+import { CATALOG_VARIANT_LABELS_ENDPOINT } from './catalogVariantLookup'
 import {
   buildQuery,
   loadCatalogVariantOptions,

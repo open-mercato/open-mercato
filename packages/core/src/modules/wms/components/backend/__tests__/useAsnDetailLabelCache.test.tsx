@@ -4,7 +4,7 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { useAsnDetailLabelCache } from '../useAsnDetailLabelCache'
+import { useAsnDetailLabelCache } from '../asnReceivingLinesLoader'
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: jest.fn() }))
 

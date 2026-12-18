@@ -5,7 +5,7 @@ import {
   CATALOG_VARIANT_LABEL_TOO_MANY_IDS,
   parseCatalogVariantLabelsQuery,
   toCatalogVariantLabelItem,
-} from '../catalogVariantLabels'
+} from '../listLabelLookup'
 
 const VARIANT_A = '33333333-3333-4333-8333-333333333333'
 const VARIANT_B = '44444444-4444-4444-8444-444444444444'

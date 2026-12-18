@@ -36,6 +36,7 @@ import {
 } from './asnCompleteOptimisticLock'
 import {
   loadAllAsnReceivingLines,
+  useAsnDetailLabelCache,
   type AsnReceivingLineRow,
 } from './asnReceivingLinesLoader'
 import {
@@ -46,7 +47,6 @@ import {
 } from './inboundStatusUi'
 import { ReceiveAsnLineDialog, type ReceiveAsnLineTarget } from './ReceiveAsnLineDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
-import { useAsnDetailLabelCache } from './useAsnDetailLabelCache'
 
 const asnIdSchema = z.string().uuid()
 
