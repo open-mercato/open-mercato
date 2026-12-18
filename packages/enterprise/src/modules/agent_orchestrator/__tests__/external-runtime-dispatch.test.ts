@@ -205,6 +205,27 @@ describe('agentRuntime.run — external runtime dispatch', () => {
     )
   })
 
+  it('cancels the call it started when parking the run fails', async () => {
+    const cancel = jest.fn(async () => undefined)
+    unregister?.()
+    unregister = registerAgentRuntimeRunner({ key: 'fake', start, cancel })
+    start.mockResolvedValue({ kind: 'pending', externalRunId: 'conv-3', expiresAt: new Date('2026-12-14T12:00:00.000Z') })
+    commandBus.execute.mockImplementationOnce(async (id, { input }) => {
+      commands.push({ id, input })
+      return { result: { runId: RUN_ID } }
+    })
+    commandBus.execute.mockImplementationOnce(async (id, { input }) => {
+      commands.push({ id, input })
+      throw new Error('connection lost')
+    })
+
+    await expect(service().run('test.voice', {}, ctx)).rejects.toThrow('connection lost')
+    expect(cancel).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: RUN_ID, externalRunner: 'fake', externalRunId: 'conv-3' }),
+      'external_run_not_parked',
+    )
+  })
+
   it('fails the run on an invalid pending result', async () => {
     start.mockResolvedValue({ kind: 'pending', externalRunId: '', expiresAt: new Date() })
     await expect(service().run('test.voice', {}, ctx)).rejects.toThrow('external_runner_invalid_result')

@@ -11,6 +11,7 @@ import type {
 import {
   AGENT_RUN_RUNNING_STATUS,
   AGENT_RUN_WAITING_EXTERNAL_STATUS,
+  AgentGuardrailCheck,
   AgentProposal,
   AgentRun,
   type AgentRunStatus,
@@ -24,7 +25,7 @@ import { GuardrailService, persistVerdict, GUARDRAIL_SET_VERSION } from '../guar
 import { readCheckRuleId } from '../guardrails/integrity/summary'
 import { withAuditedCommand, withRuntimeAuditWrite } from '../identity/agentWriteScope'
 import { evaluateRun } from '../eval/evalRuntimeService'
-import type { DispositionService } from '../disposition/dispositionService'
+import type { DispositionCtx, DispositionOutcome, DispositionService } from '../disposition/dispositionService'
 import {
   buildCommandContext,
   completeRun,
@@ -165,6 +166,8 @@ function safeCode(code: string | undefined, fallback: string): string {
   return trimmed && SAFE_CODE_PATTERN.test(trimmed) ? trimmed : fallback
 }
 
+const GUARDRAIL_BLOCKED_CODE = 'agent_guardrail_blocked'
+
 function reportFailure(error: unknown, code: string, runId: string): void {
   logger.warn('external run settlement step failed', {
     runId,
@@ -260,7 +263,7 @@ export async function settleExternalRunOutput(
     await persistVerdict({ em: guardEm }, guardScope, { verdict, capability: entry.id, phase: 'output', proposalId: null })
     const detail = parsed.success ? 'guardrail block' : parsed.error.message
     const blocked = verdict.blockedReason
-    const failureCode = blocked ? 'agent_guardrail_blocked' : 'agent_output_invalid'
+    const failureCode = blocked ? GUARDRAIL_BLOCKED_CODE : 'agent_output_invalid'
     const failed = await failRun(deps.commandBus, commandCtx, {
       runId: run.id,
       errorMessage: `${failureCode}: ${detail}`,
@@ -334,6 +337,12 @@ function proposalOutcomeFromDisposition(proposal: AgentProposal): DeferredInvoke
     return { kind: 'auto_approved', proposalId: proposal.id, payload: proposal.payload }
   }
   return { kind: 'user_task', proposalId: proposal.id }
+}
+
+function deferredResultOfDisposition(disposed: DispositionOutcome, proposal: AgentProposal): DeferredInvokeAgentResult {
+  if (disposed.kind === 'auto_approved') return { kind: 'auto_approved', proposalId: disposed.proposalId, payload: proposal.payload }
+  if (disposed.kind === 'none_proposed') return { kind: 'none_proposed', proposalId: disposed.proposalId, payload: proposal.payload }
+  return { kind: 'user_task', proposalId: disposed.proposalId }
 }
 
 export class AgentExternalRunServiceImpl implements AgentExternalRunService {
@@ -430,7 +439,9 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
   async describeWorkflowResult(run: AgentRun): Promise<DeferredInvokeAgentResult | null> {
     if (run.status === 'cancelled' || run.status === 'running' || run.status === AGENT_RUN_WAITING_EXTERNAL_STATUS) return null
     if (run.status === 'error') {
-      return { kind: 'error', code: errorCodeOf(run) ?? 'agent_run_failed' }
+      const code = errorCodeOf(run) ?? 'agent_run_failed'
+      if (code === GUARDRAIL_BLOCKED_CODE) return (await this.storedGuardrailBlock(run)) ?? { kind: 'error', code }
+      return { kind: 'error', code }
     }
     const result = settledResultOf(run)
     if (!result) return { kind: 'error', code: 'agent_run_failed' }
@@ -445,6 +456,29 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     })
     if (!proposal) return { kind: 'error', code: 'agent_proposal_missing' }
     return proposalOutcomeFromDisposition(proposal)
+  }
+
+  /**
+   * Rebuilds the `guardrail_blocked` outcome of an output-guardrail failure from the persisted
+   * blocking check, so a redelivery routes the workflow exactly like the first delivery did.
+   */
+  private async storedGuardrailBlock(run: AgentRun): Promise<DeferredInvokeAgentResult | null> {
+    const check = await this.fork().findOne(
+      AgentGuardrailCheck,
+      { agentRunId: run.id, tenantId: run.tenantId, organizationId: run.organizationId, phase: 'output', result: 'block' },
+      { orderBy: { createdAt: 'desc' } },
+    )
+    if (!check) return null
+    return {
+      kind: 'guardrail_blocked',
+      evidenceRef: {
+        phase: check.phase,
+        kind: check.kind,
+        guardrailSetVersion: check.guardrailSetVersion,
+        ruleId: check.ruleId ?? readCheckRuleId(check.evidence),
+        agentRunId: run.id,
+      },
+    }
   }
 
   /**
@@ -538,8 +572,7 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
     })
     if (!proposal) return { kind: 'error', code: 'agent_proposal_missing' }
     if (!disposition || !run.stepId) return proposalOutcomeFromDisposition(proposal)
-    const dispositionService = this.container.resolve('dispositionService') as DispositionService
-    const disposed = await dispositionService.dispose(proposal, disposition.onResult, {
+    return this.disposeOrAskHuman(run, proposal, disposition.onResult, {
       tenantId: run.tenantId,
       organizationId: run.organizationId,
       ...(state?.external.userId ? { userId: state.external.userId } : {}),
@@ -547,9 +580,33 @@ export class AgentExternalRunServiceImpl implements AgentExternalRunService {
       stepId: run.stepId,
       ...(disposition.review ? { review: disposition.review } : {}),
     })
-    if (disposed.kind === 'auto_approved') return { kind: 'auto_approved', proposalId: disposed.proposalId, payload: proposal.payload }
-    if (disposed.kind === 'none_proposed') return { kind: 'none_proposed', proposalId: disposed.proposalId, payload: proposal.payload }
-    return { kind: 'user_task', proposalId: disposed.proposalId }
+  }
+
+  /**
+   * Disposes the settled proposal. The run is already committed `ok` with its proposal, and every
+   * redelivery derives the outcome from the stored proposal, so a failed disposition must not leave
+   * a `pending` proposal without its review task: it falls back to raising that task for a human.
+   */
+  private async disposeOrAskHuman(
+    run: AgentRun,
+    proposal: AgentProposal,
+    onResult: Parameters<DispositionService['dispose']>[1],
+    ctx: DispositionCtx,
+  ): Promise<DeferredInvokeAgentResult> {
+    const dispositionService = this.container.resolve('dispositionService') as DispositionService
+    try {
+      return deferredResultOfDisposition(await dispositionService.dispose(proposal, onResult, ctx), proposal)
+    } catch (error) {
+      reportFailure(error, 'agent_orchestrator.external_run_disposition_failed', run.id)
+      const current = await this.fork().findOne(AgentProposal, {
+        id: proposal.id,
+        tenantId: run.tenantId,
+        organizationId: run.organizationId,
+      })
+      if (current && (current.disposition !== 'pending' || current.userTaskId)) return proposalOutcomeFromDisposition(current)
+      const target = current ?? proposal
+      return deferredResultOfDisposition(await dispositionService.dispose(target, { alwaysAsk: true }, ctx), target)
+    }
   }
 
   private async reload(run: AgentRun): Promise<AgentRun> {

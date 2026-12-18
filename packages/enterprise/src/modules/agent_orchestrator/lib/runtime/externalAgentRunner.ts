@@ -180,32 +180,40 @@ export class ExternalAgentRunDispatcher {
       runAs: ctx.runAs ?? null,
       disposition: ctx.deferredDisposition ?? null,
     })
-    const { result } = await withAuditedCommand(() =>
-      this.commandBus.execute<Record<string, unknown>, { runId: string; waiting: boolean }>(
-        'agent_orchestrator.runs.wait_external',
-        {
-          input: {
-            runId,
-            tenantId: ctx.tenantId,
-            organizationId: ctx.organizationId,
-            externalRunId: started.externalRunId,
-            externalRunner: runner.key,
-            expiresAt: started.expiresAt,
-            state,
+    const startedRef: ExternalRunRef = {
+      runId,
+      agentId: entry.id,
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId,
+      externalRunner: runner.key,
+      externalRunId: started.externalRunId,
+    }
+    let parked: { runId: string; waiting: boolean }
+    try {
+      const { result } = await withAuditedCommand(() =>
+        this.commandBus.execute<Record<string, unknown>, { runId: string; waiting: boolean }>(
+          'agent_orchestrator.runs.wait_external',
+          {
+            input: {
+              runId,
+              tenantId: ctx.tenantId,
+              organizationId: ctx.organizationId,
+              externalRunId: started.externalRunId,
+              externalRunner: runner.key,
+              expiresAt: started.expiresAt,
+              state,
+            },
+            ctx: commandCtx,
           },
-          ctx: commandCtx,
-        },
-      ),
-    )
-    if (!result.waiting) {
-      await this.cancelStartedCall(runner, {
-        runId,
-        agentId: entry.id,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        externalRunner: runner.key,
-        externalRunId: started.externalRunId,
-      })
+        ),
+      )
+      parked = result
+    } catch (error) {
+      await this.cancelStartedCall(runner, startedRef)
+      throw error
+    }
+    if (!parked.waiting) {
+      await this.cancelStartedCall(runner, startedRef)
       throw Object.assign(
         new Error(`[internal] ${EXTERNAL_RUN_NOT_PARKED_CODE}: external run ${runId} was cancelled or recovered before it could wait`),
         { code: EXTERNAL_RUN_NOT_PARKED_CODE },

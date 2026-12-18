@@ -324,7 +324,7 @@ export type AgentView = {
   allowedActions: string[] | null
   runtime: AgentRuntime
   /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
-  externalRunner: string | null
+  externalRunner?: string | null
   /**
    * Where the agent is authored: `file` for an agents/<id>/ directory, `code` for
    * `defineAgent`. Independent of `runtime` — file agents run natively by default.

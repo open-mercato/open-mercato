@@ -19,6 +19,13 @@ export type AgentRunStatus = 'running' | 'waiting_external' | 'ok' | 'error' | '
 export const AGENT_RUN_RUNNING_STATUS = 'running' satisfies AgentRunStatus
 export const AGENT_RUN_WAITING_EXTERNAL_STATUS = 'waiting_external' satisfies AgentRunStatus
 
+/** Statuses of a run that has not settled yet: still executing, or parked on an external runtime. */
+export const AGENT_RUN_ACTIVE_STATUSES = [AGENT_RUN_RUNNING_STATUS, AGENT_RUN_WAITING_EXTERNAL_STATUS] as const
+
+export function isActiveAgentRunStatus(status: string): boolean {
+  return (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(status)
+}
+
 /** Distinguishes production traffic from eval replays across runs and proposals. */
 export type AgentRunSource = 'runtime' | 'eval'
 

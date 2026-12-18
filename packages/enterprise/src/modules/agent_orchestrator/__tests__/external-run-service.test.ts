@@ -31,6 +31,7 @@ type ProposalRow = { id: string; runId: string; tenantId: string; organizationId
 const registeredEntries = new Map<string, AgentRegistryEntry>()
 const runs = new Map<string, RunRow>()
 const proposals: ProposalRow[] = []
+const guardrailChecks: Array<Record<string, unknown>> = []
 const emitted: Array<{ id: string; payload: Record<string, unknown> }> = []
 const executedCommands: string[] = []
 const guardrailVerdict = { current: { result: 'pass', checks: [{ kind: 'schema', result: 'pass', guardrailSetVersion: 'v1' }] } as Record<string, unknown> }
@@ -70,7 +71,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (em: { find: (...args: unknown[]) => unknown }, entity: unknown, where: unknown) => em.find(entity, where),
 }))
 
-import { AgentProposal, AgentRun } from '../data/entities'
+import { AgentGuardrailCheck, AgentProposal, AgentRun } from '../data/entities'
 import {
   AgentExternalRunServiceImpl,
   EXTERNAL_RUN_NOT_WAITING_CODE,
@@ -110,6 +111,7 @@ const em = {
   fork: () => em,
   findOne: async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === AgentProposal) return proposals.find((row) => matches(row, where)) ?? null
+    if (entity === AgentGuardrailCheck) return guardrailChecks.find((row) => matches(row, where)) ?? null
     if (entity === AgentRun) return [...runs.values()].find((row) => matches(row, where)) ?? null
     return null
   },
@@ -269,6 +271,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   runs.clear()
   proposals.length = 0
+  guardrailChecks.length = 0
   emitted.length = 0
   executedCommands.length = 0
   workflowsInstalled = true
@@ -371,6 +374,50 @@ describe('agentExternalRunService.complete', () => {
     )
   })
 
+  it('redelivers a guardrail block as guardrail_blocked, rebuilt from the stored blocking check', async () => {
+    guardrailVerdict.current = {
+      result: 'block',
+      checks: [{ kind: 'grounding', result: 'block', guardrailSetVersion: 'v1' }],
+      blockedReason: { phase: 'output', kind: 'grounding' },
+    }
+    seedWaitingRun()
+    workflowCompletion.complete.mockRejectedValue(Object.assign(new Error('not applied'), { retryable: true }))
+    await expect(service().complete(RUN_ID, { output: { kind: 'research', data: { outcome: 'booked' } } })).rejects.toBeInstanceOf(
+      ExternalRunDeliveryError,
+    )
+    guardrailChecks.push({
+      agentRunId: RUN_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      phase: 'output',
+      kind: 'grounding',
+      result: 'block',
+      guardrailSetVersion: 'v1',
+      ruleId: 'rule-7',
+      evidence: null,
+    })
+    workflowCompletion.complete.mockReset()
+    workflowCompletion.complete.mockResolvedValue({ status: 'resumed' } as never)
+
+    const result = await service().sweepExpired(new Date(Date.now() + 2 * 60_000))
+
+    expect(result.redelivered).toBe(1)
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        result: {
+          kind: 'guardrail_blocked',
+          evidenceRef: { phase: 'output', kind: 'grounding', guardrailSetVersion: 'v1', ruleId: 'rule-7', agentRunId: RUN_ID },
+        },
+      }),
+    )
+  })
+
+  it('redelivers a guardrail block as an error when no blocking check was stored', async () => {
+    seedWaitingRun({ status: 'error', errorMessage: 'agent_guardrail_blocked: guardrail block', externalDeliveryPending: true, output: null })
+    const outcome = await service().describeWorkflowResult(runs.get(RUN_ID) as unknown as AgentRun)
+    expect(outcome).toEqual({ kind: 'error', code: 'agent_guardrail_blocked' })
+  })
+
   it('treats status error like fail()', async () => {
     seedWaitingRun()
     const settlement = await service().complete(RUN_ID, { status: 'error', errorCode: 'call_failed' })
@@ -396,6 +443,54 @@ describe('agentExternalRunService.complete', () => {
     )
     expect(workflowCompletion.complete).toHaveBeenCalledWith(
       expect.objectContaining({ result: { kind: 'user_task', proposalId: 'proposal-1' } }),
+    )
+  })
+
+  it('raises a human review task when the disposition fails after the run settled', async () => {
+    registeredEntries.set(
+      'test.voice',
+      entry('test.voice', {
+        resultKind: 'proposal',
+        schema: z.object({ kind: z.literal('proposal'), proposal: z.object({ options: z.array(z.unknown()) }) }),
+      }),
+    )
+    seedWaitingRun({}, new Date(Date.now() + 60_000), true)
+    runs.get(RUN_ID)!.output = buildExternalRunState({ userId: 'user-1', disposition: { onResult: { autoApproveThreshold: 0.5 } } })
+    dispositionService.dispose.mockRejectedValueOnce(new Error('auto-approve command failed'))
+
+    const settlement = await service().complete(RUN_ID, { output: { kind: 'proposal', proposal: { options: [] } } })
+
+    expect(settlement.status).toBe('ok')
+    expect(dispositionService.dispose).toHaveBeenCalledTimes(2)
+    expect(dispositionService.dispose).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 'proposal-1' }),
+      { alwaysAsk: true },
+      expect.objectContaining({ workflowInstanceId: INSTANCE_ID, stepId: 'call_customer' }),
+    )
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ result: { kind: 'user_task', proposalId: 'proposal-1' } }),
+    )
+  })
+
+  it('keeps a disposition that landed before the disposition call failed', async () => {
+    registeredEntries.set(
+      'test.voice',
+      entry('test.voice', {
+        resultKind: 'proposal',
+        schema: z.object({ kind: z.literal('proposal'), proposal: z.object({ options: z.array(z.unknown()) }) }),
+      }),
+    )
+    seedWaitingRun({}, new Date(Date.now() + 60_000), true)
+    dispositionService.dispose.mockImplementationOnce(async () => {
+      proposals[0]!.disposition = 'auto_approved'
+      throw new Error('event emission failed')
+    })
+
+    await service().complete(RUN_ID, { output: { kind: 'proposal', proposal: { options: [] } } })
+
+    expect(dispositionService.dispose).toHaveBeenCalledTimes(1)
+    expect(workflowCompletion.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ result: { kind: 'auto_approved', proposalId: 'proposal-1', payload: { options: [] } } }),
     )
   })
 
