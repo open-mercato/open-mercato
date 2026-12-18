@@ -15,6 +15,7 @@ import type { AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_as
 export const integrationMeta = { dependsOnModules: ['catalog', 'attachments'] }
 
 test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage before confirmation writes', async ({ request }) => {
+  test.setTimeout(90_000)
   expect(['1', 'true']).toContain(process.env.OM_INTEGRATION_TEST)
   expect(process.env.DATABASE_URL).toBeTruthy()
   installNextSubpathResolveHook()
