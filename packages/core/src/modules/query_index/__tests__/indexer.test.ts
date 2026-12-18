@@ -1,6 +1,7 @@
 import { buildIndexDoc, upsertIndexRow, markDeleted, reindexSearchTokensForRecord } from '../../query_index/lib/indexer'
 import { upsertIndexBatch } from '../../query_index/lib/batch'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { buildIndexDocument, type AggregateSearchOptions } from '../lib/document'
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -224,6 +225,88 @@ describe('Indexer', () => {
     const batch = buildIndexDocument(row, [], {}, { entityType: 'customers:customer_person_profile' })
     expect(batch).toMatchObject({ id: '1', search_text: 'Name' })
     expect(batch).not.toHaveProperty('primary_phone_digits_hash')
+  })
+
+  test.each(['event', 'batch'] as const)('filters the final JSON document on the %s path', async (path) => {
+    const encryptionToggle = process.env.TENANT_DATA_ENCRYPTION
+    const configuredBlocklist = process.env.OM_SEARCH_FIELD_BLOCKLIST
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.OM_SEARCH_FIELD_BLOCKLIST = 'private_note,example:todo@description'
+    try {
+      const entityType = 'example:todo'
+      const tenantId = 'tenant1'
+      const organizationId = 'org1'
+      const row = {
+        id: '1',
+        tenant_id: tenantId,
+        organization_id: organizationId,
+        title: 'Visible title',
+        description: 'A presenter field',
+        password_hash: 'synthetic digest',
+        private_note: 'synthetic note',
+        lookup_value: 'legacy plaintext fixture',
+        'cf:secret_label': 'Custom value',
+        'l10n:pl:secret_label': 'Translated value',
+      }
+      const fake = createFakeKysely({ baseTable: 'todos', baseRows: [row], cfValues: [] })
+      const em = { getKysely: () => fake.db } as unknown as EntityManager
+      const dek = { tenantId, key: Buffer.alloc(32, 7).toString('base64'), fetchedAt: Date.now() }
+      const service = new TenantDataEncryptionService({
+        execute: async () => [{
+          entity_id: entityType,
+          tenant_id: tenantId,
+          organization_id: organizationId,
+          fields_json: [{ field: 'lookup_value', hashField: 'lookup_value_hash' }],
+        }],
+      } as unknown as EntityManager, {
+        kms: {
+          isHealthy: () => true,
+          getTenantDek: async () => dek,
+          createTenantDek: async () => dek,
+        },
+        isolatedKeyCache: true,
+      })
+      const encrypt = jest.spyOn(service, 'encryptEntityPayload')
+      resolveEncryptionMock.mockReturnValue(service)
+
+      if (path === 'event') {
+        await upsertIndexRow(em, { entityType, recordId: row.id, tenantId, organizationId, deferSearchTokens: true })
+      } else {
+        await upsertIndexBatch(fake.db, entityType, [row], { tenantId, organizationId }, {
+          encryptDoc: (type, doc, scope) => encryptIndexDocForStorage(type, doc, scope, service),
+        })
+      }
+
+      const encrypted = await encrypt.mock.results[0].value
+      expect(encrypted).toHaveProperty('lookup_value_hash', expect.any(String))
+      const insert = fake.inserts.find((entry) => entry.table === 'entity_indexes')
+      const payload = path === 'event' ? insert?.payload : insert?.payload[0]
+      expect(payload).toBeDefined()
+      const stored = JSON.parse(payload.doc.toOperationNode().parameters[0].value)
+      expect(stored).toMatchObject({
+        id: row.id,
+        organization_id: organizationId,
+        tenant_id: tenantId,
+        title: row.title,
+        description: row.description,
+        lookup_value: encrypted.lookup_value,
+        'cf:secret_label': row['cf:secret_label'],
+        'l10n:pl:secret_label': row['l10n:pl:secret_label'],
+      })
+      expect(stored.lookup_value).not.toBe(row.lookup_value)
+      expect(stored).not.toHaveProperty('password_hash')
+      expect(stored).not.toHaveProperty('private_note')
+      expect(stored).not.toHaveProperty('lookup_value_hash')
+      if (path === 'event') {
+        expect(insert.merge.doc).toBe(payload.doc)
+        expect(fake.deletes).toEqual([])
+      }
+    } finally {
+      if (encryptionToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = encryptionToggle
+      if (configuredBlocklist === undefined) delete process.env.OM_SEARCH_FIELD_BLOCKLIST
+      else process.env.OM_SEARCH_FIELD_BLOCKLIST = configuredBlocklist
+    }
   })
 
   test('buildIndexDoc preserves a singleton value as an array for multi custom fields', async () => {
