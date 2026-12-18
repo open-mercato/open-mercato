@@ -308,8 +308,6 @@ export const publicSubmitEnvelopeSchema = z.object({
   selectedPriceItemId: optionalTrimmedString,
 })
 
-<<<<<<< HEAD
-=======
 export const publicSubmitSchema = publicSubmitEnvelopeSchema.extend({
   customerData: z.object({
     firstName: z.string('checkout.payPage.validation.invalidName').trim().max(100, 'checkout.payPage.validation.nameTooLong').nullish(),
@@ -365,7 +363,6 @@ export type CheckoutSessionAddress = z.infer<typeof checkoutSessionAddressSchema
 export type CheckoutSessionCreateInput = z.infer<typeof checkoutSessionCreateSchema>
 export type CheckoutSessionUpdateInput = z.infer<typeof checkoutSessionUpdateSchema>
 export type CheckoutSessionCancelInput = z.infer<typeof checkoutSessionCancelSchema>
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
 export type CustomerFieldDefinitionInput = z.infer<typeof customerFieldDefinitionSchema>
 export type PriceListItemInput = z.infer<typeof priceListItemSchema>
 export type CreateTemplateInput = z.infer<typeof createTemplateSchema>
