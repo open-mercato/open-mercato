@@ -114,7 +114,7 @@ test.describe('TC-GUIDED-TOURS-STANDALONE-004: workflows first-run tour popover 
       await expect(row).toHaveCount(1)
 
       await page.getByTestId('profile-dropdown-trigger').click()
-      await page.getByTestId('profile-dropdown').getByText('Wycieczki po aplikacji', { exact: true }).click()
+      await page.getByTestId('profile-dropdown').getByRole('menuitem', { name: 'Przewodniki po aplikacji', exact: true }).click()
       const dialog = page.getByTestId('guided-tours-dialog')
       await dialog.getByTestId(`guided-tour-${TOUR_ID}`).getByRole('button', { name: 'Rozpocznij' }).click()
       await expect(dialog).toBeHidden()

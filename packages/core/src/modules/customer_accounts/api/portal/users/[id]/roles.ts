@@ -19,7 +19,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function PUT(req: Request, { params }: { params: { id: string } }) {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
