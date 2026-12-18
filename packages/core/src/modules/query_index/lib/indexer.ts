@@ -355,7 +355,12 @@ export type UpsertIndexResult = {
   wasDeleted: boolean
   created: boolean
   revived: boolean
+  projectionWriteId?: string
 }
+
+// A projection writer and its deferred token pass use separate transactions.
+// Compare the tuple's writing transaction, since newer documents can serialize identically.
+export const projectionWriteIdSelection = sql<string>`xmin::text`.as('projectionWriteId')
 
 export type QueryIndexRefreshLockScope = {
   entityType: string
@@ -482,8 +487,9 @@ async function upsertIndexRowProjection(
   }
 
   // Prefer modern upsert keyed by coalesced org id when available; fallback to update-then-insert
+  let projectionWriteId: string | undefined
   try {
-    await executor
+    const inserted = await executor
       .insertInto('entity_indexes' as any)
       .values({ ...payload, created_at: sql`now()` } as any)
       .onConflict((oc: any) => oc
@@ -495,19 +501,24 @@ async function upsertIndexRowProjection(
           updated_at: sql`now()`,
           deleted_at: null,
         } as any))
-      .execute()
+      .returning(projectionWriteIdSelection)
+      .executeTakeFirst()
+    projectionWriteId = inserted?.projectionWriteId
   } catch {
     // Fallback for schemas without organization_id_coalesced column/index
     const updated = await scopeEntityIndexes(
       executor.updateTable('entity_indexes' as any).set(payload as any) as any,
       args,
-    ).executeTakeFirst() as { numUpdatedRows?: bigint | number } | undefined
-    if (!updated || Number(updated.numUpdatedRows ?? 0) === 0) {
+    ).returning(projectionWriteIdSelection).executeTakeFirst() as { projectionWriteId: string } | undefined
+    projectionWriteId = updated?.projectionWriteId
+    if (!updated) {
       try {
-        await executor
+        const inserted = await executor
           .insertInto('entity_indexes' as any)
           .values({ ...payload, created_at: sql`now()` } as any)
-          .execute()
+          .returning(projectionWriteIdSelection)
+          .executeTakeFirst()
+        projectionWriteId = inserted?.projectionWriteId
       } catch (error) {
         if (callerProvidedTrx || (executor as { isTransaction?: boolean }).isTransaction === true) throw error
       }
@@ -532,7 +543,14 @@ async function upsertIndexRowProjection(
       await recordTokenMaintenanceFailure(em, args, error)
     }
   }
-  return { doc, existed, wasDeleted, created, revived }
+  return {
+    doc,
+    existed,
+    wasDeleted,
+    created,
+    revived,
+    ...(projectionWriteId === undefined ? {} : { projectionWriteId }),
+  }
 }
 
 export async function upsertIndexRow(

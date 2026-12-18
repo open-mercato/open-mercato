@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events'
 import { sql, type Kysely, type Transaction } from 'kysely'
@@ -12,12 +11,12 @@ import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import {
   acquireQueryIndexRefreshLock,
+  projectionWriteIdSelection,
   requiresQueryIndexRefreshLock,
   upsertIndexRow,
   reindexSearchTokensForRecord,
 } from '../lib/indexer'
 import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
-import { filterIndexDocumentForStorage } from '../lib/document'
 import {
   loadQueryIndexRowScope,
   resolveQueryIndexRecordScope,
@@ -33,7 +32,6 @@ type EntityIndexesDocTable = {
   entity_id: string
   organization_id: string | null
   tenant_id: string | null
-  doc: Record<string, unknown> | null
   deleted_at: Date | null
 }
 
@@ -265,7 +263,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
           await acquireQueryIndexRefreshLock(trx, eventScope)
           let freshDocQuery = trx
             .selectFrom('entity_indexes')
-            .select(['doc', 'deleted_at'])
+            .select(['deleted_at', projectionWriteIdSelection])
             .where('entity_type', '=', entityType)
             .where('entity_id', '=', String(recordId))
             .where(sql<boolean>`tenant_id is not distinct from ${tenantId ?? null}`)
@@ -273,17 +271,10 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
             ? freshDocQuery.where('organization_id', 'is', null)
             : freshDocQuery.where('organization_id', '=', organizationId)
           const freshRow = await freshDocQuery.executeTakeFirst()
-          const freshDoc = freshRow && freshRow.deleted_at == null ? freshRow.doc : null
-          const projectionStillCurrent = freshDoc && resolvedDoc && isDeepStrictEqual(
-            JSON.parse(JSON.stringify(freshDoc)),
-            JSON.parse(JSON.stringify(filterIndexDocumentForStorage(resolvedDoc))),
-          )
-          await reindexSearchTokensForRecord(em, {
-            ...eventScope,
-            doc: projectionStillCurrent ? resolvedDoc : freshDoc,
-            searchTokenDoc: projectionStillCurrent ? searchTokenDoc : null,
-            trx,
-          })
+          const currentWriteId = freshRow?.deleted_at === null ? freshRow.projectionWriteId : null
+          const expectedWriteId = resolvedDoc === null ? null : result.projectionWriteId
+          if (expectedWriteId === undefined || currentWriteId !== expectedWriteId) return
+          await reindexSearchTokensForRecord(em, { ...eventScope, doc: resolvedDoc, searchTokenDoc, trx })
         })
       } else {
         await reindexSearchTokensForRecord(em, { ...eventScope, doc: resolvedDoc, searchTokenDoc })
