@@ -150,7 +150,7 @@ function makeCtx(em: MockEm): CommandRuntimeContext {
     resolve: <T>(token: string | symbol): T => {
       if (token === 'em') return em as T
       if (token === 'dataEngine') return engine as T
-      if (token === 'eventBus') return undefined as T
+      if (token === 'eventBus' || token === 'moduleConfigService') return undefined as T
       throw new Error(`[internal] Unexpected dependency: ${String(token)}`)
     },
   }
