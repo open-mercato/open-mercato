@@ -1,5 +1,6 @@
 export const metadata = {
   id: 'communication_channels',
+  requires: ['messages'],
   optionalRequires: ['integrations', 'scheduler'],
   title: 'Communication Channels',
   description:
