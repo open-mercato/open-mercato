@@ -426,6 +426,13 @@ export type CrudFormProps<
   disableInitialFocus?: boolean
   submitLabel?: string
   submitIcon?: React.ComponentType<{ className?: string }>
+  /**
+   * Keeps the submit buttons visible but disabled, e.g. while a precondition the
+   * host checks (a preview, a dry run, a confirmation) is not met. Submit requests
+   * from the keyboard (Enter, Ctrl/Cmd+Enter) are ignored as well. `onSubmit` should
+   * still validate on its own, because the server is the final authority.
+   */
+  submitDisabled?: boolean
   formId?: string
   customFieldsLoadingMessage?: string
   cancelHref?: string
@@ -896,6 +903,7 @@ function CrudFormImpl<
   disableInitialFocus = false,
   submitLabel,
   submitIcon,
+  submitDisabled = false,
   formId: providedFormId,
   customFieldsLoadingMessage,
   cancelHref,
@@ -2869,11 +2877,11 @@ function CrudFormImpl<
   }, [allFields, hiddenGroupFieldIds, resolveGroupFields, resolvedGroupsForLayout, useGroupedLayout])
 
   const requestSubmit = React.useCallback(() => {
-    if (formReadOnly || !canSubmit) return
+    if (formReadOnly || !canSubmit || submitDisabled) return
     if (typeof document === 'undefined') return
     const form = document.getElementById(formId) as HTMLFormElement | null
     form?.requestSubmit()
-  }, [formId, formReadOnly, canSubmit])
+  }, [formId, formReadOnly, canSubmit, submitDisabled])
 
   const lastFocusedFieldRef = React.useRef<string | null>(null)
   const lastFocusedElementRef = React.useRef<EventTarget | null>(null)
@@ -3530,7 +3538,7 @@ function CrudFormImpl<
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     if (e.target !== e.currentTarget) return
     e.preventDefault()
-    if (formReadOnly || !canSubmit) return
+    if (formReadOnly || !canSubmit || submitDisabled) return
     if (submittingRef.current) return
     if (recordGuardsLoading) {
       deferredSubmit.current = {
@@ -4773,7 +4781,7 @@ function CrudFormImpl<
               deleteLabel,
               cancelHref,
               cancelLabel,
-              submit: formReadOnly || !canSubmit ? undefined : { formId, pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon },
+              submit: formReadOnly || !canSubmit ? undefined : { formId, pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon, disabled: submitDisabled },
             }}
           />
         ) : embeddedHeaderActions ? (
@@ -4838,7 +4846,7 @@ function CrudFormImpl<
                   deleteLabel,
                   cancelHref: !embedded ? cancelHref : undefined,
                   cancelLabel,
-                  submit: canSubmit ? { pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon } : undefined,
+                  submit: canSubmit ? { pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon, disabled: submitDisabled } : undefined,
                 }}
               />
             ) : null}
@@ -4869,7 +4877,7 @@ function CrudFormImpl<
             deleteLabel,
             cancelHref,
             cancelLabel,
-            submit: formReadOnly || !canSubmit ? undefined : { formId, pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon },
+            submit: formReadOnly || !canSubmit ? undefined : { formId, pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon, disabled: submitDisabled },
           }}
         />
       ) : embeddedHeaderActions ? (
@@ -4947,7 +4955,7 @@ function CrudFormImpl<
                   deleteLabel,
                   cancelHref: !embedded ? cancelHref : undefined,
                   cancelLabel,
-                  submit: canSubmit ? { pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon } : undefined,
+                  submit: canSubmit ? { pending: pending, label: resolvedSubmitLabel, pendingLabel: savingLabel, icon: submitIcon, disabled: submitDisabled } : undefined,
                 }}
               />
             ) : null}
