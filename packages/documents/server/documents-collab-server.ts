@@ -99,6 +99,7 @@ export const DOCUMENTS_COLLAB_MAX_CONTROL_FRAME_BYTES = 64 * 1024
 export const DOCUMENTS_COLLAB_MAX_READ_ONLY_SYNC_FRAME_BYTES = 256 * 1024
 export const DOCUMENTS_COLLAB_AUTHORIZATION_TICKET_TIMEOUT_MS = 60_000
 export const DOCUMENTS_COLLAB_ACTIVE_REAUTHORIZATION_INTERVAL_MS = 15_000
+export const DOCUMENTS_COLLAB_CONTENT_SAVE_MIN_INTERVAL_MS = 1_000
 export const COLLAB_SERVER_WEBSOCKET_CONFIGURATION = {
   websocketOptions: COLLAB_SERVER_TRANSPORT_OPTIONS,
 } as const
@@ -2242,6 +2243,11 @@ export function createCollabHooks(deps: CollabHooksDeps) {
   const loadedContentVersions = new WeakMap<Y.Doc, string>()
   const loadedCollaborationGenerations = new WeakMap<Y.Doc, number>()
   const roomResourceBudgets = new WeakMap<Y.Doc, { bytes: number; revision: number }>()
+  const contentSaveQueues = new WeakMap<Y.Doc, {
+    queued: Promise<Y.Snapshot | null> | null
+    tail: Promise<void>
+    lastStartedAt: number
+  }>()
   const roomScopes = new WeakMap<Y.Doc, CollabScope>()
   const awarenessConnectionClientIds = new WeakMap<object, Set<number>>()
   const awarenessRoomClientOwners = new WeakMap<Y.Doc, Map<number, string>>()
@@ -2506,6 +2512,32 @@ export function createCollabHooks(deps: CollabHooksDeps) {
     return false
   }
 
+  // Explicit saves force a full-document store that bypasses the Hocuspocus
+  // debounce. Requests arriving while a store is queued share it, and stores
+  // of one room start at most once per DOCUMENTS_COLLAB_CONTENT_SAVE_MIN_INTERVAL_MS,
+  // so client frames cannot amplify into unbounded materialization and writes.
+  const scheduleContentStore = (
+    document: Y.Doc,
+    store: (confirmPersistence: (snapshot: Y.Snapshot) => void) => Promise<unknown>,
+  ): Promise<Y.Snapshot | null> => {
+    const queue = contentSaveQueues.get(document)
+      ?? { queued: null, tail: Promise.resolve(), lastStartedAt: Number.NEGATIVE_INFINITY }
+    contentSaveQueues.set(document, queue)
+    if (queue.queued) return queue.queued
+    const queued: Promise<Y.Snapshot | null> = queue.tail.then(async () => {
+      const wait = queue.lastStartedAt + DOCUMENTS_COLLAB_CONTENT_SAVE_MIN_INTERVAL_MS - Date.now()
+      if (wait > 0) await new Promise<void>((resolve) => { setTimeout(resolve, wait) })
+      if (queue.queued === queued) queue.queued = null
+      queue.lastStartedAt = Date.now()
+      const confirmation: { snapshot: Y.Snapshot | null } = { snapshot: null }
+      await store((snapshot) => { confirmation.snapshot = snapshot })
+      return confirmation.snapshot
+    })
+    queue.queued = queued
+    queue.tail = queued.then(() => undefined, () => undefined)
+    return queued
+  }
+
   return {
     assertConnectionAuthorization,
     establishConnectionAuthorization,
@@ -2527,10 +2559,8 @@ export function createCollabHooks(deps: CollabHooksDeps) {
           && !isFinalDrainPending(data.documentName)
         if (!isCurrent() || !(await deps.authorizeContext(data.context)) || !isCurrent()) return false
         const requested = Y.snapshot(data.document)
-        const confirmation: { snapshot: Y.Snapshot | null } = { snapshot: null }
-        await data.store((snapshot) => { confirmation.snapshot = snapshot })
+        const durable = await scheduleContentStore(data.document, data.store)
         if (!isCurrent() || !(await deps.authorizeContext(data.context)) || !isCurrent()) return false
-        const durable = confirmation.snapshot
         return Boolean(durable && containsDocumentSnapshot(durable, requested))
       } catch {
         return false
