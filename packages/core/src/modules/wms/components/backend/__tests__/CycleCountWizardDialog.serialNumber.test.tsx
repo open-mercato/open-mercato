@@ -229,7 +229,7 @@ describe('CycleCountWizardDialog serial number (issue #11339)', () => {
       if (url.startsWith('/api/wms/inventory-profiles') && url.includes('catalogVariantId=')) {
         return { ok: true, result: { items: [] }, response: { ok: true, status: 200 } }
       }
-      if (url.startsWith('/api/catalog/variants')) {
+      if (url.startsWith('/api/catalog/variants') || url.startsWith('/api/wms/catalog-variant-labels')) {
         return {
           ok: true,
           result: { items: [{ id: UUID_VARIANT, product_id: 'product-uuid-1' }] },

@@ -1,5 +1,11 @@
+import { z } from 'zod'
+import { buildQueryParams, type QueryParamValue } from '@open-mercato/shared/lib/crud/query-params'
+import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { sanitizeSearchTerm } from '@open-mercato/shared/lib/query/sanitizeSearchTerm'
+import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { E } from '#generated/entities.ids.generated'
+import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -46,4 +52,117 @@ export async function batchLoadById(
     }
   }
   return map
+}
+
+export const CATALOG_VARIANT_LABEL_FIELDS = ['id', 'name', 'sku', 'is_active'] as const
+
+const MAX_LABEL_IDS = 100
+
+export const CATALOG_VARIANT_LABEL_TOO_MANY_IDS = 'wms.api.catalogVariantLabels.errors.tooManyIds'
+const uuidSchema = z.string().uuid()
+
+export const catalogVariantLabelsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  id: uuidSchema.optional(),
+  ids: z.union([z.string(), z.array(z.string())]).optional(),
+  search: z.string().max(200).optional(),
+})
+
+export type CatalogVariantLabelQuery = {
+  page: number
+  pageSize: number
+  ids: string[]
+  search: string
+}
+
+export const catalogVariantLabelSchema = z.object({
+  id: z.string().uuid(),
+  sku: z.string().nullable(),
+  name: z.string().nullable(),
+  is_active: z.boolean().nullable(),
+})
+
+type CatalogVariantLabelItem = z.infer<typeof catalogVariantLabelSchema>
+
+function readIdTokens(id: string | undefined, ids: QueryParamValue | undefined): string[] {
+  const tokens: string[] = []
+  if (id) tokens.push(id)
+  const lists = Array.isArray(ids) ? ids : ids ? [ids] : []
+  for (const list of lists) tokens.push(...parseCommaSeparatedList(list))
+  return [...new Set(tokens)]
+}
+
+export function parseCatalogVariantLabelsQuery(searchParams: URLSearchParams): CatalogVariantLabelQuery {
+  const parsed = catalogVariantLabelsQuerySchema.parse(buildQueryParams(searchParams))
+  const ids = readIdTokens(parsed.id, parsed.ids)
+  if (ids.length > MAX_LABEL_IDS) {
+    throw new z.ZodError([
+      {
+        code: z.ZodIssueCode.custom,
+        message: CATALOG_VARIANT_LABEL_TOO_MANY_IDS,
+        path: ['ids'],
+      },
+    ])
+  }
+  for (const id of ids) uuidSchema.parse(id)
+  return {
+    page: parsed.page,
+    pageSize: parsed.pageSize,
+    ids,
+    search: sanitizeSearchTerm(parsed.search),
+  }
+}
+
+export function buildCatalogVariantLabelFilters(query: Pick<CatalogVariantLabelQuery, 'ids' | 'search'>): Record<string, unknown> {
+  const filters: Record<string, unknown> = {}
+  if (query.ids.length === 1) {
+    filters.id = { $eq: query.ids[0] }
+  } else if (query.ids.length > 1) {
+    filters.id = { $in: query.ids }
+  }
+  if (query.search) {
+    const like = `%${escapeLikePattern(query.search)}%`
+    filters.$or = [
+      { name: { $ilike: like } },
+      { sku: { $ilike: like } },
+      { barcode: { $ilike: like } },
+    ]
+  }
+  return filters
+}
+
+function readOptionalText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+export function toCatalogVariantLabelItem(row: Record<string, unknown>): CatalogVariantLabelItem | null {
+  const id = readOptionalText(row.id)
+  if (!id || !uuidSchema.safeParse(id).success) return null
+  return {
+    id,
+    sku: readOptionalText(row.sku),
+    name: readOptionalText(row.name),
+    is_active: typeof row.is_active === 'boolean' ? row.is_active : null,
+  }
+}
+
+export async function listCatalogVariantLabels(
+  engine: QueryEngine,
+  scope: { tenantId: string; organizationId: string },
+  query: CatalogVariantLabelQuery,
+) {
+  const result = await engine.query<LookupRow>(E.catalog.catalog_product_variant, {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    fields: [...CATALOG_VARIANT_LABEL_FIELDS],
+    filters: buildCatalogVariantLabelFilters(query),
+    page: { page: query.page, pageSize: query.pageSize },
+    sort: [{ field: 'sku', dir: SortDir.Asc }],
+  })
+  const items = (result.items ?? []).map(toCatalogVariantLabelItem).filter((item) => item !== null)
+  const total = result.total ?? items.length
+  return { items, total, totalPages: Math.ceil(total / query.pageSize) }
 }
