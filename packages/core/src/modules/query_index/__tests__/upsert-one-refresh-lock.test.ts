@@ -111,17 +111,24 @@ const TRANSLATIONS_METADATA = {
 function createSerializedHarness(options?: {
   onBeforeTranslationRead?: (connId: number) => Promise<void>
   initialTranslations?: Record<string, Record<string, string>>
-  tokenProjection?: Record<string, unknown>
+  onBeforeFirstDeferredLock?: () => Promise<void>
 }) {
   const statements: RecordedStatement[] = []
   const mutex = new AdvisoryLockMutex()
   let nextConnId = 1
+  let refreshLockCount = 0
   const state: {
     translations: Record<string, Record<string, string>>
     indexedDoc: Record<string, unknown> | null
+    projectionWriteId: string | null
+    sourceTitle: string
+    sourceDigest: string
   } = {
     translations: options?.initialTranslations ?? { en: { title: 'Initial' } },
     indexedDoc: null,
+    projectionWriteId: null,
+    sourceTitle: 'Base Title',
+    sourceDigest: 'old fixture value',
   }
 
   const driver: Driver = {
@@ -134,6 +141,8 @@ function createSerializedHarness(options?: {
           statements.push({ connId, sql: text, parameters: compiled.parameters })
 
           if (text.includes('pg_advisory_xact_lock')) {
+            refreshLockCount += 1
+            if (refreshLockCount === 2) await options?.onBeforeFirstDeferredLock?.()
             const lockKey = String(compiled.parameters[0] ?? '')
             await mutex.acquire(lockKey, connId)
             return { rows: [] }
@@ -154,7 +163,8 @@ function createSerializedHarness(options?: {
             return {
               rows: [{
                 id: PRODUCT_ID,
-                title: 'Base Title',
+                title: state.sourceTitle,
+                password_hash: state.sourceDigest,
                 tenant_id: TENANT_ID,
                 organization_id: ORG_ID,
                 deleted_at: null,
@@ -180,9 +190,12 @@ function createSerializedHarness(options?: {
               rows: [{ translations: structuredClone(state.translations) } as unknown as R],
             }
           }
-          if (text.startsWith('select "doc", "deleted_at" from "entity_indexes"')) {
-            const doc = options?.tokenProjection ?? state.indexedDoc
-            return { rows: doc ? [{ doc: structuredClone(doc), deleted_at: null } as unknown as R] : [] }
+          if (text.startsWith('select "deleted_at", xmin::text')) {
+            return {
+              rows: state.indexedDoc
+                ? [{ projectionWriteId: state.projectionWriteId, deleted_at: null } as unknown as R]
+                : [],
+            }
           }
           if (text.startsWith('select "id", "deleted_at" from "entity_indexes"')) {
             return {
@@ -196,7 +209,8 @@ function createSerializedHarness(options?: {
             if (typeof docParam === 'string') {
               state.indexedDoc = JSON.parse(docParam) as Record<string, unknown>
             }
-            return { rows: [] }
+            state.projectionWriteId = String(connId)
+            return { rows: [{ projectionWriteId: state.projectionWriteId } as unknown as R] }
           }
           return { rows: [] }
         },
@@ -348,37 +362,75 @@ describe('query_index refresh serialization advisory lock', () => {
   })
 
   it.each([
-    { title: 'caller-provided title', tokenProjection: undefined },
-    { title: 'newer title', tokenProjection: { title: 'newer title' } },
-  ])('builds tokens for $title under the deferred refresh lock', async ({ title, tokenProjection }) => {
-    const { state, statements, ctx } = createSerializedHarness({
-      initialTranslations: { en: { title: 'Initial Value' } },
-      tokenProjection,
+    { title: 'caller-provided title', useCallerDoc: true, tokenOrgId: undefined },
+    { title: 'Base Title', useCallerDoc: false, tokenOrgId: ORG_ID },
+  ])('builds tokens for $title under the deferred refresh lock when a stored field is filtered', async ({ title, useCallerDoc, tokenOrgId }) => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env, OM_SEARCH_FIELD_BLOCKLIST: 'organization_id' })
+    try {
+      const { state, statements, ctx } = createSerializedHarness({
+        initialTranslations: { en: { title: 'Initial Value' } },
+      })
+
+      await handleUpsertOne(
+        {
+          entityType: PRODUCT_ENTITY_TYPE,
+          recordId: PRODUCT_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          suppressCoverage: true,
+          ...(useCallerDoc ? { searchTokenDoc: { title: 'caller-provided title' } } : {}),
+        },
+        ctx,
+      )
+
+      const locks = statements.filter((statement) => statement.sql.includes('pg_advisory_xact_lock'))
+      expect(locks).toHaveLength(2)
+      const freshDocReads = statements.filter((statement) => statement.sql.startsWith('select "deleted_at", xmin::text'))
+      expect(freshDocReads).toHaveLength(1)
+      expect(mockReplaceTokens).toHaveBeenCalledTimes(1)
+      expect(mockReplaceTokens).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ doc: expect.objectContaining({ title }) }),
+        expect.anything(),
+      )
+      const [, tokenInput] = jest.mocked(mockReplaceTokens).mock.calls[0] as unknown as [unknown, { doc: Record<string, unknown> }]
+      expect(tokenInput.doc.organization_id).toBe(tokenOrgId)
+      expect(state.indexedDoc?.['l10n:en:title']).toBe('Initial Value')
+      expect(state.indexedDoc).not.toHaveProperty('organization_id')
+    } finally {
+      env.restore()
+    }
+  })
+
+  it.each(['identical', 'different'] as const)('leaves token maintenance to the newer writer when its stored JSON is %s', async (projectionShape) => {
+    const payload = {
+      entityType: PRODUCT_ENTITY_TYPE,
+      recordId: PRODUCT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      suppressCoverage: true,
+    }
+    let earlierProjection: Record<string, unknown> | null = null
+    const { state, ctx } = createSerializedHarness({
+      onBeforeFirstDeferredLock: async () => {
+        earlierProjection = structuredClone(state.indexedDoc)
+        state.sourceDigest = 'new fixture value'
+        if (projectionShape === 'different') state.sourceTitle = 'New display title'
+        await handleUpsertOne({ ...payload, searchTokenDoc: { title: 'newer token source' } }, ctx)
+      },
     })
 
-    await handleUpsertOne(
-      {
-        entityType: PRODUCT_ENTITY_TYPE,
-        recordId: PRODUCT_ID,
-        tenantId: TENANT_ID,
-        organizationId: ORG_ID,
-        suppressCoverage: true,
-        searchTokenDoc: { title: 'caller-provided title' },
-      },
-      ctx,
-    )
+    await handleUpsertOne({ ...payload, searchTokenDoc: { title: 'stale token source' } }, ctx)
 
-    const locks = statements.filter((statement) => statement.sql.includes('pg_advisory_xact_lock'))
-    expect(locks).toHaveLength(2)
-    const freshDocReads = statements.filter((statement) => statement.sql.startsWith('select "doc", "deleted_at" from "entity_indexes"'))
-    expect(freshDocReads).toHaveLength(1)
+    if (projectionShape === 'identical') expect(state.indexedDoc).toEqual(earlierProjection)
+    else expect(state.indexedDoc).not.toEqual(earlierProjection)
+    expect(state.indexedDoc).not.toHaveProperty('password_hash')
     expect(mockReplaceTokens).toHaveBeenCalledTimes(1)
     expect(mockReplaceTokens).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ doc: expect.objectContaining({ title }) }),
+      expect.objectContaining({ doc: expect.objectContaining({ title: 'newer token source' }) }),
       expect.anything(),
     )
-    expect(state.indexedDoc?.['l10n:en:title']).toBe('Initial Value')
   })
 
   it('skips refresh-lock transactions for non-translatable entities once the translatable-fields registry is loaded', async () => {
@@ -399,7 +451,7 @@ describe('query_index refresh serialization advisory lock', () => {
         nonTranslatable.ctx,
       )
       expect(nonTranslatable.statements.filter((s) => s.sql.includes('pg_advisory_xact_lock'))).toHaveLength(0)
-      expect(nonTranslatable.statements.filter((s) => s.sql.startsWith('select "doc", "deleted_at" from "entity_indexes"'))).toHaveLength(0)
+      expect(nonTranslatable.statements.filter((s) => s.sql.startsWith('select "deleted_at", xmin::text'))).toHaveLength(0)
       expect(nonTranslatable.statements.filter((s) => s.sql.includes('SAVEPOINT'))).toHaveLength(0)
       expect(nonTranslatable.state.indexedDoc?.display_name).toBe('Acme Corp')
       expect(mockReplaceTokens).toHaveBeenCalledTimes(1)
@@ -418,7 +470,7 @@ describe('query_index refresh serialization advisory lock', () => {
         translatable.ctx,
       )
       expect(translatable.statements.filter((s) => s.sql.includes('pg_advisory_xact_lock'))).toHaveLength(2)
-      expect(translatable.statements.filter((s) => s.sql.startsWith('select "doc", "deleted_at" from "entity_indexes"'))).toHaveLength(1)
+      expect(translatable.statements.filter((s) => s.sql.startsWith('select "deleted_at", xmin::text'))).toHaveLength(1)
       expect(translatable.state.indexedDoc?.['l10n:en:title']).toBe('Translated')
       expect(mockReplaceTokens).toHaveBeenCalledTimes(1)
     } finally {
