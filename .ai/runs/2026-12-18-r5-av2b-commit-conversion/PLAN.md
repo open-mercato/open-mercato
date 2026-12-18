@@ -21,8 +21,8 @@
 | 1 | 1.4 | availability: commit schema, committed event, stock-lost notification type, i18n and docs registry | inline | done | cfdafe5635 |
 | 1 | 1.5 | availability: stock-lost notification helper | inline | done | 573ae1bbf7 |
 | 2 | 2.1 | availability: availability.commit with recovery and the terminal stock_lost status | inline | done | b4b2269e8c |
-| 2 | 2.2 | wms: real-Postgres standalone conversion racing the order reserve | dispatch:capable | done | — |
-| 2 | 2.3 | availability: real-Postgres commit suites (restored concurrency cases, commit.integration) | dispatch:capable | todo | — |
+| 2 | 2.2 | wms: real-Postgres standalone conversion racing the order reserve | dispatch:capable | done | e452a5d82e |
+| 2 | 2.3 | availability: real-Postgres commit suites (restored concurrency cases, commit.integration) | dispatch:capable | done | — |
 | 2 | 2.4 | availability: real-Postgres confirmed-first conversion suite | dispatch:capable | todo | — |
 | 2 | 2.5 | Upgrade-notes fragment and spec changelog entry | inline | todo | — |
 
