@@ -81,8 +81,6 @@ describe('wms.sales-order.re-run-reservation', () => {
     )
     expect(deleteByTags).toHaveBeenCalled()
   })
-<<<<<<< HEAD
-=======
 
   it('requires the reservation feature in the target organization before re-running', async () => {
     const childOrgId = '44444444-4444-4444-8444-444444444444'
@@ -113,5 +111,4 @@ describe('wms.sales-order.re-run-reservation', () => {
     expect(query).not.toHaveBeenCalled()
     expect(reserveInventoryForConfirmedOrderMock).not.toHaveBeenCalled()
   })
->>>>>>> c9f4f155a7 (fix(wms_sales): reject reservation re-runs for cancelled fulfillment (#12928) (#13062))
 })
