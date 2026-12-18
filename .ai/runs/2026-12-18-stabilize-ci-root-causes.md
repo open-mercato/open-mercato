@@ -21,6 +21,7 @@ Eliminate the root causes behind the failing and 100%-recurring flaky CI tests o
    - `TC-CRM-11463-close-date-filter-polish-layout.spec.ts` (flaky in `50301907744`, `50323031418`, `50322275491`): measures popover and child bounding boxes in separate RPC round-trips across frames while async filter chips shift the trigger. Measure all rects atomically in one `evaluate` inside `expect.poll`.
    - `TC-CHANNEL-SYSEMAIL-002.spec.ts` (failed both attempt 1 and retry 1 in `50322275491`) plus its 2 sibling cold-bootstrap specs lacking a timeout (`TC-AI-ACTIONS-SCOPE-012-transformed-attachments.spec.ts`, `TC-CRM-12644-exists-tasks.spec.ts`; `TC-PRIVACY-005.spec.ts` already configures 90s via `test.describe.configure`) calling `bootstrapFromAppRoot` inside `test(...)` under the 20s default timeout: give them an explicit bootstrap-safe timeout.
    - `TC-PROM-083-codes-backend-ui.spec.ts` (flaky in `50301907744`): fills the controlled search input immediately after `domcontentloaded` before React hydration/initial list load completes, allowing hydration to reset the input value while page 1 already displays the new code.
+5. **Broken upgrade-notes anchor on `main`** (`scripts/__tests__/check-upgrade-notes-fragments.test.mjs`, failed `test` job `155320867204` in run `50347563752`): commit `c571921397` (`#12996`) linked `upgrade-notes/security-exceptions/2026-12-17-sync-excel-attachment-protection.md:13` to `.ai/specs/2026-10-01-attachment-access-resolvers.md#historical-sync-excel-upload-protection-8763` without adding the `### Historical Sync Excel upload protection (#8763)` heading above the new paragraph.
 
 ### Non-goals
 - Separate nightly workflows outside `ci.yml` (`preset-boot.yml`, `audit.yml`).
@@ -65,3 +66,4 @@ Eliminate the root causes behind the failing and 100%-recurring flaky CI tests o
 - [x] 3.1 Measure popover and footer rects atomically in TC-CRM-11463-close-date-filter-polish-layout.spec.ts — a97af32850
 - [x] 3.2 Add explicit bootstrap timeout to in-test bootstrapFromAppRoot integration specs — f826c6a082
 - [x] 3.3 Wait for hydration before search input fill in TC-PROM-083-codes-backend-ui.spec.ts — f80e0a2db1
+- [x] 3.4 Restore #historical-sync-excel-upload-protection-8763 heading anchor in attachment-access-resolvers spec — 7721ec2bda
