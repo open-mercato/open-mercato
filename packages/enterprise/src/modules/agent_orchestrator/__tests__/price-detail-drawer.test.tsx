@@ -7,6 +7,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../i18n/en.json'
 import { PriceDetailDrawer } from '../backend/settings/model-pricing/PriceDetailDrawer'
+import ModelPricingPage from '../backend/settings/model-pricing/page'
 import type { CatalogItemView, PriceVersionView } from '../backend/settings/model-pricing/pricingView'
 
 const mockApiCall = jest.fn()
@@ -36,6 +37,16 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: ['agent_orchestrator.pricing.manage'] } }),
+}))
+
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  DataTable: ({ data, onRowClick }: { data: CatalogItemView[]; onRowClick: (item: CatalogItemView) => void }) => (
+    <>{data.map((item) => <button key={item.key} onClick={() => onRowClick(item)}>{item.model}</button>)}</>
+  ),
 }))
 
 const dict = en as Record<string, string>
@@ -232,4 +243,40 @@ describe('PriceDetailDrawer retire', () => {
     expect(screen.queryByRole('button', { name: dict['agent_orchestrator.pricing.retire'] })).toBeNull()
     expect(screen.queryByRole('button', { name: new RegExp(dict['agent_orchestrator.pricing.addVersion']) })).toBeNull()
   })
+})
+
+it('keeps the refreshed catalog when an earlier retirement response arrives last', async () => {
+  const firstItem = catalogItem(OVERRIDE_ID, 'override')
+  const nextVersion = { ...version('override-y', 'override', '3', null), model: 'gpt-y' }
+  const nextItem = { ...catalogItem(nextVersion.id, 'override'), model: 'gpt-y', key: 'openai/gpt-y' }
+  const catalogResponse = (items: CatalogItemView[]) => ({ ok: true, status: 200, result: { items, canWriteOverrides: true } })
+  let finishOlderLoad = () => {}
+  const olderLoad = new Promise<ReturnType<typeof catalogResponse>>((resolve) => {
+    finishOlderLoad = () => resolve(catalogResponse([nextItem]))
+  })
+  const pendingCatalog = [catalogResponse([firstItem, nextItem]), olderLoad, catalogResponse([])]
+  const retired = new Set<string>()
+  mockDeleteCrud.mockImplementation(async (_path: string, id: string) => { retired.add(id) })
+  mockApiCall.mockImplementation(async (path: string) => {
+    if (path.startsWith('/api/agent_orchestrator/pricing/models?')) return pendingCatalog.shift()
+    if (path.startsWith('/api/agent_orchestrator/pricing/history?')) {
+      const currentVersion = path.endsWith('gpt-y') ? nextVersion : version(OVERRIDE_ID, 'override', '0.25', null)
+      return historyResponse([{ ...currentVersion, retiredAt: retired.has(currentVersion.id) ? '2026-12-13T10:00:00.000Z' : null }])
+    }
+    return { ok: true, status: 200, result: {} }
+  })
+
+  renderWithProviders(<ModelPricingPage />, { dict })
+  fireEvent.click(await screen.findByRole('button', { name: firstItem.model }))
+  fireEvent.click(await screen.findByRole('button', { name: dict['agent_orchestrator.pricing.retire'] }))
+  await waitFor(() => expect(pendingCatalog).toHaveLength(1))
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(await screen.findByRole('button', { name: nextItem.model }))
+  fireEvent.click(await screen.findByRole('button', { name: dict['agent_orchestrator.pricing.retire'] }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.queryByRole('button', { name: nextItem.model })).toBeNull()
+
+  await act(() => { finishOlderLoad() })
+
+  expect(screen.queryByRole('button', { name: nextItem.model })).toBeNull()
 })
