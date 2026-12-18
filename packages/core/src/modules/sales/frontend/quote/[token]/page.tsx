@@ -21,10 +21,11 @@ type AcceptError = { kind: 'started' } | { kind: 'failed'; message: string }
 
 function readRefusalMessage(err: unknown): string | null {
   if (!(err instanceof Error)) return null
+  const status = 'status' in err ? (err as { status?: unknown }).status : undefined
+  if (typeof status !== 'number' || status < 400 || status >= 500) return null
   const message = err.message.trim()
   if (!message || message.startsWith('[internal]')) return null
-  const status = 'status' in err ? (err as { status?: unknown }).status : undefined
-  if (message === `Request failed (${String(status)})`) return null
+  if (message === `Request failed (${status})`) return null
   return message
 }
 

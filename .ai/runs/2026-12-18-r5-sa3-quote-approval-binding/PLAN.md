@@ -25,7 +25,8 @@
 | 2 | 2.2 | Public quote page shows the server's refusal message | inline | done | 87d67e4967 |
 | 2 | 2.3 | Playwright spec TC-SALES-R5-SA3 | inline | done | ccf78e2448 |
 | 2 | 2.4 | Upgrade-note fragment | inline | done | 2a97eb1de7 |
-| 2 | 2.5 | Checkpoint fix: resolve the approval reader only for a quote that carries a requirement | inline | done | pending |
+| 2 | 2.5 | Checkpoint fix: resolve the approval reader only for a quote that carries a requirement | inline | done | 7bfa64e1a1 |
+| 3 | 3.1-review-fix | Review fixes: page refusal only for 4xx, legacy flag kept gated across updates, lookup-throw test, drop inline comment and cast | inline | done | pending |
 
 ## Goal
 
@@ -81,4 +82,5 @@ Every caller of `sales.quotes.create` on `11061c44e4` (`grep -rn "sales.quotes.c
 ## Risks
 
 - `#12879`, `#12772`, `#10110`, `#10806`, `#11588`, `#11589` touch the same files; the textual overlap is resolved by whichever merges second (snapshot regenerated with `yarn db:generate`).
+- Unlocked approval read (review finding, declined): the gate reads the approval through the acceptance transaction without a row lock. `approved` is terminal in customer_groups (decide and withdraw only move a `pending` row; approved rows never expire), so a concurrent change can only turn a `pending` read into `approved` later. That race fails closed (409, the buyer retries); it cannot let an unapproved quote through.
 - No real-Postgres suite: the step adds no lock or CAS. The approval read joins the accept route's existing locked transaction (asserted by the unit test: the factory is called with `trx`); CG6's own suite proves the service.

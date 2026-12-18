@@ -52,6 +52,16 @@ export function extractPendingApprovalClaim(metadata: Record<string, unknown> | 
   }
 }
 
+const LEGACY_UNBOUND_APPROVAL_REQUIREMENT: Readonly<Record<string, unknown>> = Object.freeze({ legacyUnboundRequirement: true })
+
+export function resolveEffectiveApprovalRequirement(
+  approvalRequirement: Record<string, unknown> | null | undefined,
+  metadata: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (approvalRequirement) return approvalRequirement
+  return extractPendingApprovalClaim(metadata)?.required === true ? { ...LEGACY_UNBOUND_APPROVAL_REQUIREMENT } : null
+}
+
 export function omitPendingApprovalMetadata<T extends Record<string, unknown> | null | undefined>(metadata: T): T {
   if (!metadata || !(PENDING_APPROVAL_METADATA_KEY in metadata)) return metadata
   const next = { ...metadata }

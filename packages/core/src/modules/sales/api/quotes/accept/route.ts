@@ -23,7 +23,7 @@ import { resolveEffectiveTenantId } from '../../../lib/publicQuoteTenantScope'
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { evaluateQuoteApprovalGate, extractPendingApprovalClaim } from '../../../lib/quoteApprovalRequirement'
+import { evaluateQuoteApprovalGate, resolveEffectiveApprovalRequirement } from '../../../lib/quoteApprovalRequirement'
 import { createQuoteApprovalLookup } from '../../../lib/quoteApprovalLookup'
 
 const logger = createLogger('sales')
@@ -135,12 +135,7 @@ export async function POST(req: Request) {
         })
       }
 
-      // The verdict lives only in the protected column, written by a trusted creator. A
-      // quote flagged only through `metadata` predates it and fails closed. The approval is
-      // re-read through this locked transaction, so a 409 rolls back with the quote `sent`.
-      const legacyMetadataRequiresApproval = extractPendingApprovalClaim(quote.metadata)?.required === true
-      const rawRequirement =
-        quote.approvalRequirement ?? (legacyMetadataRequiresApproval ? { legacyUnboundRequirement: true } : null)
+      const rawRequirement = resolveEffectiveApprovalRequirement(quote.approvalRequirement, quote.metadata)
       const gate = rawRequirement
         ? await evaluateQuoteApprovalGate({
             rawRequirement,

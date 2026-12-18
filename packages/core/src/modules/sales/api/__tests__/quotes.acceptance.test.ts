@@ -1702,6 +1702,17 @@ describe('accept - re-checks the approval bound to a checkout quote', () => {
     await expectRefusedWithApproval(makeFlaggedQuote())
   })
 
+  test('fails closed with the generic 400 and a rollback when the approval lookup throws', async () => {
+    const quote = makeFlaggedQuote()
+    mockApprovalService.getApproval.mockRejectedValue(new Error('[test] approval storage unavailable'))
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(400)
+    expect(quote.status).toBe('sent')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
   test('refuses a pending approval', async () => {
     mockApprovalService.getApproval.mockResolvedValue(makeApproval({ status: 'pending' }))
     await expectRefusedWithApproval(makeFlaggedQuote())

@@ -310,6 +310,17 @@ describe('sales.quotes.create — protected approval requirement', () => {
     expect(quoteRow(em).approvalRequirement).toEqual(recorded)
   })
 
+  it('keeps a legacy metadata-only flag gated when an update strips it', async () => {
+    const { bus, staff, em } = harness()
+    await bus.execute('sales.quotes.create', { input: quoteInput({ metadata: { note: 'legacy' } }), ctx: staff })
+    const quote = quoteRow(em)
+    expect(quote.approvalRequirement).toBeNull()
+    quote.metadata = { note: 'legacy', pendingApproval: { required: true, approvalId: APPROVAL_ID } }
+    await bus.execute('sales.quotes.update', { input: { id: quote.id, metadata: { note: 'edited' } }, ctx: staff })
+    expect(quote.metadata).toEqual({ note: 'edited' })
+    expect(quote.approvalRequirement).toEqual({ legacyUnboundRequirement: true })
+  })
+
   it('strips metadata.pendingApproval on update and never touches the requirement', async () => {
     const { bus, trusted, em } = harness()
     await bus.execute('sales.quotes.create', { input: quoteInput(), ctx: trusted })

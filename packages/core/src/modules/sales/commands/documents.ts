@@ -289,6 +289,7 @@ import {
   extractPendingApprovalClaim,
   isTrustedSystemCommandContext,
   omitPendingApprovalMetadata,
+  resolveEffectiveApprovalRequirement,
 } from "../lib/quoteApprovalRequirement";
 import { createQuoteApprovalLookup } from "../lib/quoteApprovalLookup";
 
@@ -1618,10 +1619,16 @@ async function applyDocumentUpdate({
     entity.customerSnapshot = input.customerSnapshot ?? null;
   }
   if (input.metadata !== undefined) {
-    entity.metadata =
-      kind === "quote"
-        ? omitPendingApprovalMetadata(input.metadata ?? null)
-        : (input.metadata ?? null);
+    if (kind === "quote") {
+      const quote = entity as SalesQuote;
+      const legacyRequirement = quote.approvalRequirement
+        ? null
+        : resolveEffectiveApprovalRequirement(null, quote.metadata);
+      if (legacyRequirement) quote.approvalRequirement = legacyRequirement;
+      quote.metadata = omitPendingApprovalMetadata(input.metadata ?? null);
+    } else {
+      entity.metadata = input.metadata ?? null;
+    }
   }
   if (input.externalReference !== undefined) {
     const normalized =
@@ -6109,7 +6116,7 @@ async function resolveCreatedQuoteApprovalRequirement(
     quotedShippingGross,
     lookupApproval: createQuoteApprovalLookup(ctx.container, scope),
   });
-  return requirement as unknown as Record<string, unknown>;
+  return requirement;
 }
 
 const createQuoteCommand = {

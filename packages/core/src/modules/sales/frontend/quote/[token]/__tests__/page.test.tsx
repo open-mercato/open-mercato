@@ -113,6 +113,20 @@ describe('QuotePublicPage acceptance refusal', () => {
     expect(reportTelemetryError).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the generic copy for a network failure and reports it', async () => {
+    await clickAccept(new TypeError('Failed to fetch'))
+    expect(await screen.findByText('sales.quotes.public.acceptFailed')).toBeInTheDocument()
+    expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the generic copy for a server error and reports it', async () => {
+    await clickAccept(Object.assign(new Error('Internal Server Error'), { status: 500 }))
+    expect(await screen.findByText('sales.quotes.public.acceptFailed')).toBeInTheDocument()
+    expect(screen.queryByText('Internal Server Error')).not.toBeInTheDocument()
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the generic copy when the server sent no message', async () => {
     await clickAccept(Object.assign(new Error('Request failed (502)'), { status: 502 }))
     expect(await screen.findByText('sales.quotes.public.acceptFailed')).toBeInTheDocument()
