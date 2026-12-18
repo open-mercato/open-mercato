@@ -5,13 +5,15 @@ spec: .ai/specs/2026-10-27-bootstrap-credential-output-redaction.md
 
 ## Bootstrap password redaction (#8089)
 
-`mercato init` now lists created accounts without printing their passwords. Module
+`mercato init` masks derived admin/employee passwords in production; the owner
+password was already hidden. Non-production summaries keep showing per-account
+passwords, while integration-test mode always displays `[redacted]`. Module
 command banners mask secret-bearing options in both `--option value` and
 `--option=value` forms. CLI-owned failure diagnostics also mask known credential
 inputs and URI passwords. Commands, flags, execution arguments and exit codes stay
-the same; automation that reads passwords from stdout must change.
+the same; production automation that reads derived passwords from stdout must change.
 
-**Client/module authors:** remove password-line parsing and pass credentials through
+**Client/module authors:** remove production password-line parsing and pass credentials through
 the existing inputs. Custom module commands must continue sanitizing their own
 output; the dispatcher cannot protect arbitrary output emitted by a module.
 
@@ -23,6 +25,6 @@ Rotate bootstrap credentials exposed by earlier initialization runs and review
 access to retained terminal, CI and deployment logs. Existing log copies are not
 removed by this upgrade.
 
-This narrow security-output removal has no compatibility toggle: a bridge would
+This narrow production security-output removal has no compatibility toggle: a bridge would
 retain the disclosure. See the [spec](../../.ai/specs/2026-10-27-bootstrap-credential-output-redaction.md)
 and the [compatibility record](../compatibility-records/2026-10-27-bootstrap-credential-output-redaction.md). [Author acknowledgment](https://github.com/open-mercato/open-mercato/pull/8089#issuecomment-6505347774).

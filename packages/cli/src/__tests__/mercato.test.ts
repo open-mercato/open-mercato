@@ -1573,31 +1573,31 @@ describe('init command failure output', () => {
   }
 
   it.each([
-    { fails: false, locale: 'en_US.UTF-8', completionMessage: 'App initialization complete!' },
-    { fails: true, locale: 'en_US.UTF-8', completionMessage: 'App initialization complete!' },
-    { fails: false, locale: 'pl_PL.UTF-8', completionMessage: 'Inicjalizacja aplikacji zakończona!' },
-  ])('keeps supplied passwords out of initialization output (failure: $fails, locale: $locale)', async ({ fails, locale, completionMessage }) => {
+    { environment: 'production', fails: false, locale: 'en_US.UTF-8', completionMessage: 'App initialization complete!' },
+    { environment: 'development', fails: true, locale: 'en_US.UTF-8', completionMessage: 'App initialization complete!' },
+    { environment: 'production', fails: false, locale: 'pl_PL.UTF-8', completionMessage: 'Inicjalizacja aplikacji zakończona!' },
+  ])('keeps supplied passwords out of production summaries and development failures (environment: $environment, failure: $fails, locale: $locale)', async ({ environment, fails, locale, completionMessage }) => {
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
-    process.env.NODE_ENV = 'test'
+    process.env.NODE_ENV = environment
     process.env.LC_ALL = locale
     process.env.OM_INTEGRATION_TEST = 'false'
     process.env.NO_COLOR = '1'
-    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'fixture-owner-password'
-    process.env.OM_INIT_ADMIN_PASSWORD = 'fixture-admin-password'
-    process.env.OM_INIT_EMPLOYEE_PASSWORD = 'fixture-employee-password'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Fixture-Owner-937!'
+    process.env.OM_INIT_ADMIN_PASSWORD = 'Fixture-Admin-937!'
+    process.env.OM_INIT_EMPLOYEE_PASSWORD = 'Fixture-Employee-937!'
     const authSetup = fails
-      ? jest.fn().mockRejectedValue(new Error('Setup failed: fixture-cli-password fixture-admin-password fixture-employee-password'))
+      ? jest.fn().mockRejectedValue(new Error('Setup failed: Fixture-Cli-937! Fixture-Admin-937! Fixture-Employee-937!'))
       : jest.fn().mockResolvedValue(undefined)
     mockInitDependencies({ authSetup })
 
     const mercato = await import('../mercato')
-    const exitCode = await mercato.run(['node', 'mercato', 'init', '--password=fixture-cli-password'])
+    const exitCode = await mercato.run(['node', 'mercato', 'init', '--password=Fixture-Cli-937!'])
     const output = [...consoleLogSpy.mock.calls, ...consoleErrorSpy.mock.calls].map((args) => args.join(' ')).join('\n')
 
     expect(exitCode).toBe(fails ? 1 : 0)
-    expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'fixture-cli-password']))
-    for (const secret of ['fixture-cli-password', 'fixture-owner-password', 'fixture-admin-password', 'fixture-employee-password']) {
+    expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', 'Fixture-Cli-937!']))
+    for (const secret of ['Fixture-Cli-937!', 'Fixture-Owner-937!', 'Fixture-Admin-937!', 'Fixture-Employee-937!']) {
       expect(output).not.toContain(secret)
     }
     if (fails) {
@@ -1641,7 +1641,7 @@ describe('init command failure output', () => {
         expect(result.status).toBe(exitCode)
         expect(fileSystem.existsSync(marker)).toBe(!fails)
         const containerOutput = `${result.stdout}${result.stderr}`
-        for (const secret of ['fixture-cli-password', 'fixture-owner-password', 'fixture-admin-password', 'fixture-employee-password']) {
+        for (const secret of ['Fixture-Cli-937!', 'Fixture-Owner-937!', 'Fixture-Admin-937!', 'Fixture-Employee-937!']) {
           expect(containerOutput).not.toContain(secret)
         }
         expect(containerOutput).toContain(fails ? 'Setup failed: **** **** ****' : completionMessage)
@@ -1651,10 +1651,53 @@ describe('init command failure output', () => {
     }
   })
 
-  it('keeps generated production passwords out of initialization output', async () => {
+  it.each([
+    { environment: 'development', integration: 'false', overrides: false },
+    { environment: 'development', integration: 'false', overrides: true },
+    { environment: 'test', integration: 'false', overrides: true },
+    { environment: 'development', integration: 'true', overrides: true },
+    { environment: 'test', integration: '1', overrides: false },
+  ])('preserves non-production summary credentials outside integration mode ($environment, integration: $integration, overrides: $overrides)', async ({ environment, integration, overrides }) => {
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
-    process.env.NODE_ENV = 'production'
+    process.env.NODE_ENV = environment
+    process.env.OM_INTEGRATION_TEST = integration
+    process.env.NO_COLOR = '1'
+    process.env.LC_ALL = 'en_US.UTF-8'
+    delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    delete process.env.OM_INIT_DEV_FALLBACK_PASSWORD
+    if (overrides) {
+      process.env.OM_INIT_SUPERADMIN_PASSWORD = 'fixture-owner-password'
+      process.env.OM_INIT_ADMIN_PASSWORD = 'fixture-admin-password'
+      process.env.OM_INIT_EMPLOYEE_PASSWORD = 'fixture-employee-password'
+    }
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({ authSetup })
+
+    const mercato = await import('../mercato')
+    expect(await mercato.run(['node', 'mercato', 'init'])).toBe(0)
+    const output = [...consoleLogSpy.mock.calls, ...consoleErrorSpy.mock.calls].map((args) => args.join(' ')).join('\n')
+    const expectedPasswords = overrides
+      ? ['fixture-owner-password', 'fixture-admin-password', 'fixture-employee-password']
+      : ['secret', 'secret', 'secret']
+    expect(authSetup).toHaveBeenCalledWith(expect.arrayContaining(['--password', expectedPasswords[0]]))
+    expect(output).toContain('superadmin@acme.com')
+    expect(output).toContain('admin@acme.com')
+    expect(output).toContain('employee@acme.com')
+    if (integration === 'false') {
+      for (const password of expectedPasswords) expect(output).toContain(`Password:  ${password}`)
+    } else {
+      expect(output.match(/Password:  \[redacted\]/g)).toHaveLength(3)
+      for (const password of expectedPasswords) expect(output).not.toContain(password)
+    }
+  })
+
+  it.each(['production', ' Production '])('keeps generated production passwords out of initialization output (%s)', async (environment) => {
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    process.env.NODE_ENV = environment
     process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Fixture-Owner-937!'
     process.env.OM_INTEGRATION_TEST = 'false'
     delete process.env.OM_INIT_ADMIN_PASSWORD

@@ -1834,27 +1834,29 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         }
       }
 
-      const createdUsers: Array<{ label: string; icon: string; email: string }> = []
-      const pushUser = (label: string, icon: string, value: string | null) => {
+      const createdUsers: Array<{ label: string; icon: string; email: string; password: string }> = []
+      const pushUser = (label: string, icon: string, value: string | null, password: string) => {
         if (!value) return
         if (createdUsers.some((entry) => entry.email.toLowerCase() === value.toLowerCase())) return
-        createdUsers.push({ label, icon, email: value })
+        createdUsers.push({ label, icon, email: value, password })
       }
-      pushUser('Superadmin', '👑', email)
+      pushUser('Superadmin', '👑', email, password)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived)
-        pushUser('Employee', '👷', employeeEmailDerived)
+        pushUser('Admin', '🧰', adminEmailDerived, derivedSecrets.adminPassword ?? password)
+        pushUser('Employee', '👷', employeeEmailDerived, derivedSecrets.employeePassword ?? password)
       }
       console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
       const integrationMode = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
-      const maskedPassword = integrationMode ? '[redacted]' : '****'
-      const superadminDisplayPassword = integrationMode ? maskedPassword : resolveInitSuperadminDisplayPassword(maskedPassword)
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-          password: entry.email.toLowerCase() === email.toLowerCase() ? superadminDisplayPassword : maskedPassword,
+          password: integrationMode
+            ? '[redacted]'
+            : isProduction
+              ? entry.email.toLowerCase() === email.toLowerCase() ? resolveInitSuperadminDisplayPassword(entry.password) : '****'
+              : entry.password,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
