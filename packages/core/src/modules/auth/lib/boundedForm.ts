@@ -11,9 +11,9 @@ export async function readBoundedAuthForm(
   req: Request,
   maxBytes: number = AUTH_FORM_BODY_MAX_BYTES,
 ): Promise<BoundedAuthFormResult> {
-  let body: Buffer
+  let body: Uint8Array<ArrayBuffer>
   try {
-    body = Buffer.from(await readBoundedRequestBytes(req, { maxBytes }))
+    body = new Uint8Array(await readBoundedRequestBytes(req, { maxBytes }))
   } catch (error) {
     if (error instanceof WebhookBodyTooLargeError) {
       return { ok: false, response: NextResponse.json({ ok: false, error: 'Payload too large' }, { status: 413 }) }
