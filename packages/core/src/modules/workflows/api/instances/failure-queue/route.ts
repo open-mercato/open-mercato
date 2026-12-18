@@ -26,7 +26,7 @@ import {
   type TriageInstanceInput,
 } from '../../../lib/failure-grouping'
 import type { IssueMessageTranslator } from '../../../lib/definition-error-body'
-import { localizeRuntimeErrorMessage } from '../../../lib/runtime-error-message'
+import { localizeRuntimeErrorMessage } from '../../../lib/workflow-failure-message'
 import { WORKFLOW_ATTENTION_OUTCOMES } from '../../../lib/run-outcome'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 

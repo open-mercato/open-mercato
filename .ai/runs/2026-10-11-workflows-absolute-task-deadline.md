@@ -52,7 +52,7 @@ whose due date is computed elsewhere still get reminders and breach handling.
 
 - Contract: `TaskDeadline` / `taskDeadlineSchema` stay duration-only and every definition response keeps
   the published shape (maintainer reviews on #7189). The absolute form is the additive optional
-  `userTaskConfig.deadlineAt` (`taskDeadlineAtSchema`); `data/task-primitives.typecheck.tsx` guards the
+  `userTaskConfig.deadlineAt` (`taskDeadlineAtSchema`); `data/code-definition-types.typecheck.tsx` guards the
   nested contracts and `api/__tests__/definitions.deadline-at-contract.route.test.ts` the HTTP one.
 - i18n: deadline diagnostics carry `workflows.validation.taskDeadline.*` keys, localized at the API
   response and Studio display boundaries.

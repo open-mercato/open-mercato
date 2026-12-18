@@ -24,7 +24,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { WorkflowInstance } from '../../../../data/entities'
 import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
 import type * as TransitionHandler from '../../../../lib/transition-handler'
-import { localizeRuntimeErrorMessage, mergeFailureDetails } from '../../../../lib/runtime-error-message'
+import { localizeRuntimeErrorMessage, mergeFailureDetails } from '../../../../lib/workflow-failure-message'
 import { z } from 'zod'
 import {
   workflowsTag,

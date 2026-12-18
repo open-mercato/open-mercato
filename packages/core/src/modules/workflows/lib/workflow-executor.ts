@@ -37,7 +37,7 @@ import {
   buildErrorContextEntry,
   resolveStepFailureHandling,
 } from './error-routing'
-import { mergeFailureDetails } from './runtime-error-message'
+import { mergeFailureDetails } from './workflow-failure-message'
 import { excludeNonNormalTransitions } from './route-kinds'
 import {
   WORKFLOW_AGENT_OUTCOME_CONTEXT_KEY,

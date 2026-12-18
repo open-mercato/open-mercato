@@ -7,7 +7,7 @@ import { TASK_DEADLINE_MESSAGES } from '../../data/task-primitives'
 import {
   buildRuntimeErrorMessageDetail,
   formatRuntimeErrorFallback,
-} from '../../lib/runtime-error-message'
+} from '../../lib/workflow-failure-message'
 import { MobileInstanceOverview } from '../mobile/MobileInstanceOverview'
 import { RunStepInspector } from '../run/RunStepInspector'
 

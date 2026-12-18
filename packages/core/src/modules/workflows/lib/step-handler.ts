@@ -39,7 +39,6 @@ import {
 import { logWorkflowEvent } from './event-logger'
 import { DRY_RUN_EVENT_TYPES, isDryRunInstance } from './dry-run'
 import { findDefinitionForInstance } from './find-definition'
-import type { WorkflowFailureCode } from './workflow-failure-message'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from './interpolation-pipeline'
 import {
   collectResolvedEntityTypes,
@@ -58,7 +57,8 @@ import {
   buildRuntimeErrorMessageDetail,
   formatRuntimeErrorFallback,
   readRuntimeErrorMessageRef,
-} from './runtime-error-message'
+  type WorkflowFailureCode,
+} from './workflow-failure-message'
 import type { TaskQuickActionInput } from './task-quick-action'
 import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -93,7 +93,7 @@ export interface StepExecutionResult {
   nextSteps?: string[] // For parallel forks (Phase 7)
   waitReason?: 'USER_TASK' | 'SIGNAL' | 'TIMER' | 'FORK' | 'CONDITION'
   error?: string
-  /** Set only for an error naming its translation (`lib/runtime-error-message.ts`). */
+  /** Set only for an error naming its translation (`lib/workflow-failure-message.ts`). */
   details?: unknown
   errorCode?: WorkflowFailureCode
 }

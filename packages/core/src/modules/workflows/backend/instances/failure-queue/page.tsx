@@ -16,7 +16,7 @@ import { InstanceStatusBadge } from '../../../components/run/RunStatusBadge'
 import { useLiveRunUpdates } from '../../../components/run/useLiveRunUpdates'
 import { formatElapsedSince } from '../../../lib/run-duration'
 import type { FailureGroup } from '../../../lib/failure-grouping'
-import { localizeRuntimeErrorMessage } from '../../../lib/runtime-error-message'
+import { localizeRuntimeErrorMessage } from '../../../lib/workflow-failure-message'
 import { resolveBulkReplayStartedMessage } from '../../../lib/failure-queue-messages'
 
 const PAGE_SIZE = 50

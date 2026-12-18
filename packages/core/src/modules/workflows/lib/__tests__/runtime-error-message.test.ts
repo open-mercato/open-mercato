@@ -7,7 +7,7 @@ import {
   localizeRuntimeErrorMessage,
   localizeStepErrorData,
   readRuntimeErrorMessageRef,
-} from '../runtime-error-message'
+} from '../workflow-failure-message'
 import en from '../../i18n/en.json'
 import pl from '../../i18n/pl.json'
 

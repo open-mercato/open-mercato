@@ -13,7 +13,7 @@ parses and runs unchanged.
 
 **`deadline` stays duration-only, everywhere.** `taskDeadlineSchema` / `TaskDeadline` are unchanged
 (`deadline.duration` is a required non-empty `string`, compile-guarded by
-`packages/core/src/modules/workflows/data/task-primitives.typecheck.tsx`), an at-only `deadline` is
+`packages/core/src/modules/workflows/data/code-definition-types.typecheck.tsx`), an at-only `deadline` is
 refused on save exactly as before, and no stored or served `deadline` ever lacks a `duration`.
 
 **Additive changes only** (`BACKWARD_COMPATIBILITY.md` §2, §7):

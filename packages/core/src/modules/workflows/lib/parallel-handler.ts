@@ -40,7 +40,7 @@ import {
 import * as stepHandler from './step-handler'
 import { branchToken, mergeTokenContext, type ExecutionToken } from './execution-token'
 import { WORKFLOW_ERROR_CONTEXT_KEY, buildErrorContextEntry, resolveStepFailureHandling } from './error-routing'
-import { mergeFailureDetails } from './runtime-error-message'
+import { mergeFailureDetails } from './workflow-failure-message'
 import { findDefinitionForInstance } from './find-definition'
 import { isSafeMappingTargetPath, safeGetNestedValue } from './safe-mapping-path'
 
