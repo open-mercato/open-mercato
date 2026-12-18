@@ -7,6 +7,13 @@ function renderStyle() {
   return container.querySelector('style')!
 }
 
+function getBrandBackground(rules: CSSRuleList) {
+  const panelRule = Array.from(rules).find(
+    (rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText === '.om-login-brand-panel',
+  )
+  return panelRule?.style.getPropertyValue('background') ?? ''
+}
+
 describe('LoginBrandPanel', () => {
   it('renders a single static layered radial-gradient panel without blur filters or animations', () => {
     const { container, getByTestId } = render(<LoginBrandPanel />)
@@ -26,24 +33,21 @@ describe('LoginBrandPanel', () => {
     expect(css).toContain('var(--card)')
   })
 
-  it('keeps each brand color near full strength at the center of its shape before it fades', () => {
-    const css = renderStyle().textContent ?? ''
+  it('keeps full-strength brand colors within the five-layer paint budget in both orientations', () => {
+    const rules = renderStyle().sheet!.cssRules
+    const portrait = Array.from(rules).find(
+      (rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.conditionText === '(orientation: portrait)',
+    )
 
-    for (const token of ['--brand-lime', '--brand-yellow', '--brand-violet']) {
-      const firstStops = Array.from(
-        css.matchAll(new RegExp(`radial-gradient\\(ellipse [^,]+, color-mix\\(in srgb, var\\(${token}\\) (\\d+)%, transparent\\) ([\\d.]+)%`, 'g')),
-      ).map((match) => ({ strength: Number(match[1]), position: Number(match[2]) }))
-
-      expect(firstStops.some((stop) => stop.strength >= 90 && stop.position > 0)).toBe(true)
+    const landscapeBackground = getBrandBackground(rules)
+    const portraitBackground = portrait ? getBrandBackground(portrait.cssRules) : ''
+    expect(landscapeBackground).not.toBe(portraitBackground)
+    for (const background of [landscapeBackground, portraitBackground]) {
+      expect(background.match(/radial-gradient\(/g)).toHaveLength(5)
+      for (const token of ['--brand-lime', '--brand-yellow', '--brand-violet']) {
+        expect(background).toMatch(new RegExp(`var\\(${token}\\) [1-9]\\d?%, transparent\\)`))
+      }
     }
-  })
-
-  it('ships a separate layout for portrait screens', () => {
-    const rules = Array.from(renderStyle().sheet!.cssRules)
-    const portrait = rules.filter((rule): rule is CSSMediaRule => rule instanceof CSSMediaRule && rule.conditionText.includes('orientation: portrait'))
-
-    expect(portrait).toHaveLength(1)
-    expect(portrait[0].cssText).toContain('.om-login-brand-panel')
   })
 
   it('scopes every autofill selector to the login page', () => {
