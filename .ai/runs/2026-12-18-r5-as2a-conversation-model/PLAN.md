@@ -16,7 +16,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec rev 6.6: re-land table, privacy paragraph, error codes and changelog | inline | done | 0ae727ff04 |
-| 2 | 2.1 | Conversation entities, schema migration, snapshot and data-exit allowlists | inline | todo | — |
+| 2 | 2.1 | Conversation entities, schema migration, snapshot and data-exit allowlists | inline | done | 47db6d36ed |
 | 2 | 2.2 | Privacy class assisted_selling.conversations with export handler and DI key | inline | todo | — |
 | 2 | 2.3 | Encryption maps and the encryption-map backfill migration | inline | todo | — |
 | 3 | 3.1 | Organization scope, cart access, rep participant and feature-check helpers | inline | todo | — |
@@ -76,6 +76,9 @@ Add the four conversation tables of assisted selling (threads, participants, mes
 19. **Settings.** AS1 `resolveEffectiveAssistedSellingSettings`; no row → `off` → `409 assisted_selling_unavailable`.
 20. **Upgrade note fragment**, never `UPGRADE_NOTES.md` (R9). **Refs #8893**, not "Fixes" (closed by #9064).
 21. **Optimistic locking.** All four tables carry `updated_at`; the list returns `updatedAt`. Threads become editable in AS2b (assign, locked, D-R5-AS10); messages and participants are append-only and proposals change through status-guarded transitions, so AS2a adds no lock.
+
+22. **Tenant return omissions.** `data-exit.ts` omits `tenant_id`, `request_digest`, `response_snapshot` and the two Phase 3 message columns `ai_input_flagged_at` / `ai_read_by_turn_id`. `assisted_selling_proposals.ai_pending_action_id` stays in the return: the omission list names the `ai_*` message columns only (spec §5.10 paragraph of Step 1.1).
+23. **Migration A order.** `db:generate` emits the tables alphabetically, so it differs in order only from the reference `Migration20261027150000`; the SQL differs exactly in `participant_id null`, `display_name null` and `nulls not distinct`, plus the hand-added `down()`.
 
 ## Audit findings that concern AS2a (`.ai/analysis/pre-implement-2026-09-22-assisted-selling-release-5.md`)
 
