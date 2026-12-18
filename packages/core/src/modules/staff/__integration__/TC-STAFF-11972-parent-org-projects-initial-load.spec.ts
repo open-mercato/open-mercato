@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login, setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import {
   apiRequestWithSelectedOrg,
@@ -83,27 +83,35 @@ test.describe('TC-STAFF-11972: time tracking projects list shows child-org proje
       ])
 
       const projectListUrls: string[] = []
-      await page.route('**/api/staff/timesheets/projects/kpis**', async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 400))
-        await route.continue()
-      })
-      page.on('request', (req) => {
+      const onSuperadminRequest = (req: { url: () => string; method: () => string }) => {
         const url = req.url()
         if (url.includes('/api/staff/timesheets/time-projects') && req.method() === 'GET') {
           projectListUrls.push(url)
         }
+      }
+      await page.route('**/api/staff/timesheets/projects/kpis**', async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        await route.continue()
       })
+      page.on('request', onSuperadminRequest)
+      const kpisDone = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === '/api/staff/timesheets/projects/kpis',
+      )
 
       await page.goto('/backend/staff/time-tracking/projects', { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(projectName)).toBeVisible({ timeout: 30_000 })
-      // Wait past delayed KPI resolution and verify the row is NOT overwritten by "Brak projektów"
-      await page.waitForTimeout(600)
+      // Wait for the delayed KPI response to settle and flush React renders; row must not be overwritten
+      await kpisDone
+      await page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      )
       await expect(page.getByText(projectName)).toBeVisible()
       expect(
         projectListUrls.some((url) => new URL(url).searchParams.get('mine') === '1'),
         `initial tab=all load must not send mine=1 (saw: ${projectListUrls.join(', ')})`,
       ).toBe(false)
 
+      page.off('request', onSuperadminRequest)
       await page.unroute('**/api/staff/timesheets/projects/kpis**')
 
       // 2. Non-superadmin multi-org manager with Parent selected (different from homeOrgId)

@@ -9,7 +9,7 @@ import {
 
 export const integrationMeta = { dependsOnModules: ['audit_logs', 'catalog'] }
 
-const POLISH_MONTH_RE = /\b(sty|lut|kwi|cze|lip|sie|wrz|paź|lis|gru)\b/i
+const POLISH_MONTH_RE = /(?:^|[^\p{L}])(sty|lut|kwi|maj|cze|lip|sie|wrz|paź|lis|gru)(?=$|[^\p{L}])/iu
 
 test.describe('TC-AUD-11909: audit log action names and dates follow active interface language (#11909)', () => {
   test('renders actions saved in Polish and English in the active UI locale and formats dates in English under a Polish browser locale', async ({
@@ -71,8 +71,12 @@ test.describe('TC-AUD-11909: audit log action names and dates follow active inte
       await expect(plSavedRowInEn).not.toContainText('Zaktualizuj produkt')
       await expect(enSavedRowInEn).toContainText('Update product')
 
-      // Dates on English UI must not fall back to Polish browser month abbreviations
+      // Dates on English UI must use English month names and not fall back to Polish browser abbreviations
       const enRowText = await plSavedRowInEn.innerText()
+      const currentEnShortMonth = new Intl.DateTimeFormat('en', { month: 'short' }).format(new Date())
+      expect(enRowText, `English UI audit row should include English month "${currentEnShortMonth}": ${enRowText}`).toContain(
+        currentEnShortMonth,
+      )
       expect(enRowText, `English UI audit row should not show Polish month abbreviation: ${enRowText}`).not.toMatch(
         POLISH_MONTH_RE,
       )

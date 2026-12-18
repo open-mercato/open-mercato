@@ -136,7 +136,7 @@ export function GroupPickerField({
     if (discoveredEntries.length > 0) {
       setResolvedGroups((prev) => {
         let changed = false
-        for (const [id, group] of discoveredEntries) {
+        for (const [id] of discoveredEntries) {
           const existing = prev[id]
           if (existing === undefined || existing === 'unknown') {
             changed = true
