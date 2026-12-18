@@ -259,7 +259,7 @@ An approval is consent to spend up to an amount in a currency (D-R5-3). It has t
 | `customer_id` | uuid | `customers.CustomerEntity.id`, FK id only. The **company** entity for a B2B buyer (§6.5 identity rule), so every buyer-side approver of that company sees the request |
 | `requested_by_actor_type` | text | `customer_user \| staff_user`. Release 5 writes only `customer_user`: only a buyer requests approval (proposals are never locked, cart K4). `staff_user` is reserved for a rep-authored request and no Release 5 route accepts it (X7) |
 | `requested_by_actor_id` | uuid | `customer_accounts.CustomerUser.id` or `auth.User.id`, per the actor type |
-| `subject_type` | text | `cart \| quote`. The cart is the one canonical subject of a purchase (D-R5-3); checkout reuses `Cart.approvalId` and creates no approval of its own. `quote` is reserved for approval at quote acceptance (D-R5-23), which is outside Release 5; nothing creates it yet |
+| `subject_type` | text | `cart \| quote`. The cart is the one canonical subject of a purchase (D-R5-3); checkout reuses `Cart.approvalId` and creates no approval of its own. `quote` is reserved for a future approval at quote acceptance and nothing creates it in Release 5; instead, `sales` binds the cart approval to a checkout quote and re-reads it at public acceptance through `customerPurchaseApprovalServiceFactory` (checkout §8.6, SA3) |
 | `subject_id` | uuid | |
 | `amount_gross` | `MoneyColumns`, `@Embedded(() => MoneyColumns, { prefix: 'amount_gross_' })`: `amount_gross_amount` numeric, `amount_gross_currency_code` text, `amount_gross_currency_decimal_places` integer | Snapshot at request time, on the cart's goods-gross basis (cart `totals.grandTotalGrossAmount`, no delivery; cart K1), in the subject's currency at the precision the caller's `Money` carries (stored exactly, not rounded: it is a consent ceiling, not a ledger amount). Taken from server-side cart totals, never from a request body. `amount_gross_currency_code` is the subject's currency; there is no separate `currency_code` column |
 | `approval_policy` | text | `buyer \| merchant \| both`, snapshotted from the resolved terms at creation. Changing the group's terms does not change the rules of a pending request |
@@ -1368,6 +1368,10 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 ---
 
 ## 18) Changelog
+
+### 2026-12-18 (Release 5 re-landing step SA3 implemented, #13164)
+
+- §5.6: the first `getApproval` consumer outside the cart. `sales` resolves `customerPurchaseApprovalServiceFactory` by name with `tryResolve` and a local structural type (no import edge from `@open-mercato/core` to this package), calls it with the public quote acceptance transaction's EntityManager, and compares `serializeMoney(amountGross)` as exact decimals. Absent service → the quote fails closed. `getApproval`, `ApprovalView.amountGross: Money`, `subjectType`, `subjectId`, `customerId` and `status` are now consumed by `sales` and must stay stable.
 
 ### 2026-12-17 (Release 5 re-landing step CG3b implemented, #12952)
 

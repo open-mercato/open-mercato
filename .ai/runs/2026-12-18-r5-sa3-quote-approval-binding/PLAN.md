@@ -17,7 +17,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec amendments: checkout §8.6 and §21, customer-groups §5.6 and §18 | inline | todo | — |
+| 1 | 1.1 | Spec amendments: checkout §8.6 and §21, customer-groups §5.6 and §18 | inline | done | pending |
 | 1 | 1.2 | Schema: SalesQuote.approvalRequirement, migration, snapshot | inline | todo | — |
 | 1 | 1.3 | lib/quoteApprovalRequirement.ts and lib/quoteApprovalLookup.ts with unit tests | inline | todo | — |
 | 1 | 1.4 | sales.quotes.create binds the requirement; update strips the claim; snapshot, restore, redo and duplicate | inline | todo | — |
