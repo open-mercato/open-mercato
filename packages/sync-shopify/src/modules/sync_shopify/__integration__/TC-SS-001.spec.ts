@@ -2,6 +2,8 @@ import path from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
+import { createCategoryFixture } from '@open-mercato/core/helpers/integration/catalogFixtures'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteEntityIfExists, readJsonSafe } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
@@ -180,7 +182,6 @@ async function fetchListItem(
 
 test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
   test('credentials, health, import, idempotency, and tenant scoping', async ({ request }) => {
-    test.setTimeout(300_000)
     const token = await getAuthToken(request, 'admin')
     const previousCredentialsResponse = await apiRequest(
       request,
@@ -206,6 +207,7 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
     const createdProductIds: string[] = []
     const createdPersonIds: string[] = []
     const createdOrderIds: string[] = []
+    const createdCategoryIds: string[] = []
     const runIds: string[] = []
 
     try {
@@ -228,6 +230,10 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       }
       if (stalePersonId) await deleteEntityIfExists(request, token, '/api/customers/people', stalePersonId)
       if (staleProductId) await deleteEntityIfExists(request, token, '/api/catalog/products', staleProductId)
+      for (const collectionGid of ['gid://shopify/Collection/9001', 'gid://shopify/Collection/9002']) {
+        const staleCategoryId = await findMappedLocalId('catalog_product_category', collectionGid, scope)
+        if (staleCategoryId) await deleteEntityIfExists(request, token, '/api/catalog/categories', staleCategoryId)
+      }
       await softDeleteScopedMappings(scope)
 
       const saveCredentials = await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {
@@ -274,6 +280,58 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       const productDetailBody = await fetchListItem(request, token, '/api/catalog/products', productId!)
       expect(productDetailBody).not.toBeNull()
       expect(String(productDetailBody?.title ?? '')).toContain('QA Shopify Import Product')
+
+      const existingCategoryId = await createCategoryFixture(request, token, {
+        name: `Shopify preserved category ${Date.now()}`,
+      })
+      createdCategoryIds.push(existingCategoryId)
+      const productUpdatedAt = productDetailBody?.updatedAt ?? productDetailBody?.updated_at
+      expect(typeof productUpdatedAt).toBe('string')
+      const assignExistingCategory = await apiRequest(request, 'PUT', '/api/catalog/products', {
+        token,
+        headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: String(productUpdatedAt) },
+        data: { id: productId, categoryIds: [existingCategoryId] },
+      })
+      expect(assignExistingCategory.status()).toBe(200)
+
+      const collectionsRunId = await startImport(request, token, 'collections')
+      runIds.push(collectionsRunId)
+      const collectionsSummary = await waitForCompletedRun(request, token, collectionsRunId)
+      expect(Number(collectionsSummary.failedCount ?? 0)).toBe(0)
+      expect(Number(collectionsSummary.createdCount ?? 0)).toBeGreaterThanOrEqual(2)
+
+      const categoryId = await findMappedLocalId('catalog_product_category', 'gid://shopify/Collection/9001', scope)
+      expect(categoryId).toMatch(/^[0-9a-f-]{36}$/i)
+      createdCategoryIds.push(categoryId!)
+      const categoryResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/catalog/categories?ids=${encodeURIComponent(categoryId!)}&pageSize=10`,
+        { token },
+      )
+      expect(categoryResponse.status()).toBe(200)
+      const categoryBody = await readJson(categoryResponse)
+      const categoryItems = Array.isArray(categoryBody.items) ? categoryBody.items as JsonRecord[] : []
+      expect(String(categoryItems[0]?.name ?? '')).toContain('QA Shopify Collection')
+
+      const smartCategoryId = await findMappedLocalId('catalog_product_category', 'gid://shopify/Collection/9002', scope)
+      expect(smartCategoryId).toMatch(/^[0-9a-f-]{36}$/i)
+      createdCategoryIds.push(smartCategoryId!)
+
+      const linkedProduct = await fetchListItem(request, token, '/api/catalog/products', productId!)
+      const categoryIds = Array.isArray(linkedProduct?.categoryIds) ? linkedProduct.categoryIds as string[] : []
+      expect(categoryIds).toEqual(expect.arrayContaining([existingCategoryId, categoryId, smartCategoryId]))
+
+      const repeatCollectionsRunId = await startImport(request, token, 'collections')
+      runIds.push(repeatCollectionsRunId)
+      const repeatCollectionsSummary = await waitForCompletedRun(request, token, repeatCollectionsRunId)
+      expect(Number(repeatCollectionsSummary.failedCount ?? 0)).toBe(0)
+      expect(Number(repeatCollectionsSummary.createdCount ?? 0)).toBe(0)
+      expect(Number(repeatCollectionsSummary.updatedCount ?? 0)).toBeGreaterThanOrEqual(2)
+      expect(await findMappedLocalId('catalog_product_category', 'gid://shopify/Collection/9001', scope)).toBe(categoryId)
+      expect(await findMappedLocalId('catalog_product_category', 'gid://shopify/Collection/9002', scope)).toBe(smartCategoryId)
+      const repeatedProduct = await fetchListItem(request, token, '/api/catalog/products', productId!)
+      expect(repeatedProduct?.categoryIds).toEqual(expect.arrayContaining([existingCategoryId, categoryId, smartCategoryId]))
 
       const variantListResponse = await apiRequest(
         request,
@@ -426,6 +484,9 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       }
       for (const productId of createdProductIds) {
         await deleteEntityIfExists(request, token, '/api/catalog/products', productId)
+      }
+      for (const categoryId of createdCategoryIds) {
+        await deleteEntityIfExists(request, token, '/api/catalog/categories', categoryId)
       }
       await softDeleteScopedMappings(scope).catch(() => undefined)
       await apiRequest(request, 'PUT', `/api/integrations/${INTEGRATION_ID}/credentials`, {

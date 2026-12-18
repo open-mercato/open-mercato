@@ -1,6 +1,7 @@
 import {
   DEFAULT_SHOPIFY_API_VERSION,
   SHOPIFY_API_VERSIONS,
+  type ShopifyCollectionNode,
   type ShopifyCustomerNode,
   type ShopifyMoney,
   type ShopifyOrderLineNode,
@@ -31,6 +32,7 @@ export type ShopifyClient = {
   listProducts(cursor: string | null, batchSize: number): Promise<ShopifyPage<ShopifyProductNode>>
   listCustomers(cursor: string | null, batchSize: number): Promise<ShopifyPage<ShopifyCustomerNode>>
   listOrders(cursor: string | null, batchSize: number): Promise<ShopifyPage<ShopifyOrderNode>>
+  listCollections(cursor: string | null, batchSize: number): Promise<ShopifyPage<ShopifyCollectionNode>>
 }
 
 export type ShopifyClientDeps = {
@@ -272,6 +274,29 @@ function mapProductShell(value: unknown): {
   }
 }
 
+function mapProductId(value: unknown): string | null {
+  return asString(asRecord(value)?.id)
+}
+
+function mapCollectionShell(value: unknown): {
+  collection: Omit<ShopifyCollectionNode, 'productIds'>
+  productsConnection: unknown
+} | null {
+  const record = asRecord(value)
+  const id = asString(record?.id)
+  if (!record || !id) return null
+  return {
+    collection: {
+      id,
+      title: asString(record.title) ?? 'Untitled collection',
+      handle: asString(record.handle) ?? id,
+      descriptionHtml: asString(record.descriptionHtml),
+      ruleBased: asRecord(record.ruleSet) !== null,
+    },
+    productsConnection: record.products,
+  }
+}
+
 function mapCustomer(value: unknown): ShopifyCustomerNode | null {
   const record = asRecord(value)
   const id = asString(record?.id)
@@ -467,6 +492,36 @@ const CUSTOMERS_QUERY = `
   }
 `
 
+const COLLECTIONS_QUERY = `
+  query ShopifyCollections($first: Int!, $after: String, $productFirst: Int!) {
+    collections(first: $first, after: $after, sortKey: UPDATED_AT) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id
+        title
+        handle
+        descriptionHtml
+        ruleSet { appliedDisjunctively }
+        products(first: $productFirst) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id }
+        }
+      }
+    }
+  }
+`
+
+const COLLECTION_PRODUCTS_QUERY = `
+  query ShopifyCollectionProducts($id: ID!, $first: Int!, $after: String) {
+    collection(id: $id) {
+      products(first: $first, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id }
+      }
+    }
+  }
+`
+
 const SHIPPING_LINE_FIELDS = `
   id
   title
@@ -643,6 +698,26 @@ export function createShopifyClient(
     }
   }
 
+  async function drainCollectionProducts(collectionId: string, firstPage: unknown): Promise<string[]> {
+    const first = pageOf(firstPage, mapProductId)
+    const productIds = [...first.nodes]
+    let cursor = first.endCursor
+    let hasNextPage = first.hasNextPage
+    while (hasNextPage) {
+      if (!cursor) throw new ShopifyClientError('Shopify returned another collection-products page without a cursor.')
+      const data = await graphql<{ collection?: { products?: unknown } }>(COLLECTION_PRODUCTS_QUERY, {
+        id: collectionId,
+        first: nestedPageSize,
+        after: cursor,
+      })
+      const page = pageOf(data.collection?.products, mapProductId)
+      productIds.push(...page.nodes)
+      cursor = page.endCursor
+      hasNextPage = page.hasNextPage
+    }
+    return productIds
+  }
+
   async function drainVariants(productId: string, firstPage: unknown): Promise<ShopifyVariantNode[]> {
     const first = pageOf(firstPage, mapVariant)
     const variants = [...first.nodes]
@@ -740,6 +815,29 @@ export function createShopifyClient(
         after: cursor,
       })
       return pageOf(data.customers, mapCustomer)
+    },
+    async listCollections(cursor, batchSize) {
+      const data = await graphql<{ collections?: unknown }>(COLLECTIONS_QUERY, {
+        first: clampBatchSize(batchSize),
+        after: cursor,
+        productFirst: nestedPageSize,
+      })
+      const page = readPageInfo(data.collections)
+      if (page.hasNextPage && !page.endCursor) {
+        throw new ShopifyClientError('Shopify returned another page without a cursor.')
+      }
+      const nodes: ShopifyCollectionNode[] = []
+      for (const raw of connectionNodes(data.collections)) {
+        const shell = mapCollectionShell(raw)
+        if (!shell) continue
+        const productIds = await drainCollectionProducts(shell.collection.id, shell.productsConnection)
+        nodes.push({ ...shell.collection, productIds })
+      }
+      return {
+        nodes,
+        endCursor: page.endCursor,
+        hasNextPage: page.hasNextPage,
+      }
     },
     async listOrders(cursor, batchSize) {
       const data = await graphql<{ orders?: unknown }>(ORDERS_QUERY, {
