@@ -26,7 +26,7 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => mockRunRouteMutationGuards(...args),
 }))
 
-type Row = Record<string, any>
+type Row = Record<string, unknown>
 let sessions: Row[] = []
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -90,13 +90,13 @@ function sessionRow(overrides: Row = {}): Row {
 }
 
 function makeContainer() {
-  const em: Row = {
+  const em = {
+    fork: (): unknown => em,
     findOne: jest.fn(async (_entity: unknown, where: Row) => {
       const row = sessions.find((entry) => entry.tokenHash === where.tokenHash && entry.deletedAt == null)
       return row ? { id: row.id, tenantId: row.tenantId, organizationId: row.organizationId, cartId: row.cartId } : null
     }),
   }
-  em.fork = () => em
   const registrations = (): Record<string, unknown> => ({
     em,
     cartService,

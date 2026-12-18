@@ -19,4 +19,3 @@
 - Decision: the review ran as an independent read-only subagent (om-code-review checklist). Its findings were checked against the code and fixed in 2.9-review-fix: per-IP limits fall back to token-hash keys without a client IP; create store-scope 404; consentFlags caps; 503 before the token peek.
 - Follow-up: the create-path mutation-guard identity (anonymous vs the identified buyer).
 - PR: https://github.com/open-mercato/open-mercato/pull/13102, flipped to ready; lock released after this commit.
-

@@ -3,9 +3,12 @@ import type { JobContext, QueuedJob } from '@open-mercato/queue'
 import { CheckoutSession, CheckoutSessionEvent } from '../../data/entities'
 import type { ExpireCheckoutSessionsJob } from '../expire-checkout-sessions.worker'
 
-type Row = Record<string, any>
+type Row = Record<string, unknown>
+type StoredSession = Row & { id: string; status: string; expiresAt: Date }
+type FindOptions = { limit: number }
+type Scope = { tenantId: string; organizationId: string }
 
-let sessions: Row[]
+let sessions: StoredSession[]
 let events: Row[]
 let failOn: Set<string>
 let interfere: ((id: string) => void) | null
@@ -17,15 +20,25 @@ function matches(row: Row, where: Row): boolean {
     if (key === 'deletedAt') return value === null ? row.deletedAt == null : row.deletedAt === value
     if (value && typeof value === 'object' && !(value instanceof Date)) {
       if ('$in' in value) return (value.$in as unknown[]).includes(row[key])
-      if ('$lt' in value) return row[key] < value.$lt
-      if ('$gt' in value) return row[key] > value.$gt
+      const actual = row[key]
+      if ('$lt' in value) {
+        return actual instanceof Date && value.$lt instanceof Date && actual.getTime() < value.$lt.getTime()
+      }
+      if ('$gt' in value) {
+        const expected = value.$gt
+        if (actual instanceof Date && expected instanceof Date) return actual.getTime() > expected.getTime()
+        return typeof actual === 'string' && typeof expected === 'string' && actual > expected
+      }
     }
-    if (value instanceof Date) return row[key]?.getTime() === value.getTime()
+    if (value instanceof Date) {
+      const actual = row[key]
+      return actual instanceof Date && actual.getTime() === value.getTime()
+    }
     return row[key] === value
   })
 }
 
-const mockFindWithDecryption = jest.fn(async (_em: unknown, _entity: unknown, where: Row, options: Row) =>
+const mockFindWithDecryption = jest.fn(async (_em: unknown, _entity: unknown, where: Row, options: FindOptions, _scope?: Scope) =>
   sessions
     .filter((row) => matches(row, where))
     .sort((left, right) => left.expiresAt.getTime() - right.expiresAt.getTime() || left.id.localeCompare(right.id))
@@ -33,7 +46,7 @@ const mockFindWithDecryption = jest.fn(async (_em: unknown, _entity: unknown, wh
     .map((row) => ({ ...row })))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...(args as [never, never, Row, Row])),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...(args as [never, never, Row, FindOptions, Scope?])),
 }))
 
 const mockEmitCheckoutEvent = jest.fn(async (..._args: unknown[]) => undefined)
@@ -55,7 +68,8 @@ const PAST = new Date('2026-12-18T08:00:00.000Z')
 const forbiddenResolves: string[] = []
 
 function makeEm() {
-  const em: Row = {
+  const em = {
+    fork: (): unknown => em,
     transactional: async (callback: (tx: unknown) => Promise<unknown>) => {
       const snapshot = { sessions: sessions.map((row) => ({ ...row })), events: [...events] }
       try {
@@ -66,7 +80,7 @@ function makeEm() {
         throw error
       }
     },
-    nativeUpdate: jest.fn(async (entity: unknown, where: Row, set: Row) => {
+    nativeUpdate: jest.fn(async (entity: unknown, where: Row & { id: string }, set: Row) => {
       expect(entity).toBe(CheckoutSession)
       interfere?.(where.id)
       if (failOn.has(where.id)) throw new Error('database unavailable')
@@ -83,11 +97,10 @@ function makeEm() {
     }),
     flush: jest.fn(async () => undefined),
   }
-  em.fork = () => em
   return em
 }
 
-let em: Row
+let em: ReturnType<typeof makeEm>
 
 function context(): JobContext & { resolve: <T = unknown>(name: string) => T } {
   return {
@@ -107,7 +120,7 @@ function job(payload: Partial<ExpireCheckoutSessionsJob> | null): QueuedJob<Expi
 }
 
 let counter = 0
-function seed(overrides: Row = {}): Row {
+function seed(overrides: Row = {}): StoredSession {
   counter += 1
   const row = {
     id: `session-${String(counter).padStart(3, '0')}`,

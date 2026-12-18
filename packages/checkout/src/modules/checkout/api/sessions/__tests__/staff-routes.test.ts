@@ -1,14 +1,16 @@
 /** @jest-environment node */
-type Row = Record<string, any>
+type Row = Record<string, unknown>
+type StoredRow = Row & { id: string; createdAt: Date }
+type ListOptions = { offset: number; limit: number }
 
-let sessions: Row[] = []
-let events: Row[] = []
+let sessions: StoredRow[] = []
+let events: StoredRow[] = []
 
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, value]) => (key === 'deletedAt' ? row.deletedAt == null : row[key] === value))
 }
 
-const mockFindAndCountWithDecryption = jest.fn(async (_em: unknown, _entity: unknown, where: Row, options: Row) => {
+const mockFindAndCountWithDecryption = jest.fn(async (_em: unknown, _entity: unknown, where: Row, options: ListOptions) => {
   const filtered = sessions
     .filter((row) => matches(row, where))
     .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
@@ -22,7 +24,7 @@ const mockFindWithDecryption = jest.fn(async (_em: unknown, _entity: unknown, wh
     .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime()))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findAndCountWithDecryption: (...args: unknown[]) => mockFindAndCountWithDecryption(...(args as [never, never, Row, Row])),
+  findAndCountWithDecryption: (...args: unknown[]) => mockFindAndCountWithDecryption(...(args as [never, never, Row, ListOptions])),
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...(args as [never, never, Row])),
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...(args as [never, never, Row])),
 }))
@@ -49,7 +51,7 @@ import { GET as listSessions, metadata as listMetadata } from '../route'
 import { GET as getSession, metadata as detailMetadata } from '../[id]/route'
 
 let counter = 0
-function seed(overrides: Row = {}): Row {
+function seed(overrides: Row = {}): StoredRow {
   counter += 1
   const row = {
     id: `aaaaaaaa-aaaa-4aaa-8aaa-${String(counter).padStart(12, '0')}`,
