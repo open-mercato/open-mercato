@@ -83,7 +83,11 @@ function reportMfaLoginFailure(
 export async function resolveLoginMfaAdmission(
   container: ResolverLike,
   identity: StaffSessionIdentity,
+<<<<<<< HEAD
   options: { source?: string } = {},
+=======
+  options: { source?: string; signIn?: SignInMfaIdentity; existingDeviceId?: string } = {},
+>>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
 ): Promise<LoginMfaAdmission> {
   const source = options.source ?? 'auth/login'
   if (readSecurityModuleConfig().mfa.emergencyBypass) {
@@ -110,7 +114,11 @@ export async function resolveLoginMfaAdmission(
       status: 'challenge',
       challengeId: challenge.challengeId,
       availableMethods: challenge.availableMethods,
-      pendingToken: issueStaffSessionToken(identity, { stage: 'pending' }),
+      pendingToken: issueStaffSessionToken(identity, {
+        stage: 'pending',
+        existingDeviceId: options.existingDeviceId,
+        recordsPasswordAttempt: Boolean(options.signIn),
+      }),
     }
   } catch (error) {
     if (isNoMfaMethodsConfiguredError(error)) return { status: 'not_required' }
