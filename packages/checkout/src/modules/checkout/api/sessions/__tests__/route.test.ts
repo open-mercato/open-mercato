@@ -169,7 +169,7 @@ describe('POST /api/checkout/sessions', () => {
     }))
     expect(execute).toHaveBeenCalledWith('checkout.session.create', expect.objectContaining({
       input: expect.objectContaining({ source: 'cart', cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
-      ctx: expect.objectContaining({ selectedOrganizationId: ORG_ID, auth: null }),
+      ctx: expect.objectContaining({ selectedOrganizationId: ORG_ID, tenantId: TENANT_ID, auth: null }),
     }))
     expect(runAfterSuccess).toHaveBeenCalledWith(SESSION_ID)
   })
