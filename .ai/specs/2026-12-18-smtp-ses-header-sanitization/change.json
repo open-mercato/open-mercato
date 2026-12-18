@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-18-smtp-ses-header-sanitization",
+  "title": "SMTP/SES adapters pass caller-supplied from/replyTo/subject unsanitized",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/smtp-ses-header-sanitization",
+  "stages": {
+    "diagnose": {
+      "status": "pending"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/channel-smtp && npx jest src/modules/channel_smtp/lib/__tests__/adapter.test.ts -t 'header sanitization' && cd ../channel-ses && npx jest src/modules/channel_ses/lib/__tests__/adapter.test.ts -t 'header sanitization'",
+    "red": {
+      "state": "3b8b31ede400",
+      "code": 1,
+      "at": "2026-12-18T22:32:15.347Z"
+    }
+  }
+}
