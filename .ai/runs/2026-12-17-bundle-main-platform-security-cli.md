@@ -641,8 +641,8 @@ head `93e058d1aecb3f6405d55d7e801cf0c3d1d889d3`, fresh normal atomic claim.
 
 ### Phase 13: Keep linked-person assertions inside the People table
 
-- [ ] 13.1 Carry only the exact five canonical TC-CRM-088 corrections from b4391b9b234c51788a828217b82c9c565d22e4b1, preserving original author/date and full source trailer.
-- [ ] 13.2 Run the two closest existing unit suites and actual supported managed whole TC-CRM-088 native API/browser qualification with all normal guards, 12GiB build, hosted Enterprise flags and caller CRUD cache=true; retain raw source/dependency/build/runtime fences and all later oracles.
+- [x] 13.1 Carry only the exact five canonical TC-CRM-088 corrections from b4391b9b234c51788a828217b82c9c565d22e4b1, preserving original author/date and full source trailer. — 95428c9fb0; exact canonical113c4e blob.
+- [x] 13.2 Run the two closest existing unit suites and actual supported managed whole TC-CRM-088 native API/browser qualification with all normal guards, 12GiB build, hosted Enterprise flags and caller CRUD cache=true; retain raw source/dependency/build/runtime fences and all later oracles. — 95428c9fb0; units17/17, native2/2 firstattempt/0skip/0flaky, scoped ESLint passed.
 - [ ] 13.3 Ordinary existing-PR branch push after fresh head/reset/ownership checks; update existing outcome/body/current-head triage/rationale; record CI without waiting, clean only own runtime/dependencies, then release original candidate and exact lease by CAS LAST.
 
 The original test blob f33992d, people route, table wrapper/shared section and both
@@ -663,3 +663,54 @@ follow-up qualifies only the whole TC088 file; it is not another full-bundle
 review/QA round. Full exact-head hosted CI, independent review and human QA remain
 outstanding/unwaived. Step13.3 is external terminal work after the final source
 commit, recorded in root Assets platform-crm-selector-followup.md/json.
+
+
+### Phase 13 verification and external terminal handback
+
+Actual private own-source Node24.22.3/Yarn4.17.1 immutable original-lock bootstrap
+succeeded. Existing better-sqlite3/cpu-features compile warnings from node-gyp's
+header downloader were resolved using exact24.22.3 headers and rebuilding only
+those locked native packages; no manifest/lock/dependency changes. Private
+checkout/dependencies/build/Yarn/Jest/header caches live under/tmp to protect
+home free space. Existing cached Playwright1228 browser binaries are read only.
+
+Actual unchanged DealPeopleSection.test.tsx and deals/[id]/people/__tests__/route.test.ts:
+17passed/0failed/0skipped in4.639s; scoped TC088 ESLint passed. Authoritative
+`yarn mercato test:integration TC-CRM-088.spec.ts --no-reuse-env --verbose --screenshots`
+ran the committed entire file through the normal managed CLI, under Cezheavy,
+normal12GiB and all guards: package134 build, generation/rebuild, app production
+compile/TypeScript, ownPG16.16 initialization and real readiness all passed.
+Whole TC088:2passed/0failed/0skipped/0flaky, both firstattempt,17.291s;
+API1.064s and UI9.641s. The UI reached prefilter Decoy, matching/nonmatching
+rows, name/recency sorting, unlink/surviving linkedAt equality, create-and-link,
+server linkage and stale conflict. Recency screenshot and final screenshot
+are retained with raw JSON/logs; trace/retry/config remain unchanged.
+
+Own resolver/appDir/generated/builtCLI/dependency fences were verified before
+services/run/stop. Built CLI sourcemap contents exactly match own committed
+source. Actual generation/build/init/runtime/Playwright environments carry all
+six hosted Enterprise flags true, caller CRUD cache=true, optimistic-lock=all,
+12GiB and no typecheck/prebuilt bypass. Native source/environment fingerprint
+is retained. All committed manifests and lock remain byte-identical.
+
+Supported CLI finally stopped own runtime/PG; explicit supported stop reports
+already-stopped. Own PG was bound only to127.0.0.1. No foreign service/database,
+credential/configuration or source was touched. Raw proof and actual cleanup
+are in root Assets platform-crm-selector-followup.md/json and this run's Assets.
+
+Bounded author-side exact-diff review finds no issues; no independent approval
+or human-QA waiver is claimed. Only TC088 and this existing plan change; all
+other tracked blobs/runtime/CLI/quota/harness/credits are exact93e. Original
+plan prefix/12-source ledger and immutable ancestry remain intact. Historical
+3native/15passes stay9ec with scoped applicability; this2case follow-up is not
+another full-bundle review/QA round. Full exact-head hosted CI, independent
+review and human QA remain outstanding and unwaived.
+
+Step13.3 is external work after this last source commit: fresh normal
+head/reset/owner fences, ordinary existingPRbranch push, existing single
+outcome/body/current-headtriage/rationale update, exactCI snapshot without
+waiting, own scratch/dependency cleanup, original candidate released and
+owninprogress removal; exact expected-SHA lease CAS release is LAST. Final
+publication/cleanup proof is external, and no source/PR write follows release.
+Root independently accepts and owns subsequent CI. No other PR mutation,
+base push/merge, force push, new dependency or guard/budget change occurred.
