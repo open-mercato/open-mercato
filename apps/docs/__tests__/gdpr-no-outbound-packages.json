@@ -111,7 +111,7 @@
     "reason": "Stores attachment objects through local filesystem APIs under the configured storage root. No remote storage client is used."
   },
   "storefront-ui": {
-    "reason": "Provides storefront design tokens and React components. The package makes no outbound requests."
+    "reason": "Storefront design tokens, styles, and React primitives with no outbound network clients."
   },
   "ui": {
     "reason": "React component library and backend UI primitives; issues only relative same-origin API requests via apiCall."
