@@ -5,6 +5,7 @@ import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ContentLayout } from '../components/ContentLayout'
 import { resolvePublicLegalPage } from '../../lib/publicPageResolver'
+import { resolvePublicPageAccount } from '../../lib/publicPageAccount'
 import { LegalMarkdownBody } from '../../lib/renderLegalMarkdown'
 
 export const dynamic = 'force-dynamic'
@@ -24,7 +25,10 @@ export default async function TermsPage() {
       return { headers: null, container: null }
     }),
   ])
-  const resolved = await resolvePublicLegalPage('terms', { ...requestScope, locale })
+  const [resolved, isAuthenticated] = await Promise.all([
+    resolvePublicLegalPage('terms', { ...requestScope, locale }),
+    resolvePublicPageAccount(requestScope.container),
+  ])
 
   const defaultSiteName = translate('content.legal.defaultSiteName', 'Service')
   const siteName = resolved.siteName || defaultSiteName
@@ -54,11 +58,16 @@ export default async function TermsPage() {
 
   return (
     <ContentLayout
+      isAuthenticated={isAuthenticated}
       title={pageTitle}
       intro={intro}
       siteName={siteName}
       banner={banner}
       labels={{
+        account: translate('content.legal.account', 'Account'),
+        profile: translate('content.legal.profile', 'Profile'),
+        settings: translate('content.legal.settings', 'Settings'),
+        logout: translate('content.legal.logout', 'Logout'),
         home: homeLabel,
         login: translate('content.legal.login', 'Login'),
         terms: translate('content.legal.terms', 'Terms'),

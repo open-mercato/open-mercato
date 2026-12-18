@@ -6,7 +6,7 @@ import {
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoByLogId, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 
 type Item = Record<string, unknown>
 
@@ -47,7 +47,7 @@ async function listOffers(productId: string): Promise<Item[]> {
   })
 }
 
-async function readProductTitle(request: APIRequestContext, token: string, productId: string): Promise<unknown> {
+async function readProduct(request: APIRequestContext, token: string, productId: string): Promise<Item | undefined> {
   const response = await apiRequest(
     request,
     'GET',
@@ -55,7 +55,11 @@ async function readProductTitle(request: APIRequestContext, token: string, produ
     { token },
   )
   expect(response.ok(), `Failed to read product: ${response.status()}`).toBeTruthy()
-  return (await readJsonSafe<{ items?: Item[] }>(response))?.items?.[0]?.title
+  return (await readJsonSafe<{ items?: Item[] }>(response))?.items?.[0]
+}
+
+async function readProductTitle(request: APIRequestContext, token: string, productId: string): Promise<unknown> {
+  return (await readProduct(request, token, productId))?.title
 }
 
 async function updateProduct(request: APIRequestContext, token: string, data: Item) {
@@ -316,6 +320,114 @@ test.describe('TC-CAT-UNDO-003 product update undo keeps offers created later', 
       for (const channelId of channelIds) {
         await deleteGeneralEntityIfExists(request, token, '/api/sales/channels', channelId)
       }
+    }
+  })
+
+  test('redo keeps fields edited after the undo while reapplying the original update (#11910)', async ({ request }) => {
+    const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
+    let token: string | null = null
+    let productId: string | null = null
+    const channelIds: string[] = []
+
+    try {
+      token = await getAuthToken(request, 'admin')
+      channelIds.push(await createChannel(request, token, `qa-redo-11910-a-${stamp}`))
+      channelIds.push(await createChannel(request, token, `qa-redo-11910-b-${stamp}`))
+      const originalTitle = `QA Redo 11910 ${stamp}`
+      const updatedTitle = `${originalTitle} v2`
+      const originalDescription = `Original description ${stamp}`
+      const editedDescription = `Edited description after undo ${stamp}`
+
+      productId = await createProductFixture(request, token, {
+        title: originalTitle,
+        sku: `QA-REDO-11910-${stamp}`,
+      })
+      await updateProduct(request, token, {
+        id: productId,
+        description: originalDescription,
+      })
+      const existingOfferId = await createOffer(request, token, {
+        productId,
+        channelId: channelIds[0],
+        title: `Base offer ${stamp}`,
+      })
+
+      // Simulate full-form update: changes title & adds channel offer while carrying unchanged description.
+      const operation = await updateProduct(request, token, {
+        id: productId,
+        title: updatedTitle,
+        description: originalDescription,
+        offers: [
+          { channelId: channelIds[0], title: `Base offer ${stamp}` },
+          { channelId: channelIds[1], title: `Added offer ${stamp}` },
+        ],
+      })
+
+      await undoOk(request, token, operation.undoToken, 'undo product update')
+      expect(await readProductTitle(request, token, productId)).toBe(originalTitle)
+
+      // Edit description independently after undo.
+      await updateProduct(request, token, {
+        id: productId,
+        title: originalTitle,
+        description: editedDescription,
+      })
+
+      // Redo the original update: title and added channel offer come back, edited description stays.
+      const replay = await redoOk(request, token, operation.logId, 'redo product update')
+      const afterRedo = await readProduct(request, token, productId)
+      expect(afterRedo?.title).toBe(updatedTitle)
+      expect(afterRedo?.description).toBe(editedDescription)
+      const offersAfterRedo = await listOffers(productId)
+      expect(offersAfterRedo.map((entry) => entry.id)).toContain(existingOfferId)
+      expect(offersAfterRedo).toHaveLength(2)
+
+      // Undoing the redo reverts title/offer while keeping the edited description.
+      await undoOk(request, token, expectId(replay.undoToken, 'redo undo token'), 'undo redone update')
+      const afterUndoRedo = await readProduct(request, token, productId)
+      expect(afterUndoRedo?.title).toBe(originalTitle)
+      expect(afterUndoRedo?.description).toBe(editedDescription)
+    } finally {
+      await deleteCatalogProductIfExists(request, token, productId)
+      for (const channelId of channelIds) {
+        await deleteGeneralEntityIfExists(request, token, '/api/sales/channels', channelId)
+      }
+    }
+  })
+
+  test('redo refuses with 409 when a field changed by the update was also edited after undo (#11910)', async ({ request }) => {
+    const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
+    let token: string | null = null
+    let productId: string | null = null
+
+    try {
+      token = await getAuthToken(request, 'admin')
+      const originalTitle = `QA Redo Conflict ${stamp}`
+      const firstUpdatedTitle = `${originalTitle} v2`
+      const conflictingTitle = `${originalTitle} manual edit`
+      productId = await createProductFixture(request, token, {
+        title: originalTitle,
+        sku: `QA-REDO-CONFLICT-${stamp}`,
+      })
+
+      const operation = await updateProduct(request, token, {
+        id: productId,
+        title: firstUpdatedTitle,
+      })
+      await undoOk(request, token, operation.undoToken, 'undo product update')
+      await updateProduct(request, token, {
+        id: productId,
+        title: conflictingTitle,
+      })
+
+      const redoRes = await redoByLogId(request, token, operation.logId)
+      expect(redoRes.status()).toBe(409)
+      const redoBody = await readJsonSafe<{ code?: string; error?: string }>(redoRes)
+      expect(redoBody?.code).toBe('catalog.errors.redoConflict')
+      expect(redoBody?.error).toBeTruthy()
+      expect(await readProductTitle(request, token, productId)).toBe(conflictingTitle)
+    } finally {
+      await deleteCatalogProductIfExists(request, token, productId)
     }
   })
 })

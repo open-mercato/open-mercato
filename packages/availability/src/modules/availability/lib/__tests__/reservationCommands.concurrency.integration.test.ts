@@ -29,6 +29,7 @@ import {
   type ReleaseAvailabilityResult,
   type ReserveAvailabilityResult,
 } from '../reservationCommands'
+import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant } from './reservationCatalogFixture'
 import '../../commands/reservations'
 
 type RecordedEvent = { eventId: string; payload: Record<string, unknown> }
@@ -217,6 +218,7 @@ describeWithPostgres('availability.reserve and availability.release on real Post
 
   async function seedProfile(scope: Scope, catalogProductId: string, catalogVariantId: string, safetyStock = 0): Promise<void> {
     const em = activeOrm().em.fork()
+    await seedCatalogVariant(em, scope, catalogProductId, catalogVariantId)
     em.create(ProductInventoryProfile, {
       ...scope,
       catalogProductId,
@@ -318,6 +320,7 @@ describeWithPostgres('availability.reserve and availability.release on real Post
       pool: { min: 0, max: PARALLEL_CALLERS * 3 + 4 },
     })) as TestOrm
     await orm.schema.create()
+    await orm.em.fork().execute(CATALOG_VARIANTS_TABLE_SQL)
     availabilityProviderRegistry.register({ id: 'wms', getAvailability: async () => ({ byItem: {} }) })
     container = buildContainer()
   }, 180_000)
