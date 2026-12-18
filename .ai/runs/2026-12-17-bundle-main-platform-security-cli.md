@@ -632,3 +632,34 @@ currentCI snapshot and original candidate released/in-progress removed; exact
 expected-SHA lease compare-and-delete is LAST. Final completion/cleanup evidence
 is external in platform-common-test-followup.md/json. No source/PR write follows
 lease release. Root owns independent acceptance and later CI; no CI wait.
+
+
+## Commissioned CRM selector correctness follow-up — 2026-12-18
+
+Owner: run `c19af448-bb50-4d75-992f-2a147c580ab0`; trusted starting public
+head `93e058d1aecb3f6405d55d7e801cf0c3d1d889d3`, fresh normal atomic claim.
+
+### Phase 13: Keep linked-person assertions inside the People table
+
+- [ ] 13.1 Carry only the exact five canonical TC-CRM-088 corrections from b4391b9b234c51788a828217b82c9c565d22e4b1, preserving original author/date and full source trailer.
+- [ ] 13.2 Run the two closest existing unit suites and actual supported managed whole TC-CRM-088 native API/browser qualification with all normal guards, 12GiB build, hosted Enterprise flags and caller CRUD cache=true; retain raw source/dependency/build/runtime fences and all later oracles.
+- [ ] 13.3 Ordinary existing-PR branch push after fresh head/reset/ownership checks; update existing outcome/body/current-head triage/rationale; record CI without waiting, clean only own runtime/dependencies, then release original candidate and exact lease by CAS LAST.
+
+The original test blob f33992d, people route, table wrapper/shared section and both
+closest unit files exactly match the accepted failure packet. Header/page blobs
+1442639/d060397 match that packet's current-main snapshot; differences from the
+failed privacy source only wire deal-status vocabulary, leaving the person chip
+outside the People table unchanged. No equivalent correction exists at93e.
+Canonical b439 also edits hierarchy7700 and a different plan: neither is ported.
+Only this test and this existing plan may change. The correction scopes four
+list assertions through the existing personRow helper and proves Decoy visible
+before filtering. All API/security/tenant/sort/linkedAt/unlink/create/stale-conflict
+and cleanup assertions, production/runtime/CLI/quota/harness/lock/configuration
+and the12-source credit ledger remain unchanged. No timeout/retry/skip or guard
+changes, new dependencies, other PR writes, selfapproval or QA waiver.
+
+Historical3native/15passes remain tied to9ec with scoped applicability. This
+follow-up qualifies only the whole TC088 file; it is not another full-bundle
+review/QA round. Full exact-head hosted CI, independent review and human QA remain
+outstanding/unwaived. Step13.3 is external terminal work after the final source
+commit, recorded in root Assets platform-crm-selector-followup.md/json.
