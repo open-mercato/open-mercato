@@ -14,11 +14,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CustomerActivity, CustomerDictionaryEntry, CustomerInteraction, CustomerEntity } from '../data/entities'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-<<<<<<< HEAD
-=======
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 import {
   interactionCreateSchema,
   interactionUpdateSchema,
@@ -44,7 +41,7 @@ import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceRecordGoneIsConflict, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
@@ -159,7 +156,7 @@ async function ensureInteractionMutationAccess(
   const currentUserId = ctx.auth?.isApiKey ? null : ctx.auth?.sub ?? null
   const personEntityId = 'entityId' in interaction
     ? interaction.entityId
-    : typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
+    : typeof interaction.entity === 'string' ? interaction.entity : interaction.entity?.id ?? null
   const visibility = {
     interactionType: interaction.interactionType,
     visibility: interaction.visibility,
@@ -169,13 +166,6 @@ async function ensureInteractionMutationAccess(
     channelId: interaction.channelId,
   }
   const scope = { tenantId: interaction.tenantId, organizationId: interaction.organizationId }
-<<<<<<< HEAD
-  const sharedConversations = await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
-  const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
-  if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
-    const { translate } = await resolveTranslations()
-    throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
-=======
   if (isEmailHiddenFrom(visibility)) {
     const sharedConversations = personEntityId
       ? await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
@@ -185,7 +175,6 @@ async function ensureInteractionMutationAccess(
       const { translate } = await resolveTranslations()
       throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
     }
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
   }
 
   if (LEGACY_ACTIVITY_WRITE in ctx && interaction.source !== CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE) {
@@ -659,7 +648,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
         ctx, trx, entity.tenantId, entity.organizationId, parsed.interactionType, false, enforceSelectableType,
       )
-      await ensureLegacyActivityType(ctx, trx, scope, organizationIds, parsed.interactionType)
+      await ensureLegacyActivityType(ctx, trx, entity, organizationIds, parsed.interactionType)
       const inapplicableCore = findInapplicableCoreFields(behavior, parsed)
       const customKeys = Object.keys(custom).length
         ? await loadApplicableCustomFieldKeys(trx, entity.tenantId, organizationIds, behavior)

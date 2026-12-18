@@ -612,8 +612,6 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Fully compliant**: Approved for implementation planning.
 
 ## Changelog
-<<<<<<< HEAD
-=======
 ### 2026-12-09
 
 - Declared `customers.interactions.view` on the legacy todos reader and preserved `customers.view` there for existing roles, user ACLs and API keys through 0.12.x (#11192). Migrate principals intended to read CRM interactions before 0.13.0.
@@ -627,7 +625,6 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 ### 2026-11-21
 - Enforce canonical interaction permissions on compatibility activity writes (#9158). Preserve writes to legacy activities and restrict newly selected activity types to the legacy activity catalog.
 
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 ### 2026-10-29
 - Preserve verified historical authors during legacy activity promotion and unchanged update references, with focused command and HTTP regressions. New assignments still require live same-tenant users.
 

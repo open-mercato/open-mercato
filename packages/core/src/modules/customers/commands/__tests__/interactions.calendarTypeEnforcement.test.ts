@@ -61,12 +61,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { calendarEventTypes } from '../../calendar-event-types'
-<<<<<<< HEAD
-=======
 import { CustomerDictionaryEntry } from '../../data/entities'
 import type { InteractionBodyFormat } from '../../data/validators'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE, LEGACY_ACTIVITY_WRITE } from '../../lib/interactionCompatibility'
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 import '../interactions'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -128,8 +125,6 @@ beforeEach(() => {
 })
 
 describe('interaction calendar-type command enforcement', () => {
-<<<<<<< HEAD
-=======
   it('accepts a custom legacy activity type inherited from an ancestor organization', async () => {
     const { em, context } = makeContext([ANCESTOR_ORG])
     const adapterContext = { ...context, [LEGACY_ACTIVITY_WRITE]: true }
@@ -201,7 +196,6 @@ describe('interaction calendar-type command enforcement', () => {
     expect(setCustomFieldsIfAnyMock).not.toHaveBeenCalled()
   })
 
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
   it('reuses a caller transaction without opening or committing a second transaction', async () => {
     const { em, context } = makeContext()
     const transactionalEm = Object.assign(em, {
