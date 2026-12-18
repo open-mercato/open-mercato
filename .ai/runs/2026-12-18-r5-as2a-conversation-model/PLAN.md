@@ -25,6 +25,7 @@
 | 4 | 4.1 | Playwright TC-ASSIST-002 staff threads API | inline | done | 880467b858 |
 | 4 | 4.2 | Playwright TC-ASSIST-003 encryption-map backfill | inline | done | 66e8faa3b8 |
 | 4 | 4.3 | Upgrade note fragment assisted-selling-conversations | inline | done | bacf6ae650 |
+| 5 | 5.1-review-fix | Review fixes: translated error keys, command reads org scope from ctx, org filter on the open-thread lookup, TC-ASSIST-002 cart cleanup order | inline | done | d4da76083c |
 
 ## Goal
 

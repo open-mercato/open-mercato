@@ -274,7 +274,7 @@ describe('POST /api/assisted_selling/threads', () => {
     expect(await response.json()).toEqual({ ok: true, result: openResult })
     const [commandId, options] = mockCommandBusExecute.mock.calls[0] as [string, { input: FakeRow; ctx: FakeRow }]
     expect(commandId).toBe('assisted_selling.thread.open')
-    expect(options.input).toEqual({ tenantId: TENANT_ID, organizationIds: [ORG_ID, CART_ORG_ID], cartId: CART_ID, message: 'Hello' })
+    expect(options.input).toEqual({ tenantId: TENANT_ID, cartId: CART_ID, message: 'Hello' })
     expect(options.ctx).toMatchObject({ selectedOrganizationId: CART_ORG_ID, organizationIds: [ORG_ID, CART_ORG_ID] })
   })
 

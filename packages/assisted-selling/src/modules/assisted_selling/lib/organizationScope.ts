@@ -37,7 +37,7 @@ export async function resolveAssistedSellingOrganizationIds(params: ResolveScope
   } catch (err) {
     getTelemetryRuntime()?.reportError(err, { module: 'assisted_selling', code: 'assisted_selling.scope_resolution_failed' })
     throw new CrudHttpError(503, {
-      error: '[internal] organization scope could not be resolved',
+      error: 'assisted_selling.errors.organization_scope_unavailable',
       code: 'organization_scope_unavailable',
     })
   }

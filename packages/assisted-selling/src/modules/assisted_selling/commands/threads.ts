@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   AssistedSellingMessage,
@@ -22,7 +22,6 @@ const OPEN_THREAD_UNIQUE_INDEX = 'assisted_selling_threads_open_buyer_cart_uniqu
 
 export type AssistedSellingThreadOpenInput = {
   tenantId: string
-  organizationIds: string[] | null
   cartId: string
   message?: string
 }
@@ -52,7 +51,7 @@ export async function findOpenThreadByBuyerCart(
   return findOneWithDecryption(
     em,
     AssistedSellingThread,
-    { tenantId: scope.tenantId, buyerCartId, status: 'open', deletedAt: null },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId, buyerCartId, status: 'open', deletedAt: null },
     undefined,
     scope,
   )
@@ -83,7 +82,7 @@ export function toResult(
 
 function threadAlreadyOpen(threadId: string | null): CrudHttpError {
   return new CrudHttpError(409, {
-    error: '[internal] thread_already_open',
+    error: 'assisted_selling.errors.thread_already_open',
     code: 'thread_already_open',
     threadId,
   })
@@ -95,31 +94,31 @@ const openThreadCommand: CommandHandler<AssistedSellingThreadOpenInput, Assisted
   async execute(input, ctx: CommandRuntimeContext) {
     ensureTenantScope(ctx, input.tenantId)
     const actorId = ctx.auth?.sub
-    if (!actorId) throw forbidden('[internal] opening a thread requires an authenticated staff principal')
+    if (!actorId) throw new CrudHttpError(403, { error: 'assisted_selling.errors.forbidden', code: 'forbidden' })
 
     const cartService = resolveCartService(ctx.container)
     if (!cartService?.getForOrganizations) {
       throw new CrudHttpError(503, {
-        error: '[internal] cartService.getForOrganizations is not available',
+        error: 'assisted_selling.errors.cart_read_unavailable',
         code: 'cart_read_unavailable',
       })
     }
     const cart = await cartService.getForOrganizations({
       tenantId: input.tenantId,
-      organizationIds: input.organizationIds,
+      organizationIds: ctx.organizationIds ?? null,
       cartId: input.cartId,
     })
     if (!cart || cart.tenantId !== input.tenantId || cart.kind !== 'basket') {
-      throw notFound('[internal] cart not found')
+      throw new CrudHttpError(404, { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' })
     }
 
     await requireAssistedSellingFeatures(ctx, ASSISTED_SELLING_THREAD_OPEN_FEATURES, cart.organizationId)
 
     if (cart.status !== 'active') {
-      throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
+      throw new CrudHttpError(409, { error: 'assisted_selling.errors.cart_not_active', code: 'cart_not_active', status: cart.status })
     }
     if (!cart.storeId) {
-      throw new CrudHttpError(400, { error: '[internal] store_required', code: 'store_required' })
+      throw new CrudHttpError(400, { error: 'assisted_selling.errors.store_required', code: 'store_required' })
     }
 
     const scope = { tenantId: input.tenantId, organizationId: cart.organizationId }
@@ -130,7 +129,7 @@ const openThreadCommand: CommandHandler<AssistedSellingThreadOpenInput, Assisted
 
     const settings = await resolveEffectiveAssistedSellingSettings(em, { ...scope, storeId: cart.storeId })
     if (settings.mode !== 'rep') {
-      throw new CrudHttpError(409, { error: '[internal] assisted_selling_unavailable', code: 'assisted_selling_unavailable' })
+      throw new CrudHttpError(409, { error: 'assisted_selling.errors.assisted_selling_unavailable', code: 'assisted_selling_unavailable' })
     }
 
     const now = new Date()

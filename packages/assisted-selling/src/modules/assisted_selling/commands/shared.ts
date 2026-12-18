@@ -1,5 +1,5 @@
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
@@ -19,13 +19,13 @@ export async function requireAssistedSellingFeatures(
 ): Promise<void> {
   const auth = ctx.auth
   if (!auth?.sub || !auth.tenantId) {
-    throw forbidden(`[internal] this action requires an authenticated principal holding "${features.join('", "')}"`)
+    throw new CrudHttpError(403, { error: 'assisted_selling.errors.forbidden', code: 'forbidden' })
   }
   const rbac = ctx.container.resolve<RbacService | null>('rbacService')
   const granted =
     !!rbac && (await rbac.userHasAllFeatures(auth.sub, features, { tenantId: auth.tenantId, organizationId }))
   if (!granted) {
-    throw forbidden(`[internal] missing required feature(s) "${features.join('", "')}"`)
+    throw new CrudHttpError(403, { error: 'assisted_selling.errors.forbidden', code: 'forbidden' })
   }
 }
 

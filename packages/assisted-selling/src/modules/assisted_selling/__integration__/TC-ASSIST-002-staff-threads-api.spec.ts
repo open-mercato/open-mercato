@@ -382,7 +382,10 @@ test('TC-ASSIST-002: staff open and list of selling conversations', async ({ req
   } finally {
     await deleteConversationRows({ tenantId: tenantActor?.tenantId ?? null, cartIds });
     await deleteSettingsFixtures([storeA?.storeId, storeB?.storeId, homeStore?.storeId]);
-    for (const cartId of cartIds) await deleteCartRowIfExists(cartId);
+    await withClient(async (client) => {
+      await client.query(`update carts set kind = 'basket', proposed_to_cart_id = null where id = any($1::uuid[]) and kind = 'proposal'`, [cartIds]);
+    }).catch(() => undefined);
+    for (const cartId of [...cartIds].reverse()) await deleteCartRowIfExists(cartId);
     await cleanupCartStorefrontFixture(request, adminToken, homeStore);
     await cleanupCartStorefrontFixture(request, builderB?.token ?? null, storeB);
     await cleanupCartStorefrontFixture(request, tenantActor?.token ?? null, storeA);

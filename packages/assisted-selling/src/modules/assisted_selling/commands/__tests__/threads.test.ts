@@ -104,6 +104,7 @@ function makeCtx(options: {
   rbac?: ReturnType<typeof makeRbac> | null
   cartService?: unknown
   userId?: string | null
+  organizationIds?: string[] | null
 }): CommandRuntimeContext {
   const services: Record<string, unknown> = {
     em: options.em,
@@ -121,13 +122,13 @@ function makeCtx(options: {
     },
     auth: options.userId === null ? null : { sub: options.userId ?? REP_USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
     selectedOrganizationId: ORG_ID,
-    organizationIds: [ORG_ID, CART_ORG_ID],
+    organizationIds: options.organizationIds === undefined ? [ORG_ID, CART_ORG_ID] : options.organizationIds,
     organizationScope: null,
   } as unknown as CommandRuntimeContext
 }
 
 const repUser = { id: REP_USER_ID, tenantId: TENANT_ID, deletedAt: null, name: 'Rep One', email: 'rep@example.com' }
-const baseInput = { tenantId: TENANT_ID, organizationIds: [ORG_ID, CART_ORG_ID], cartId: CART_ID }
+const baseInput = { tenantId: TENANT_ID, cartId: CART_ID }
 
 function settings(mode: 'rep' | 'off') {
   return { mode, proposalTtlSeconds: 259200, maxProposalLines: 50, conversationRetentionDays: 365, idleCloseDays: 30 }
@@ -219,9 +220,9 @@ describe('assisted_selling.thread.open', () => {
   it('answers 404 for a cart outside the caller organizations or a proposal cart', async () => {
     const { em } = makeFakeEm()
     const outside = await rejection(
-      openThreadCommand.execute({ ...baseInput, organizationIds: [OTHER_ORG_ID] }, makeCtx({ em, cartService: makeCartService(activeCart) })),
+      openThreadCommand.execute(baseInput, makeCtx({ em, cartService: makeCartService(activeCart), organizationIds: [OTHER_ORG_ID] })),
     )
-    expect(outside.status).toBe(404)
+    expect(outside).toMatchObject({ status: 404, body: { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' } })
 
     const proposal = await rejection(
       openThreadCommand.execute(baseInput, makeCtx({ em, cartService: makeCartService({ ...activeCart, kind: 'proposal' }) })),
@@ -263,7 +264,7 @@ describe('assisted_selling.thread.open', () => {
   })
 
   it('answers 409 thread_already_open with the existing thread id', async () => {
-    const existing = { id: 'existing-thread', tenantId: TENANT_ID, buyerCartId: CART_ID, status: 'open', deletedAt: null }
+    const existing = { id: 'existing-thread', tenantId: TENANT_ID, organizationId: CART_ORG_ID, buyerCartId: CART_ID, status: 'open', deletedAt: null }
     const { em } = makeFakeEm({ threads: [existing] })
     const error = await rejection(openThreadCommand.execute(baseInput, makeCtx({ em, cartService: makeCartService(activeCart) })))
     expect(error).toMatchObject({ status: 409, body: { code: 'thread_already_open', threadId: 'existing-thread' } })
@@ -294,7 +295,7 @@ describe('assisted_selling.thread.open', () => {
     })
     const { em, stores } = makeFakeEm({ users: [repUser] }, violation)
     em.flush.mockImplementationOnce(async () => {
-      stores.threads.push({ id: 'winner-thread', tenantId: TENANT_ID, buyerCartId: CART_ID, status: 'open', deletedAt: null })
+      stores.threads.push({ id: 'winner-thread', tenantId: TENANT_ID, organizationId: CART_ORG_ID, buyerCartId: CART_ID, status: 'open', deletedAt: null })
       throw violation
     })
 

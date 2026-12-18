@@ -189,7 +189,7 @@ async function readBasketForCaller(caller: CallerContext, cartId: string): Promi
   const cartService = resolveCartService(caller.container)
   if (!cartService?.getForOrganizations) {
     throw new CrudHttpError(503, {
-      error: '[internal] cartService.getForOrganizations is not available',
+      error: 'assisted_selling.errors.cart_read_unavailable',
       code: 'cart_read_unavailable',
     })
   }
@@ -199,7 +199,7 @@ async function readBasketForCaller(caller: CallerContext, cartId: string): Promi
     cartId,
   })
   if (!cart || cart.tenantId !== caller.tenantId || cart.kind !== 'basket') {
-    throw new CrudHttpError(404, { error: '[internal] cart not found' })
+    throw new CrudHttpError(404, { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' })
   }
   return cart
 }
@@ -241,7 +241,6 @@ export async function POST(req: Request, routeCtx?: RouteContext) {
       {
         input: {
           tenantId: caller.tenantId,
-          organizationIds: caller.organizationIds,
           cartId: body.cartId,
           message: body.message,
         },
