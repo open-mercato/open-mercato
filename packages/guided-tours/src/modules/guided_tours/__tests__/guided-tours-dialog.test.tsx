@@ -160,3 +160,34 @@ describe('GuidedToursDialog', () => {
     expect(apiCallMock).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('GuidedToursDialogHost focus return', () => {
+  it.each(['Escape', 'Close'])('returns focus to the connected profile trigger after %s', async (action) => {
+    apiCallMock.mockResolvedValue(ok([]))
+    const { default: GuidedToursDialogHost } = await import('../widgets/injection/dialog-host/widget.client')
+    const { openGuidedToursDialog } = await import('../lib/dialog-event')
+    const trigger = document.createElement('button')
+    trigger.dataset.testid = 'profile-dropdown-trigger'
+    const menu = document.createElement('div')
+    menu.dataset.testid = 'profile-dropdown'
+    const menuItem = document.createElement('button')
+    menu.append(menuItem)
+    document.body.append(trigger, menu)
+    try {
+      render(<GuidedToursDialogHost context={{}} data={{}} />)
+      menuItem.focus()
+      await act(async () => {
+        openGuidedToursDialog()
+        menu.remove()
+      })
+      const dialog = await screen.findByTestId('guided-tours-dialog')
+      if (action === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' })
+      else fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true })[0])
+      await waitFor(() => expect(document.activeElement).toBe(trigger))
+      expect(trigger.isConnected).toBe(true)
+    } finally {
+      trigger.remove()
+      menu.remove()
+    }
+  })
+})
