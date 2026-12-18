@@ -24,6 +24,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { isCustomerProfileEntityType } from './customer-profile-parent'
 import { isAddressCustomFieldHost } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 
 const logger = createLogger('query_index').child({ component: 'reindex-batch' })
@@ -213,8 +214,7 @@ export async function upsertIndexBatch(
     ).catch(() => undefined)
   }
 
-  const shouldMergeCustomerEntity =
-    entityType === 'customers:customer_person_profile' || entityType === 'customers:customer_company_profile'
+  const shouldMergeCustomerEntity = isCustomerProfileEntityType(entityType)
 
   let customerEntitiesById: Map<string, AnyRow> | null = null
   if (shouldMergeCustomerEntity) {

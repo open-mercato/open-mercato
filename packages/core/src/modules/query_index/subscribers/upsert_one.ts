@@ -153,6 +153,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
 
           if (indexDelta === undefined) {
             if (isActive && (result.created || result.revived)) indexDelta = 1
+            else if (!doc && result.existed && !result.wasDeleted) indexDelta = -1
             else indexDelta = 0
           }
 
@@ -182,8 +183,13 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
 
       const bus = ctx.resolve<any>('eventBus')
       const eventScope = { entityType, recordId, organizationId, tenantId }
-      await bus.emitEvent('query_index.vectorize_one', eventScope, { rethrowHandlerErrors: true })
-      await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      const indexedDoc = (result as UpsertIndexResult | null)?.doc ?? null
+      if (indexedDoc) {
+        await bus.emitEvent('query_index.vectorize_one', eventScope, { rethrowHandlerErrors: true })
+        await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      } else {
+        await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true, ...searchEventScope })
+      }
       if (!suppressCoverage && coverageDelayMs !== undefined && coverageDelayMs >= 0) {
         await bus.emitEvent('query_index.coverage.refresh', {
           entityType,
@@ -221,6 +227,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
 
       if (indexDelta === undefined) {
         if (isActive && (result.created || result.revived)) indexDelta = 1
+        else if (!doc && result.existed && !result.wasDeleted) indexDelta = -1
         else indexDelta = 0
       }
 
@@ -280,8 +287,12 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
         await reindexSearchTokensForRecord(em, { ...eventScope, doc: resolvedDoc, searchTokenDoc })
       }
       const bus = ctx.resolve<any>('eventBus')
-      await bus.emitEvent('query_index.vectorize_one', eventScope)
-      await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+      if (resolvedDoc) {
+        await bus.emitEvent('query_index.vectorize_one', eventScope)
+        await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+      } else {
+        await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+      }
     } catch (error) {
       await recordIndexerError(
         { em },
