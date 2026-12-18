@@ -361,6 +361,32 @@ describe('CompanyLinkTypeSettings', () => {
       cancelText: 'Close',
     })
     expect(mockApiCall).not.toHaveBeenCalled()
+    await waitFor(() => expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(2))
+  })
+
+  it('scrolls to the section when the page is opened on its anchor and stops retrying once unmounted', async () => {
+    const originalScrollIntoView = Element.prototype.scrollIntoView
+    const originalHash = window.location.hash
+    const scrollIntoView = jest.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    window.location.hash = '#company-link-types'
+    jest.useFakeTimers()
+    try {
+      const view = render(<CompanyLinkTypeSettings />)
+      expect(scrollIntoView).toHaveBeenCalledTimes(1)
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+      expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByTestId('company-link-type-settings'))
+      act(() => { jest.advanceTimersByTime(400) })
+      expect(scrollIntoView).toHaveBeenCalledTimes(3)
+      view.unmount()
+      act(() => { jest.advanceTimersByTime(2000) })
+      expect(scrollIntoView).toHaveBeenCalledTimes(3)
+    } finally {
+      jest.useRealTimers()
+      window.location.hash = originalHash
+      if (originalScrollIntoView) Element.prototype.scrollIntoView = originalScrollIntoView
+      else delete (Element.prototype as Partial<Element>).scrollIntoView
+    }
   })
 
   it('deletes an unused type after a confirmation with the optimistic-lock header', async () => {

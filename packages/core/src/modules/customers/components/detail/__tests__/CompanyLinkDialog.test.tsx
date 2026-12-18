@@ -92,6 +92,19 @@ beforeEach(() => {
 })
 
 describe('CompanyLinkDialog add mode', () => {
+  it('forgets the direction when another type is chosen', async () => {
+    const agency: CompanyLinkTypeOption = { ...FRANCHISE, id: 'type-agency', name: 'Agency', parentLabel: 'Principal', childLabel: 'Agent' }
+    renderDialog({ types: [FRANCHISE, agency] })
+    await screen.findByTestId('company-link-dialog')
+    fireEvent.change(screen.getByTestId('company-link-type'), { target: { value: 'type-franchise' } })
+    fireEvent.click(screen.getByTestId('company-link-company-is-parent'))
+    expect(screen.getByTestId('company-link-company-is-parent').getAttribute('data-state')).toBe('checked')
+    fireEvent.change(screen.getByTestId('company-link-type'), { target: { value: 'type-agency' } })
+    expect(screen.getByTestId('company-link-company-is-parent').getAttribute('data-state')).toBe('unchecked')
+    expect(screen.getByTestId('company-link-company-is-child').getAttribute('data-state')).toBe('unchecked')
+    expect(screen.getByRole('radiogroup', { name: 'Self Co is the' })).toBeTruthy()
+  })
+
   it('asks for the type and direction before the company and preselects neither', async () => {
     const { onSubmit } = renderDialog()
     const dialog = await screen.findByTestId('company-link-dialog')

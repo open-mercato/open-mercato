@@ -99,6 +99,7 @@ export function CompanyLinksSection({
   const [typesStatus, setTypesStatus] = React.useState<LinkTypesStatus>('loading')
   const [rows, setRows] = React.useState<CompanyLinkRow[]>([])
   const [total, setTotal] = React.useState(0)
+  const [totalIsFiltered, setTotalIsFiltered] = React.useState(false)
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = React.useState('')
   const [linkTypeFilter, setLinkTypeFilter] = React.useState<string | null>(null)
@@ -161,6 +162,11 @@ export function CompanyLinksSection({
   }, [companyOrganizationId, reloadToken, typesLoadErrorLabel])
 
   React.useEffect(() => {
+    if (!linkTypeFilter || typesStatus === 'loading') return
+    if (!types.some((type) => type.id === linkTypeFilter)) setLinkTypeFilter(null)
+  }, [linkTypeFilter, types, typesStatus])
+
+  React.useEffect(() => {
     let cancelled = false
     setLoading(true)
     setError(null)
@@ -178,6 +184,7 @@ export function CompanyLinksSection({
         setRows(items.map((item) => normalizeCompanyLinkRow(item as Record<string, unknown>)).filter((row): row is CompanyLinkRow => row !== null))
         const nextTotal = typeof payload?.total === 'number' ? payload.total : 0
         setTotal(nextTotal)
+        setTotalIsFiltered(Boolean(appliedSearch || linkTypeFilter))
         if (typeof payload?.page === 'number' && payload.page !== page) setPage(payload.page)
         if (!appliedSearch && !linkTypeFilter) reportTotal(nextTotal)
         setLoaded(true)
@@ -327,15 +334,17 @@ export function CompanyLinksSection({
           const row = info.row.original
           return (
             <div className="flex items-center gap-2">
-              <Link
-                href={relatedCompanyHref(row.relatedCompany.id)}
-                className="max-w-56 whitespace-normal break-words font-medium text-foreground hover:underline md:max-w-md"
-                onClick={(event) => event.stopPropagation()}
-              >
-                {row.relatedCompany.displayName}
-              </Link>
+              <div className="min-w-40 max-w-56 md:min-w-0 md:max-w-md">
+                <Link
+                  href={relatedCompanyHref(row.relatedCompany.id)}
+                  className="whitespace-normal break-words font-medium text-foreground hover:underline"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {row.relatedCompany.displayName}
+                </Link>
+              </div>
               {canManage ? (
-                <div className="md:hidden" data-testid="company-link-row-actions-inline">
+                <div className="md:hidden" data-actions-cell data-testid="company-link-row-actions-inline">
                   {renderRowActions(row)}
                 </div>
               ) : null}
@@ -429,7 +438,7 @@ export function CompanyLinksSection({
         <LoadingMessage label={t('customers.companyLinks.loading', 'Loading relationships…')} />
       ) : error ? (
         <ErrorMessage label={error} action={retryButton} />
-      ) : total === 0 && !isFiltered ? (
+      ) : total === 0 && !isFiltered && !totalIsFiltered ? (
         typesStatus === 'failed' ? null : typesStatus === 'ready' && types.length === 0 ? (
           <TabEmptyState
             title={t('customers.companyLinks.emptyTitle', 'No relationships yet')}

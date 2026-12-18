@@ -335,6 +335,44 @@ describe('CompanyLinksSection', () => {
     expect(screen.queryByTestId('type-filter')).toBeNull()
   })
 
+  it('keeps the table while a cleared filter with no matches is reloading', async () => {
+    let releaseUnfiltered: (() => void) | null = null
+    let holdUnfiltered = false
+    mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/company-link-types')) return { items: [FRANCHISE_TYPE, PARTNER_TYPE] }
+      if (url.includes('linkTypeId=type-partner')) return { items: [], total: 0, page: 1, pageSize: 20, totalPages: 1 }
+      if (holdUnfiltered) await new Promise<void>((resolve) => { releaseUnfiltered = resolve })
+      return { items: [CHILD_ROW], total: 1, page: 1, pageSize: 20, totalPages: 1 }
+    })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.change(screen.getByTestId('type-filter'), { target: { value: 'type-partner' } })
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Related Retail' })).toBeNull())
+    holdUnfiltered = true
+    fireEvent.change(screen.getByTestId('type-filter'), { target: { value: 'all' } })
+    await waitFor(() => expect(releaseUnfiltered).not.toBeNull())
+    expect(screen.queryByTestId('empty-state')).toBeNull()
+    expect(screen.getByTestId('type-filter')).toBeTruthy()
+    await act(async () => releaseUnfiltered?.())
+    expect(await screen.findByRole('link', { name: 'Related Retail' })).toBeTruthy()
+  })
+
+  it('drops the type filter when its type is gone', async () => {
+    let types: unknown[] = [FRANCHISE_TYPE, PARTNER_TYPE]
+    mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/company-link-types')) return { items: types }
+      return { items: [CHILD_ROW], total: 1, page: 1, pageSize: 20, totalPages: 1 }
+    })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.change(screen.getByTestId('type-filter'), { target: { value: 'type-partner' } })
+    await waitFor(() => expect(linksUrls().at(-1)).toContain('linkTypeId=type-partner'))
+    types = [FRANCHISE_TYPE]
+    act(() => emitAppEvent({ sourceCompanyEntityId: COMPANY_ID, targetCompanyEntityId: 'company-related' }))
+    await waitFor(() => expect(screen.queryByTestId('type-filter')).toBeNull())
+    await waitFor(() => expect(linksUrls().at(-1)).not.toContain('linkTypeId'))
+  })
+
   it('shows the empty state with an add action when types exist', async () => {
     mockApi({ types: [FRANCHISE_TYPE], links: [] })
     renderSection()

@@ -1012,7 +1012,7 @@
   "customers.companyLinkTypes.errors.dependencyTypeLocked": "Die Abhängigkeitsart kann nicht geändert werden, solange Beziehungen diesen Typ verwenden.",
   "customers.companyLinkTypes.errors.duplicateName": "Ein Beziehungstyp mit diesem Namen existiert bereits.",
   "customers.companyLinkTypes.errors.idRequired": "Die ID des Beziehungstyps ist erforderlich",
-  "customers.companyLinkTypes.errors.inUse": "Dieser Beziehungstyp wird von {{count}} Beziehungen verwendet. Entfernen Sie diese zuerst.",
+  "customers.companyLinkTypes.errors.inUse": "Dieser Beziehungstyp wird verwendet (Beziehungen: {{count}}). Entfernen Sie diese zuerst.",
   "customers.companyLinkTypes.errors.labelsRequired": "Für einen Typ Übergeordnet → Untergeordnet sind beide Bezeichnungen erforderlich.",
   "customers.companyLinkTypes.errors.loadFailed": "Die Beziehungstypen konnten nicht geladen werden.",
   "customers.companyLinkTypes.errors.notFound": "Beziehungstyp nicht gefunden.",

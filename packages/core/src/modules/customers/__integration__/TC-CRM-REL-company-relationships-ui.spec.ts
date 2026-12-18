@@ -164,6 +164,11 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
       expect(narrowActionsBox, 'row actions are rendered at 390 px').not.toBeNull()
       expect(narrowActionsBox!.x, 'row actions start on screen at 390 px').toBeGreaterThanOrEqual(0)
       expect(narrowActionsBox!.x + narrowActionsBox!.width, 'row actions end on screen at 390 px').toBeLessThanOrEqual(390)
+      await narrowActions.click()
+      await expect(page.getByRole('menuitem', { name: 'Remove' })).toBeVisible()
+      await expect(page.getByTestId('company-link-dialog'), 'opening the menu does not start an edit').toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('menuitem', { name: 'Remove' })).toHaveCount(0)
       if (desktopViewport) await page.setViewportSize(desktopViewport)
 
       await openRowAction(page, outletRow, 'Edit')

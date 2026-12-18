@@ -1012,7 +1012,7 @@
   "customers.companyLinkTypes.errors.dependencyTypeLocked": "The dependency type cannot change while relationships use this type.",
   "customers.companyLinkTypes.errors.duplicateName": "A relationship type with this name already exists.",
   "customers.companyLinkTypes.errors.idRequired": "Relationship type id is required",
-  "customers.companyLinkTypes.errors.inUse": "This relationship type is used by {{count}} relationships. Remove them first.",
+  "customers.companyLinkTypes.errors.inUse": "This relationship type is in use (relationships: {{count}}). Remove them first.",
   "customers.companyLinkTypes.errors.labelsRequired": "Parent and child labels are required for a parent → child type.",
   "customers.companyLinkTypes.errors.loadFailed": "Failed to load relationship types.",
   "customers.companyLinkTypes.errors.notFound": "Relationship type not found.",

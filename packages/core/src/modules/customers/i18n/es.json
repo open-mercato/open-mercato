@@ -1012,7 +1012,7 @@
   "customers.companyLinkTypes.errors.dependencyTypeLocked": "El tipo de dependencia no puede cambiar mientras haya relaciones que usen este tipo.",
   "customers.companyLinkTypes.errors.duplicateName": "Ya existe un tipo de relación con este nombre.",
   "customers.companyLinkTypes.errors.idRequired": "El id del tipo de relación es obligatorio",
-  "customers.companyLinkTypes.errors.inUse": "Este tipo de relación lo usan {{count}} relaciones. Elimínalas primero.",
+  "customers.companyLinkTypes.errors.inUse": "Este tipo de relación está en uso (relaciones: {{count}}). Elimínalas primero.",
   "customers.companyLinkTypes.errors.labelsRequired": "Un tipo principal → dependiente requiere ambas etiquetas.",
   "customers.companyLinkTypes.errors.loadFailed": "No se pudieron cargar los tipos de relación.",
   "customers.companyLinkTypes.errors.notFound": "No se encontró el tipo de relación.",

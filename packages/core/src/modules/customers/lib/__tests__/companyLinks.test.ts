@@ -82,7 +82,7 @@ describe('companyLinkError', () => {
     const error = await companyLinkError('company_link_type_in_use', { count: 3 }, { count: 3 })
     expect(error.status).toBe(409)
     expect(error.body).toEqual({
-      error: 'This relationship type is used by 3 relationships. Remove them first.',
+      error: 'This relationship type is in use (relationships: 3). Remove them first.',
       code: 'company_link_type_in_use',
       count: 3,
     })
@@ -630,18 +630,16 @@ describe('seedDefaultCompanyLinkTypes', () => {
     ])
     expect(persisted.some((row) => row.dependencyType === 'parent_child')).toBe(false)
     expect(em.flush).toHaveBeenCalledTimes(1)
-    expect(em.count).toHaveBeenCalledWith(CustomerCompanyLinkType, {
-      tenantId: SCOPE.tenantId,
-      organizationId: SCOPE.organizationId,
-      normalizedName: 'partner',
-      deletedAt: null,
-    })
   })
 
-  it('is idempotent when a type with the same normalized name exists', async () => {
+  it('leaves an organization alone once it has had any relationship type, deleted ones included', async () => {
     const { em, persisted } = makeSeedEm(1)
     await expect(seedDefaultCompanyLinkTypes(em as unknown as EntityManager, SCOPE)).resolves.toBe(0)
     expect(persisted).toEqual([])
     expect(em.flush).not.toHaveBeenCalled()
+    expect(em.count).toHaveBeenCalledWith(CustomerCompanyLinkType, {
+      tenantId: SCOPE.tenantId,
+      organizationId: SCOPE.organizationId,
+    })
   })
 })

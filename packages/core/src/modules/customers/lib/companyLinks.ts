@@ -58,7 +58,7 @@ const ERRORS: Record<CompanyLinkErrorCode, ErrorDefinition> = {
   company_link_type_in_use: {
     status: 409,
     key: 'customers.companyLinkTypes.errors.inUse',
-    fallback: 'This relationship type is used by {{count}} relationships. Remove them first.',
+    fallback: 'This relationship type is in use (relationships: {{count}}). Remove them first.',
   },
   company_link_type_not_found: {
     status: 404,
@@ -574,18 +574,16 @@ export const DEFAULT_COMPANY_LINK_TYPES: Array<{
 }> = [{ nameKey: 'customers.companyLinkTypes.defaults.partner', fallbackName: 'Partner', dependencyType: 'equal' }]
 
 export async function seedDefaultCompanyLinkTypes(em: EntityManager, scope: CompanyLinkScope): Promise<number> {
+  const existing = await em.count(CustomerCompanyLinkType, {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  if (existing > 0) return 0
   const { translate } = await resolveTranslations()
   let created = 0
   for (const seed of DEFAULT_COMPANY_LINK_TYPES) {
     const name = translate(seed.nameKey, seed.fallbackName)
     const normalizedName = normalizeCompanyLinkTypeName(name)
-    const existing = await em.count(CustomerCompanyLinkType, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      normalizedName,
-      deletedAt: null,
-    })
-    if (existing > 0) continue
     em.persist(
       em.create(CustomerCompanyLinkType, {
         tenantId: scope.tenantId,

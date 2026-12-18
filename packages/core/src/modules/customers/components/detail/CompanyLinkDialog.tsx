@@ -93,6 +93,7 @@ export function CompanyLinkDialog({
   onSubmit,
 }: CompanyLinkDialogProps) {
   const t = useT()
+  const directionLabelId = React.useId()
   const [value, setValue] = React.useState<CompanyLinkFormValue>(EMPTY_FORM)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -175,7 +176,10 @@ export function CompanyLinkDialog({
         <div className="space-y-4 py-2">
           <div className="space-y-2">
             <Label htmlFor="company-link-type">{t('customers.companyLinks.form.type', 'Relationship type')}</Label>
-            <Select value={value.linkTypeId ?? ''} onValueChange={(next) => update({ linkTypeId: next })}>
+            <Select
+              value={value.linkTypeId ?? ''}
+              onValueChange={(next) => update(link ? { linkTypeId: next } : { linkTypeId: next, relatedRole: null })}
+            >
               <SelectTrigger id="company-link-type" data-testid="company-link-type">
                 <SelectValue placeholder={t('customers.companyLinks.form.typePlaceholder', 'Choose a relationship type')} />
               </SelectTrigger>
@@ -190,10 +194,10 @@ export function CompanyLinkDialog({
           </div>
           {selectedType && isDirected ? (
             <div className="space-y-2">
-              <Label>{directionLabel}</Label>
+              <Label id={directionLabelId}>{directionLabel}</Label>
               <RadioGroup
                 value={companyRole}
-                aria-label={directionLabel}
+                aria-labelledby={directionLabelId}
                 disabled={submitting}
                 onValueChange={(next) => update({ relatedRole: next === 'parent' ? 'child' : 'parent' })}
               >

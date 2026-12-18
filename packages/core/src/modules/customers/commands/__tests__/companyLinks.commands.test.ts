@@ -348,7 +348,7 @@ describe('customers.company_link_types.delete', () => {
     const error = await captureError(deleteType.execute({ id: type.id }, makeCtx(store)))
     expect(error).toMatchObject({
       status: 409,
-      body: { code: 'company_link_type_in_use', count: 2, error: 'This relationship type is used by 2 relationships. Remove them first.' },
+      body: { code: 'company_link_type_in_use', count: 2, error: 'This relationship type is in use (relationships: 2). Remove them first.' },
     })
     expect(type.deletedAt).toBeNull()
   })

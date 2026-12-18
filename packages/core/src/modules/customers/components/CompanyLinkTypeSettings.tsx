@@ -221,6 +221,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
           confirmText: false,
           cancelText: t('customers.companyLinkTypes.inUse.close', 'Close'),
         })
+        void loadTypes()
         return
       }
       const confirmed = await confirm({
