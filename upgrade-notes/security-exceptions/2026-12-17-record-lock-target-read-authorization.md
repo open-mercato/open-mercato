@@ -2,12 +2,13 @@
 surface: Record Locks acquire, heartbeat, validate and conflict notification target-read authorization
 classification: STABLE API authorization behavior
 pr: 12984
+waiver_by: pkarw
 spec: .ai/specs/enterprise/2026-06-09-record-locks-unified-coverage.md
 ---
 
-# Record-lock target-read authorization — exception pending
+# Record-lock target-read authorization
 
-**Status: PENDING named human core-team acknowledgment. This record requests the Emergency Security Exception; it does not grant it. No human waiver or approval is recorded.**
+**Status: Deprecation steps 1–3 waived by core-team member [@pkarw on PR #12984](https://github.com/open-mercato/open-mercato/pull/12984#issuecomment-7838919816). Steps 4–5 still apply.**
 
 ## Protected surface and qualifying argument
 
