@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-send-as-user-crm-metadata-hints",
+  "title": "Public send-as-user route lets callers forge CRM person and visibility hints",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/send-as-user-crm-metadata-hints",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:13:23.560Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/communication_channels/__tests__/send-as-user-crm-hints.route.test.ts",
+    "red": {
+      "state": "06d783b070b8",
+      "code": 1,
+      "at": "2026-12-18T23:12:23.440Z"
+    }
+  }
+}
