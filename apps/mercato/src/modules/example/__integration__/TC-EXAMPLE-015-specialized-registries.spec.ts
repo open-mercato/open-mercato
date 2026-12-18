@@ -11,6 +11,7 @@ import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFix
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
+import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import type { QueryEngine, QueryOptions } from '@open-mercato/shared/lib/query/types'
 import {
@@ -341,6 +342,7 @@ test.describe('TC-EXAMPLE-015: the nine specialized registries have real local c
     })
 
     try {
+      installNextSubpathResolveHook()
       await bootstrapFromAppRoot(resolveAppRoot())
       const created = await apiRequest(request, 'POST', TODOS_API, {
         token,
