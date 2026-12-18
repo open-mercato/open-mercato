@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec amendments: AV2b-D1, lock order, recovery locks, stock_lost notification rules | inline | todo | — |
+| 1 | 1.1 | Spec amendments: AV2b-D1, lock order, recovery locks, stock_lost notification rules | inline | done | — |
 | 1 | 1.2 | wms: shared gate lock helper, lockOrderDemandInTransaction and findReservationsByIds | inline | todo | — |
 | 1 | 1.3 | wms: convertInTransaction with covering claims, partial release and key rebuild | inline | todo | — |
 | 1 | 1.4 | availability: commit schema, committed event, stock-lost notification type, i18n and docs registry | inline | todo | — |
