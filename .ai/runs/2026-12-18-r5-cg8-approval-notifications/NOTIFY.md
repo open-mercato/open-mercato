@@ -22,3 +22,7 @@
 ## 2026-12-18T21:41:07Z — final gate
 - Steps 2.1–3.2 done. `customers` added to optionalRequires with CG4's label key and texts after the coupling check reported R1:customer_groups:customers.
 - Final gate: build, generate, typecheck, build:app, i18n, coupling, money, docs registry, lint:ds and pg-integration pass; `yarn test` failures are all pre-existing (final-gate-checks.md). Playwright first run is CI.
+
+## 2026-12-18T21:50:59Z — review pass and run end
+- om-auto-review-pr --autofix (inherited claim): blocker merge conflict with main (CG4 merged) resolved; major missing tableInventory.generated.ts row fixed; minor raw transport error in logs fixed; nit stale upgrade-note line removed. Re-review: no remaining findings (comment reviews; self-approval impossible).
+- PR flipped to ready, left in `review`. Lock released after this commit.
