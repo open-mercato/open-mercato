@@ -106,8 +106,10 @@ export async function enforceCheckoutRateLimit(options: {
   resolveResource?: () => Promise<CheckoutQuotaResource | null>
   /** The bucket key itself, e.g. a per-session key; skips the IP, slug and resource keys. */
   keyOverride?: string
+  /** The bucket key when no client IP is known and no resource resolves, instead of one shared fallback bucket. */
+  noClientIpKey?: string
 }): Promise<NextResponse | null> {
-  const { req, container, config, namespace, errorMessage, posture, checkoutSlug, resolveResource, keyOverride } = options
+  const { req, container, config, namespace, errorMessage, posture, checkoutSlug, resolveResource, keyOverride, noClientIpKey } = options
   if (keyOverride !== undefined && checkoutSlug !== undefined) {
     throw new Error('[internal] enforceCheckoutRateLimit: keyOverride cannot be combined with checkoutSlug')
   }
@@ -143,7 +145,11 @@ export async function enforceCheckoutRateLimit(options: {
       return localizeUnavailable(await checkRateLimit(rateLimiter, config, linkKey, errorMessage, checkOptions))
     }
     const resource = clientIp ? null : await resolveResource?.() ?? null
-    const key = clientIp ? `${namespace}:${clientIp}` : buildResourceQuotaKey(namespace, resource)
+    const key = clientIp
+      ? `${namespace}:${clientIp}`
+      : !resource && noClientIpKey !== undefined
+        ? noClientIpKey
+        : buildResourceQuotaKey(namespace, resource)
     return localizeUnavailable(await checkRateLimit(rateLimiter, config, key, errorMessage, checkOptions))
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, { module: 'checkout', code: 'checkout.rate_limit_failed' })
@@ -215,4 +221,9 @@ export const checkoutSessionOtherGetRateLimitConfig = readEndpointRateLimitConfi
 /** A per-session bucket key (§13): keyed by the token hash, never the token. */
 export function buildCheckoutSessionScopedRateLimitKey(namespace: string, tokenHash: string): string {
   return `${namespace}:session:${tokenHash}`
+}
+
+/** A per-cart bucket for session create when no client IP is known; keyed by the cart token's hash, never the token. */
+export function buildCheckoutCartScopedRateLimitKey(namespace: string, cartToken: string): string {
+  return `${namespace}:cart:${createHash('sha256').update(cartToken).digest('hex')}`
 }

@@ -74,6 +74,7 @@ export async function enforceCurrentSessionWriteLimits(
     namespace: MUTATE_IP_NAMESPACE,
     errorMessage,
     posture: 'fail-closed',
+    noClientIpKey: buildCheckoutSessionScopedRateLimitKey(MUTATE_IP_NAMESPACE, tokenHash),
   })
 }
 

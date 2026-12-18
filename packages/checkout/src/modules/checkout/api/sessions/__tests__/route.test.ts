@@ -57,6 +57,8 @@ let execute: jest.Mock
 let cartService: Record<string, unknown> | undefined
 let cartView: Row | null
 let runAfterSuccess: jest.Mock
+let trustProxyDepth: number
+let storeContextService: Record<string, unknown> | undefined
 
 function sessionRow(overrides: Row = {}): Row {
   return {
@@ -99,7 +101,8 @@ function makeContainer() {
     em,
     cartService,
     commandBus: { execute },
-    rateLimiterService: { trustProxyDepth: 1, consume },
+    rateLimiterService: { trustProxyDepth, consume },
+    ...(storeContextService ? { storeContextService } : {}),
   })
   return {
     hasRegistration: (name: string) => name !== 'rateLimiterService' || limiterRegistered,
@@ -135,6 +138,8 @@ beforeEach(() => {
   sessions = [sessionRow()]
   consume = jest.fn(async () => allowed)
   limiterRegistered = true
+  trustProxyDepth = 1
+  storeContextService = undefined
   cartView = { customerUserId: null, status: 'active' }
   cartService = {
     getCheckoutView: jest.fn(async () => cartView),
@@ -235,6 +240,28 @@ describe('POST /api/checkout/sessions', () => {
     limiterRegistered = false
     expect((await create()).status).toBe(503)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('keys the create limit by the cart token hash, never one shared bucket, when no client IP is known', async () => {
+    trustProxyDepth = 0
+    await create()
+    await create({ 'X-Cart-Token': 'other-cart-token' })
+    const keys = consume.mock.calls.map(([key]) => key as string)
+    expect(keys[0]).toMatch(/^checkout-session-create:cart:[0-9a-f]{64}$/)
+    expect(keys[1]).toMatch(/^checkout-session-create:cart:[0-9a-f]{64}$/)
+    expect(keys[0]).not.toBe(keys[1])
+    expect(keys.join(' ')).not.toContain('cart-token')
+  })
+
+  it('answers the uniform 404 for a cart of another tenant or organization on this storefront host, before the command', async () => {
+    storeContextService = { resolve: jest.fn(async () => ({ tenantId: 'other-tenant', organizationId: ORG_ID })) }
+    const foreign = await create()
+    expect(foreign.status).toBe(404)
+    expect(await foreign.json()).toEqual(NOT_FOUND)
+    expect(execute).not.toHaveBeenCalled()
+
+    storeContextService = { resolve: jest.fn(async () => ({ tenantId: TENANT_ID, organizationId: ORG_ID })) }
+    expect((await create()).status).toBe(201)
   })
 })
 
@@ -370,11 +397,35 @@ describe.each(writeRoutes)('$name', ({ call, body }) => {
     expect(await response.json()).toEqual({ error: 'session_not_open', message: 't(checkout.sessions.errors.session_not_open)' })
   })
 
+  it('keys the per-IP layer by the session when no client IP is known', async () => {
+    trustProxyDepth = 0
+    expect((await call()).status).toBe(200)
+    expect(consume.mock.calls.map(([key]) => key)).toEqual([
+      `checkout-session-mutate:session:${hashCheckoutSessionToken(TOKEN)}`,
+      `checkout-session-mutate-ip:session:${hashCheckoutSessionToken(TOKEN)}`,
+    ])
+  })
+
   it('rejects an unknown body key with 400 invalid_request', async () => {
     const response = await call(withToken(), { unexpected: true })
     expect(response.status).toBe(400)
     expect((await response.json()).error).toBe('invalid_request')
     expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('PATCH /api/checkout/sessions/current consent flags', () => {
+  it('caps consent flags at 50 keys of at most 64 characters', async () => {
+    const tooMany = Object.fromEntries(Array.from({ length: 51 }, (_, index) => [`flag_${index}`, true]))
+    const longKey = { ['k'.repeat(65)]: true }
+    for (const consentFlags of [tooMany, longKey]) {
+      const response = await patchCurrent(request('/current', { method: 'PATCH', headers: withToken(), body: { consentFlags } }))
+      expect(response.status).toBe(400)
+      expect((await response.json()).error).toBe('invalid_request')
+    }
+    expect(execute).not.toHaveBeenCalled()
+    const allowedFlags = Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`flag_${index}`, true]))
+    expect((await patchCurrent(request('/current', { method: 'PATCH', headers: withToken(), body: { consentFlags: allowedFlags } }))).status).toBe(200)
   })
 })
 

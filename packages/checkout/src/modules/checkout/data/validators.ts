@@ -321,6 +321,8 @@ const SESSION_POSTAL_CODE_MAX = 32
 const SESSION_EMAIL_MAX = 254
 const SESSION_PHONE_MAX = 32
 const SESSION_LOCALE_MAX = 35
+const SESSION_CONSENT_KEY_MAX = 64
+const SESSION_CONSENT_FLAGS_MAX = 50
 const tooLongMessage = { message: 'checkout.validation.common.tooLong' }
 
 const optionalAddressText = z.preprocess(blankToUndefined, z.string().max(SESSION_TEXT_MAX, tooLongMessage).optional())
@@ -368,7 +370,10 @@ export const checkoutSessionUpdateSchema = z.object({
   billingAddress: checkoutSessionAddressSchema.nullable().optional(),
   billingSameAsShipping: z.boolean().optional(),
   locale: requiredTrimmedString('checkout.validation.common.required').max(SESSION_LOCALE_MAX, tooLongMessage).optional(),
-  consentFlags: z.record(z.string(), z.boolean()).optional(),
+  consentFlags: z
+    .record(z.string().min(1).max(SESSION_CONSENT_KEY_MAX, tooLongMessage), z.boolean())
+    .refine((flags) => Object.keys(flags).length <= SESSION_CONSENT_FLAGS_MAX, tooLongMessage)
+    .optional(),
   termsAccepted: z.boolean().optional(),
 }).strict()
 

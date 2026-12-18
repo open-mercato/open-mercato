@@ -3,7 +3,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CheckoutSession } from '../data/entities'
-import { canBuyerAccessCart, readCartCheckoutView, type CartCheckoutView } from './cartCheckoutView'
+import { assertCartCheckoutViewAvailable, canBuyerAccessCart, readCartCheckoutView, type CartCheckoutView } from './cartCheckoutView'
 import { resolveRequestStoreScope } from './cartSessionConsistency'
 import { hashCheckoutSessionToken } from './sessionToken'
 
@@ -41,6 +41,7 @@ export async function resolveCurrentSession(
   request: Request,
   token: string,
 ): Promise<ResolvedCurrentSession> {
+  assertCartCheckoutViewAvailable(container)
   const tokenHash = hashCheckoutSessionToken(token)
   const em = (container.resolve('em') as EntityManager).fork()
   const peek = await em.findOne(

@@ -16,7 +16,12 @@ import { CheckoutSession } from '../../data/entities'
 import { checkoutSessionCreateSchema, checkoutSessionListQuerySchema } from '../../data/validators'
 import { CHECKOUT_CART_TOKEN_HEADER, readCheckoutCartRef } from '../../lib/cartCheckoutView'
 import { buildBuyerCommandContext, checkoutSessionRateLimitMessage } from '../../lib/currentSessionWrite'
-import { checkoutSessionCreateRateLimitConfig, enforceCheckoutRateLimit } from '../../lib/rateLimiter'
+import { resolveRequestStoreScope } from '../../lib/cartSessionConsistency'
+import {
+  buildCheckoutCartScopedRateLimitKey,
+  checkoutSessionCreateRateLimitConfig,
+  enforceCheckoutRateLimit,
+} from '../../lib/rateLimiter'
 import { checkoutSessionNotFoundResponse, toCheckoutSessionErrorResponse } from '../../lib/sessionRouteErrors'
 import { toCheckoutSessionView } from '../../lib/sessionView'
 import { requireAdminContext, userHasCheckoutFeature } from '../helpers'
@@ -35,6 +40,8 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['checkout.sessions.view'] },
   POST: { requireAuth: false },
 }
+
+const CREATE_NAMESPACE = 'checkout-session-create'
 
 function readCartToken(request: Request): string | null {
   const value = request.headers.get(CHECKOUT_CART_TOKEN_HEADER)?.trim()
@@ -74,21 +81,26 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const container = await createRequestContainer()
+    const cartToken = readCartToken(req)
     const limited = await enforceCheckoutRateLimit({
       req,
       container,
       config: checkoutSessionCreateRateLimitConfig,
-      namespace: 'checkout-session-create',
+      namespace: CREATE_NAMESPACE,
       errorMessage: await checkoutSessionRateLimitMessage(),
       posture: 'fail-closed',
+      noClientIpKey: cartToken ? buildCheckoutCartScopedRateLimitKey(CREATE_NAMESPACE, cartToken) : undefined,
     })
     if (limited) return limited
 
     const body = checkoutSessionCreateSchema.parse(await readJsonSafe<unknown>(req, {}))
-    const cartToken = readCartToken(req)
     if (!cartToken) return checkoutSessionNotFoundResponse()
     const cart = await readCheckoutCartRef(container, cartToken)
     if (!cart) return checkoutSessionNotFoundResponse()
+    const storeScope = await resolveRequestStoreScope(container, req)
+    if (storeScope && (storeScope.tenantId !== cart.tenantId || storeScope.organizationId !== cart.organizationId)) {
+      return checkoutSessionNotFoundResponse()
+    }
 
     const guarded = await runRouteMutationGuards({
       container,

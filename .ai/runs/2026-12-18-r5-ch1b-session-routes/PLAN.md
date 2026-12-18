@@ -28,7 +28,8 @@
 | 2 | 2.5 | Integration specs TC-CHKT-053…056, upgrade-notes fragment, spec changelog | inline | done | d0402d69fe |
 | 2 | 2.6-gate-fix | Final gate: the buyer command context names its tenant (core auth-null guard) | inline | done | 93795615ad |
 | 2 | 2.7-gate-fix | Final gate: TC-CHKT-054 links its buyer to a company so the cart read identifies the guest cart | inline | done | c8806d2fa6 |
-| 2 | 2.8-gate-fix | Final gate: the TC-CHKT-054 buyer company joins a b2b group (the buyer digest covers groups), final gate record | inline | done | pending |
+| 2 | 2.8-gate-fix | Final gate: the TC-CHKT-054 buyer company joins a b2b group (the buyer digest covers groups), final gate record | inline | done | 30c24bbaf2 |
+| 2 | 2.9-review-fix | Review: per-IP limits without a client IP, create store-scope 404, consentFlags caps, 503 before the token peek | inline | done | pending |
 
 ## Goal
 
@@ -61,6 +62,8 @@ The link branch of `POST /sessions` (CH3); delivery-options, delivery, payment-m
 - D10. The 429 body message is the new `checkout.sessions.errors.rate_limited` key (5 locales), not an English literal.
 - D11. `stableUuidFromString` and the scheduler guard move from `setup.ts` to `lib/scheduling.ts` so the transaction-expiry and session-expiry registrations share them; the transaction schedule is unchanged. The upgrade-actions `shippedUpgradeActions.ts` helper is not touched: `@open-mercato/upgrade-actions` has no dependency on `@open-mercato/checkout`, and adding one is out of scope.
 - D12. A storefront host whose store belongs to another tenant or organization answers the uniform 404: in `resolveCurrentSession` for every `/current` route, and in `assertCartReadyForCheckout` for create (the cart token resolves globally, so without it a tenant-B cart token on a tenant-A host answered `409 cart_store_mismatch`, an existence oracle). Needed for the TC-CHKT-053/054 "another tenant" cases.
+- D13 (review). With no known client IP (`RATE_LIMIT_TRUST_PROXY_DEPTH=0`, the default), the per-IP create and mutate keys fall back to the cart / session token hash instead of the limiter's one shared fallback bucket (`noClientIpKey` option on `enforceCheckoutRateLimit`). Create also checks the request host's store scope unconditionally, like `/current`, so a store-less cart of another tenant gets the uniform 404 too.
+- D14 (review). `consentFlags` capped at 50 keys of at most 64 characters (D1 capped every other field). `/current` checks `cartService.getCheckoutView` availability before the token peek, so an unknown token answers 503 like a real one when cart is down (§3.4).
 
 ## Risks
 

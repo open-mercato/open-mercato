@@ -22,10 +22,12 @@ Four new env groups, each with `_POINTS`, `_DURATION` and `_BLOCK_DURATION`:
 
 | Env prefix | Default | Key | When the limiter is missing |
 |---|---|---|---|
-| `RATE_LIMIT_CHECKOUT_SESSION_CREATE` | 20 / 60 s | client IP | `503` (fail-closed) |
+| `RATE_LIMIT_CHECKOUT_SESSION_CREATE` | 20 / 60 s | client IP, else the cart token hash | `503` (fail-closed) |
 | `RATE_LIMIT_CHECKOUT_SESSION_MUTATE_SESSION` | 60 / 60 s | session token hash | `503` (fail-closed) |
-| `RATE_LIMIT_CHECKOUT_SESSION_MUTATE_IP` | 120 / 60 s | client IP | `503` (fail-closed) |
+| `RATE_LIMIT_CHECKOUT_SESSION_MUTATE_IP` | 120 / 60 s | client IP, else the session token hash | `503` (fail-closed) |
 | `RATE_LIMIT_CHECKOUT_SESSION_OTHER_GET` | 120 / 60 s | session token hash | request allowed (fail-open) |
+
+The client IP comes from `X-Forwarded-For` only when `RATE_LIMIT_TRUST_PROXY_DEPTH` is set for your proxy chain. With the default `0` no client IP is known, and the per-IP limits fall back to the cart or session token hash, so one buyer never shares a bucket with every other buyer. Set the depth behind a proxy to get the per-IP limits.
 
 Every `/current` write takes both mutate buckets. A deployment without a registered `rateLimiterService` answers `503` on the buyer write routes (§14a row 14).
 
