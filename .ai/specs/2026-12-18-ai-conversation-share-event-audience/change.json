@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-ai-conversation-share-event-audience",
+  "title": "Conversation share/unshare SSE events are broadcast to the whole organization",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/ai-conversation-share-event-audience",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:25:11.588Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/ai-assistant && npx jest 'src/modules/ai_assistant/api/ai/conversations/\\[conversationId\\]/participants/__tests__/share-event-audience.test.ts'",
+    "red": {
+      "state": "4647d4c53865",
+      "code": 1,
+      "at": "2026-12-18T22:24:17.342Z"
+    }
+  }
+}
