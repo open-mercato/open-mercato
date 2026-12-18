@@ -840,6 +840,10 @@ export const orderCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),
   orderNumber: z.string().trim().min(1).max(191).optional(),
   creationKey: documentCreationKeyInput,
+  suppressStaffNotification: z
+    .boolean()
+    .optional()
+    .describe('When true and the order is not created as confirmed, the sales.order.created staff notification is sent at the first confirmation instead of at create.'),
   externalReference: z.string().trim().max(191).optional(),
   customerReference: z.string().trim().max(191).optional(),
   customerEntityId: uuid().optional(),
@@ -888,12 +892,12 @@ export const orderCreateSchema = scoped.extend({
   ...orderPaymentLedgerShape,
 })
 
-// A document's creation key is set once, at create, and never changes.
+// A document's creation key and the staff-notification deferral are set once, at create.
 export const orderUpdateSchema = z
   .object({
     id: uuid(),
   })
-  .merge(orderCreateSchema.omit({ creationKey: true }).partial())
+  .merge(orderCreateSchema.omit({ creationKey: true, suppressStaffNotification: true }).partial())
 
 export const quoteCreateSchema = scoped.extend({
   recurrence: recurrenceInputSchema.nullable().optional(),

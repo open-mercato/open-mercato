@@ -193,7 +193,7 @@ export function startLazyWorkerSupervisor(
     let child: ChildProcess
     try {
       child = spawnFn(
-        'node',
+        process.execPath,
         [options.mercatoBin, 'queue', 'worker', queueName],
         {
           stdio: 'inherit',
@@ -264,7 +264,7 @@ export function startLazyWorkerSupervisor(
     let child: ChildProcess
     try {
       child = spawnFn(
-        'node',
+        process.execPath,
         [options.mercatoBin, 'queue', 'worker', '--all', ...(options.sharedWorkerArgs ?? [])],
         {
           stdio: 'inherit',

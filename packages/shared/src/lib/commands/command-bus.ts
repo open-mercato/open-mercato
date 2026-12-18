@@ -65,9 +65,11 @@ import {
   type TransactionOutcome,
 } from './transaction-lifetime'
 import {
+  canAccessOperationScope,
   CommandWriteRecoveryError,
   resolveCommandOperationStore,
-  resolveOperationScope,
+  resolveOperationActor,
+  resolveOperationLookupScope,
   type CommandOperationFailureStage,
   type CommandOperationRecord,
 } from './operation-recovery'
@@ -603,6 +605,48 @@ function recoveryIdentifiers(input: unknown) {
   }
 }
 
+function operationFromLog(operationId: string, log: ActionLog): CommandOperationRecord {
+  const context = asRecord(log.contextJson)
+  const recovery = asRecord(context?.operationRecovery)
+  const recordedMode = recovery?.mode
+  const mode = recordedMode === 'undo' || recordedMode === 'redo' || recordedMode === 'execute'
+    ? recordedMode
+    : context?.historyAction === 'undo' ? 'undo' : 'execute'
+  return {
+    operationId,
+    commandId: log.commandId,
+    mode,
+    status: 'completed',
+    tenantId: log.tenantId ?? null,
+    organizationId: log.organizationId ?? null,
+    recoveryActor: recovery ? (typeof recovery.actor === 'string' ? recovery.actor : null) : undefined,
+    sourceLogId: pickFirstIdentifier(recovery?.sourceLogId, mode === 'undo' ? context?.sourceLogId : null),
+    logEntryId: log.id ?? null,
+    logEntry: log,
+    cacheInvalidated: true,
+    effectsDispatched: true,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+function canRecoverOperation(record: CommandOperationRecord, ctx: CommandRuntimeContext): boolean {
+  if (!canAccessOperationScope(ctx, record)) return false
+  const actor = resolveOperationActor(ctx)
+  if (record.recoveryActor !== undefined) return actor !== null && record.recoveryActor === actor
+  const entry = asRecord(record.logEntry)
+  const context = asRecord(entry?.contextJson) ?? record.logMetadata?.context
+  if (entry?.onBehalfOfUserId || record.logMetadata?.onBehalfOfUserId || context?.source === 'agent') return false
+  const legacyActor = entry?.actorUserId ?? record.logMetadata?.actorUserId
+  if (!legacyActor && ctx.systemActor === true && !ctx.auth && !ctx.runAs) {
+    return context?.systemActor === 'system:command'
+  }
+  return Boolean(ctx.auth?.sub && !ctx.runAs && legacyActor === ctx.auth.sub)
+}
+
+function operationConflict(): CrudHttpError {
+  return new CrudHttpError(409, { error: 'command_operation_conflict', code: 'command_operation_conflict' })
+}
+
 export class CommandBus {
   async lookupOperation(
     operationId: string,
@@ -610,15 +654,15 @@ export class CommandBus {
   ): Promise<CommandOperationRecord | null> {
     if (!operationId || !operationId.trim()) return null
     const normalizedId = operationId.trim()
-    const store = resolveCommandOperationStore(ctx)
-    const existing = await store.get(normalizedId)
-    const scope = resolveOperationScope(ctx)
-    if (existing) {
-      return existing.tenantId === scope.tenantId && existing.organizationId === scope.organizationId
-        ? existing
-        : null
-    }
+    const existing = await this.findOperation(normalizedId, ctx)
+    return existing?.operationId === normalizedId && canRecoverOperation(existing, ctx) ? existing : null
+  }
 
+  private async findOperation(operationId: string, ctx: CommandRuntimeContext): Promise<CommandOperationRecord | null> {
+    const existing = await resolveCommandOperationStore(ctx).get(operationId)
+    if (existing) return existing
+    const scope = resolveOperationLookupScope(ctx)
+    if (!scope.tenantId || ctx.organizationScope?.selectionRejected) return null
     let service: CommandActionLogService | null = null
     try {
       service = ctx.container.resolve('actionLogService') as CommandActionLogService
@@ -626,22 +670,8 @@ export class CommandBus {
       service = null
     }
     if (service && typeof service.findByOperationId === 'function') {
-      const log = await service.findByOperationId(normalizedId, scope)
-      if (log && (log.tenantId ?? null) === scope.tenantId && (log.organizationId ?? null) === scope.organizationId) {
-        return {
-          operationId: normalizedId,
-          commandId: log.commandId,
-          mode: (asRecord(log.contextJson)?.historyAction === 'undo' ? 'undo' : 'execute'),
-          status: 'completed',
-          tenantId: log.tenantId ?? scope.tenantId ?? null,
-          organizationId: log.organizationId ?? scope.organizationId ?? null,
-          logEntryId: log.id ?? null,
-          logEntry: log,
-          cacheInvalidated: true,
-          effectsDispatched: true,
-          updatedAt: new Date().toISOString(),
-        }
-      }
+      const log = await service.findByOperationId(operationId, scope)
+      if (log) return operationFromLog(operationId, log)
     }
     return null
   }
@@ -651,7 +681,14 @@ export class CommandBus {
     ctx: CommandRuntimeContext,
   ): Promise<CommandExecuteResult<TResult> | null> {
     const existing = await this.lookupOperation(operationId, ctx)
-    if (!existing || existing.status === 'rolled_back' || existing.status === 'pending') {
+    return existing ? this.reconcileRecord<TResult>(existing, ctx) : null
+  }
+
+  private async reconcileRecord<TResult>(
+    existing: CommandOperationRecord,
+    ctx: CommandRuntimeContext,
+  ): Promise<CommandExecuteResult<TResult> | null> {
+    if (existing.status === 'rolled_back' || existing.status === 'pending') {
       return null
     }
     if (existing.status === 'completed') {
@@ -683,6 +720,7 @@ export class CommandBus {
           ? {
               tenantId: existing.tenantId ?? undefined,
               organizationId: existing.organizationId ?? undefined,
+              actorUserId: existing.logMetadata.actorUserId ?? ctx.auth?.sub ?? undefined,
               commandId: existing.commandId,
               resourceKind: existing.logMetadata.resourceKind ?? undefined,
               resourceId: existing.logMetadata.resourceId ?? undefined,
@@ -692,6 +730,7 @@ export class CommandBus {
                 sourceLogId: existing.sourceLogId,
                 sourceCommandId: existing.commandId,
                 operationId: existing.operationId,
+                operationRecovery: { actor: existing.recoveryActor, mode: existing.mode },
               },
             }
           : undefined
@@ -726,33 +765,45 @@ export class CommandBus {
     }
 
     if (updated.status === 'domain_committed' && !updated.skipLog) {
-      let existingLog: ActionLog | null = null
+      let service: CommandActionLogService | undefined
       try {
-        const service = ctx.container.resolve('actionLogService') as CommandActionLogService
-        if (typeof service.findByOperationId === 'function') {
-          existingLog = await service.findByOperationId(existing.operationId, {
-            tenantId: existing.tenantId,
-            organizationId: existing.organizationId,
-          })
-        }
+        service = ctx.container.resolve('actionLogService') as CommandActionLogService
       } catch {
-        existingLog = null
+        // Logging is optional.
       }
+      const existingLog = await service?.findByOperationId?.(existing.operationId, {
+        tenantId: existing.tenantId,
+        organizationId: existing.organizationId,
+      })
 
       if (existingLog) {
+        const logged = operationFromLog(existing.operationId, existingLog)
+        if (
+          !canRecoverOperation(logged, ctx)
+          || logged.tenantId !== existing.tenantId
+          || logged.organizationId !== existing.organizationId
+          || logged.commandId !== existing.commandId
+          || logged.mode !== existing.mode
+          || (logged.sourceLogId ?? null) !== (existing.sourceLogId ?? null)
+        ) throw operationConflict()
         updated.logEntry = existingLog
         updated.logEntryId = existingLog.id ?? null
       } else {
         let mergedMeta = updated.logMetadata ?? null
         if (!mergedMeta || updated.failureStage === 'capture' || updated.failureStage === 'build_log') {
-          let afterSnapshot: unknown
-          try {
-            afterSnapshot = await this.captureAfter(handler, syntheticOptions, existing.result as TResult)
-          } catch {
-            afterSnapshot = undefined
+          let afterSnapshot = mergedMeta?.snapshotAfter
+          if (afterSnapshot == null) {
+            try {
+              afterSnapshot = await this.captureAfter(handler, syntheticOptions, existing.result as TResult)
+            } catch {
+              afterSnapshot = undefined
+            }
           }
           try {
-            const built = await this.buildLog(handler, syntheticOptions, existing.result as TResult, { after: afterSnapshot })
+            const built = await this.buildLog(handler, syntheticOptions, existing.result as TResult, {
+              before: mergedMeta?.snapshotBefore,
+              after: afterSnapshot,
+            })
             mergedMeta = this.mergeMetadata(mergedMeta, built)
           } catch {
             // keep existing/fallback metadata
@@ -761,13 +812,29 @@ export class CommandBus {
             mergedMeta = { ...(mergedMeta ?? {}), snapshotAfter: mergedMeta?.snapshotAfter ?? afterSnapshot }
           }
         }
+        if (existing.recoveryInputRedacted && mergedMeta?.redoInput === undefined) {
+          mergedMeta = { ...mergedMeta, replayable: false, undoToken: null }
+        }
+        if (mergedMeta) {
+          const tenantId = mergedMeta.tenantId ?? existing.tenantId
+          const organizationId = mergedMeta.organizationId ?? existing.organizationId
+          if (
+            !canAccessOperationScope(ctx, { tenantId, organizationId })
+            || tenantId !== existing.tenantId
+            || (existing.organizationId !== null && organizationId !== existing.organizationId)
+          ) throw operationConflict()
+          mergedMeta = { ...mergedMeta, tenantId, organizationId }
+          updated.organizationId = organizationId
+        }
         const undoable = this.isUndoable(handler)
         if (undoable && mergedMeta?.replayable !== false) {
           mergedMeta = mergedMeta ?? {}
           if (!mergedMeta.undoToken) mergedMeta.undoToken = defaultUndoToken()
           if (mergedMeta.actorUserId === undefined) mergedMeta.actorUserId = replayCtx.auth?.sub ?? null
+        } else if (mergedMeta?.replayable === false) {
+          mergedMeta.undoToken = null
         }
-        const persisted = await this.persistLog(existing.commandId, syntheticOptions, mergedMeta, undoable)
+        const persisted = await this.persistLog(existing.commandId, syntheticOptions, mergedMeta, undoable, existing)
         updated.logMetadata = mergedMeta
         updated.logEntry = persisted
         updated.logEntryId = persisted?.id ?? null
@@ -830,18 +897,34 @@ export class CommandBus {
     options: CommandExecutionOptions<TInput>
   ): Promise<CommandExecuteResult<TResult>> {
     const replayLogEntry = options.redoLogEntry ?? null
-    const explicitOperationId = options.operationId ?? options.ctx.operationId ?? null
-    const operationId = explicitOperationId && explicitOperationId.trim().length > 0
-      ? explicitOperationId.trim()
-      : randomUUID()
+    const explicitOperationId = (options.operationId ?? options.ctx.operationId)?.trim()
+    const operationId = explicitOperationId || randomUUID()
     const operationStore = resolveCommandOperationStore(options.ctx)
+    const operationScope = resolveOperationLookupScope(options.ctx)
+    const operation = {
+      operationId,
+      commandId,
+      mode: replayLogEntry ? 'redo' as const : 'execute' as const,
+      sourceLogId: replayLogEntry?.id ?? null,
+      recoveryActor: resolveOperationActor(options.ctx),
+    }
     const ambient = !replayLogEntry && options.ctx.transactionLifetime !== undefined
       ? await bindAmbientCommandTransaction(commandId, options.ctx)
       : null
 
     if (explicitOperationId && !ambient) {
-      const reconciled = await this.reconcileOperation<TResult>(operationId, options.ctx)
-      if (reconciled) return reconciled
+      const existing = await this.findOperation(operationId, options.ctx)
+      if (existing) {
+        if (
+          existing.operationId !== operationId
+          || !canRecoverOperation(existing, options.ctx)
+          || existing.commandId !== commandId
+          || existing.mode !== operation.mode
+          || (existing.sourceLogId ?? null) !== operation.sourceLogId
+        ) throw operationConflict()
+        const reconciled = await this.reconcileRecord<TResult>(existing, options.ctx)
+        if (reconciled) return reconciled
+      }
     }
 
     let finalizeAmbient: (() => Promise<void>) | undefined
@@ -988,13 +1071,14 @@ export class CommandBus {
           stage: CommandOperationFailureStage,
           err: unknown,
           partialMeta: CommandLogMetadata | null,
+          afterSnapshot?: unknown,
         ): Promise<never> => {
           const drainedEffects = this.drainPendingSideEffects(executionOptions.ctx.container)
           const fallbackMeta = this.buildRecoveryLogMetadata(executionOptions, partialMeta, result, drainedEffects)
-          const missingLogPolicy = stage !== 'persist_log' && fallbackMeta?.redoInput === undefined
-          const recoveryInput = missingLogPolicy || fallbackMeta?.replayable === false
+          const recoveryInputRedacted = stage !== 'persist_log' && fallbackMeta.redoInput === undefined
+          const recoveryInput = recoveryInputRedacted || fallbackMeta.replayable === false
             ? recoveryIdentifiers(executionOptions.input)
-            : fallbackMeta?.redoInput !== undefined ? fallbackMeta.redoInput : executionOptions.input
+            : fallbackMeta.redoInput !== undefined ? fallbackMeta.redoInput : executionOptions.input
           let cacheInvalidated = false
           if (!executionOptions.skipCacheInvalidation) {
             try {
@@ -1005,22 +1089,24 @@ export class CommandBus {
             }
           }
           await operationStore.set({
-            operationId,
-            commandId,
-            mode: replayLogEntry ? 'redo' : 'execute',
+            ...operation,
             status: 'domain_committed',
-            tenantId: fallbackMeta?.tenantId ?? executionOptions.ctx.auth?.tenantId ?? executionOptions.ctx.tenantId ?? null,
-            organizationId: fallbackMeta?.organizationId ?? executionOptions.ctx.selectedOrganizationId ?? executionOptions.ctx.auth?.orgId ?? null,
-            sourceLogId: replayLogEntry?.id ?? null,
+            tenantId: fallbackMeta.tenantId ?? operationScope.tenantId,
+            organizationId: fallbackMeta.organizationId ?? operationScope.organizationId,
             result,
             logEntryId: null,
             logEntry: null,
-            logMetadata: missingLogPolicy ? { ...fallbackMeta, replayable: false, undoToken: null } : fallbackMeta,
+            logMetadata: {
+              ...fallbackMeta,
+              snapshotBefore: fallbackMeta.snapshotBefore ?? snapshots.before,
+              snapshotAfter: fallbackMeta.snapshotAfter ?? afterSnapshot,
+            },
             input: recoveryInput,
+            recoveryInputRedacted,
             pendingEffects: drainedEffects,
             cacheInvalidated,
             effectsDispatched: false,
-            skipLog: Boolean(fallbackMeta?.skipLog),
+            skipLog: Boolean(fallbackMeta.skipLog),
             skipCacheInvalidation: Boolean(executionOptions.skipCacheInvalidation),
             bulkImport: executionOptions.ctx.bulkImport,
             failureStage: stage,
@@ -1054,7 +1140,7 @@ export class CommandBus {
           logMeta = await this.buildLog(handler, executionOptions, result, snapshotsWithAfter)
         } catch (err) {
           if (!isTransactionalCore) {
-            return await recordStandaloneFailure('build_log', err, executionOptions.metadata ?? null)
+            return await recordStandaloneFailure('build_log', err, executionOptions.metadata ?? null, afterSnapshot)
           }
           throw err
         }
@@ -1189,13 +1275,9 @@ export class CommandBus {
             await redoClaim?.release()
             this.drainPendingSideEffects(effectiveOptions.ctx.container)
             await operationStore.set({
-              operationId,
-              commandId,
-              mode: 'redo',
+              ...operation,
               status: 'rolled_back',
-              tenantId: effectiveOptions.ctx.auth?.tenantId ?? effectiveOptions.ctx.tenantId ?? null,
-              organizationId: effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
-              sourceLogId: replayLogEntry.id,
+              ...operationScope,
               updatedAt: new Date().toISOString(),
             })
           }
@@ -1257,12 +1339,9 @@ export class CommandBus {
         } catch (err) {
           this.drainPendingSideEffects(effectiveOptions.ctx.container)
           await operationStore.set({
-            operationId,
-            commandId,
-            mode: 'execute',
+            ...operation,
             status: 'rolled_back',
-            tenantId: effectiveOptions.ctx.auth?.tenantId ?? effectiveOptions.ctx.tenantId ?? null,
-            organizationId: effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
+            ...operationScope,
             updatedAt: new Date().toISOString(),
           })
           throw err
@@ -1274,12 +1353,9 @@ export class CommandBus {
           if (!domainCommitted) {
             this.drainPendingSideEffects(effectiveOptions.ctx.container)
             await operationStore.set({
-              operationId,
-              commandId,
-              mode: 'execute',
+              ...operation,
               status: 'rolled_back',
-              tenantId: effectiveOptions.ctx.auth?.tenantId ?? effectiveOptions.ctx.tenantId ?? null,
-              organizationId: effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
+              ...operationScope,
               updatedAt: new Date().toISOString(),
             })
           }
@@ -1365,13 +1441,10 @@ export class CommandBus {
       } catch (err) {
         const drainedEffects = this.drainPendingSideEffects(effectiveOptions.ctx.container)
         await operationStore.set({
-          operationId,
-          commandId,
-          mode: replayLogEntry ? 'redo' : 'execute',
+          ...operation,
           status: 'logged',
-          tenantId: mergedMeta?.tenantId ?? effectiveOptions.ctx.auth?.tenantId ?? effectiveOptions.ctx.tenantId ?? null,
-          organizationId: mergedMeta?.organizationId ?? effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
-          sourceLogId: replayLogEntry?.id ?? null,
+          tenantId: mergedMeta?.tenantId ?? operationScope.tenantId,
+          organizationId: mergedMeta?.organizationId ?? operationScope.organizationId,
           result,
           logEntryId: logEntry?.id ?? null,
           logEntry,
@@ -1397,13 +1470,10 @@ export class CommandBus {
         })
       }
       await operationStore.set({
-        operationId,
-        commandId,
-        mode: replayLogEntry ? 'redo' : 'execute',
+        ...operation,
         status: 'completed',
-        tenantId: mergedMeta?.tenantId ?? effectiveOptions.ctx.auth?.tenantId ?? effectiveOptions.ctx.tenantId ?? null,
-        organizationId: mergedMeta?.organizationId ?? effectiveOptions.ctx.selectedOrganizationId ?? effectiveOptions.ctx.auth?.orgId ?? null,
-        sourceLogId: replayLogEntry?.id ?? null,
+        tenantId: mergedMeta?.tenantId ?? operationScope.tenantId,
+        organizationId: mergedMeta?.organizationId ?? operationScope.organizationId,
         result: executionResult.result,
         logEntryId: logEntry?.id ?? null,
         logEntry,
@@ -1610,8 +1680,9 @@ export class CommandBus {
               commandId: log.commandId,
               mode: 'undo',
               status: 'domain_committed',
-              tenantId: log.tenantId ?? ctx.auth?.tenantId ?? null,
-              organizationId: log.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+              tenantId: log.tenantId ?? resolveOperationLookupScope(ctx).tenantId,
+              organizationId: log.organizationId ?? resolveOperationLookupScope(ctx).organizationId,
+              recoveryActor: resolveOperationActor(ctx),
               sourceLogId: log.id,
               logMetadata: {
                 resourceKind: log.resourceKind ?? null,
@@ -1704,12 +1775,16 @@ export class CommandBus {
       historyAction: 'undo',
       sourceLogId: log.id,
       sourceCommandId: log.commandId,
-      ...(ctx.operationId ? { operationId: ctx.operationId } : {}),
+      ...(ctx.operationId ? {
+        operationId: ctx.operationId,
+        operationRecovery: { actor: resolveOperationActor(ctx), mode: 'undo' },
+      } : {}),
     }
 
+    const operationScope = resolveOperationLookupScope(ctx)
     return {
-      tenantId: log.tenantId ?? ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null,
-      organizationId: log.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: log.tenantId ?? operationScope.tenantId,
+      organizationId: log.organizationId ?? operationScope.organizationId,
       actorUserId: ctx.auth?.sub ?? log.actorUserId ?? null,
       commandId: log.commandId,
       actionLabel: log.actionLabel ?? undefined,
@@ -1944,6 +2019,7 @@ export class CommandBus {
     options: CommandExecutionOptions<TInput>,
     metadata: CommandLogMetadata | null,
     undoable: boolean,
+    recovery?: Pick<CommandOperationRecord, 'mode' | 'sourceLogId'>,
   ): Promise<ActionLog | null> {
     if (!metadata) return null
     if (metadata.skipLog) return null
@@ -1960,13 +2036,9 @@ export class CommandBus {
     }
     if (!service) return null
 
-    const tenantId = metadata.tenantId
-      ?? options.ctx.auth?.tenantId
-      ?? options.ctx.tenantId
-      ?? options.ctx.organizationScope?.tenantId
-      ?? null
-    const organizationId =
-      metadata.organizationId ?? options.ctx.selectedOrganizationId ?? options.ctx.auth?.orgId ?? null
+    const operationScope = resolveOperationLookupScope(options.ctx)
+    const tenantId = metadata.tenantId ?? operationScope.tenantId
+    const organizationId = metadata.organizationId ?? operationScope.organizationId
     // On-behalf-of attribution (Wave 4 P2): when `ctx.runAs` is set the actor is
     // the agent principal and the human it acts for is recorded separately. This
     // funnels agent writes through the SAME ActionLog path as a human's — only the
@@ -2020,9 +2092,20 @@ export class CommandBus {
     const operationId = options.operationId ?? options.ctx.operationId
     if (operationId) {
       const baseContext = asRecord(payload.context) ?? {}
-      if (!baseContext.operationId) {
-        payload.context = { ...baseContext, operationId }
+      const context: Record<string, unknown> = { ...baseContext, operationId }
+      delete context.operationRecovery
+      const mode = recovery?.mode ?? (options.redoLogEntry ? 'redo' : 'execute')
+      if (
+        mode !== 'execute' || runAs || onBehalfOfUserId || actorUserId !== (options.ctx.auth?.sub ?? null)
+        || baseContext.historyAction === 'undo' || baseContext.source === 'agent'
+      ) {
+        context.operationRecovery = {
+          actor: resolveOperationActor(options.ctx),
+          mode,
+          sourceLogId: recovery?.sourceLogId ?? options.redoLogEntry?.id ?? null,
+        }
       }
+      payload.context = context
     }
 
     if (metadata.replayable === false) {
@@ -2195,7 +2278,8 @@ export class CommandBus {
     partialMeta: CommandLogMetadata | null,
     result: TResult,
     pendingEffects: readonly QueuedCrudSideEffect[],
-  ): CommandLogMetadata | null {
+  ): CommandLogMetadata {
+    const scope = resolveOperationLookupScope(options.ctx)
     const firstEffect = pendingEffects[0]
     const inferredResourceId = pickFirstIdentifier(
       partialMeta?.resourceId,
@@ -2211,16 +2295,12 @@ export class CommandBus {
       partialMeta?.tenantId
       ?? options.metadata?.tenantId
       ?? firstEffect?.identifiers?.tenantId
-      ?? options.ctx.auth?.tenantId
-      ?? options.ctx.tenantId
-      ?? null
+      ?? scope.tenantId
     const organizationId =
       partialMeta?.organizationId
       ?? options.metadata?.organizationId
       ?? firstEffect?.identifiers?.organizationId
-      ?? options.ctx.selectedOrganizationId
-      ?? options.ctx.auth?.orgId
-      ?? null
+      ?? scope.organizationId
     return {
       ...(options.metadata ?? {}),
       ...(partialMeta ?? {}),

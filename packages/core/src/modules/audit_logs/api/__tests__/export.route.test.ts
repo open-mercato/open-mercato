@@ -97,6 +97,31 @@ describe('GET /api/audit_logs/audit-logs/actions/export', () => {
     expect(res.status).toBe(401)
   })
 
+
+  it.each(['semicolon', 'comma', undefined])('supports an explicit CSV delimiter %s with unchanged columns', async (delimiter) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({ actors: {}, tenants: {}, organizations: {} })
+    mockActionLogs.list.mockResolvedValue({ items: [], total: 0 })
+    const query = delimiter ? `?csvDelimiter=${delimiter}` : ''
+    const response = await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/actions/export${query}`))
+    expect(response.status).toBe(200)
+    const expected = delimiter === 'semicolon'
+      ? '\uFEFFWhen;User;Action;Field;Old Value;New Value;Source'
+      : 'When,User,Action,Field,Old Value,New Value,Source'
+    expect(Buffer.from(await response.arrayBuffer()).toString('utf8')).toBe(expected)
+    expect(response.headers.get('content-disposition')).toContain('changelog-export.csv')
+  })
+
+  it.each(['tab', '', 'comma&csvDelimiter=semicolon'])('rejects invalid or repeated delimiter %j before reading logs', async (value) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    const response = await GET(makeRequest(`http://localhost/api/audit_logs/audit-logs/actions/export?csvDelimiter=${value}`))
+    expect(response.status).toBe(400)
+    expect(mockActionLogs.list).not.toHaveBeenCalled()
+  })
+
   it('returns 400 (not 500) when a filter fails uuid validation', async () => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({

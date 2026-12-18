@@ -70,7 +70,7 @@ test('email verification without a new password clears the prior digest and sess
   const response = await verifyEmail(request('email/verify'))
 
   expect(response.status).toBe(200)
-  expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx)
+  expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx, expect.any(Function))
   expect(mockFindUser).toHaveBeenCalledWith(
     mockTx,
     CustomerUser,
@@ -136,7 +136,7 @@ test('staff-initiated email change verification preserves existing password hash
   const response = await verifyEmail(request('email/verify'))
 
   expect(response.status).toBe(200)
-  expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx)
+  expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx, expect.any(Function))
   expect(mockTx.nativeUpdate).toHaveBeenCalledWith(CustomerUser, scope, {
     emailVerifiedAt: expect.any(Date),
   })

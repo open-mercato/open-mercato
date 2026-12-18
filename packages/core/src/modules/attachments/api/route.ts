@@ -735,6 +735,7 @@ async function uploadAttachment(req: Request) {
         attachment: att,
         action: 'create',
         commitBoundary: true,
+        requireAllParentEntities: true,
       })
       await tx.persist(att).flush()
       if (dataEngine) {
