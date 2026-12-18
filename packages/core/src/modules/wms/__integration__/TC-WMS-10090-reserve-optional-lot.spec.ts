@@ -146,7 +146,7 @@ test.describe('TC-WMS-10090: Reserve dialog optional lot', () => {
       )
       await fillCombobox(page, 'Search SKU or name…', variantSku, {
         scope: dialog,
-        suggestionsApiPath: '/api/catalog/variants',
+        suggestionsApiPath: '/api/wms/catalog-variant-labels',
       })
       await profileResponse
 
