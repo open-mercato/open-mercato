@@ -936,13 +936,13 @@ both. The function states what blocks the subject; the editor states what is bei
 The second thing the function does differently from the public availability function: it turns
 one-off rules into windows. An approved leave is exactly a set of one-off rules, one per day, and
 the public function never turns them into windows — it diverts one-off rules into override days
-and expands only repeating ones — so through it a person on leave gives no window at all. Planner
-does have an unused branch for one-off rules, but it snaps the window to one calendar day of the
-rule's zone, and that throws away the stored start and the duration — exactly the information
-section 8 needs to place the window on the right day, and the only thing that tells a three-day
-inspection from a one-day one. So the function expands a one-off rule as it is stored, start plus
-duration, on its own path; it does not reuse that branch, and it leaves the availability function
-alone, because its handling of one-off rules is what the availability side depends on.
+and expands only repeating ones — so through it a person on leave gives no window at all. Until #13068 planner's branch for one-off rules snapped the window to one calendar day of the
+rule's zone; since #13068 it keeps the stored start and duration — the information section 8
+needs to place the window on the right day, and the only thing that tells a three-day inspection
+from a one-day one. The function expands a one-off rule the same way, start plus duration, with
+its excluded dates honoured. That branch is not exported, and the availability function still
+diverts one-off unavailability into override days, so the function has its own path and leaves
+the availability function alone.
 
 Repeating rules reuse planner's existing expansion with `respectTimezone: true`, and with the
 weekly-template option for a schedule's rules, exactly as `staff` calls it today.
@@ -963,24 +963,27 @@ The availability service is no longer unused. Since #10386 `staff` calls it from
 two places that turn the same rules into "this person is unavailable". The review of 17 December
 2026 prefers one: "Prefer **Option B** in a small prep PR (move `staff/lib/availabilityWindows.ts`
 onto the shared pure expansion function so the platform keeps one unavailability calculation)."
-This section describes that option as the plan, says exactly what it changes in a route that is in
-production, and keeps the other option, because the same review also says the people plugins keep
-"`staff` untouched in Phase 1" — the first question section 21 asks the maintainer. Since then #13068 (merged into `main` on 18 December
-2026, after this document's base) made planner's `getMergedAvailabilityWindows` expand a one-off
-rule to its stored start and duration and honour its excluded dates, and `staff` calls that
-function; the table and the list below describe `2982fa536a` and are re-read against #13068
-before the second preparation pull request is written (question 1 of section 21).
+This section describes that option as the plan and keeps the other option, because the same review
+also says the people plugins keep "`staff` untouched in Phase 1" — the first question section 21
+asks the maintainer.
 
-What `staff` computes today, read on `main` at `2982fa536a`:
+**What #13068 changed.** Version 4.5 was written on `main` at `2982fa536a`. Then #13068 (merged on
+18 December 2026; this version is rebased onto `4139028d1f`, after it) changed planner's
+`getMergedAvailabilityWindows`: a one-off rule now expands to its stored start and duration, and
+its excluded dates are honoured (`planner/lib/availabilityMerge.ts:143-148`, `:225-259`). `staff`
+expands each unavailability rule through that function, flipped to `availability`
+(`staff/lib/availabilityWindows.ts:114-136`), so the change of values version 4.5 attributed to
+the preparation pull request is already on `main`, with its own test in `staff`
+(`availabilityWindows.test.ts`, "reports a timed date-specific unavailability for its own hours
+only"). What `staff` computes now, read on `main` at `4139028d1f`:
 
 ```
                                 planner's new function          staff/lib/availabilityWindows.ts
 subjects                        any type with rules             members only
 precedence                      as above                        the same
 repeating unavailability rule   rule's hours, rule's zone       the same (same planner code)
-one-off unavailability rule     stored start plus duration      the whole calendar day of the start,
-                                                                in the rule's zone; the duration
-                                                                is dropped
+one-off unavailability rule     stored start plus duration;     the same since #13068, through
+                                excluded dates honoured         planner's merge
 leave                           the mirror rules HR wrote,      read from the leave request itself;
                                 as one-off windows              mirror rules that match an approved
                                                                 request are dropped
@@ -991,50 +994,42 @@ shape                           flat, unclipped, unmerged       clipped to the r
 reason                          none                            gated by the route, per kind
 ```
 
-**Option B — `staff` moves to the shared function, in the preparation pull request (the plan).**
-Only one piece of `staff` can move: `expandExplicitRules`, which today expands each unavailability
-rule by passing it, flipped to `availability`, to planner's availability function. It calls
-`expandUnavailabilityWindows` instead. Everything else stays in `staff`, because it needs HR data
-planner must not read or is the route's own shape: leave and pending leave from the leave
-requests, dropping the mirror rules of an approved leave before the expansion, subtracting leave,
-"outside working hours", clipping, merging, ordering, and the reason gates of the route.
+One effect stays in `staff` and is not the function's: for a member with hours of their own,
+planner's merge treats a day with a one-off unavailability rule as an override day and drops that
+day's working hours (`availabilityMerge.ts:225-247`), so `staff` reports the rest of that working
+day as `unavailable` outside hours. The function returns only the rule's own window; for the days
+of phase 1 the two give the same conflict, and phase 2, which books in hours, decides this when it
+specifies working hours (section 18).
 
-What changes in `GET /api/staff/availability/windows` — its URL and its response schema do not;
-some values do:
+**Option B — `staff` moves to the shared function, in pull request 1b (the plan).** Only one piece
+of `staff` can move: `expandExplicitRules`. It calls `expandUnavailabilityWindows` instead of
+passing each rule, flipped to `availability`, through planner's availability function. Everything
+else stays in `staff`, because it needs HR data planner must not read or is the route's own shape:
+leave and pending leave from the leave requests, dropping the mirror rules of an approved leave
+before the expansion, subtracting leave, "outside working hours", clipping, merging, ordering, and
+the reason gates of the route.
 
-- **A one-off unavailability rule that is not a leave's mirror** gives its stored start plus
-  duration instead of the whole calendar day of its start. A two-hour block stops blocking the
-  day; a three-day rule shows three days instead of the first; a rule from 23:00 to 01:00 covers
-  both days. This is the change the review asks for, and it is what makes a multi-day
-  unavailability written by this module's form (section 10) show fully in the `staff` calendar.
-- **"Outside working hours" windows** shift next to such a rule, because explicit windows are
-  subtracted when they are computed.
-- **A mirror rule that no longer matches its leave request** — edited by hand, say — is an
-  ordinary one-off rule, today and after the change. Today it becomes the calendar day of its
-  start in the rule's zone; after the change it is UTC midnight plus 24 hours, as stored.
-- **Excluded dates on a one-off rule** are ignored by `staff` today; the shared function follows
-  the rule as stored. The preparation pull request states which it is and tests it.
-- **Unchanged:** repeating rules, the precedence, approved and pending leave, the reason gates,
-  the response shape, the limits of the query.
-
-No existing test of `staff` covers a one-off rule that is not a mirror —
-`staff/lib/__tests__/availabilityWindows.test.ts`, the route test and
-`TC-STAFF-AVAILABILITY-WINDOWS` pin templates, member availability, leave, pending leave and a
-repeating manual rule — so the change breaks none of them and must bring its own: the cases
-above, each asserted on the route. The route is a contract surface (API routes are stable under
-`BACKWARD_COMPATIBILITY.md`); a change of values under an unchanged schema is a behaviour change,
-so the preparation pull request updates `.ai/specs/2026-11-22-calendar-staff-availability.md`
-— which specifies the route but does not state what a one-off rule covers, so the new semantics
-are added there — and says so in its description. Its one consumer is
-the staff rows of the `customers` calendar.
+What it changes in `GET /api/staff/availability/windows`: after #13068, no value we know of. Both
+paths expand a one-off rule as stored and honour its excluded dates, and repeating rules go through
+the same planner code. So 1b is a refactor. Its point is the one the review names — "the platform
+keeps one unavailability calculation" — and one more: `staff` stops relying on how planner's
+availability function treats a single rule flipped to `availability`, which is internal behaviour
+of that function and is exactly what #13068 changed under it. 1b proves "no change" with route
+tests on the cases version 4.5 listed: a one-off block of two hours, of three days and across
+midnight; a mirror rule that no longer matches its leave; excluded dates on a one-off rule; and
+"outside working hours" next to such a rule. Should a test show a difference, 1b states it and
+updates `.ai/specs/2026-11-22-calendar-staff-availability.md`; otherwise that specification is not
+touched. The route is a contract surface (API routes are stable under `BACKWARD_COMPATIBILITY.md`),
+and its one consumer is the staff rows of the `customers` calendar.
 
 Under option B no cross-check test is needed: `staff` and this module run the same expansion, and
 each keeps the tests of its own layer — `staff` of the route, this module of the day-of-window
 rule (section 8) on windows the function returns.
 
-**Option A — the two coexist.** No source file of `staff` changes; a parity test pins where the two
-agree and where they differ. The review allows it "if both must coexist temporarily" and says where
-the test may not live: "place the parity test in `packages/bookings` (or `planner`), **not** inside
+**Option A — the two coexist.** No source file of `staff` changes. After #13068 the two agree on
+one-off rules, so the only cost of coexisting is two code paths that may drift apart again. The
+review allows it "if both must coexist temporarily" and says where a parity test may not live:
+"place the parity test in `packages/bookings` (or `planner`), **not** inside
 `packages/core/src/modules/staff/lib/__tests__`". Both places have a cost the review does not
 mention. A parity test has to call `buildStaffAvailabilityWindows`, so it has to import it. In
 `packages/bookings` that is a compile-time import from `staff`, which the same review rules out
@@ -1047,7 +1042,8 @@ parity test that imports nothing from `staff` compares the function's output wit
 down as literals, which pins this module's reading of `staff`, not `staff`.
 
 So the plan is option B, in a pull request of its own after the planner one (P13 of section 21),
-and section 21 carries one question to the maintainer about it.
+and section 21 carries one question to the maintainer about it. Since #13068, 1b changes no
+behaviour, so answering "leave `staff` untouched" costs this module nothing.
 
 #### Later phases, and where the function ships
 
@@ -3101,8 +3097,8 @@ This table is also the definition of done: until a row has coverage, the module 
 | subject categories | name unique per organization regardless of case; a category used by a subject cannot be deleted and the refusal gives the count; a policy exception points at a category |
 | providers | every built-in plugin is reached only through the provider registry and the public provider type: a fourth plugin registered by a test module is listed, attached, shown with its own card link and asked for unavailability exactly like the built-in ones; each built-in plugin builds its card link itself; a provider switched off in the organization's settings is not offered when adding, its subjects are read-only and marked "unavailability unknown", and another organization is unaffected; creating a subject through each of the three plugins; without the registry's own create permission the plugin is refused before its command runs; attaching a record that already exists in the registry; undoing an add removes only our row and keeps the registry record; a team subject reports unavailability as unknown; a subject from a disabled provider module does not disappear from history and takes no new reservations |
 | expansion function in planner | a pure function, tested in `planner/lib/__tests__` with literal rules and no database: windows from the subject's own unavailability rules; windows from the schedule's rules when the subject has none of its own; a subject with only own unavailability rules (a leave, a rule from our form) keeps its schedule's windows too; an own availability rule switches the schedule off; one-off rules (leave) give windows that keep their stored start and duration, not snapped to a calendar day; a three-day one-off rule gives one three-day window; every window carries its rule's zone as stored and its `source`, and no reason; a rule anchored the pre-#8110 way is returned as stored; declared-zone recurrences reuse `respectTimezone: true` across both DST transitions and weekly templates; a rule of a subject not asked about is ignored; a subject type other than `member` and `resource` is expanded like any other; empty result for a subject with no rules |
-| expansion function, existing callers | `getMergedAvailabilityWindows` returns the same windows as before for the same input, with and without `respectTimezone`; `PlannerAvailabilityService` and its registrar are unchanged; in the preparation pull request, `GET /api/staff/availability/windows` answers as before for a member with a schedule, a leave, a pending leave and a repeating manual rule, and the existing tests of `staff` pass unchanged |
-| `staff` on the shared function (preparation pull request) | new tests on the `staff` route for what changes: a one-off unavailability rule of two hours gives a two-hour window, not the day; a three-day one-off rule gives three days; a rule from 23:00 to 01:00 covers both days; "outside working hours" next to such a rule follows it; a mirror rule that no longer matches its leave request is expanded as stored; excluded dates on a one-off rule behave as the pull request states; the mirror rules of an approved leave are still dropped before the expansion and the leave window is unchanged (section 5) |
+| expansion function, existing callers | `getMergedAvailabilityWindows` returns the same windows as before for the same input, with and without `respectTimezone`; `PlannerAvailabilityService` and its registrar are unchanged; in pull request 1b, `GET /api/staff/availability/windows` answers as before for a member with a schedule, a leave, a pending leave and a repeating manual rule, and the existing tests of `staff` pass unchanged |
+| `staff` on the shared function (pull request 1b) | route tests written before the change and passing unchanged after it: a one-off unavailability rule of two hours gives a two-hour window; a three-day one-off rule gives three days; a rule from 23:00 to 01:00 covers both days; "outside working hours" next to such a rule, for a member with hours of their own, covers the rest of that day; a mirror rule that no longer matches its leave request is expanded as stored; an excluded date of a one-off rule removes it; the mirror rules of an approved leave are still dropped before the expansion and the leave window is unchanged (section 5) |
 | place / move / resize | end computed from duration and the working calendar, including 2.5 days = three days; three days from a Saturday cover Saturday, Monday and Tuesday and the answer flags the free start; every write but a status change on a closed reservation gives 422 `booking_closed`; rejection on a stale version; placing clears the warning counter |
 | status change | every pair from the transition matrix: allowed ones pass, disallowed ones are rejected; closed ones free the slot; bringing a completed reservation back to open recomputes conflicts and can fail in reject mode |
 | participants | a reservation created through the API with two participants; conflict counted separately for each; the same subject twice in one reservation is rejected; no participant at all is rejected; cancelling frees both; removing one participant leaves the other busy |
@@ -4541,9 +4537,17 @@ On 18 December 2026 the proposal's owners decided the product questions version 
 - **Closed**: the first delivery is phase 1; the eleven-hour limit is documented; a crew's
   unavailability is a roadmap note; the switches stay on the settings screen; design points go to
   design in the pull request.
-- **Found after the base, not yet applied**: #13068 changed planner's expansion of one-off rules on
-  `main` after `2982fa536a`, which is most of what section 5 attributes to pull request 1b. The
-  places that depend on it are marked (5, 21, 22, 23, 25, 26).
+- **Rebased onto `4139028d1f`, after #13068.** #13068 made planner's merge expand a one-off rule to
+  its stored start and duration and honour its excluded dates; `staff` already reaches its
+  one-off rules through that merge. So the change of values version 4.5 attributed to pull request
+  1b is on `main` already, and 1b becomes a refactor with no change of values we know of: its
+  reason is one calculation of unavailability, and `staff` no longer relying on an internal
+  behaviour of planner's availability function. Section 5's comparison with `staff` is re-read on
+  `4139028d1f`, with one effect that stays in `staff` (a one-off rule drops that day's working
+  hours); the risk of section 25 on the `staff` calendar is rewritten and lowered from Medium to
+  Low; 13, 21, 22, 23 and 26 follow.
+- **Still open with the owners** (21): crews in phase 1, the two discrepancies of P11, the `kind`
+  column of targets, and no refusal when the windows cannot be read.
 
 ### Changes in version 4.5
 
@@ -4897,6 +4901,30 @@ does not make the crew unavailable. One point stays with the owners: phase 1 as 
 crews — the `staff_teams` provider (section 6) and the prototype's "Team" kind on screens 9–11.
 This version does not remove them; doing so is a change of scope the owners confirm first.
 
+#### Still open with the owners (Artur, Marta)
+
+These points come out of the product decisions above and are not decided by this version. The
+text of the document keeps its current reading of each until the owners answer.
+
+- **Crews in phase 1 (P12).** P12 places crews outside phases 1 and 2, while section 6 and screens
+  9–11 of the prototype still carry the `staff_teams` provider and the "Team" kind. Open: whether
+  phase 1 drops `staff_teams` and the "Team" kind, or keeps them without unavailability.
+- **The two discrepancies of P11.** Section 8 states the bound as eleven hours from UTC, the
+  product owner's reasoning as twelve hours from the server's zone; and under `reject` (P6) a
+  shifted window can refuse a write on the neighbouring day, so "does not block a write" holds
+  under `advisory` only. Open: which bound section 8 states, and whether the limit is reworded for
+  `reject`. Not checked yet: whether #13068's anchoring of weekly editor writes to the declared
+  zone changes the conditions of P11.
+- **The `kind` column of targets (P10).** This version carries P10 as a column `kind` (`person` or
+  `other`) fixed when the target is created, with a person required to link to `customers`
+  (sections 7.4, 13). Open: whether the owners confirm this mechanism, or prefer the link alone
+  deciding the kind.
+- **No refusal when the windows cannot be read (P6).** This version reads P6 so that a write is not
+  refused for unavailability when the windows cannot be read — `planner` unreadable, the
+  provider's module disabled, a crew — and the rows stay marked as unknown (section 9). Open:
+  whether `reject` should instead refuse in that case, fail closed as the public pages do
+  (section 19).
+
 #### Questions to the maintainer
 
 Two questions. Nothing else of phase 1 waits for them.
@@ -4907,16 +4935,15 @@ Phase 1". On decision 3: "Prefer **Option B** in a small prep PR (move
 `staff/lib/availabilityWindows.ts` onto the shared pure expansion function…)". The owners decided
 that, if `staff` moves, it is a pull request of its own after the planner one (P13).
 
-Since the base of this document, #13068 (merged into `main` on 18 December 2026) changed planner's
+Since version 4.5, #13068 (merged into `main` on 18 December 2026) changed planner's
 `getMergedAvailabilityWindows`: a one-off rule now expands to its stored start and duration and its
-excluded dates are honoured, and `staff`'s tests now assert that for a timed one-off
-unavailability. `staff` calls that function, so the change of values section 5 attributes to the
-preparation pull request is already on `main`. Section 5's list, the risk of section 25 and the
-compliance row of section 26 on the `staff` route are not yet re-read against #13068; that is done
-before the second pull request is written. The question therefore becomes mostly one of structure:
+excluded dates are honoured. `staff` reaches its one-off rules through that function, so the change
+of values version 4.5 attributed to the preparation is already on `main`, and pull request 1b would
+change no value we know of (section 5). The question is now one of structure only, and either
+answer costs this module nothing:
 
 - **A (the plan).** Two pull requests: the function in `planner`; then `expandExplicitRules` of
-  `staff` on it, with route tests for whatever values still differ after #13068.
+  `staff` on it, as a refactor whose route tests pin today's values.
 - **B.** No source file of `staff` changes now; the function and planner's merge coexist. Then we
   need to know where a parity test may import `buildStaffAvailabilityWindows` from: in
   `packages/bookings` it is a compile-time import from `staff`, which the review rules out, and in
@@ -5039,10 +5066,10 @@ adds a service, a route or a file to `staff`.
    `getMergedAvailabilityWindows` are not touched. Pull request 1b, after 1a:
    `expandExplicitRules` of `staff/lib/availabilityWindows.ts` calls the function; leave, pending
    leave, the mirror filter, "outside working hours", merging and the reason gates stay in `staff`.
-   1b ships tests on `GET /api/staff/availability/windows` for the one-off cases whose values still
-   change once section 5 is re-read against #13068 (section 13), the update of
-   `.ai/specs/2026-11-22-calendar-staff-availability.md` when values change, and a description that
-   states them. *1b waits for the answer to the first question of section 21; 1a does not.*
+      1b changes no value of `GET /api/staff/availability/windows` we know of since #13068
+   (section 5); it ships route tests that pin today's values for the cases section 5 lists
+   (section 13), and only if a test shows a difference does it state it and update
+   `.ai/specs/2026-11-22-calendar-staff-availability.md`. *1b waits for the answer to the first question of section 21; 1a does not.*
 2. **Module skeleton.** The package `packages/bookings` (`@open-mercato/bookings`, with its
    `package.json`, `AGENTS.md`, `README.md` and build setup) and the module in
    `packages/bookings/src/modules/bookings`: entities of section 7 with their constraints, the
@@ -5229,12 +5256,10 @@ add, and after the review of 17 December 2026 no service is added to `staff` (se
   function, its signature, its default UTC behavior and its callers are not touched.
 - **`staff`**: no new surface. In the second preparation pull request (1b) one internal function of
   `staff/lib/availabilityWindows.ts` calls planner's new function, and
-  `GET /api/staff/availability/windows` — a stable route — keeps its URL and its response schema
-  and changes the values it returns for one-off unavailability rules that are not a leave's mirror
-  (section 5). That is a behaviour change of an existing route, so it ships with its own tests and
-  with the update of `.ai/specs/2026-11-22-calendar-staff-availability.md`, and it is the point
-  section 21 asks the maintainer to confirm; after #13068 most of that change of values is already
-  on `main`, and the list is re-read before 1b. This module itself reads two entities of `staff`
+  `GET /api/staff/availability/windows` — a stable route — keeps its URL, its response schema and,
+  since #13068 changed planner's handling of one-off rules on `main`, its values (section 5). 1b
+  ships route tests that pin them; whether it is sent at all is the first question section 21 asks
+  the maintainer. This module itself reads two entities of `staff`
   through the query engine and depends on their table and column names, which the schema rules of
   `BACKWARD_COMPATIBILITY.md` keep additive-only (section 6).
 - **`ui`** (phase 2): the calendar view puts entries into days by the zone it is given, and can let the
@@ -5467,26 +5492,21 @@ Risks of phase 1 come first; later phases are marked.
 - **Residual risk**: rows written before #8110 by a server in a third zone, for subjects far from
   UTC. Planner does not re-anchor them; each goes away when its date is saved again.
 
-#### The `staff` calendar changes with the preparation pull request
-- **Scenario**: `staff` moves its expansion of one-off unavailability rules to planner's shared
-  function (section 5). Written against `2982fa536a`; #13068 has since made planner itself return
-  a one-off rule's stored start and duration to `staff`, so most of what follows is already on
-  `main` and the risk is re-assessed before pull request 1b. `GET /api/staff/availability/windows` then returns the stored start and
-  duration of such a rule instead of the whole calendar day of its start, and the staff rows of
-  the CRM calendar change with it.
-- **Severity**: Medium
+#### Pull request 1b changes the `staff` calendar by accident
+- **Scenario**: `staff` moves its expansion of unavailability rules onto planner's shared function
+  (section 5). Since #13068 both paths expand a one-off rule as stored and honour its excluded
+  dates, so no value of `GET /api/staff/availability/windows` should change; a difference between
+  the two paths that nobody has found yet would change the staff rows of the CRM calendar. Version
+  4.5 rated this Medium, when the change of one-off rules was still to come; #13068 made that change
+  on `main` on 18 December 2026, outside this work.
+- **Severity**: Low
 - **Affected area**: the `staff` availability route and its one consumer, the `customers` calendar
-- **Mitigation**: only one-off rules that are not a leave's mirror change; approved and pending
-  leave, repeating rules, the precedence and the reason gates do not. No existing test covers the
-  changed case, so the pull request adds tests on the route for each case section 5 lists, updates
-  `.ai/specs/2026-11-22-calendar-staff-availability.md`, and states the change in its description.
-  It is a separate pull request (1b), so it can be judged and reverted apart from `bookings` and
-  from the planner function.
-- **Residual risk**: an organization that relied on a two-hour one-off block hiding a person for
-  the whole day sees that person as free outside those two hours. If the maintainer answers the
-  first question of section 21 with B, nothing changes in `staff`, and the risk becomes the earlier one:
-  two calculations that differ for one-off rules that are not exactly one day, with a multi-day
-  unavailability from our form shown in the `staff` calendar as its first day only.
+- **Mitigation**: 1b adds route tests for the cases section 5 lists, written against the values
+  `main` returns before the change, so any difference fails the build; it is a pull request of its
+  own, judged and reverted apart from `bookings` and from the planner function.
+- **Residual risk**: none for this module — it reads planner's rules through the function in
+  either case. If the maintainer answers the first question of section 21 with B, `staff` keeps
+  its path and the two may drift apart in later changes to planner; today they agree.
 
 #### Planner's rules are read in pages under the locks
 - **Scenario**: a reservation write holds its advisory locks while the loader reads planner's
@@ -5733,7 +5753,7 @@ Rows marked ↻ were re-checked or changed for this version; the others carry ov
 | packages/core/AGENTS.md → ACL Grant Sync | Features in `acl.ts` also in `setup.ts` defaults, sync command for existing tenants | Compliant | section 14 |
 | .ai/docs/module-development.md | A new module adds an `error`-severity `om-ds/*` override in `eslint.ds.config.mjs` | Compliant | sections 14, 22 |
 | ↻ BACKWARD_COMPATIBILITY.md §2, §3, §4, §9 | New exports and DI keys are additive; existing service interfaces are not changed | Compliant | `expandUnavailabilityWindows` and its types are a new file and a new import path in `planner`; `PlannerAvailabilityService` is not touched; `bookingsPrivacyHandler` is a new key of this module; no key is added to `staff` (sections 5, 14, 23) |
-| ↻ BACKWARD_COMPATIBILITY.md §7; root AGENTS.md → Always ("Preserve behavior unless … a spec explicitly asks") | A stable API route keeps its URL and response fields; a change of behaviour needs a specification | **Pending the maintainer's confirmation** | the preparation pull request keeps the URL and schema of `GET /api/staff/availability/windows` and changes its values for one-off rules; this document and the updated calendar specification cover it, and the question of section 21 asks for confirmation before it is sent (sections 5, 22, 23, 25) |
+| ↻ BACKWARD_COMPATIBILITY.md §7; root AGENTS.md → Always ("Preserve behavior unless … a spec explicitly asks") | A stable API route keeps its URL and response fields; a change of behaviour needs a specification | Compliant | pull request 1b keeps the URL, the schema and — since #13068 on `main` — the values of `GET /api/staff/availability/windows`, pinned by route tests written before the change; whether 1b is sent is the first question of section 21 (sections 5, 22, 23, 25) |
 | BACKWARD_COMPATIBILITY.md; UPGRADE_NOTES.md | Enabling steps for existing installations are documented | Compliant | a fragment under `upgrade-notes/unreleased/` (sections 22, 23). No deprecation applies: nothing is renamed or removed |
 | ↻ root AGENTS.md → Ask First | Adding a production dependency needs approval | Approved by the maintainer's review | the `vis-timeline` tree, lazy and behind one adapter file, with the provisional 170 KB budget (section 11, decision 6 of section 21); its size is an estimate until step 9 builds the chunk |
 | ↻ root AGENTS.md → Ask First | Changing public contracts and touching several modules needs a covering specification | Answered by the maintainer's review; approval of this version pending | the planner function, the `staff` reads and the move of `staff` onto the function are specified here as the review asked (decisions 1–5 of section 21). The review requested changes; this version is the answer and has not been approved yet |
@@ -5766,11 +5786,11 @@ Nothing in the design of phase 1 is non-compliant. What is pending:
 - **Approval of this version.** The review of #12970 requested changes. This version applies them;
   the reviewer has not seen it.
 - **Rule**: preserve behaviour unless a specification asks for the change. **Source**: root
-  AGENTS.md → Always; `BACKWARD_COMPATIBILITY.md` §7. **Gap**: the preparation pull request changes
+  AGENTS.md → Always; `BACKWARD_COMPATIBILITY.md` §7. **Gap**: the preparation pull request could change
   values a production route of `staff` returns, and the review says both "Option B in a small prep
-  PR" and "keeps `staff` untouched in Phase 1". **Recommendation**: the first question of section 21,
-  answered A or B, before pull request 1b is sent; #13068 already changed most of those values
-  upstream, so the gap is re-assessed against it then.
+  PR" and "keeps `staff` untouched in Phase 1". **Recommendation**: none needed for the values:
+  since #13068 on `main`, 1b changes none we know of and pins them with route tests (section 5);
+  the first question of section 21, answered A or B, decides only whether 1b is sent.
 - **Rule**: other modules reach `staff` through its public surfaces. **Source**: `staff/AGENTS.md`.
   **Gap**: the plugins read two `staff` tables through the query engine, a path that guide does
   not list. **Recommendation**: none from us — the review decided it; we record that the guide and
@@ -5811,11 +5831,14 @@ change four of its points:
   (P3); the points for design, now asked in the pull request (P7); the owners' confirmation of
   whether crews leave phase 1 (P12) and of the bound in P11's reasoning.
 
-**Not re-checked.** `main` moved 73 commits past `2982fa536a` by 18 December 2026. Of those, #13068
-changes planner's expansion of one-off rules — the subject of section 5's comparison with `staff`
-and of the risk of section 25 on the `staff` calendar. Sections 5, 22, 23 and 25 mark where that
-applies; they are re-read against it after a rebase, before pull request 1b. The other commits
-were not read.
+**Rebased.** This version is rebased onto `main` at `4139028d1f` (18 December 2026). #13068 was read
+in full: section 5's comparison with `staff` and the risk of section 25 on the `staff` calendar are
+rewritten on it, and the row on stable routes below is Compliant. Of the other commits, only those
+touching files this document cites were looked at: planner's editor and write commands (#13068
+again: weekly editor writes anchored to the declared zone, a warning for an unresolvable zone),
+`staff` time tracking (not cited) and one new entry, `storefront-ui`, in
+`gdpr-no-outbound-packages.json`, whose shape is unchanged. The effect of #13068's editor anchoring
+on P11's reasoning was not checked.
 
 ## Changelog
 
@@ -5838,8 +5861,10 @@ were not read.
 - Closed: the first delivery is phase 1; the eleven-hour limit is documented, with the owner's
   reasoning and two points left with the owners; a crew's unavailability is a roadmap note; the
   settings switches stay on the screen; design points go to design in the pull request (21).
-- #13068, merged after the base, already changes what section 5 attributed to pull request 1b;
-  marked in 5, 21, 22, 23, 25 and 26, not yet re-read. The status stays `Proposed`.
+- Rebased onto `main` at `4139028d1f`. #13068 already made the change of values version 4.5
+  attributed to pull request 1b, so 1b is a refactor that pins today's values; section 5's
+  comparison with `staff`, the risk of section 25 (now Low) and rows of 13, 21, 22, 23 and 26 are
+  rewritten on it. The status stays `Proposed`.
 
 ### Review — 2026-12-18, version 4.6
 - **Reviewer**: Agent. No independent review of this version yet; the round 3 audit of version 4.5
@@ -5902,7 +5927,7 @@ were not read.
 - **Cache**: Unchanged; no cache.
 - **Commands**: Unchanged. The privacy handler writes with the entity manager, not through
   commands, because commands refuse writes on closed reservations and keep undo snapshots (14).
-- **Risks**: New — the `staff` calendar changes with the preparation pull request; `staff` changes
+- **Risks**: New — pull request 1b changes the `staff` calendar by accident (Low since #13068); `staff` changes
   a table or column the plugins read; paged reads under the locks. Removed — two calculations of a
   person's unavailability, unless the maintainer answers B (25).
 - **Verdict**: Ready for the maintainer's second look; one A/B question open (section 21).
