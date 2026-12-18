@@ -66,7 +66,7 @@ describe('OpenAIAdapter (OpenAI-compatible provider factory)', () => {
     )
     expect(flagged).toEqual(new Set(['openrouter', 'requesty', 'litellm']))
     // Non-gateway backends stay unflagged.
-    for (const id of ['openai', 'deepinfra', 'atlas-cloud', 'together', 'fireworks', 'groq']) {
+    for (const id of ['openai', 'deepinfra', 'atlas-cloud', 'together', 'fireworks', 'groq', 'cheaperinference']) {
       const preset = OPENAI_COMPATIBLE_PRESETS.find((p) => p.id === id)!
       expect(preset.usesVendorPrefixedModelIds).toBeFalsy()
     }
@@ -207,6 +207,7 @@ describe('OPENAI_COMPATIBLE_PRESETS built-in catalog', () => {
     expect(ids).toContain('ollama')
     expect(ids).toContain('openrouter')
     expect(ids).toContain('lm-studio')
+    expect(ids).toContain('cheaperinference')
   })
 
   it('every preset has at least one env key', () => {
