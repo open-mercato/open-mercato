@@ -24,7 +24,7 @@
 | 2 | 2.2 | Transition state on the payment and shipment status writes | inline | done | 50b8ce11cc |
 | 2 | 2.3 | OpenAPI: the new inputs and the 409/503 answers on the order routes | inline | done | 04cafba0eb |
 | 2 | 2.4 | Real-Postgres proofs: fence races, replay, 503, scope, migration | inline | done | 204988b121 |
-| 2 | 2.5 | Playwright API spec TC-SALES-R5-SA4c | inline | todo | — |
+| 2 | 2.5 | Playwright API spec TC-SALES-R5-SA4c | inline | done | f7e2e2741d |
 | 2 | 2.6 | Upgrade note fragment and spec changelog entry | inline | todo | — |
 
 ## Goal
