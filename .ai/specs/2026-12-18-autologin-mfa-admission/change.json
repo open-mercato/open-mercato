@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-18-autologin-mfa-admission",
+  "title": "Autologin bypasses the staff MFA admission gate",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/autologin-mfa-admission",
+  "stages": {
+    "diagnose": {
+      "status": "pending"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/auth/api/__tests__/autologin.test.ts",
+    "red": {
+      "state": "405eb60657c3",
+      "code": 1,
+      "at": "2026-12-18T21:32:19.970Z"
+    }
+  }
+}
