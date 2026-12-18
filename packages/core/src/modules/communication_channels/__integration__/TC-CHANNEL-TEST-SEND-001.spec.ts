@@ -12,6 +12,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
  *
  * - A provider-native channel may leave the recipient empty: the body omits `to`.
  * - A sent result and a HTTP 200 carrying `status: 'failed'` both surface.
+ * - A long provider diagnostic wraps instead of widening a 390px mobile page.
  * - The control is hidden for a channel that is not connected.
  * - The control is hidden from a caller the route would refuse: the default
  *   `employee` role has `connect_user_channel` but not `manage`, so it sees the
@@ -108,6 +109,26 @@ test.describe('TC-CHANNEL-TEST-SEND-001: Test send on the channel detail page', 
     await expect(control.getByRole('status')).toHaveCount(0)
     expect(requests).toHaveLength(2)
     expect(requests[1].postDataJSON()).toEqual({ to: '123456789012345678' })
+  })
+
+  test('wraps a long provider diagnostic on a 390px mobile viewport', async ({ page }) => {
+    const channelId = randomUUID()
+    const longDiagnostic = `Request to https://discord.com/api/v10/channels/123456789012345678/messages failed: ${'x'.repeat(600)}`
+    await page.setViewportSize({ width: 390, height: 844 })
+    await login(page, 'admin')
+    await stubChannel(page, channelId)
+    await stubTestSend(page, channelId, [{ status: 'failed', providerError: longDiagnostic }])
+    await openChannel(page, channelId)
+
+    const control = page.getByTestId('channel-test-send')
+    await control.getByRole('button', { name: sendButton }).click()
+    await expect(control.getByRole('alert')).toHaveText(`Test message failed: ${longDiagnostic}`)
+
+    const widths = await page.evaluate(() => ({
+      viewport: window.innerWidth,
+      document: document.documentElement.scrollWidth,
+    }))
+    expect(widths.document, 'the diagnostic wraps instead of scrolling the page sideways').toBeLessThanOrEqual(widths.viewport)
   })
 
   test('hides the control for a channel that is not connected', async ({ page }) => {

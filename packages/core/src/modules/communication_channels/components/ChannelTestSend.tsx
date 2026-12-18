@@ -162,12 +162,12 @@ export function ChannelTestSend({ channelId, recipientFormat }: ChannelTestSendP
       </div>
       {outcome ? (
         outcome.kind === 'sent' ? (
-          <p role="status" className="mt-3 text-sm text-status-success-text">
+          <p role="status" className="mt-3 text-sm text-status-success-text wrap-anywhere">
             {t('communication_channels.detail.testSend.sent', 'Test message sent.')}
             {outcome.externalMessageId ? ` (${outcome.externalMessageId})` : ''}
           </p>
         ) : (
-          <p role="alert" className="mt-3 text-sm text-status-error-text">
+          <p role="alert" className="mt-3 text-sm text-status-error-text wrap-anywhere">
             {t('communication_channels.detail.testSend.failed', 'Test message failed:')} {outcome.message}
           </p>
         )
