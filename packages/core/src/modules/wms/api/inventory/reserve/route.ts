@@ -52,7 +52,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed, or `checkout_reservation_is_system_only` when `sourceType` is `checkout`', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 409, description: 'Insufficient stock', schema: errorSchema },
+        { status: 409, description: 'Insufficient stock, or `reservation_demand_already_covered` when other reservations already cover `requiredQuantity`', schema: errorSchema },
         { status: 422, description: 'Invalid tracking state', schema: errorSchema },
       ],
     },
