@@ -13,13 +13,10 @@ jest.mock('../../lib/system-email', () => ({
 }))
 
 const enqueueMock = jest.fn(async () => 'next-job-id')
-jest.mock('../../lib/queue', () => {
-  const actual = jest.requireActual('../../lib/queue')
-  return {
-    ...actual,
-    getCommunicationChannelsQueue: jest.fn(() => ({ enqueue: enqueueMock })),
-  }
-})
+jest.mock('../../lib/queue', () => ({
+  COMMUNICATION_CHANNELS_QUEUES: { systemEmail: 'communication-channels-system-email' },
+  getCommunicationChannelsQueue: jest.fn(() => ({ enqueue: enqueueMock })),
+}))
 
 const emitMock = jest.fn(async () => undefined)
 jest.mock('../../events', () => ({
@@ -29,6 +26,12 @@ jest.mock('../../events', () => ({
 const reportErrorMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
+const warnMock = jest.fn()
+const errorLogMock = jest.fn()
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({ child: () => ({ warn: (...args: unknown[]) => warnMock(...args), error: (...args: unknown[]) => errorLogMock(...args) }) }),
 }))
 
 const TENANT_ID = '22222222-2222-2222-2222-222222222222'
@@ -90,6 +93,7 @@ function expectContentPurged(row: DeliveryRow) {
   expect(row.textBody).toBeNull()
   expect(row.attachments).toBeNull()
   expect(row.replyTo).toBeNull()
+  expect(row.lastError).toBeNull()
 }
 
 describe('system-email-delivery worker', () => {
@@ -103,6 +107,8 @@ describe('system-email-delivery worker', () => {
     enqueueMock.mockClear()
     emitMock.mockClear()
     reportErrorMock.mockClear()
+    warnMock.mockClear()
+    errorLogMock.mockClear()
   })
 
   afterEach(() => {
@@ -172,7 +178,7 @@ describe('system-email-delivery worker', () => {
 
     expect(row.status).toBe('pending')
     expect(row.attempts).toBe(1)
-    expect(row.lastError).toContain('Service Unavailable')
+    expect(row.lastError).toBe('[internal] transient system email delivery failure')
     expect(row.htmlBody).toBe('<p>secret link</p>')
     expect(enqueueMock).toHaveBeenCalledTimes(1)
     const [job, options] = enqueueMock.mock.calls[0] as unknown as [Record<string, unknown>, { delayMs: number }]
@@ -197,7 +203,7 @@ describe('system-email-delivery worker', () => {
     expect(row.attempts).toBe(1)
     expectContentPurged(row)
     expect(enqueueMock).not.toHaveBeenCalled()
-    expect(reportErrorMock).toHaveBeenCalledWith(error, expect.objectContaining({ module: 'communication_channels' }))
+    expect(reportErrorMock).toHaveBeenCalledWith(new Error('[internal] permanent system email delivery failure'), expect.objectContaining({ module: 'communication_channels' }))
     expect(emitMock).toHaveBeenCalledWith(
       'communication_channels.system_email.delivery_failed',
       {
@@ -206,7 +212,7 @@ describe('system-email-delivery worker', () => {
         organizationId: ORGANIZATION_ID,
         providerKey: 'resend',
         attempts: 1,
-        error: 'Recipient address rejected',
+        error: '[internal] permanent system email delivery failure',
       },
       { persistent: true },
     )
@@ -227,6 +233,47 @@ describe('system-email-delivery worker', () => {
     expectContentPurged(row)
     expect(enqueueMock).not.toHaveBeenCalled()
     expect(emitMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { transient: true, attempts: 0, terminal: false },
+    { transient: false, attempts: 0, terminal: true },
+    { transient: true, attempts: 7, terminal: true },
+  ])('protects provider diagnostics (transient=$transient, terminal=$terminal)', async ({ transient, attempts, terminal }) => {
+    const row = makeRow({ attempts })
+    findOneWithDecryptionMock.mockResolvedValue(row)
+    const error = Object.assign(new Error('Rejected private name <user@example.com>: secret link'), {
+      transient,
+      cause: new Error('secret link for user@example.com'),
+      response: { recipient: 'user@example.com' },
+    })
+    deliverSystemEmailMock.mockRejectedValue(error)
+    const persisted: DeliveryRow[] = []
+    const flush = jest.fn(async () => { persisted.push({ ...row }) })
+
+    await handler(makeJob(), makeCtx(flush))
+
+    const diagnostics = [persisted.map((entry) => entry.lastError),
+      warnMock.mock.calls, errorLogMock.mock.calls, emitMock.mock.calls,
+      reportErrorMock.mock.calls.map(([reported, context]) => ({
+        message: reported.message, stack: reported.stack, cause: reported.cause,
+        response: reported.response, context,
+      })), enqueueMock.mock.calls]
+    const serialized = JSON.stringify(diagnostics)
+    for (const secret of ['user@example.com', 'private name', 'secret link']) {
+      expect(serialized).not.toContain(secret)
+    }
+    expect(flush).toHaveBeenCalledTimes(1)
+    expect(row.status).toBe(terminal ? 'failed' : 'pending')
+    if (terminal) {
+      expectContentPurged(row)
+      expect(reportErrorMock).toHaveBeenCalledTimes(1)
+      expect(emitMock).toHaveBeenCalledTimes(1)
+    } else {
+      expect(row.recipient).toBe('user@example.com')
+      expect(row.lastError).toBe('[internal] transient system email delivery failure')
+      expect(enqueueMock).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('rethrows when the outcome cannot be recorded', async () => {

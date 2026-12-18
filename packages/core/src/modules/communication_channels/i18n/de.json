@@ -300,5 +300,8 @@
   "communication_channels.status.error": "Fehler",
   "communication_channels.status.inactive": "Inaktiv",
   "communication_channels.status.requiresReauth": "Erneutes Verbinden erforderlich",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "Diagnosedaten entfernen",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "Historische Diagnosedaten abgeschlossener System-E-Mails im gesamten Mandanten entfernen, auch ohne Organisation. Ausstehende Zustellungen bleiben erhalten.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "Historische Diagnosedaten abgeschlossener System-E-Mails entfernt.",
   "notifications.categories.communication_channels": "Kommunikation"
 }
