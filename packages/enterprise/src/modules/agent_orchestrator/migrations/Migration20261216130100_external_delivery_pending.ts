@@ -1,6 +1,6 @@
 import { Migration } from '@mikro-orm/migrations';
 
-export class Migration20261215090000_external_delivery_pending extends Migration {
+export class Migration20261216130100_external_delivery_pending extends Migration {
 
   override name = 'Migration20261215090000';
 

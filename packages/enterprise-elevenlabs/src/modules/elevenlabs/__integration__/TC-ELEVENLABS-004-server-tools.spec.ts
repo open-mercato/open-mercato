@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -16,7 +17,7 @@ test.describe('TC-ELEVENLABS-004: ElevenLabs server-tool route', () => {
     const stamp = Date.now()
     const apiKey = `xi_qa_${stamp}`
     const agentId = `agent_qa_tools_${stamp}`
-    const toolSecret = `omts_qa_${stamp}_${Math.random().toString(36).slice(2)}`
+    const toolSecret = `omts_qa_${stamp}_${randomBytes(12).toString('hex')}`
     const fake = await startFakeElevenLabs({ expectedApiKey: apiKey, agents: [buildFakeAgent(agentId, 'QA tools agent')] })
     const token = await getAuthToken(request, 'admin')
     let bindingId: string | null = null

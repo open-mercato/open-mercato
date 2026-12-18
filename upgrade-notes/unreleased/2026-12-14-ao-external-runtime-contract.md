@@ -31,14 +31,14 @@ cancelled workflow instances cancel the external runs they wait on.
 `agent_orchestrator.playground:panels`. The agents list/detail API responses gain an `externalRunner` field (null for
 other runtimes).
 
-**Database migration (additive).** `Migration20261214120000_external_run_columns` adds nullable `external_runner`,
+**Database migration (additive).** `Migration20261216130000_external_run_columns` adds nullable `external_runner`,
 `external_expires_at` and `external_claimed_at` to `agent_runs` plus the partial index `agent_runs_external_sweep_idx`
 (`(status, external_expires_at) where external_runner is not null`). Run `yarn db:migrate`; no backfill, existing rows
 keep null. The sweeper also fails external runs left `running` more than 5 minutes after their settlement claim with
 `external_settlement_interrupted`, and the external tool gateway refuses calls past `external_expires_at` with
 `run_not_active`.
 
-**Settlement under a claim token (2026-12-15).** `Migration20261215090000_external_delivery_pending` adds
+**Settlement under a claim token (2026-12-15).** `Migration20261216130100_external_delivery_pending` adds
 `agent_runs.external_delivery_pending boolean not null default false` and the partial index
 `agent_runs_external_delivery_idx` (`(updated_at) where external_delivery_pending = true`). Run `yarn db:migrate`. No
 backfill is needed. A settled external run whose workflow delivery failed stays marked, and the
@@ -48,3 +48,12 @@ ever reaching `waiting_external` for more than 10 minutes, with `external_start_
 `externalClaimToken` and return `applied`, and `runs.create` accepts `externalRunner` / `externalExpiresAt`. All of
 these are additive. `agentExternalRunService.complete()` / `fail()` on an external run that is not yet waiting throw
 `ExternalRunNotWaitingError` (`external_run_not_waiting`, `retryable: true`). Retry those calls.
+
+**Review hardening (2026-12-16), all additive, no migration.** The external tool gateway claims a call durably before
+running it: a concurrent duplicate (same idempotency key, any replica) gets the new retryable error code
+`call_in_progress` instead of running the tool again, and a claim left unfinished past the tool budget plus 60 s answers
+`duplicate_call`. `runs.complete` accepts an optional `proposal` and writes it in the same transaction as the terminal
+status, so an external proposal run is never `ok` without its proposal. `agent_orchestrator.runs.cancel` returns
+`{ runId, cancelled }`, never overwrites a terminal run, accepts an optional `externalClaimToken`, and also cancels an
+external run that is still starting. When that happens the dispatcher calls `runner.cancel()` for the call it opened and
+fails the start with `external_run_not_parked`. Runtime adapters should treat unknown gateway error codes as retryable.

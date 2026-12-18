@@ -1,6 +1,6 @@
 import { Migration } from '@mikro-orm/migrations';
 
-export class Migration20261214120000_external_run_columns extends Migration {
+export class Migration20261216130000_external_run_columns extends Migration {
 
   override name = 'Migration20261214120000';
 

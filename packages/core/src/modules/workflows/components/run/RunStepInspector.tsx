@@ -12,11 +12,11 @@ import { formatRunDuration } from '../../lib/run-duration'
 import { localizeStepErrorData } from '../../lib/workflow-failure-message'
 import type { RunStepInstanceInput } from '../../lib/run-execution'
 import { stepInstanceStatusToRunStatus } from '../../lib/run-execution'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import {
   type WorkflowDeferredAgentSpotContext,
   type WorkflowDeferredAgentSpotPlacement,
 } from '../../lib/deferred-agent-spot'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 export type RunStepInspectorProps = {
   /** The node the author selected on the painted canvas, `null` when nothing is selected. */

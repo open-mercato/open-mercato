@@ -588,7 +588,7 @@ Limits: `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` (per tenant, default 5); th
 
 ## Migration & backward compatibility
 
-- **AO**: one additive migration, `Migration20261214120000_external_run_columns`: nullable `external_runner`,
+- **AO**: one additive migration, `Migration20261216130000_external_run_columns`: nullable `external_runner`,
   `external_expires_at`, `external_claimed_at` on `agent_runs` and partial index `agent_runs_external_sweep_idx`; no
   backfill (only new external runs set them). `AgentRuntime` union and AO zod enums unchanged (`'external'` re-used). Additive types
   (`AgentRunStatus`, `AgentResult`, `InvokeAgentForWorkflowOutcome` unions), optional `externalRunner`,
@@ -797,7 +797,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
 - The AO run of an external agent is created with `runtime = 'external'`; the runner returns `externalRunId`, which AO
   stamps when the run moves to `waiting_external`. `findByExternalRunId(runtime, externalRunId)` accepts `'external'` or
   the runner key. The runner receives the persisted run id as `ctx.runId` (`AgentRunnerStartCtx = AgentRunCtx & { runId }`).
-- Operational state is in columns (migration `Migration20261214120000_external_run_columns`): `external_runner`,
+- Operational state is in columns (migration `Migration20261216130000_external_run_columns`): `external_runner`,
   `external_expires_at`, `external_claimed_at`, next to the existing `external_run_id`. The sweeper, the tool gateway,
   `cancel()` and `findByExternalRunId()` read them without decrypting. While a run waits, its encrypted `output` holds
   only the settlement input: the execution identity the settling writes are attributed to and the INVOKE_AGENT
@@ -823,7 +823,7 @@ Integration (Playwright/API, self-contained fixtures, ElevenLabs HTTP mocked at 
     stops before the proposal, the disposition and the workflow delivery. Every delivery after a settle sends the
     outcome derived from the reloaded stored run. Native runs settle as before.
   - Delivery marker. Column `agent_runs.external_delivery_pending` (migration
-    `Migration20261215090000_external_delivery_pending`, partial index `agent_runs_external_delivery_idx` on
+    `Migration20261216130100_external_delivery_pending`, partial index `agent_runs_external_delivery_idx` on
     `updated_at`) is set in the settling write when the run belongs to a workflow invocation. It is cleared when the
     delivery is `delivered`, `ignored`, `not_applicable` or `unavailable`. The sweeper redelivers pending runs (batch
     200, at least 60 s after the last attempt, oldest attempt first). A failed retry bumps `updated_at`, so one
