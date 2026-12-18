@@ -16,6 +16,10 @@ import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trig
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
+import {
+  assertTenantEncryptionKeyConfigured,
+  DEV_SERVER_CHILD_ENV,
+} from '@open-mercato/shared/lib/encryption/keyRequirement'
 import { applyEnterpriseGdprStartupNotice } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
@@ -329,6 +333,20 @@ function detectDatabaseConnectionIssue(
     target: getDatabaseTargetLabel(),
     reason: hasConnectionRefused ? 'refused the connection' : 'could not be resolved',
   }
+}
+
+const TENANT_ENCRYPTION_KEY_SERVICE_COMMANDS = new Set([
+  'queue:worker',
+  'scheduler:start',
+  'search:worker',
+  'workflows:start-worker',
+  'ai_assistant:mcp:serve',
+  'ai_assistant:mcp:serve-http',
+  'channel_discord:start-gateway',
+])
+
+function requiresTenantEncryptionKeyAtStart(modName: string, cmdName: string): boolean {
+  return TENANT_ENCRYPTION_KEY_SERVICE_COMMANDS.has(`${modName}:${cmdName}`)
 }
 
 function formatCliFailureMessage(modName: string, cmdName: string, error: unknown): string {
@@ -3028,6 +3046,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '1'
               applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
@@ -3130,7 +3149,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager worker auto-spawn enabled - starting workers for all queues...')
-                    const workerProcess = spawn('node', [mercatoBin, 'queue', 'worker', '--all'], {
+                    const workerProcess = spawn(process.execPath, [mercatoBin, 'queue', 'worker', '--all'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3156,7 +3175,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager scheduler auto-spawn enabled - starting scheduler polling engine...')
-                    const schedulerProcess = spawn('node', [mercatoBin, 'scheduler', 'start'], {
+                    const schedulerProcess = spawn(process.execPath, [mercatoBin, 'scheduler', 'start'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3231,6 +3250,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
           const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
           // runs no events worker, keeping process.env and runtimeEnv in sync.
@@ -3529,6 +3549,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
   }
   try {
+    if (requiresTenantEncryptionKeyAtStart(modName, cmdName)) assertTenantEncryptionKeyConfigured()
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })
