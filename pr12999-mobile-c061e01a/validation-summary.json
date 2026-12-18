@@ -1,0 +1,61 @@
+{
+  "testedCodeCommit": "d41ebe256ea6ff3cd65c263b1942278fe55347d3",
+  "originalSpecSha256": "32989abc95df37f8b698fb0ceb4ecd25be9ea0bdafd0dde8155b27560183a02f",
+  "stableProbeSha256": "31dd056f1d22eb9407d1f50c0b1dd08808f721abdae3424185ebe0cd80ac22b2",
+  "runs": {
+    "preimageOriginal": {
+      "startTime": "2026-12-18T04:08:31.022Z",
+      "duration": 216252.622,
+      "expected": 3,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "probeFixtureError": {
+      "startTime": "2026-12-18T04:14:06.853Z",
+      "duration": 215813.81600000002,
+      "expected": 0,
+      "skipped": 0,
+      "unexpected": 1,
+      "flaky": 0
+    },
+    "preimageGeometryRed": {
+      "startTime": "2026-12-18T04:18:16.896Z",
+      "duration": 215708.731,
+      "expected": 0,
+      "skipped": 0,
+      "unexpected": 1,
+      "flaky": 0
+    },
+    "candidateFirst": {
+      "startTime": "2026-12-18T04:26:31.965Z",
+      "duration": 223989.334,
+      "expected": 2,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 1
+    },
+    "postimageGeometryGreen": {
+      "startTime": "2026-12-18T04:30:47.104Z",
+      "duration": 208332.16400000002,
+      "expected": 1,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "candidateCleanRepeat": {
+      "startTime": "2026-12-18T04:34:34.881Z",
+      "duration": 214020.286,
+      "expected": 3,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    }
+  },
+  "limits": [
+    "Hosted exact-source native red retained; local preimage original3case passed.",
+    "Candidate first original run had1flaky mobile ratio0.5, retrypassed; retained, not hidden.",
+    "Clean repeat and touch proof are scoped evidence, not fresh full hosted CI or independent approval.",
+    "Historical15native passes remain9ec; critical defaultbranch advisory630 remains outofscope."
+  ]
+}
