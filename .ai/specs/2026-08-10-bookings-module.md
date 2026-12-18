@@ -764,7 +764,7 @@ export type PlannerUnavailabilityRule = {
   kind: 'availability' | 'unavailability'
   rrule: string
   exdates: string[]
-    timezone: string                 // as stored; resolved inside the function, returned as stored
+  timezone: string                 // as stored; resolved inside the function, returned as stored
 }
 
 export type PlannerUnavailabilitySubject = {
@@ -1623,7 +1623,12 @@ created; existing ones stay bookable, their link stored and not shown. A person 
 an erasure cleared (section 14) cannot be booked again. When the linked person is deleted in
 `customers` without an erasure (`customers.person.deleted`), the target keeps its link and its last
 name, shows the person as deleted, and takes no new reservation; its reservations stay as they are.
-Only an erasure removes the name (section 14).
+Only an erasure removes the name (section 14). The link stores the id of the customer entity, not
+of the person's profile. The events of `customers.person.*` carry both: `id`, which on a delete is
+the profile's id, and `entityId`, the customer entity's (`customers/commands/people.ts:276-278`,
+`:1771`); the subscriber matches targets on `entityId` only. Undoing the delete restores the person
+and emits `customers.person.created` (`people.ts:1211`); on it a target linked to that `entityId`
+drops the deleted mark and is bookable again, its name refreshed from the record.
 
 The tab goes into the spot `detail:customers.person:tabs`. `customers` declares that spot in its
 `extension-points.ts` (`detail.personTabs`) and the person page renders it, so the tab is a widget
@@ -2812,7 +2817,7 @@ kind          overlap | unavailability | outside_working_hours | a product sourc
 subjectId     the participant it concerns
 window        from, to — the overlapping part
 other         for overlap: the other reservation's id, its target's id and name
-                            for unavailability: the window's from and to — no reason of planner's
+              for unavailability: the window's from and to — no reason of planner's
 severity      warning | blocking
 confirmable   true when the mode is confirm and a confirmation can lift it (phase 2)
 source        for a product source's conflict: the source id (20)
@@ -2833,8 +2838,7 @@ Errors carry a stable `code` next to the translated message:
 400 invalid_input            schema failed; the field errors are in details
 400 subject_inactive         a participant is not in use
 400 customer_required        a target of kind person without a link to a person in `customers`, or
-                             a
-                             reservation for a person target whose link was cleared or whose
+                             a reservation for a person target whose link was cleared or whose
                              person was deleted in `customers` (7.4)
 404 not_found                the record does not exist in this organization
 409 booking_conflict         reject mode refused an overlap or an unavailability window, or a `blocking` product source refused
@@ -3153,9 +3157,9 @@ This table is also the definition of done: until a row has coverage, the module 
 | reservations | there is no delete route; cancel is the way out; place on a placed one gives `booking_placed`, move on an unplaced one `booking_not_placed`; resize of an unplaced one changes only its duration; unplace clears the dates, keeps duration and expected start, frees the slot and emits `unplaced`; unplace of a closed one gives `booking_closed`; changing the target of a placed one keeps its local start date and recomputes the window in the new target's zone; a duration above 365 working days, a note above 2000 characters and a name above 200 are rejected; a new target with an existing name is accepted with a warning |
 | subject categories | name unique per organization regardless of case; a category used by a subject cannot be deleted and the refusal gives the count; a policy exception points at a category |
 | providers | every built-in plugin is reached only through the provider registry and the public provider type: a fourth plugin registered by a test module is listed, attached, shown with its own card link and asked for unavailability exactly like the built-in ones; each built-in plugin builds its card link itself; a provider switched off in the organization's settings is not offered when adding, its subjects are read-only and marked "unavailability unknown", and another organization is unaffected; creating a subject through each of the three plugins; without the registry's own create permission the plugin is refused before its command runs; attaching a record that already exists in the registry; undoing an add removes only our row and keeps the registry record; a team subject reports unavailability as unknown; a subject from a disabled provider module does not disappear from history and takes no new reservations |
-| expansion function in planner | a pure function, tested in `planner/lib/__tests__` with literal rules and no database: windows from the subject's own unavailability rules; windows from the schedule's rules when the subject has none of its own; a subject with only own unavailability rules (a leave, a rule from our form) keeps its schedule's windows too; an own availability rule switches the schedule off; one-off rules (leave) give windows that keep their stored start and duration, not snapped to a calendar day; a three-day one-off rule gives one three-day window; every window carries its rule's zone as stored and its `source`, and no reason; a rule anchored the pre-#8110 way is returned as stored; declared-zone recurrences reuse `respectTimezone: true` across both DST transitions and weekly templates; a rule of a subject not asked about is ignored; a subject type other than `member` and `resource` is expanded like any other; empty result for a subject with no rules; a rule with an empty or unresolvable zone is expanded in UTC and returned with its stored zone; a `FREQ=WEEKLY;COUNT=1` rule repeats; an unparseable rule gives no window and no error |
+| expansion function in planner | a pure function, tested in `planner/lib/__tests__` with literal rules and no database: windows from the subject's own unavailability rules; windows from the schedule's rules when the subject has none of its own; a subject with only own unavailability rules (a leave, a rule from our form) keeps its schedule's windows too; an own availability rule switches the schedule off; one-off rules (leave) give windows that keep their stored start and duration, not snapped to a calendar day; a three-day one-off rule gives one three-day window; every window carries its rule's zone as stored and its `source`, and no reason; a rule anchored the pre-#8110 way is returned as stored; declared-zone recurrences reuse `respectTimezone: true` across both DST transitions and weekly templates; a rule of a subject not asked about is ignored; a subject type other than `member` and `resource` is expanded like any other; empty result for a subject with no rules; a rule with an empty or unresolvable zone is expanded in UTC and returned with its stored zone; a `FREQ=WEEKLY;COUNT=1` rule is expanded by the repeating path and gives its single occurrence, as planner does; an unparseable rule gives no window and no error |
 | expansion function, existing callers | `getMergedAvailabilityWindows` returns the same windows as before for the same input, with and without `respectTimezone`; `PlannerAvailabilityService` and its registrar are unchanged; in pull request 1b, `GET /api/staff/availability/windows` answers as before for a member with a schedule, a leave, a pending leave and a repeating manual rule, and the existing tests of `staff` pass unchanged |
-| `staff` on the shared function (pull request 1b) | route tests written before the change and passing unchanged after it: a one-off unavailability rule of two hours gives a two-hour window; a three-day one-off rule gives three days; a rule from 23:00 to 01:00 covers both days; "outside working hours" next to such a rule, for a member with hours of their own, covers the rest of that day; a mirror rule that no longer matches its leave request is expanded as stored; an excluded date of a one-off rule removes it; the mirror rules of an approved leave are still dropped before the expansion and the leave window is unchanged (section 5); a rule with an unresolvable zone answers as today, in UTC, not with an error; a date-only excluded date of a one-off rule in `Europe/Warsaw` removes the occurrence of that Warsaw day, also on a UTC server; a `FREQ=WEEKLY;COUNT=1` rule repeats weekly as today; an unparseable rule gives no window and no error, as today |
+| `staff` on the shared function (pull request 1b) | route tests written before the change and passing unchanged after it: a one-off unavailability rule of two hours gives a two-hour window; a three-day one-off rule gives three days; a rule from 23:00 to 01:00 covers both days; "outside working hours" next to such a rule, for a member with hours of their own, covers the rest of that day; a mirror rule that no longer matches its leave request is expanded as stored; an excluded date of a one-off rule removes it; the mirror rules of an approved leave are still dropped before the expansion and the leave window is unchanged (section 5); a rule with an unresolvable zone answers as today, in UTC, not with an error; a date-only excluded date of a one-off rule in `Europe/Warsaw` removes the occurrence of that Warsaw day, also on a UTC server; a `FREQ=WEEKLY;COUNT=1` rule is expanded by the repeating path and gives its single occurrence, as today; an unparseable rule gives no window and no error, as today |
 | place / move / resize | end computed from duration and the working calendar, including 2.5 days = three days; three days from a Saturday cover Saturday, Monday and Tuesday and the answer flags the free start; every write but a status change on a closed reservation gives 422 `booking_closed`; rejection on a stale version; placing clears the warning counter |
 | status change | every pair from the transition matrix: allowed ones pass, disallowed ones are rejected; closed ones free the slot; bringing a completed reservation back to open recomputes conflicts and can fail in reject mode |
 | participants | a reservation created through the API with two participants; conflict counted separately for each; the same subject twice in one reservation is rejected; no participant at all is rejected; cancelling frees both; removing one participant leaves the other busy |
@@ -3191,7 +3195,7 @@ This table is also the definition of done: until a row has coverage, the module 
 | forms | creating a reservation, saving a target, saving settings section by section; the unavailability form takes whole days, writes one rule at the subject zone's midnights, offers planner's reasons for the subject's type and only subjects in use, sends the request to the planner endpoint and, after success, calls the conflict read, which returns unavailability conflicts too (a contract test, not a pass through our server) |
 | idempotency | the same create sent twice with one key gives one reservation and the same response; the same key with another payload gives 409 `idempotency_key_reused`; the same key from another user or another organization is independent; a key older than twenty-four hours is ignored on lookup, so a repeat writes a new reservation; the next insert of the organization deletes its expired keys; the worker of the `bookings:retention-prune` schedule deletes the expired keys of an organization that has not written since, and matches only jobs for this module; without the scheduler the schedule is not registered, nothing throws, those keys stay and a lookup still ignores them |
 | API contracts | every route answers the shapes and error codes of section 12; 409 `booking_conflict` carries the conflict list; 422 for a transition outside the matrix; `pageSize` above 100 rejected |
-| customer link | a person target cannot be saved without a link to a person in `customers` (400 `customer_required`), takes its name from that person and follows a rename; a target of kind `other` saves without a link; with `customers` disabled no person target can be created and existing ones stay bookable; a reservation for a person target whose link an erasure cleared is refused; after `customers.person.deleted` the target keeps its last name, shows the person as deleted and a new reservation for it is refused with `customer_required`, while its reservations stay; a target linked to a person shows the person's name; a reservation tab on the customer card lists its reservations; with `customers` disabled the link stays stored and is not shown |
+| customer link | a person target cannot be saved without a link to a person in `customers` (400 `customer_required`), takes its name from that person and follows a rename; a target of kind `other` saves without a link; with `customers` disabled no person target can be created and existing ones stay bookable; a reservation for a person target whose link an erasure cleared is refused; after `customers.person.deleted` the target keeps its last name, shows the person as deleted and a new reservation for it is refused with `customer_required`, while its reservations stay; the subscriber matches on `entityId`, not `id`; undoing the delete (`customers.person.created`) makes the target bookable again; a target linked to a person shows the person's name; a reservation tab on the customer card lists its reservations; with `customers` disabled the link stays stored and is not shown |
 | extension points | every declared host appears in the extension-point catalog the build produces; for each injection spot and replaceable component a test on the real screen, not only on the registry; a mutation guard and a "before" lifecycle subscriber can each refuse a reservation write with their message, in every mode |
 | security of reads and events | listing a provider's candidates without the registry's view feature is refused, for `staff` and for `resources`; a `staff` read of another organization returns nothing; the import-boundary test fails on any import from `staff`; no `bookings.booking.*` event other than `changed` is marked for the browser; `bookings.booking.changed` carries no target or subject name and stays under 4 KB with ten participants; a user without `bookings.view` who receives it and refetches gets 403 |
 | notifications, many users | with more than 200 holders of the feature in the organization, every holder still gets the notification; holders in another organization of the tenant do not — a regression test of the platform behaviour the module relies on, not of a change |
@@ -5081,7 +5085,7 @@ reason of a leave not shown. Two ways; neither is chosen here:
 
 Either way the reason is shown to holders of window access (P9, section 5) — the gate the review
 found looser than `staff`'s for leave reasons. In its favour, on `main` today: planner's own list
-route already returns a rule's reason to holders of `planner.view` (`planner/api/availability.ts:34`),
+route already returns a rule's reason to holders of `planner.view` (`planner/api/availability.ts:35`),
 and so does the `staff` windows route for rules that are not a leave's
 (`staff/api/availability/windows/route.ts:142`, `staff/lib/availabilityWindows.ts:123`); only a
 leave's reason needs `staff.leave_requests.manage` (`route.ts:143`). So `planner.view` is already
@@ -5176,7 +5180,9 @@ adds a service, a route or a file to `staff`.
    Pull request 1a: `expandUnavailabilityWindows` in `planner/lib/unavailabilityWindows.ts` with its
    three types, as section 5 specifies: pure, the precedence that matches `staff`, one-off rules
    expanded as stored — as planner's own merge does since #13068 — each window with its rule's zone
-   and source and no reason, and its unit tests. `PlannerAvailabilityService`, its registrar and
+   and source and no reason, and its unit tests. It also exports the existing `parseRrule` and
+   `shouldExcludeOccurrence` of `planner/lib/availabilityMerge.ts`, bodies unchanged, which the
+   function reuses (section 23). `PlannerAvailabilityService`, its registrar and
    `getMergedAvailabilityWindows` are not touched. Pull request 1b, after 1a:
    `expandExplicitRules` of `staff/lib/availabilityWindows.ts` calls the function; leave, pending
    leave, the mirror filter, "outside working hours", merging and the reason gates stay in `staff`.
@@ -5366,7 +5372,7 @@ add, and after the review of 17 December 2026 no service is added to `staff` (se
 - **`planner`**: one new exported pure function, `expandUnavailabilityWindows`, with three exported
   types, in a new file `planner/lib/unavailabilityWindows.ts` (section 5). It is additive: a new
   import path and a new signature, stable once released. It reuses planner's existing opt-in
-    timezone-aware recurrence machinery. 1a also exports two existing helpers of
+  timezone-aware recurrence machinery. 1a also exports two existing helpers of
   `planner/lib/availabilityMerge.ts`, `parseRrule` and `shouldExcludeOccurrence`, with their
   bodies unchanged, so that the function reuses planner's parser instead of copying it — additive,
   stable once released. `PlannerAvailabilityService`, its registrar, the existing function, its
@@ -6023,7 +6029,7 @@ stored row, so P11's conditions are unchanged (section 21).
 - Rebased onto `main` at `4139028d1f`. #13068 already made the change of values version 4.5
   attributed to pull request 1b, so 1b is a refactor that pins today's values; section 5's
   comparison with `staff`, the risk of section 25 (now Low) and rows of 13, 21, 22, 23 and 26 are
-    rewritten on it. The status stays `Proposed`.
+  rewritten on it. The status stays `Proposed`.
 - After the independent audit of the same day: window access adds the registry's view feature, as
   the visit example checks, and the differences from the example are stated; section 8's sentence
   on one-off rules follows #13068; the function's contract fixes the zone fallback, what one-off
@@ -6034,6 +6040,10 @@ stored row, so P11's conditions are unchanged (section 21).
   `other` is kept as Low and a deleted person blocks new reservations; the label question states
   its checks and clean-up; one-or-two preparation pull requests and the open points made
   consistent (5, 6, 7.4, 8, 9, 10, 12, 13, 20, 21, 22, 23, 25, 26).
+- After the re-check of the same audit: a `FREQ=WEEKLY;COUNT=1` rule gives its single occurrence in
+  the tests of 1a and 1b; step 1 lists the helper exports; the target's link stores the customer
+  entity id, matched on `entityId`, and the undo of a delete makes the target bookable again; one
+  line reference and indentation corrected (7.4, 12, 13, 21, 22, 23).
 
 ### Review — 2026-12-18, version 4.6
 - **Reviewer**: independent pre-implementation audit, third pass, done without the discussion
