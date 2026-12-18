@@ -94,6 +94,7 @@ import {
   inventoryReservationCrudIndexer,
   isUniqueConstraintError,
   loadEffectiveProfileForVariant,
+  lockCatalogVariantForStockWrite,
   requireId,
   requireWarehouse,
   resolveScope,
@@ -280,7 +281,7 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, ...resolvedScope, deletedAt: null },
+    { id: locationId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     undefined,
     resolvedScope,
   )
@@ -290,13 +291,14 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
-async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope?: Scope) {
+async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const lot = await findOneWithDecryption(
     em,
     InventoryLot,
     {
       id: lotId,
+      catalogVariantId,
       tenantId: resolvedScope.tenantId,
       organizationId: resolvedScope.organizationId,
       deletedAt: null,
@@ -326,7 +328,7 @@ async function resolveReceiveLotId(
   input: Pick<InventoryReceiveInput, 'catalogVariantId' | 'lotId' | 'lotNumber'>,
 ): Promise<string | undefined> {
   if (input.lotId?.trim()) {
-    const lot = await requireLot(em, ctx, input.lotId.trim(), scope)
+    const lot = await requireLot(em, ctx, input.lotId.trim(), scope, input.catalogVariantId)
     return lot.id
   }
   const lotNumber = input.lotNumber?.trim()
@@ -394,6 +396,7 @@ function balanceBucketCreateLockKey(scope: Scope, input: BalanceBucketInput): st
   return [
     'wms:inventory-balance-bucket',
     scope.tenantId.toLowerCase(),
+    scope.organizationId.toLowerCase(),
     input.warehouseId.toLowerCase(),
     input.locationId.toLowerCase(),
     input.catalogVariantId.toLowerCase(),
@@ -419,10 +422,12 @@ async function upsertBalanceBucket(
   input: BalanceBucketInput,
   moveSource?: InventoryBalance,
   beforeCreate?: () => Promise<void>,
-): Promise<{ balance: InventoryBalance; created: boolean }> {
+): Promise<{ balance: InventoryBalance; created: boolean; catalogVariantPresent: boolean }> {
+  const catalogVariantPresent = await lockCatalogVariantForStockWrite(em, scope, input.catalogVariantId)
   const existing = await lockBalanceBucket(em, scope, input)
-  if (existing) return { balance: existing, created: false }
-  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true }
+  if (existing) return { balance: existing, created: false, catalogVariantPresent }
+  if (!moveSource && !catalogVariantPresent) await throwMissingStockVariant()
+  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true, catalogVariantPresent }
 }
 
 async function createBalanceBucket(
@@ -435,24 +440,6 @@ async function createBalanceBucket(
   if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
     const { t } = await resolveTranslations()
     throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
-  }
-  if (!moveSource && input.lotId) {
-    const lot = await findOneWithDecryption(
-      em,
-      InventoryLot,
-      {
-        id: input.lotId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        catalogVariantId: input.catalogVariantId,
-        deletedAt: null,
-      },
-      undefined,
-      scope,
-    )
-    if (!lot) {
-      throw new CrudHttpError(422, { error: 'invalid_lot' })
-    }
   }
   if (beforeCreate) await beforeCreate()
   const balance = em.create(InventoryBalance, {
@@ -471,6 +458,11 @@ async function createBalanceBucket(
   em.persist(balance)
   await em.flush()
   return balance
+}
+
+async function throwMissingStockVariant(): Promise<never> {
+  const { t } = await resolveTranslations()
+  throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
 }
 
 async function enforceTrackingForNewBucket(
@@ -502,6 +494,7 @@ async function resolveReceivedAtForBalance(
     InventoryMovement,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: warehouseId,
       catalogVariantId: balance.catalogVariantId,
       lot: lotId,
@@ -864,7 +857,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
       if (input.lotId) {
-        await requireLot(trx, ctx, input.lotId, scope)
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
       const bucket = {
         warehouseId: input.warehouseId,
@@ -873,7 +866,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         lotId: input.lotId,
         serialNumber: input.serialNumber,
       }
-      const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, bucket, undefined, () =>
+      const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, bucket, undefined, () =>
         enforceTrackingForNewBucket(trx, ctx, scope, bucket),
       )
       const delta = input.delta
@@ -923,6 +916,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
         }
       }
       if (delta > 0) {
+        if (!catalogVariantPresent) await throwMissingStockVariant()
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)
@@ -1054,7 +1048,7 @@ export async function applyInventoryReceiveInTransaction(
   }
   const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
-  const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
+  const { balance, created: balanceWasNew, catalogVariantPresent } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
@@ -1112,6 +1106,7 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  if (!catalogVariantPresent) await throwMissingStockVariant()
   assertLocationAcceptsStock(location)
   enforceInventoryTrackingRequirements(profile, {
     lotId: resolvedLotId ?? null,
@@ -1250,7 +1245,7 @@ export async function applyInventoryMoveInTransaction(
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
   if (input.lotId) {
-    await requireLot(trx, ctx, input.lotId, scope)
+    await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
   }
   const sourceBalance = await findExactBalanceForUpdate(trx, scope, {
     warehouseId: input.warehouseId,
@@ -1468,8 +1463,9 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         throw new CrudHttpError(422, { error: 'invalid_location' })
       }
       if (input.lotId) {
-        await requireLot(trx, ctx, input.lotId, scope)
+        await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
+      const catalogVariantPresent = await lockCatalogVariantForStockWrite(trx, scope, input.catalogVariantId)
       const bucket: BalanceBucketInput = {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
@@ -1564,6 +1560,7 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
         throw new CrudHttpError(422, { error: 'auto_adjust_required' })
       }
       if (delta > 0) {
+        if (!catalogVariantPresent) await throwMissingStockVariant()
         assertLocationAcceptsStock(location)
         if (!balanceWasNew) {
           await enforceTrackingForNewBucket(trx, ctx, scope, bucket)

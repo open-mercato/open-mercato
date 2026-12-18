@@ -27,6 +27,20 @@ export { ensureTenantScope }
 
 export type Scope = { tenantId: string; organizationId: string }
 
+export async function lockCatalogVariantForStockWrite(
+  em: EntityManager,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<boolean> {
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     for key share`,
+    [catalogVariantId, scope.organizationId, scope.tenantId],
+  )
+  return rows.length > 0
+}
+
 export function resolveScope(
   ctx: CommandRuntimeContext,
   fallback?: { tenantId?: string | null; organizationId?: string | null },
@@ -99,6 +113,7 @@ export async function findExactBalanceForUpdate(
     InventoryBalance,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -122,7 +137,7 @@ export async function requireWarehouse(
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, ...resolvedScope, deletedAt: null },
+    { id: warehouseId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     { lockMode: LockMode.PESSIMISTIC_WRITE },
     resolvedScope,
   )

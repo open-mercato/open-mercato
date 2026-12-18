@@ -4,11 +4,14 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { StartedTestContainer } from 'testcontainers'
+import { applyInventoryMoveInTransaction } from '../../commands/inventory-actions'
+import { findExactBalanceForUpdate, lockCatalogVariantForStockWrite } from '../../commands/shared'
 import * as wmsEntities from '../../data/entities'
 import { InventoryBalance, InventoryReservation, Warehouse, WarehouseLocation } from '../../data/entities'
-import { inventoryReservationCreateSchema, inventoryReservationReleaseSchema } from '../../data/validators'
+import { inventoryMoveSchema, inventoryReservationCreateSchema, inventoryReservationReleaseSchema } from '../../data/validators'
 import { buildReservationIdempotencyKey } from '../inventoryIdempotency'
 import { WmsReservationService } from '../wmsReservationService'
+import { assertNoStockForCatalogDeletion } from '../../commands/interceptors'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn((em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.find(...args.slice(0, 3))),
@@ -154,6 +157,10 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       quantityAllocated: '0',
     })
     await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, tenant_id, organization_id) values (?, ?, ?)',
+      [catalogVariantId, tenantId, organizationId],
+    )
     return {
       tenantId,
       organizationId,
@@ -197,6 +204,112 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     await orm?.close(true)
     await postgres?.stop()
   }, 30_000)
+
+  it('waits for the stock transaction before checking whether a locked catalog variant can be deleted', async () => {
+    const fixture = await seedFixture('0')
+    const scope = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+    const writer = activeOrm().em.fork()
+    await writer.begin()
+    try {
+      expect(await lockCatalogVariantForStockWrite(writer, scope, fixture.catalogVariantId)).toBe(true)
+      const balance = await writer.findOneOrFail(InventoryBalance, { id: fixture.balanceId })
+      balance.quantityOnHand = '4'
+      await writer.flush()
+
+      let settled = false
+      const stockCheck = activeOrm().em.fork().transactional(async (deleter) => {
+        await deleter.execute(
+          'select id from catalog_product_variants where id = ? for update',
+          [fixture.catalogVariantId],
+        )
+        await assertNoStockForCatalogDeletion(deleter, 'variant', scope, [fixture.catalogVariantId])
+      }).catch((error: unknown) => error).finally(() => { settled = true })
+      await waitUntilSomeSessionIsBlocked(() => settled)
+      expect(settled).toBe(false)
+
+      await writer.commit()
+      expect(await stockCheck).toMatchObject({ status: 409, body: { code: 'variant_has_stock' } })
+    } finally {
+      if (writer.isInTransaction()) await writer.rollback()
+    }
+  })
+
+  it('does not admit new stock when the catalog variant is removed by a transaction holding its row lock', async () => {
+    const { tenantId, organizationId, catalogVariantId } = await seedFixture('0')
+    const deleter = activeOrm().em.fork()
+    await deleter.begin()
+    try {
+      await deleter.execute('delete from catalog_product_variants where id = ?', [catalogVariantId])
+      let settled = false
+      const admission = activeOrm().em.fork().transactional((writer) =>
+        lockCatalogVariantForStockWrite(writer, { tenantId, organizationId }, catalogVariantId),
+      ).finally(() => { settled = true })
+      await waitUntilSomeSessionIsBlocked(() => settled)
+      expect(settled).toBe(false)
+      await deleter.commit()
+      await expect(admission).resolves.toBe(false)
+    } finally {
+      if (deleter.isInTransaction()) await deleter.rollback()
+    }
+  })
+
+  it('locks a balance for its owning tenant and organization only', async () => {
+    const fixture = await seedFixture('10')
+    const otherScope = await seedFixture('4')
+    const bucket = {
+      warehouseId: fixture.warehouseId,
+      locationId: fixture.locationId,
+      catalogVariantId: fixture.catalogVariantId,
+    }
+
+    await activeOrm().em.fork().transactional(async (transaction) => {
+      const owner = { tenantId: fixture.tenantId, organizationId: fixture.organizationId }
+      await expect(findExactBalanceForUpdate(transaction, owner, bucket))
+        .resolves.toMatchObject({ id: fixture.balanceId })
+      await expect(findExactBalanceForUpdate(transaction, { ...owner, organizationId: otherScope.organizationId }, bucket))
+        .resolves.toBeNull()
+      await expect(findExactBalanceForUpdate(transaction, { ...owner, tenantId: otherScope.tenantId }, bucket))
+        .resolves.toBeNull()
+    })
+  })
+
+  it('moves existing stock without a live catalog variant into an empty location', async () => {
+    const fixture = await seedFixture('10')
+    const em = activeOrm().em.fork()
+    await em.execute('delete from catalog_product_variants where id = ?', [fixture.catalogVariantId])
+    const destination = em.create(WarehouseLocation, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: em.getReference(Warehouse, fixture.warehouseId),
+      code: 'BIN-2',
+      type: 'bin',
+    })
+    await em.flush()
+    const input = inventoryMoveSchema.parse({
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouseId: fixture.warehouseId,
+      catalogVariantId: fixture.catalogVariantId,
+      fromLocationId: fixture.locationId,
+      toLocationId: destination.id,
+      quantity: 4,
+      reason: 'Relocate existing stock',
+      referenceId: randomUUID(),
+      performedBy: randomUUID(),
+    })
+
+    await em.transactional((transaction) => applyInventoryMoveInTransaction(transaction, buildContext(fixture), input))
+
+    const balances = await activeOrm().em.fork().find(InventoryBalance, {
+      tenantId: fixture.tenantId,
+      organizationId: fixture.organizationId,
+      warehouse: fixture.warehouseId,
+      catalogVariantId: fixture.catalogVariantId,
+    })
+    expect(balances).toHaveLength(2)
+    expect(Number(balances.find((balance) => balance.id === fixture.balanceId)?.quantityOnHand)).toBe(6)
+    expect(Number(balances.find((balance) => balance.id !== fixture.balanceId)?.quantityOnHand)).toBe(4)
+  })
 
   it('keeps the reservation and the balance change when the caller transaction commits', async () => {
     const fixture = await seedFixture('10')
@@ -607,6 +720,10 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
       createdAt: createdLater,
     })
     await em.flush()
+    await em.execute(
+      'insert into catalog_product_variants (id, product_id, tenant_id, organization_id) values (?, ?, ?, ?)',
+      [catalogVariantId, catalogProductId, tenantId, organizationId],
+    )
     return {
       tenantId,
       organizationId,

@@ -486,6 +486,7 @@ WHERE  b.tenant_id = $1 AND b.organization_id = $2
   AND  b.deleted_at IS NULL
   AND  (b.lot_id IS NULL OR (l.status = 'available' AND (l.expires_at IS NULL OR l.expires_at > now())))
   AND  (loc.type IS NULL OR loc.type NOT IN ('staging', 'dock'))   -- built from NON_RESERVABLE_LOCATION_TYPES
+  AND  loc.deleted_at IS NULL                                     -- archived locations; inactive ones still count
 GROUP BY b.catalog_variant_id, b.warehouse_id
 ```
 
@@ -1128,6 +1129,9 @@ Ops/support keep abandoned holds from locking up stock.
 - The gate budgets a product pool for its `exact` lines first and gives the `up_to_sellable` lines what is left, whatever the order of the call's lines (§4.1 "The gate").
 - `wms_reservation_ids` is written in `(catalog_variant_id, warehouse_id)` order: the gate returns each line's rows ordered by warehouse id and `reserve` orders the lines by variant id. `release` walks the rows in that order inside one transaction, so it locks balances in the gate's variant order and two releases never lock shared variants in opposite orders. Rows of one variant in several warehouses still lock warehouse by warehouse, not in the gate's `(created_at, id)` order; the batch release paths of AV2b and AV3 inherit that residual case.
 - §12 real-Postgres suites (RL-2, `*.integration.test.ts` on testcontainers, `OM_PG_INTEGRATION=1`): `availability/lib/__tests__/reservationCommands.concurrency.integration.test.ts`, `reservationCommands.productPool.integration.test.ts` and `reservationCommands.pool-exhaustion.integration.test.ts`, selected by `@open-mercato/availability`'s `test:pg-integration`; the gate race and the concurrent double release in `wms/lib/__tests__/wmsReservationService.integration.test.ts`, selected by core's.
+
+### 2026-12-17 (#11988)
+- §4.2: the read path drops balances on an archived location (`loc.deleted_at IS NULL`); an inactive location still counts. Archiving a location that holds stock is refused since #12771, so this covers rows archived before that guard. `wms.inventory.reserve` does not apply the rule yet, a gap left to a follow-up.
 
 ### 2026-12-16 (WS1 implemented, #12775)
 - `wms_sales/lib/salesOrderInventoryAutomation.ts`: `releaseInventoryForDeletedOrder` and `reholdInventoryForRevivedOrder` behind the persistent subscribers `wms:sales-order-deleted-release` and `wms:sales-order-revived-rehold`; the lock-free bodies `reserveMissingOrderHolds` and `releaseActiveOrderHolds`; `reserveInventoryForConfirmedOrder` and `releaseInventoryForCancelledOrder` keep their signatures and gates and now run under the order-hold lock.

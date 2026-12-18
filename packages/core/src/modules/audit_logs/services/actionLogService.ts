@@ -279,7 +279,7 @@ export class ActionLogService {
         resourceKind,
         deletedAt: null,
         $or: [
-          { executionState: { $in: ['undoing', 'undone'] } },
+          { executionState: { $in: ['undoing', 'undone', 'redoing'] } },
           { executionState: 'done', undoToken: { $ne: null } },
         ],
         ...(afterId ? { id: { $gt: afterId } } : {}),
@@ -946,7 +946,7 @@ export class ActionLogService {
   async latestUndoableForActor(actorUserId: string, scope: { tenantId?: string | null; organizationId?: string | null }) {
     const where: Record<string, unknown> = {
       undoToken: { $ne: null },
-      executionState: 'done',
+      executionState: { $in: ['done', 'undoing'] },
       strippedAt: null,
       deletedAt: null,
     }
@@ -1146,7 +1146,7 @@ export class ActionLogService {
   }) {
     const where: Record<string, unknown> = {
       undoToken: { $ne: null },
-      executionState: 'done',
+      executionState: { $in: ['done', 'undoing'] },
       strippedAt: null,
       deletedAt: null,
     }
@@ -1160,14 +1160,24 @@ export class ActionLogService {
 
   async latestUndoneForActor(actorUserId: string, scope: { tenantId?: string | null; organizationId?: string | null }) {
     const where: Record<string, unknown> = {
-      executionState: 'undone',
+      executionState: { $in: ['undone', 'redoing'] },
       strippedAt: null,
       deletedAt: null,
     }
     if (scope.tenantId) where.tenantId = scope.tenantId
     if (scope.organizationId) where.organizationId = scope.organizationId
 
-    return this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+    const latest = await this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+    if (latest?.executionState === 'redoing' && typeof this.em.nativeUpdate === 'function') {
+      const recovery = await this.recoverStrandedRedoClaim(latest.id, {
+        tenantId: scope.tenantId ?? latest.tenantId ?? null,
+        organizationId: scope.organizationId ?? latest.organizationId ?? null,
+      })
+      if (recovery === 'completed') {
+        return this.findLatestReplayEntry(actorUserId, where, 'updatedAt')
+      }
+    }
+    return latest
   }
 
   async markRedone(id: string) {
@@ -1195,6 +1205,113 @@ export class ActionLogService {
       { executionState: 'redone', undoToken: null },
     )
     return affected === 1
+  }
+
+  /**
+   * Begins a non-atomic redo by moving the source log into the transient `redoing`
+   * state so older undone history stays blocked until the replayed command settles.
+   * Settlement forks the request EntityManager outside a transaction so dirty or
+   * failed command state on the request EntityManager cannot block claim finalization.
+   */
+  async beginRedoReplay(id: string, transactionalEm?: EntityManager) {
+    const operationEm = transactionalEm ?? this.em
+    const claimedAt = new Date()
+    const affected = await operationEm.nativeUpdate(
+      ActionLog,
+      { id, executionState: 'undone', strippedAt: null, deletedAt: null },
+      { executionState: 'redoing', undoToken: null, updatedAt: claimedAt },
+    )
+    if (affected !== 1) return null
+
+    const settle = async (executionState: 'redone' | 'undone') => {
+      // Fork outside an active transaction so failed or dirty request EntityManager
+      // state cannot prevent the claim from settling cleanly.
+      const settlementEm = transactionalEm ?? (this.em.isInTransaction() ? this.em : this.em.fork())
+      const updated = await settlementEm.nativeUpdate(
+        ActionLog,
+        { id, executionState: 'redoing', updatedAt: claimedAt, deletedAt: null },
+        { executionState, updatedAt: new Date() },
+      )
+      if (updated === 1) return true
+      return executionState === 'redone' && (await settlementEm.count(ActionLog, {
+        id, executionState: 'redone', deletedAt: null,
+      })) === 1
+    }
+    return {
+      complete: () => settle('redone'),
+      release: () => settle('undone'),
+    }
+  }
+
+  /**
+   * Finalizes a stranded `redoing` claim to `redone` after a committed redo
+   * (used by operation recovery when the original settlement write failed).
+   */
+  async completeRedoReplay(id: string, transactionalEm?: EntityManager): Promise<boolean> {
+    // Fork outside an active transaction to keep settlement isolated from request EM state.
+    const settlementEm = transactionalEm ?? (this.em.isInTransaction() ? this.em : this.em.fork())
+    const updated = await settlementEm.nativeUpdate(
+      ActionLog,
+      { id, executionState: 'redoing', deletedAt: null },
+      { executionState: 'redone', updatedAt: new Date() },
+    )
+    return updated === 1
+  }
+
+  /**
+   * Finalizes an in-flight claim only when a committed redo successor proves the outcome.
+   * A missing successor can also mean a slow command or an interrupted log write.
+   */
+  async recoverStrandedRedoClaim(
+    id: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ): Promise<'completed' | 'active' | 'not_stranded'> {
+    // Use a clean EntityManager so recovery sees the stored claim and any committed successor.
+    const lookupEm = this.em.isInTransaction() ? this.em : this.em.fork()
+    const entry = await lookupEm.findOne(ActionLog, { id, ...scope, executionState: 'redoing', deletedAt: null })
+    if (!entry) return 'not_stranded'
+    if (!(await this.hasCommittedRedoSuccessor(lookupEm, entry))) return 'active'
+
+    const settled = await lookupEm.nativeUpdate(
+      ActionLog,
+      { id, ...scope, executionState: 'redoing', updatedAt: entry.updatedAt, deletedAt: null },
+      { executionState: 'redone', updatedAt: new Date() },
+    )
+    return settled === 1 ? 'completed' : 'not_stranded'
+  }
+
+  private async hasCommittedRedoSuccessor(lookupEm: EntityManager, source: ActionLog): Promise<boolean> {
+    const where = {
+      id: { $ne: source.id },
+      tenantId: source.tenantId,
+      organizationId: source.organizationId,
+      commandId: source.commandId,
+      createdAt: { $gte: source.updatedAt },
+      deletedAt: null,
+    }
+    const plaintextSuccessor = await lookupEm.findOne(ActionLog, {
+      ...where,
+      [raw(`"context_json" ->> 'historyAction'`)]: 'redo',
+      [raw(`"context_json" ->> 'sourceLogId'`)]: source.id,
+    }, { fields: ['id'] })
+    if (plaintextSuccessor) return true
+    if (!isEncryptedReadEnabled(this.tenantEncryptionService)) return false
+
+    const batchSize = 100
+    const maxScan = 500
+    for (let offset = 0; offset < maxScan; offset += batchSize) {
+      const candidates = await lookupEm.find(ActionLog, where, {
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
+        limit: batchSize,
+        offset,
+      })
+      for (const candidate of candidates) {
+        const { contextJson } = await this.decryptDetachedEntry(candidate)
+        if (contextJson?.historyAction === 'redo' && contextJson.sourceLogId === source.id) return true
+      }
+      if (candidates.length < batchSize) break
+    }
+    return false
   }
 
   /**
@@ -1544,7 +1661,7 @@ export class ActionLogService {
 
           const readyIds: string[] = []
           for (const row of rows) {
-            if (row.execution_state === 'undoing') {
+            if (row.execution_state === 'undoing' || row.execution_state === 'redoing') {
               pendingRowIds.add(row.id)
               pending += 1
               for (const candidateId of [row.resource_id, row.parent_resource_id, row.related_resource_id]) {
@@ -1576,7 +1693,7 @@ export class ActionLogService {
             })
             .where('id', 'in', readyIds)
             .where('tenant_id', '=', scope.tenantId)
-            .where('execution_state', '!=', 'undoing')
+            .where('execution_state', 'not in', ['undoing', 'redoing'])
             .returning('id')
             .execute()
 
@@ -1781,7 +1898,7 @@ export class ActionLogService {
         ])
         .where('action_logs.tenant_id', '=', scope.tenantId)
         .where('action_logs.created_at', '<', olderThan)
-        .where('action_logs.execution_state', '!=', 'undoing')
+        .where('action_logs.execution_state', 'not in', ['undoing', 'redoing'])
         .where(sql<boolean>`action_logs.command_id not like 'privacy.%' escape '\\'`)
         .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject.%' escape '\\'`)
         .where(sql<boolean>`action_logs.command_id not like 'data\\_exit.subject\\_erasure.%' escape '\\'`)
@@ -1886,7 +2003,7 @@ export class ActionLogService {
       .deleteFrom('action_logs')
       .where('id', 'in', targetIds)
       .where('tenant_id', '=', scope.tenantId)
-      .where('execution_state', '!=', 'undoing')
+      .where('execution_state', 'not in', ['undoing', 'redoing'])
 
     if (scope.organizationId) {
       deleteQuery = deleteQuery.where('organization_id', '=', scope.organizationId)

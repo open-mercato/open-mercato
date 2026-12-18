@@ -7,6 +7,7 @@
   "currencies.currencies.update": "Währung aktualisieren",
   "currencies.edit.title": "Währung bearbeiten",
   "currencies.errors.baseCurrencyUnset": "Wählen Sie stattdessen eine andere Währung als Basiswährung, anstatt sie zu entfernen.",
+  "currencies.errors.codeChangeHasRates": "Der Code dieser Währung kann nicht geändert werden, solange aktive Wechselkurse ihn verwenden. Löschen oder deaktivieren Sie diese Wechselkurse zuerst.",
   "currencies.errors.undoHasRates": "Diese Änderung kann nicht rückgängig gemacht werden, da inzwischen Wechselkurse diese Währung verwenden. Löschen oder deaktivieren Sie diese Wechselkurse zuerst.",
   "currencies.errors.undoRateChanged": "Diese Änderung kann nicht rückgängig gemacht werden, da der Wechselkurs seit dieser Bearbeitung geändert wurde.",
   "currencies.errors.undoRateKeyOccupied": "Diese Änderung kann nicht rückgängig gemacht werden, da ein anderer Wechselkurs bereits das ursprüngliche Währungspaar, Datum und die Quelle belegt.",

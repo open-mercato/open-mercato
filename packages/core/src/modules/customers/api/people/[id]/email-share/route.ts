@@ -181,10 +181,18 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
       resourceKind: 'customers.email_conversation_share',
       resourceId: personId,
       operation: 'update',
+      mutationPayload: body,
     },
   })
   if (!guardResult.ok) {
     return guardResult.response
+  }
+  if (guardResult.modifiedPayload) {
+    const guarded = bodySchema.safeParse(guardResult.modifiedPayload)
+    if (!guarded.success) {
+      return NextResponse.json({ error: guarded.error.message }, { status: 422 })
+    }
+    body = guarded.data
   }
 
   // Version token for optimistic locking, taken only from the request. An absent

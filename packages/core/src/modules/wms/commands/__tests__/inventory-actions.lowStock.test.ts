@@ -62,6 +62,7 @@ function createEm(variantRows: Array<{ product_id: string | null }>) {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     getConnection: jest.fn(() => ({ execute })),
     getTransactionContext: jest.fn(() => undefined),

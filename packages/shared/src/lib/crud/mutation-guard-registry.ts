@@ -141,6 +141,7 @@ export function bridgeLegacyGuard(
   container: AwilixContainer,
   organizationScope?: OrganizationScope | null,
   legacyOperation?: CrudMutationGuardValidateInput['operation'],
+  legacyValidationResourceId?: string,
 ): MutationGuard | null {
   const legacyService = resolveCrudMutationGuardService(container)
   if (!legacyService) return null
@@ -158,7 +159,7 @@ export function bridgeLegacyGuard(
         ...(organizationScope !== undefined ? { organizationScope } : {}),
         userId: input.userId,
         resourceKind: input.resourceKind,
-        resourceId: input.resourceId ?? '',
+        resourceId: legacyValidationResourceId ?? input.resourceId ?? '',
         operation: legacyOperation ?? input.operation,
         requestMethod: input.requestMethod,
         requestHeaders: input.requestHeaders,
