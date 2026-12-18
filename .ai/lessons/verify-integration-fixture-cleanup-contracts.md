@@ -2,7 +2,7 @@
 title: "Verify integration fixture cleanup against the actual endpoint"
 modules: ["resources","entities","customers","sales","warranty_claims","channel_discord","catalog","workflows","security","data_exit"]
 areas: ["testing","integration"]
-topics: ["testing","fixture-cleanup","fixture-setup","api-contracts","proposal-origin","error-handling","tenant-selection"]
+topics: ["fixture-cleanup","fixture-setup","api-contracts","proposal-origin","error-handling","tenant-selection"]
 ---
 
 # Verify integration fixture cleanup against the actual endpoint
