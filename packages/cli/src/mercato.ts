@@ -17,12 +17,17 @@ import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from 
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
 import { applyEnterpriseGdprStartupNotice } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
+import {
+  assertTenantEncryptionKeyConfigured,
+  DEV_SERVER_CHILD_ENV,
+} from '@open-mercato/shared/lib/encryption/keyRequirement'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createCliMaintenanceClient } from './lib/db/maintenance-client'
-import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+export { isHelpRequest } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
@@ -1187,10 +1192,6 @@ async function buildAllModules(): Promise<Module[]> {
   return all
 }
 
-export function isHelpRequest(args: string[]): boolean {
-  return args.some((arg) => arg === '--help' || arg === '-h')
-}
-
 // Top-level commands that return before the module dispatcher and therefore never reach its
 // generic help branch. Without an entry here, `mercato init --help` runs a full install.
 const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
@@ -1248,17 +1249,6 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
-const encryptionPolicyServiceCommands = new Set([
-  'server:start',
-  'queue:worker',
-  'scheduler:start',
-  'search:worker',
-  'ai_assistant:mcp:serve',
-  'ai_assistant:mcp:serve-http',
-  'workflows:start-worker',
-  'channel_discord:start-gateway',
-])
-
 export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
@@ -1267,9 +1257,9 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   // to the command it is asking about.
   const helpRequested = isHelpRequest(parts)
   await ensureEnvLoaded(resolveEnvBootstrapOptions(parts))
-  if (!helpRequested && encryptionPolicyServiceCommands.has(`${first}:${second}`)) {
+  const serverStart = first === 'server' && second === 'start'
+  if (!helpRequested && (serverStart || isEncryptionPolicyServiceCommand(first, second))) {
     const { assertEncryptionKeyPolicy, isPublishedEncryptionKeyError } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
-    const serverStart = first === 'server' && second === 'start'
     if (serverStart) delete process.env.OM_ALLOW_PUBLISHED_DEV_KEY
     try {
       assertEncryptionKeyPolicy(serverStart ? { ...process.env, NODE_ENV: 'production' } : process.env)
@@ -3028,6 +3018,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               runtimeEnv.OM_ALLOW_PUBLISHED_DEV_KEY = '1'
               applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
@@ -3130,7 +3121,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager worker auto-spawn enabled - starting workers for all queues...')
-                    const workerProcess = spawn('node', [mercatoBin, 'queue', 'worker', '--all'], {
+                    const workerProcess = spawn(process.execPath, [mercatoBin, 'queue', 'worker', '--all'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3156,7 +3147,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager scheduler auto-spawn enabled - starting scheduler polling engine...')
-                    const schedulerProcess = spawn('node', [mercatoBin, 'scheduler', 'start'], {
+                    const schedulerProcess = spawn(process.execPath, [mercatoBin, 'scheduler', 'start'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3231,6 +3222,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
           const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
           // runs no events worker, keeping process.env and runtimeEnv in sync.
@@ -3529,6 +3521,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
   }
   try {
+    if (isEncryptionPolicyServiceCommand(modName, cmdName)) assertTenantEncryptionKeyConfigured()
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })

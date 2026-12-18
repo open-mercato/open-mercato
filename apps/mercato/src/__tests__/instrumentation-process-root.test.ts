@@ -34,6 +34,30 @@ describe('process container startup', () => {
     expect(initialize).toHaveBeenCalledTimes(1)
   })
 
+  it('exits before app registration when production has no tenant key source', async () => {
+    process.env = {
+      NODE_ENV: 'production',
+      NEXT_RUNTIME: 'nodejs',
+      NEXT_PHASE: 'phase-production-server',
+      OM_PROCESS_CONTAINER_ROOT: 'on',
+    }
+    const stopped = new Error('test process exit')
+    const exit = jest.spyOn(process, 'exit').mockImplementation(() => { throw stopped })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const { register } = await import('../instrumentation')
+
+      await expect(register()).rejects.toBe(stopped)
+      expect(exit).toHaveBeenCalledWith(1)
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining('TENANT_DATA_ENCRYPTION_KEY'))
+      expect(bootstrap).not.toHaveBeenCalled()
+      expect(initialize).not.toHaveBeenCalled()
+    } finally {
+      exit.mockRestore()
+      stderr.mockRestore()
+    }
+  })
+
   it.each([
     ['nodejs', 'phase-production-server', 'off'],
     ['nodejs', 'phase-production-server', undefined],

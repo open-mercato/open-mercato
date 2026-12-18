@@ -254,3 +254,6 @@ Verdict: ready for implementation. The refusal (Phase 1 step 6) waits for steps 
 
 ### 2026-11-20
 - Rewritten to minimal GDPR scope
+
+### 2026-12-17
+- The unset-secret case (no tenant key and no Vault) is no longer a warning in production: [production refuses a missing tenant encryption key](../2026-12-17-production-refuses-missing-tenant-encryption-key.md) (#10176). Weak keys stay warning-only here.
