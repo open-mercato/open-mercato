@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-promotion-tree-root-group-reparent",
+  "title": "Rule-tree reconcile lets a client-supplied group id re-parent or duplicate the promotion root rule group",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/promotion-tree-root-group-reparent",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:03:31.520Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/promotions && npx jest --config jest.config.cjs src/modules/promotions/commands/__tests__/rule-tree.reconcile.test.ts",
+    "red": {
+      "state": "0561559f968a",
+      "code": 1,
+      "at": "2026-12-18T22:02:49.607Z"
+    },
+    "green": {
+      "state": "f8a303d65436",
+      "at": "2026-12-18T22:03:50.095Z"
+    }
+  },
+  "gate": {
+    "state": "f17082ecb5d2",
+    "at": "2026-12-18T22:05:26.857Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 16
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 2
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 57
+      }
+    ],
+    "complete": false
+  }
+}
