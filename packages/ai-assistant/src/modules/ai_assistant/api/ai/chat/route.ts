@@ -702,6 +702,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       if (error instanceof Error && error.name === 'AiChatConversationOrgNotFoundError') {
         return jsonError(400, error.message, 'organization_not_found')
       }
+      if (error instanceof Error && error.name === 'AiChatConversationAccessError') {
+        return jsonError(403, error.message, 'conversation_read_only')
+      }
       logger.error('AI Chat Agent — Failed to persist user message', { err: error })
     }
 

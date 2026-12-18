@@ -47,10 +47,12 @@ jest.mock('../../backend/utils/api', () => ({
 
 import { apiFetch } from '../../backend/utils/api'
 import { AiChat } from '../AiChat'
+import { AiChatSessionsProvider } from '../AiChatSessions'
 
 const dict = {
   'ai_assistant.chat.composerLabel': 'Message composer',
   'ai_assistant.chat.composerPlaceholder': 'Message the AI agent...',
+  'ai_assistant.chat.readOnlyNotice': 'This is a shared conversation. You can read but not reply.',
   'ai_assistant.chat.regionLabel': 'AI chat',
   'ai_assistant.chat.send': 'Send message',
   'ai_assistant.chat.transcriptLabel': 'Chat transcript',
@@ -348,6 +350,245 @@ describe('<AiChat> conversationId threading (Step 5.15)', () => {
     } finally {
       globalThis.fetch = originalFetch
     }
+  })
+})
+
+describe('<AiChat> read-only ownership guards (issue #7775)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    window.localStorage.clear()
+  })
+
+  it('never renders the composer on mount and rejects sends when the session has isOwner: false', async () => {
+    const fetchMock = apiFetch as unknown as jest.Mock
+    window.localStorage.setItem(
+      'om-ai-chat-sessions-v1:no-tenant:no-org',
+      JSON.stringify({
+        v: 1,
+        data: {
+          sessions: [
+            {
+              id: 'sess-shared-1',
+              agentId: 'customers.account_assistant',
+              conversationId: 'conv-shared-readonly',
+              createdAt: 1,
+              lastUsedAt: 1,
+              status: 'open',
+              isOwner: false,
+            },
+          ],
+          activeByAgent: { 'customers.account_assistant': 'sess-shared-1' },
+        },
+      }),
+    )
+
+    renderWithProviders(
+      <AiChatSessionsProvider>
+        <AiChat
+          agent="customers.account_assistant"
+          conversationId="conv-shared-readonly"
+          suggestions={[{ label: 'Try prompt', prompt: 'Try prompt' }]}
+        />
+      </AiChatSessionsProvider>,
+      { dict },
+    )
+
+    // Composer is withheld immediately on first render — no flash, no suggestions, read-only notice shown.
+    expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+    expect(screen.queryByText('Try prompt')).not.toBeInTheDocument()
+    expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
+
+    // Even a programmatic send event is rejected.
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('om-ai-chat-fix-request', { detail: { message: 'Injected reply' } }),
+      )
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('withholds the composer and blocks sends while ownership is hydrating until server resolves isOwner: false', async () => {
+    const apiFetchMock = apiFetch as unknown as jest.Mock
+    const originalFetch = globalThis.fetch
+    let resolveTranscript: ((value: Response) => void) | null = null
+    globalThis.fetch = jest.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveTranscript = resolve
+        }),
+    ) as unknown as typeof fetch
+
+    try {
+      renderWithProviders(
+        <AiChat
+          agent="customers.account_assistant"
+          conversationId="conv-deeplink-shared"
+          suggestions={[{ label: 'Try prompt', prompt: 'Try prompt' }]}
+        />,
+        { dict },
+      )
+
+      // While transcript/ownership fetch is still pending, composer & suggestions must be withheld.
+      expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+      expect(screen.queryByText('Try prompt')).not.toBeInTheDocument()
+
+      // Sends during the pending hydration window must be blocked.
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('om-ai-chat-fix-request', { detail: { message: 'Race reply' } }),
+        )
+      })
+      expect(apiFetchMock).not.toHaveBeenCalled()
+
+      // Resolve transcript with isOwner: false — transitions directly to read-only without ever showing composer.
+      await act(async () => {
+        resolveTranscript?.({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            conversation: {
+              conversationId: 'conv-deeplink-shared',
+              agentId: 'customers.account_assistant',
+              title: 'Other user chat',
+              status: 'open',
+              visibility: 'shared',
+              pageContext: null,
+              createdAt: '2026-05-18T10:00:00.000Z',
+              updatedAt: '2026-05-18T10:00:00.000Z',
+              lastMessageAt: '2026-05-18T10:00:00.000Z',
+              importedFromLocalAt: null,
+              isOwner: false,
+            },
+            messages: [
+              {
+                id: 'msg-1',
+                clientMessageId: 'c-1',
+                role: 'user',
+                content: 'Owner question',
+                uiParts: [],
+                attachmentIds: [],
+                files: [],
+                model: null,
+                metadata: null,
+                createdAt: '2026-05-18T10:00:00.000Z',
+                senderUserId: 'owner-1',
+              },
+            ],
+            nextCursor: null,
+          }),
+        } as unknown as Response)
+        await Promise.resolve()
+      })
+
+      expect(await screen.findByText('Owner question')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+      expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
+      expect(apiFetchMock).not.toHaveBeenCalled()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('reveals the composer once ownership hydration resolves isOwner: true', async () => {
+    const apiFetchMock = apiFetch as unknown as jest.Mock
+    apiFetchMock.mockResolvedValueOnce(createStreamingResponse(['ok']))
+    const originalFetch = globalThis.fetch
+    let resolveTranscript: ((value: Response) => void) | null = null
+    globalThis.fetch = jest.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveTranscript = resolve
+        }),
+    ) as unknown as typeof fetch
+
+    try {
+      renderWithProviders(
+        <AiChat agent="customers.account_assistant" conversationId="conv-deeplink-owned" />,
+        { dict },
+      )
+
+      expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+
+      await act(async () => {
+        resolveTranscript?.({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            conversation: {
+              conversationId: 'conv-deeplink-owned',
+              agentId: 'customers.account_assistant',
+              title: 'My chat',
+              status: 'open',
+              visibility: 'private',
+              pageContext: null,
+              createdAt: '2026-05-18T10:00:00.000Z',
+              updatedAt: '2026-05-18T10:00:00.000Z',
+              lastMessageAt: null,
+              importedFromLocalAt: null,
+              isOwner: true,
+            },
+            messages: [],
+            nextCursor: null,
+          }),
+        } as unknown as Response)
+        await Promise.resolve()
+      })
+
+      const textarea = (await screen.findByLabelText('Message composer')) as HTMLTextAreaElement
+      fireEvent.change(textarea, { target: { value: 'Hello owned chat' } })
+      await act(async () => {
+        fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+      })
+
+      expect(apiFetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('flips to read-only and drops the optimistic user message on 403 conversation_read_only', async () => {
+    const apiFetchMock = apiFetch as unknown as jest.Mock
+    const forbiddenResponse: ResponseLike = {
+      ok: false,
+      status: 403,
+      body: null,
+      clone: () => forbiddenResponse,
+      json: async () => ({
+        error: 'Conversation is not accessible to the caller.',
+        code: 'conversation_read_only',
+      }),
+      text: async () => 'Conversation is not accessible to the caller.',
+    }
+    apiFetchMock.mockResolvedValueOnce(forbiddenResponse)
+
+    renderWithProviders(
+      <AiChat agent="customers.account_assistant" conversationId="conv-stale-owner" />,
+      { dict },
+    )
+
+    const textarea = screen.getByLabelText('Message composer') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: 'Should be rolled back' } })
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+    })
+
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
+    expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+    expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
+    expect(screen.queryByText('Should be rolled back')).not.toBeInTheDocument()
+
+    // Subsequent send attempts must be rejected without hitting the network again.
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent('om-ai-chat-fix-request', { detail: { message: 'Second try' } }),
+      )
+    })
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
   })
 })
 

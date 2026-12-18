@@ -368,4 +368,79 @@ describe('<AiChatSessionsProvider> — ai_assistant availability gate', () => {
     })
     expect(listMock).toHaveBeenCalledWith({ limit: 100 })
   })
+
+  it('hydrates and persists isOwner from server conversations and marks created sessions as owned', async () => {
+    aiAvailableMock.mockReturnValue(true)
+    listMock.mockResolvedValueOnce([
+      {
+        conversationId: 'conv-other',
+        agentId: 'assistant',
+        title: 'Shared thread',
+        status: 'open',
+        visibility: 'shared',
+        pageContext: null,
+        createdAt: '2026-05-18T10:00:00.000Z',
+        updatedAt: '2026-05-18T10:00:00.000Z',
+        lastMessageAt: '2026-05-18T10:00:00.000Z',
+        importedFromLocalAt: null,
+        isOwner: false,
+      },
+      {
+        conversationId: 'conv-mine',
+        agentId: 'assistant',
+        title: 'My thread',
+        status: 'open',
+        visibility: 'private',
+        pageContext: null,
+        createdAt: '2026-05-18T11:00:00.000Z',
+        updatedAt: '2026-05-18T11:00:00.000Z',
+        lastMessageAt: '2026-05-18T11:00:00.000Z',
+        importedFromLocalAt: null,
+        isOwner: true,
+      },
+    ])
+
+    function OwnershipProbe({ agentId }: { agentId: string }) {
+      const sessions = useAiChatSessions()
+      const open = sessions.getOpenSessions(agentId)
+      return (
+        <span data-testid="ownership-probe">
+          {open.map((s) => `${s.conversationId}:${String(s.isOwner)}`).join(',')}
+        </span>
+      )
+    }
+
+    renderWithProviders(
+      <AiChatSessionsProvider>
+        <CreateSessionButton agentId="assistant" />
+        <OwnershipProbe agentId="assistant" />
+      </AiChatSessionsProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ownership-probe').textContent).toBe(
+        'conv-other:false,conv-mine:true',
+      )
+    })
+
+    act(() => {
+      screen.getByRole('button', { name: 'Create session' }).click()
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ownership-probe').textContent).toMatch(
+        /^conv-other:false,conv-mine:true,.+:true$/,
+      )
+    })
+
+    const persisted = JSON.parse(window.localStorage.getItem(scopedKey('T1', 'O1'))!) as {
+      data: { sessions: Array<{ conversationId: string; isOwner?: boolean }> }
+    }
+    expect(
+      persisted.data.sessions.find((s) => s.conversationId === 'conv-other')?.isOwner,
+    ).toBe(false)
+    expect(
+      persisted.data.sessions.find((s) => s.conversationId === 'conv-mine')?.isOwner,
+    ).toBe(true)
+  })
 })

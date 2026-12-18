@@ -68,6 +68,7 @@ export interface AiChatSession {
   createdAt: number
   lastUsedAt: number
   status: AiChatSessionStatus
+  isOwner?: boolean
 }
 
 interface AiChatSessionsState {
@@ -150,9 +151,11 @@ export function readPersisted(storageKey: string): AiChatSessionsState {
         .map((entry) => {
           const value = entry as unknown as Record<string, unknown>
           const candidate = value.name
+          const isOwner = typeof value.isOwner === 'boolean' ? value.isOwner : undefined
           return {
             ...entry,
             name: typeof candidate === 'string' ? candidate : undefined,
+            isOwner,
           }
         })
     : []
@@ -178,6 +181,8 @@ function serverConversationToSession(
 ): AiChatSession {
   const createdAt = Date.parse(conversation.createdAt)
   const updatedAt = Date.parse(conversation.lastMessageAt ?? conversation.updatedAt)
+  const isOwner =
+    typeof conversation.isOwner === 'boolean' ? conversation.isOwner : existing?.isOwner
   return {
     id: existing?.id ?? conversation.conversationId,
     agentId: conversation.agentId,
@@ -186,6 +191,7 @@ function serverConversationToSession(
     createdAt: Number.isFinite(createdAt) ? createdAt : existing?.createdAt ?? Date.now(),
     lastUsedAt: Number.isFinite(updatedAt) ? updatedAt : existing?.lastUsedAt ?? Date.now(),
     status: conversation.status,
+    ...(isOwner !== undefined ? { isOwner } : {}),
   }
 }
 
@@ -326,6 +332,7 @@ export function AiChatSessionsProvider({ children }: { children: React.ReactNode
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       status: 'open',
+      isOwner: true,
     }
     void createAiServerConversation({
       agentId: session.agentId,
@@ -482,6 +489,7 @@ export function AiChatSessionsProvider({ children }: { children: React.ReactNode
             createdAt: Date.now(),
             lastUsedAt: Date.now(),
             status: 'open',
+            isOwner: true,
           }
           void createAiServerConversation({
             agentId: mintedSession.agentId,
@@ -552,6 +560,7 @@ export function useAiChatSessions(): AiChatSessionsApi {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       status: 'open',
+      isOwner: true,
     }),
     closeSession: () => {},
     reopenSession: () => {},
@@ -565,6 +574,7 @@ export function useAiChatSessions(): AiChatSessionsApi {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       status: 'open',
+      isOwner: true,
     }),
   }
 }
