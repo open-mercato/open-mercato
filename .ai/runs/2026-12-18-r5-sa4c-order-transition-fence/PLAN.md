@@ -18,7 +18,7 @@
 | 1 | 1.2 | Schema: expectedStatusEntryId and suppressStaffNotification inputs, two sales_orders columns, migration, snapshot, data-exit | inline | done | 6f70fd7608 |
 | 1 | 1.3 | Order status transition helper and the staff notification helper | inline | done | 9fe6cc0944 |
 | 1 | 1.4 | Lifecycle events: transitionId, the enqueue-only cancel mode and the cancellation replay | inline | done | 75fee5dc3b |
-| 1 | 1.5 | Fenced sales.orders.update: 409 order_status_conflict, replay, 503 order_event_not_enqueued | inline | todo | — |
+| 1 | 1.5 | Fenced sales.orders.update: 409 order_status_conflict, replay, 503 order_event_not_enqueued | inline | done | 5c6bcad1b7 |
 | 2 | 2.1 | suppressStaffNotification on create, transition state on create and undo restore | inline | todo | — |
 | 2 | 2.2 | Transition state on the payment and shipment status writes | inline | todo | — |
 | 2 | 2.3 | OpenAPI: the new inputs and the 409/503 answers on the order routes | inline | todo | — |

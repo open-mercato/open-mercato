@@ -249,8 +249,8 @@ import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculatio
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
-import { emitOrderDeletedEvent, emitOrderLifecycleEventsForTransition } from "../lib/orderLifecycleEvents";
-import { notifyStaffOfCreatedOrder } from "../lib/orderStatusTransition";
+import { emitOrderCancelledReplay, emitOrderDeletedEvent, emitOrderLifecycleEventsForTransition } from "../lib/orderLifecycleEvents";
+import { applyOrderStatusTransitionState, notifyStaffOfCreatedOrder } from "../lib/orderStatusTransition";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
 import {
@@ -7242,6 +7242,54 @@ type UpdateOrderResult = {
   recurrenceLocked: boolean;
 };
 
+function orderEventNotEnqueuedError(translate: TranslateWithFallbackFn): CrudHttpError {
+  return new CrudHttpError(503, {
+    error: translate(
+      "sales.documents.errors.order_event_not_enqueued",
+      "The order was cancelled, but its cancellation could not be queued for processing. Retry the cancellation.",
+    ),
+    code: "order_event_not_enqueued",
+  });
+}
+
+/**
+ * The transition fence of `sales.orders.update` (checkout spec §7.3), decided on the status read
+ * under the order row lock and before any guard or write. A mismatch writes and emits nothing; a
+ * cancel that finds the order already cancelled first enqueues `sales.order.cancelled` again.
+ */
+async function assertOrderStatusFence(
+  em: EntityManager,
+  order: SalesOrder,
+  input: { expectedStatusEntryId: string; statusEntryId?: string | null },
+): Promise<void> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId };
+  const lockedStatus = normalizeStatusValue(order.status);
+  const expectedStatus = normalizeStatusValue(
+    await resolveSalesStatusValue(em, input.expectedStatusEntryId, scope),
+  );
+  if (expectedStatus === lockedStatus) return;
+  const requestedStatus = input.statusEntryId === undefined
+    ? lockedStatus
+    : normalizeStatusValue(await resolveSalesStatusValue(em, input.statusEntryId, scope));
+  const { translate } = await resolveTranslations();
+  if (isCancelledOrderStatus(requestedStatus) && isCancelledOrderStatus(lockedStatus)) {
+    try {
+      await emitOrderCancelledReplay(order, { previousStatus: expectedStatus });
+    } catch {
+      throw orderEventNotEnqueuedError(translate);
+    }
+  }
+  throw new CrudHttpError(409, {
+    error: translate(
+      "sales.documents.errors.order_status_conflict",
+      "The order status changed before this update. Reload the order and try again.",
+    ),
+    code: "order_status_conflict",
+    currentStatus: lockedStatus,
+    currentStatusEntryId: order.statusEntryId ?? null,
+  });
+}
+
 const updateOrderCommand = {
   id: "sales.orders.update",
   outputSchema: orderUpdateOutputSchema,
@@ -7282,6 +7330,7 @@ const updateOrderCommand = {
     let suppliedTotals: Partial<SalesDocumentAmounts> | null = null;
     let statusChangeNote: SalesNote | null = null;
     let totalsEvent: TotalsCalculatedPayload | null = null;
+    let notifyCreated = false;
     const shouldRecalculateTotals =
       parsed.shippingMethodId !== undefined ||
       parsed.shippingMethodSnapshot !== undefined ||
@@ -7299,6 +7348,12 @@ const updateOrderCommand = {
       [
         async () => {
           order = await lockOrderForTotalsWrite(em, ctx, parsed.id, "Sales order not found");
+          if (parsed.expectedStatusEntryId !== undefined) {
+            await assertOrderStatusFence(em, order, {
+              expectedStatusEntryId: parsed.expectedStatusEntryId,
+              statusEntryId: parsed.statusEntryId,
+            });
+          }
           if (parsed.recurrence !== undefined) {
             await ensureRecurrenceWritePermission(ctx, "order", {
               tenantId: order.tenantId,
@@ -7363,6 +7418,10 @@ const updateOrderCommand = {
             ignoreMissingTags,
             container: ctx.container,
           });
+          ({ notifyCreated } = applyOrderStatusTransitionState(order, {
+            previousStatus,
+            nextStatus: order.status,
+          }));
         },
         async () => {
           const writtenRecurrence = await writeOrderRecurrence(em, order, parsed.recurrence);
@@ -7493,7 +7552,21 @@ const updateOrderCommand = {
       ],
       { transaction: true },
     );
-    await emitOrderLifecycleEventsForTransition({ order, previousStatus });
+    const fencedCancel =
+      parsed.expectedStatusEntryId !== undefined &&
+      !isCancelledOrderStatus(previousStatus) &&
+      isCancelledOrderStatus(order.status);
+    let cancellationNotEnqueued = false;
+    if (fencedCancel) {
+      try {
+        await emitOrderLifecycleEventsForTransition({ order, previousStatus }, { requireCancelledEnqueue: true });
+      } catch {
+        cancellationNotEnqueued = true;
+      }
+    } else {
+      await emitOrderLifecycleEventsForTransition({ order, previousStatus });
+    }
+    if (notifyCreated) await notifyStaffOfCreatedOrder(ctx, order);
     await emitCommittedTotalsCalculated(ctx, totalsEvent);
     // Refresh the query-index projection (including customValues). Create already
     // did this; update used to only invalidate the HTTP CRUD cache, so a PUT that
@@ -7538,6 +7611,10 @@ const updateOrderCommand = {
       ctx.auth?.tenantId ?? null,
       "updated",
     );
+    if (cancellationNotEnqueued) {
+      const { translate } = await resolveTranslations();
+      throw orderEventNotEnqueuedError(translate);
+    }
     const result: UpdateOrderResult = { order, recurrence, recurrenceLocked };
     if (after) lockedOrderGraphSnapshots.set(result, { before: null, after });
     return result;
