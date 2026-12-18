@@ -71,7 +71,7 @@ import type {
   CatalogUnitConversion,
 } from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
 import { moneyFromColumns, moneyToColumns } from "@open-mercato/shared/lib/db/moneyColumns";
-import { createMoney, resolveCurrency, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
+import { createMoney, resolveCurrency, resolveMoney, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
 import {
   applyOmnibusSnapshotsToLines,
   type OmnibusSnapshotTarget,
@@ -189,6 +189,7 @@ import {
   decimalToString,
   decimalsEqual,
   divideDecimals,
+  isZeroDecimal,
   maxDecimal,
   multiplyDecimals,
   parseDecimal,
@@ -283,6 +284,13 @@ import {
 import type { AuthContext } from "@open-mercato/shared/lib/auth/server";
 import type { TranslateWithFallbackFn } from "@open-mercato/shared/lib/i18n/translate";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  buildQuoteApprovalRequirement,
+  extractPendingApprovalClaim,
+  isTrustedSystemCommandContext,
+  omitPendingApprovalMetadata,
+} from "../lib/quoteApprovalRequirement";
+import { createQuoteApprovalLookup } from "../lib/quoteApprovalLookup";
 
 const logger = createLogger('sales')
 const documentCreateReplay = Symbol('sales.documentCreateReplay');
@@ -293,6 +301,7 @@ type DocumentCreateReplay = {
   tenantId: string;
   organizationId: string;
   lines: Array<{ id: string; snapshot: OmnibusSnapshotTarget }>;
+  approvalRequirement?: Record<string, unknown> | null;
 };
 type DocumentCreateReplayContext = CommandRuntimeContext & {
   [documentCreateReplay]?: DocumentCreateReplay;
@@ -644,6 +653,7 @@ type QuoteGraphSnapshot = {
     deliveryWindowSnapshot: Record<string, unknown> | null;
     paymentMethodSnapshot: Record<string, unknown> | null;
     metadata: Record<string, unknown> | null;
+    approvalRequirement?: Record<string, unknown> | null;
     customFieldSetId: string | null;
     customFields: Record<string, unknown> | null;
     subtotalNetAmount: string;
@@ -1608,7 +1618,10 @@ async function applyDocumentUpdate({
     entity.customerSnapshot = input.customerSnapshot ?? null;
   }
   if (input.metadata !== undefined) {
-    entity.metadata = input.metadata ?? null;
+    entity.metadata =
+      kind === "quote"
+        ? omitPendingApprovalMetadata(input.metadata ?? null)
+        : (input.metadata ?? null);
   }
   if (input.externalReference !== undefined) {
     const normalized =
@@ -2194,6 +2207,9 @@ async function loadQuoteSnapshot(
         ? cloneJson(quote.paymentMethodSnapshot)
         : null,
       metadata: quote.metadata ? cloneJson(quote.metadata) : null,
+      approvalRequirement: quote.approvalRequirement
+        ? cloneJson(quote.approvalRequirement)
+        : null,
       customFieldSetId: quote.customFieldSetId ?? null,
       customFields: quoteCustomFields[quote.id]
         ? cloneJson(quoteCustomFields[quote.id])
@@ -4794,6 +4810,11 @@ function applyQuoteSnapshot(
     ? cloneJson(snapshot.paymentMethodSnapshot)
     : null;
   quote.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
+  if (snapshot.approvalRequirement !== undefined) {
+    quote.approvalRequirement = snapshot.approvalRequirement
+      ? cloneJson(snapshot.approvalRequirement)
+      : null;
+  }
   quote.channelId = snapshot.channelId ?? null;
   quote.customFieldSetId = snapshot.customFieldSetId ?? null;
   quote.subtotalNetAmount = snapshot.subtotalNetAmount;
@@ -6064,6 +6085,33 @@ async function restoreOrderGraph(
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
 
+/**
+ * The approval verdict is honoured only from a trusted system caller; a redo replays the
+ * recorded verdict verbatim. `metadata.pendingApproval` from anyone else is ignored.
+ */
+async function resolveCreatedQuoteApprovalRequirement(
+  ctx: CommandRuntimeContext,
+  parsed: QuoteCreateInput,
+  replay: DocumentCreateReplay | undefined,
+  totals: SalesDocumentCalculationResult["totals"],
+): Promise<Record<string, unknown> | null> {
+  if (replay) return replay.approvalRequirement ? cloneJson(replay.approvalRequirement) : null;
+  const claim = extractPendingApprovalClaim(parsed.metadata);
+  if (!claim || !isTrustedSystemCommandContext(ctx)) return null;
+  const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId };
+  const shippingGross = resolveExactDecimal(totals.shippingGrossAmountExact, totals.shippingGrossAmount);
+  const quotedShippingGross = shippingGross && !isZeroDecimal(shippingGross)
+    ? snapshotMoney(await resolveMoney(ctx.container, scope, { amount: shippingGross, currencyCode: parsed.currencyCode }))
+    : null;
+  const requirement = await buildQuoteApprovalRequirement({
+    claim,
+    buyerCustomerEntityId: parsed.customerEntityId ?? null,
+    quotedShippingGross,
+    lookupApproval: createQuoteApprovalLookup(ctx.container, scope),
+  });
+  return requirement as unknown as Record<string, unknown>;
+}
+
 const createQuoteCommand = {
   id: "sales.quotes.create",
   async execute(
@@ -6223,7 +6271,9 @@ const createQuoteCommand = {
                   : null,
             }
           : null,
-      metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
+      metadata: parsed.metadata
+        ? cloneJson(omitPendingApprovalMetadata(parsed.metadata))
+        : null,
       channelId: parsed.channelId ?? null,
       customFieldSetId: parsed.customFieldSetId ?? null,
       subtotalNetAmount: "0",
@@ -6322,6 +6372,7 @@ const createQuoteCommand = {
       adjustments: adjustmentDrafts,
       context: calculationContext,
     });
+    quote.approvalRequirement = await resolveCreatedQuoteApprovalRequirement(ctx, parsed, replay, calculation.totals);
 
     let eventBus: EventBus | null = null;
     try {
@@ -6541,7 +6592,10 @@ const createQuoteCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: {
+        ...buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+        approvalRequirement: after.quote.approvalRequirement ?? null,
+      },
     };
     return createQuoteCommand.execute(input, replayCtx, true, logEntry);
   },
