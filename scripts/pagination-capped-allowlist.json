@@ -86,5 +86,9 @@
   {
     "file": "packages/core/src/modules/design_system/gallery/demos/data-table.tsx",
     "reason": "gallery examples page a local in-memory array; the total is always exact"
+  },
+  {
+    "file": "packages/customer-groups/src/modules/customer_groups/widgets/injection/credit-panel/CreditLedgerTable.tsx",
+    "reason": "GET /api/customer_groups/customer-groups/credit-accounts/:id/ledger counts with findAndCountWithDecryption (api/customer-groups/credit-accounts/[id]/ledger/route.ts) \u2014 an exact total, not a capped query-engine count; the response schema has no totalIsCapped field to forward"
   }
 ]

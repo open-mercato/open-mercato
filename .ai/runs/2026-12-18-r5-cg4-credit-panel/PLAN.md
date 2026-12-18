@@ -15,8 +15,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec in-place lines and upgrade-notes fragment | inline | done | 95f97b6e22 |
-| 1 | 1.2 | Ledger route orderId field | inline | done | b6873b620c |
-| 1 | 1.3 | Credit panel read path: accounts, states, ledger, person-to-company | inline | todo | — |
+| 1 | 1.2 | Ledger route orderId field | inline | done | bd439b9aa5 |
+| 1 | 1.3 | Credit panel read path: accounts, states, ledger, person-to-company | inline | done | 8e4109ad13 |
 | 1 | 1.4 | Credit panel create, edit and adjust dialogs | inline | todo | — |
 | 2 | 2.1 | TC-CGRP-037 credit panel UI spec | inline | todo | — |
 | 2 | 2.2 | Spec changelog entry | inline | todo | — |
