@@ -1,0 +1,129 @@
+/** @jest-environment node */
+
+import { describe, it, expect } from '@jest/globals'
+import {
+  findGrantEscalation,
+  listProposalFeatures,
+  type FeatureReach,
+  type GrantProposal,
+  type GrantorReach,
+} from '../lib/antiEscalation'
+
+const ORG_A = 'org-a'
+const ORG_A_CHILD = 'org-a-child'
+const ORG_B = 'org-b'
+
+const options = {
+  expandDescendants: (ids: string[]) => ids.flatMap((id) => (id === ORG_A ? [ORG_A, ORG_A_CHILD] : [id])),
+}
+
+function reach(byFeature: Record<string, FeatureReach>): GrantorReach {
+  return {
+    isSuperAdmin: false,
+    forFeature: (feature) => byFeature[feature] ?? { held: false, organizations: [], restrictions: {} },
+  }
+}
+
+function proposal(overrides: Partial<GrantProposal> = {}): GrantProposal {
+  return {
+    subjectKind: 'role_assignment',
+    subjectFeatures: ['transport.orders.view', 'transport.orders.edit'],
+    featurePatterns: null,
+    organizationIds: [ORG_A],
+    includeDescendants: false,
+    restrictions: {},
+    ...overrides,
+  }
+}
+
+const fullReach = reach({
+  'transport.orders.view': { held: true, organizations: [ORG_A, ORG_A_CHILD, ORG_B], restrictions: {} },
+  'transport.orders.edit': { held: true, organizations: [ORG_A, ORG_A_CHILD], restrictions: {} },
+})
+
+describe('listProposalFeatures', () => {
+  it('uses the role features narrowed by patterns for role-derived subjects', () => {
+    expect(listProposalFeatures(proposal({ featurePatterns: ['transport.orders.view'] }))).toEqual(['transport.orders.view'])
+    expect(listProposalFeatures(proposal())).toEqual(['transport.orders.edit', 'transport.orders.view'])
+  })
+
+  it('uses the grant patterns for user subjects', () => {
+    expect(listProposalFeatures(proposal({ subjectKind: 'user', subjectFeatures: [], featurePatterns: ['sales.*'] }))).toEqual(['sales.*'])
+    expect(listProposalFeatures(proposal({ subjectKind: 'user', subjectFeatures: [], featurePatterns: null }))).toEqual([])
+  })
+})
+
+describe('findGrantEscalation', () => {
+  it('accepts a grant inside the grantor reach for every covered feature', () => {
+    expect(findGrantEscalation(proposal({ includeDescendants: true }), fullReach, options)).toBeNull()
+  })
+
+  it('rejects an organization the grantor does not reach for the same feature', () => {
+    expect(findGrantEscalation(proposal({ organizationIds: [ORG_B] }), fullReach, options)).toEqual({
+      reason: 'organization',
+      feature: 'transport.orders.edit',
+      organizationId: ORG_B,
+    })
+  })
+
+  it('accepts the same organization when the grant only covers a feature the grantor reaches there', () => {
+    expect(findGrantEscalation(
+      proposal({ organizationIds: [ORG_B], featurePatterns: ['transport.orders.view'] }),
+      fullReach,
+      options,
+    )).toBeNull()
+  })
+
+  it('rejects descendants outside the grantor reach', () => {
+    const narrow = reach({
+      'transport.orders.view': { held: true, organizations: [ORG_A], restrictions: {} },
+      'transport.orders.edit': { held: true, organizations: [ORG_A], restrictions: {} },
+    })
+    expect(findGrantEscalation(proposal({ includeDescendants: true }), narrow, options)).toMatchObject({
+      reason: 'organization',
+      organizationId: ORG_A_CHILD,
+    })
+  })
+
+  it('rejects all organizations unless the grantor is unrestricted', () => {
+    expect(findGrantEscalation(proposal({ organizationIds: ['__all__'] }), fullReach, options)).toMatchObject({ reason: 'organization' })
+    const unrestricted = reach({
+      'transport.orders.view': { held: true, organizations: null, restrictions: {} },
+      'transport.orders.edit': { held: true, organizations: null, restrictions: {} },
+    })
+    expect(findGrantEscalation(proposal({ organizationIds: ['__all__'] }), unrestricted, options)).toBeNull()
+  })
+
+  it('lets role-derived grants inherit role organizations but not user grants', () => {
+    expect(findGrantEscalation(proposal({ organizationIds: null }), fullReach, options)).toBeNull()
+    expect(findGrantEscalation(
+      proposal({ subjectKind: 'user', subjectFeatures: [], featurePatterns: ['transport.orders.view'], organizationIds: null }),
+      fullReach,
+      options,
+    )).toMatchObject({ reason: 'organization', organizationId: null })
+  })
+
+  it('rejects features the grantor does not hold', () => {
+    expect(findGrantEscalation(
+      proposal({ subjectKind: 'user', subjectFeatures: [], featurePatterns: ['sales.orders.view'] }),
+      fullReach,
+      options,
+    )).toEqual({ reason: 'feature', feature: 'sales.orders.view' })
+  })
+
+  it('rejects restriction values outside the grantor restriction for the feature', () => {
+    const restricted = reach({
+      'transport.orders.view': { held: true, organizations: null, restrictions: { region: ['north'] } },
+    })
+    const base = proposal({ subjectFeatures: ['transport.orders.view'] })
+    expect(findGrantEscalation(base, restricted, options)).toMatchObject({ reason: 'restriction', dimension: 'region', value: null })
+    expect(findGrantEscalation({ ...base, restrictions: { region: ['south'] } }, restricted, options)).toMatchObject({ value: 'south' })
+    expect(findGrantEscalation({ ...base, restrictions: { region: ['__all__'] } }, restricted, options)).toMatchObject({ value: '__all__' })
+    expect(findGrantEscalation({ ...base, restrictions: { region: ['north'] } }, restricted, options)).toBeNull()
+  })
+
+  it('never rejects a super admin grantor', () => {
+    const superAdmin: GrantorReach = { isSuperAdmin: true, forFeature: () => ({ held: false, organizations: [], restrictions: {} }) }
+    expect(findGrantEscalation(proposal({ organizationIds: ['__all__'] }), superAdmin, options)).toBeNull()
+  })
+})

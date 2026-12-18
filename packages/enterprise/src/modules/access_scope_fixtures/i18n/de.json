@@ -1,0 +1,6 @@
+{
+  "access_scope_fixtures.dimensions.supplier": "Lieferant (Testdaten)",
+  "access_scope_fixtures.suppliers.east_supply": "Lieferung Ost",
+  "access_scope_fixtures.suppliers.north_supply": "Lieferung Nord",
+  "access_scope_fixtures.suppliers.south_supply": "Lieferung Süd"
+}

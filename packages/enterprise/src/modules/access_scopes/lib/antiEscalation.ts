@@ -1,0 +1,107 @@
+import type { AccessScopeGrantSubjectKind, AccessScopeRestrictions } from '../data/entities'
+import { ACCESS_SCOPE_ALL } from '../data/validators'
+import { listGrantFeatureCandidates } from './grantAssembly'
+import { compareCodeUnits, type OrganizationScope, type RestrictionScope } from './resolution'
+
+export type GrantProposal = {
+  subjectKind: AccessScopeGrantSubjectKind
+  subjectFeatures: readonly string[]
+  featurePatterns: readonly string[] | null
+  organizationIds: readonly string[] | null
+  includeDescendants: boolean
+  restrictions: AccessScopeRestrictions
+}
+
+export type FeatureReach = {
+  held: boolean
+  organizations: OrganizationScope
+  restrictions: RestrictionScope
+}
+
+export type GrantorReach = {
+  isSuperAdmin: boolean
+  forFeature: (feature: string) => FeatureReach
+}
+
+export type GrantEscalation =
+  | { reason: 'feature'; feature: string }
+  | { reason: 'organization'; feature: string; organizationId: string | null }
+  | { reason: 'restriction'; feature: string; dimension: string; value: string | null }
+
+export type EscalationOptions = {
+  expandDescendants: (organizationIds: string[]) => string[]
+}
+
+export function listProposalFeatures(proposal: GrantProposal): string[] {
+  const features = proposal.subjectKind === 'user'
+    ? Array.from(new Set(proposal.featurePatterns ?? []))
+    : listGrantFeatureCandidates([{
+      origin: proposal.subjectKind,
+      features: [...proposal.subjectFeatures],
+      featurePatterns: proposal.featurePatterns ? [...proposal.featurePatterns] : null,
+      organizationIds: null,
+      includeDescendants: false,
+      replacesGeneral: false,
+      restrictions: {},
+      isSuperAdmin: false,
+    }])
+  return features.sort(compareCodeUnits)
+}
+
+function requestedOrganizations(proposal: GrantProposal, options: EscalationOptions): string[] {
+  const organizationIds = [...(proposal.organizationIds ?? [])]
+  return proposal.includeDescendants ? options.expandDescendants(organizationIds) : organizationIds
+}
+
+function findOrganizationEscalation(
+  proposal: GrantProposal,
+  feature: string,
+  reach: FeatureReach,
+  options: EscalationOptions,
+): GrantEscalation | null {
+  if (reach.organizations === null) return null
+  if (proposal.organizationIds === null) {
+    return proposal.subjectKind === 'user' ? { reason: 'organization', feature, organizationId: null } : null
+  }
+  if (proposal.organizationIds.includes(ACCESS_SCOPE_ALL)) {
+    return { reason: 'organization', feature, organizationId: ACCESS_SCOPE_ALL }
+  }
+  const allowed = new Set(reach.organizations)
+  const outside = requestedOrganizations(proposal, options).find((organizationId) => !allowed.has(organizationId))
+  return outside === undefined ? null : { reason: 'organization', feature, organizationId: outside }
+}
+
+function findRestrictionEscalation(
+  proposal: GrantProposal,
+  feature: string,
+  reach: FeatureReach,
+): GrantEscalation | null {
+  const dimensions = Object.keys(reach.restrictions).sort(compareCodeUnits)
+  for (const dimension of dimensions) {
+    const requested = proposal.restrictions[dimension]
+    if (!requested || requested.includes(ACCESS_SCOPE_ALL)) {
+      return { reason: 'restriction', feature, dimension, value: requested ? ACCESS_SCOPE_ALL : null }
+    }
+    const allowed = new Set(reach.restrictions[dimension])
+    const outside = requested.find((value) => !allowed.has(value))
+    if (outside !== undefined) return { reason: 'restriction', feature, dimension, value: outside }
+  }
+  return null
+}
+
+export function findGrantEscalation(
+  proposal: GrantProposal,
+  reach: GrantorReach,
+  options: EscalationOptions,
+): GrantEscalation | null {
+  if (reach.isSuperAdmin) return null
+  for (const feature of listProposalFeatures(proposal)) {
+    const featureReach = reach.forFeature(feature)
+    if (!featureReach.held) return { reason: 'feature', feature }
+    const organizationEscalation = findOrganizationEscalation(proposal, feature, featureReach, options)
+    if (organizationEscalation) return organizationEscalation
+    const restrictionEscalation = findRestrictionEscalation(proposal, feature, featureReach)
+    if (restrictionEscalation) return restrictionEscalation
+  }
+  return null
+}

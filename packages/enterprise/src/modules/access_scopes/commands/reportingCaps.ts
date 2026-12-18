@@ -1,0 +1,109 @@
+import { registerCommand } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  accessScopeReportingCapsUpdateSchema,
+  type AccessScopeReportingCapsUpdateInput,
+} from '../data/validators'
+import {
+  invalidateReportingCapsCaches,
+  loadReportingCapsState,
+  writeReportingCaps,
+  type ReportingCapsState,
+  type ReportingCapsStore,
+} from '../services/reportingCaps'
+
+export const ACCESS_SCOPE_REPORTING_CAPS_RESOURCE_KIND = 'access_scopes.reporting_caps'
+
+type ReportingCapsUndoPayload = {
+  before?: ReportingCapsState | null
+  after?: ReportingCapsState | null
+}
+
+export type ReportingCapsUpdateResult = ReportingCapsState
+
+async function requireTenantId(ctx: CommandRuntimeContext): Promise<string> {
+  const tenantId = ctx.auth?.tenantId ?? null
+  if (tenantId) return tenantId
+  const { translate } = await resolveTranslations()
+  throw badRequest(translate('access_scopes.errors.tenantRequired', 'Tenant context is required.'))
+}
+
+export async function requireReportingCapsStore(ctx: Pick<CommandRuntimeContext, 'container'>): Promise<ReportingCapsStore> {
+  const store = tryResolve<Partial<ReportingCapsStore>>(ctx.container, 'moduleConfigService')
+  if (store && typeof store.getRecord === 'function' && typeof store.setValue === 'function') {
+    return store as ReportingCapsStore
+  }
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(503, {
+    error: translate('access_scopes.errors.reportingCapsUnavailable', 'Hierarchy limits cannot be changed right now.'),
+  })
+}
+
+async function loadSnapshot(ctx: CommandRuntimeContext): Promise<ReportingCapsState | null> {
+  const tenantId = ctx.auth?.tenantId ?? null
+  if (!tenantId) return null
+  const store = tryResolve<Partial<ReportingCapsStore>>(ctx.container, 'moduleConfigService')
+  if (!store || typeof store.getRecord !== 'function') return null
+  return loadReportingCapsState(store as ReportingCapsStore, tenantId)
+}
+
+const updateReportingCapsCommand: CommandHandler<AccessScopeReportingCapsUpdateInput, ReportingCapsUpdateResult> = {
+  id: 'access_scopes.reporting_caps.update',
+  async prepare(_rawInput, ctx) {
+    const before = await loadSnapshot(ctx)
+    return before ? { before } : {}
+  },
+  async execute(rawInput, ctx) {
+    const input = accessScopeReportingCapsUpdateSchema.parse(rawInput)
+    const tenantId = await requireTenantId(ctx)
+    const store = await requireReportingCapsStore(ctx)
+    const current = await loadReportingCapsState(store, tenantId)
+    if (current.updatedAt) {
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: ACCESS_SCOPE_REPORTING_CAPS_RESOURCE_KIND,
+        resourceId: tenantId,
+        current: current.updatedAt,
+        expected: input.updatedAt ?? null,
+        request: ctx.request ?? null,
+      })
+    }
+    await writeReportingCaps(store, tenantId, { depthCap: input.depthCap, reachCap: input.reachCap })
+    await invalidateReportingCapsCaches(ctx.container, tenantId)
+    return loadReportingCapsState(store, tenantId)
+  },
+  captureAfter: async (_input, result) => result,
+  buildLog: async ({ snapshots, result }) => {
+    const before = (snapshots.before as ReportingCapsState | undefined) ?? null
+    const after = (snapshots.after as ReportingCapsState | undefined) ?? result ?? null
+    const { translate } = await resolveTranslations()
+    const tenantId = after?.tenantId ?? before?.tenantId ?? null
+    return {
+      actionLabel: translate('access_scopes.audit.reportingCaps.update', 'Update reporting hierarchy limits'),
+      resourceKind: ACCESS_SCOPE_REPORTING_CAPS_RESOURCE_KIND,
+      resourceId: tenantId,
+      tenantId,
+      organizationId: null,
+      snapshotBefore: before,
+      snapshotAfter: after,
+      payload: { undo: { before, after } satisfies ReportingCapsUndoPayload },
+    }
+  },
+  undo: async ({ ctx, logEntry }) => {
+    const payload = extractUndoPayload<ReportingCapsUndoPayload>(logEntry)
+    const tenantId = ctx.auth?.tenantId ?? null
+    const before = payload?.before ?? null
+    if (!before || !tenantId || before.tenantId !== tenantId) return
+    const store = await requireReportingCapsStore(ctx)
+    await writeReportingCaps(store, tenantId, { depthCap: before.depthCapStored, reachCap: before.reachCapStored })
+    await invalidateReportingCapsCaches(ctx.container, tenantId)
+  },
+}
+
+registerCommand(updateReportingCapsCommand)
+
+export { updateReportingCapsCommand }

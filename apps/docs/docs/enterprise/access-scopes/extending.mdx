@@ -1,0 +1,218 @@
+---
+title: Extending Access Scopes with data/access-scopes.ts
+description: Declare dimensions, restriction, relationship, parent and field bindings, routes and commands so Access Scopes governs your module's record types.
+sidebar_label: Extending
+---
+
+[Access Scopes](./) governs only the record types that a module declares. Declarations live in a convention file, `data/access-scopes.ts`, in any enabled module. The module's required generator plugin `access_scopes.declarations` discovers the file during `yarn generate`.
+
+Bindings name entities by id (`module:entity`) and columns by their database names. OSS modules never import enterprise code: the `access_scopes` module ships the bindings for Core record types in its own `data/access-scopes.ts`. App and partner modules that depend on `@open-mercato/enterprise` ship their own file.
+
+## The file
+
+```ts
+// src/modules/<module>/data/access-scopes.ts
+import {
+  defineCommandBinding,
+  defineDimension,
+  defineFieldBinding,
+  defineParentBinding,
+  defineRelationshipBinding,
+  defineRestrictionBinding,
+  defineRoute,
+  type AccessScopeDeclarations,
+} from '@open-mercato/enterprise/modules/access_scopes/lib/declarations'
+
+const ORDER = 'field_service:service_order'
+
+export const accessScopes: AccessScopeDeclarations = {
+  dimensions: [
+    defineDimension({
+      code: 'service_region',
+      labelKey: 'field_service.dimensions.region',
+      valueSource: { kind: 'entity', entityId: 'field_service:service_region', labelField: 'name' },
+    }),
+  ],
+  bindings: [
+    defineRestrictionBinding({ entityId: ORDER, dimension: 'service_region', column: 'region_id' }),
+    defineRelationshipBinding({
+      entityId: ORDER,
+      owner: ['owner_user_id'],
+      assignee: ['technician_user_id'],
+      team: { kind: 'owner_team' },
+      hierarchy: true,
+      sharing: true,
+      broadGrant: { read: 'field_service.orders.view_all', write: 'field_service.orders.modify_all' },
+      recordFeatures: { read: 'field_service.orders.view', write: 'field_service.orders.manage' },
+    }),
+    defineParentBinding({ entityId: 'field_service:service_note', parent: { entityId: ORDER, column: 'order_id' } }),
+    defineFieldBinding({
+      entityId: ORDER,
+      fields: ['labor_cost', 'cf:internal_rating'],
+      derived: { margin: { derivedFrom: ['labor_cost', 'price_net'] } },
+      sensitivity: { labor_cost: 'confidential', margin: 'confidential' },
+    }),
+  ],
+  routes: [
+    defineRoute({ entityId: ORDER, path: '/api/field_service/orders/[id]/summary', idParam: 'id' }),
+  ],
+  commands: [
+    defineCommandBinding({
+      entityId: ORDER,
+      commandIds: ['field_service.orders.create', 'field_service.orders.update', 'field_service.orders.delete'],
+    }),
+    defineCommandBinding({ entityId: 'field_service:service_note', commandIds: ['field_service.notes.create'] }),
+  ],
+}
+
+export default accessScopes
+```
+
+Export the object as `accessScopes` or as the default export. Run `yarn generate` after changing the file.
+
+The ids above are fictional. For working examples, read the module's own `packages/enterprise/src/modules/access_scopes/data/access-scopes.ts` (deals, their comments, activities and interactions) and the test-only `packages/enterprise/src/modules/access_scope_fixtures/data/access-scopes.ts` (catalog products restricted through an extension entity, assignment-based relationships, a deal field binding).
+
+## Declaration types
+
+All types and helpers come from `@open-mercato/enterprise/modules/access_scopes/lib/declarations`. Each helper fills in its `kind` and defaults.
+
+### Dimensions: `defineDimension`
+
+| Property | Meaning |
+|---|---|
+| `code` | Lowercase dotted identifier, unique across modules. The `custom.` prefix is reserved for admin-defined dimensions. |
+| `labelKey` | i18n key of the label |
+| `valueSource` | `{ kind: 'entity', entityId, labelField, valueField? }` (values from an entity; the value is `id` unless `valueField` is set) or `{ kind: 'static', values: [{ value, labelKey }] }` |
+| `multiValue` | Optional flag for the picker |
+
+### Restriction bindings: `defineRestrictionBinding`
+
+| Property | Meaning |
+|---|---|
+| `entityId`, `dimension` | The record type and a declared dimension |
+| `column` **or** `via` | Exactly one. `column` is a base column. `via: { extensionEntityId, field, joinOn }` reads the value from an extension entity joined on `joinOn` = base `id`. The extension link must be declared in `data/extensions.ts`. |
+| `nullPolicy` | `'deny'` (default) or `'allow'` for rows with no value or no extension row |
+| `derive` | Column bindings only: `[{ input, lookup: { entityId, column } }]`. When a write omits the bound column but carries `input`, the value is looked up and checked. Example: the deal binding derives `pipeline_id` from `pipeline_stage_id`. |
+
+Restriction terms apply to lists, exports, search, declared routes and declared commands. Values written through a `via` extension entity are not checked by the base record's commands.
+
+### Relationship bindings: `defineRelationshipBinding`
+
+| Property | Meaning |
+|---|---|
+| `owner`, `assignee` | Lists of user id columns |
+| `team` | `{ kind: 'owner_team' }` (staff teams of the owner; needs `owner`), `{ kind: 'record_team', column }` or `{ kind: 'assignments' }` |
+| `hierarchy` | Enables the subordinates term |
+| `sharing` | Enables record shares |
+| `broadGrant` | `{ read?, write? }` feature ids that lift the rule. The record type must have an `organization_id` column. Declare the features in your module's `acl.ts`. |
+| `recordFeatures` | `{ read, write }` features of the record type. Used by assignments, share anti-escalation and `_access.canEdit`. |
+| `mode` | `'required'` (the only mode): a query on the record type without an access subject raises. |
+
+A binding needs owner or assignee columns, or the `assignments` team source. Without owner or assignee columns the binding uses record assignments (`/api/access_scopes/record-assignments`). One relationship binding per record type.
+
+### Parent bindings: `defineParentBinding`
+
+`{ entityId, parent: { entityId, column } }`. A child row is visible only when its parent row is visible, including the parent's relationship rule and read-level shares. A child whose parent column is null stays visible. A record type has at most one parent binding, and parent bindings must not form a cycle.
+
+### Field bindings: `defineFieldBinding` {#field-bindings}
+
+| Property | Meaning |
+|---|---|
+| `fields` | Base column names or `cf:<key>` custom fields that may carry a field policy |
+| `derived` | `{ <field>: { derivedFrom: [...] } }` for computed values, totals and rollups. A derived field takes the strictest level of its sources and is never writable. Sources may be other derived fields; cycles are rejected. |
+| `sensitivity` | Optional `internal`, `confidential` or `restricted` per declared or derived field, shown in the admin UI |
+
+A field binding only makes fields **eligible**. An administrator decides which policies apply. A field binding also needs declared commands for the record type, because history masking ties audit entries to a record type through their command ids.
+
+### Routes: `defineRoute`
+
+`{ entityId, path, idParam }` for id-addressed or custom routes that read a bound record outside the CRUD factory. The path must start with `/api/` and contain `[<idParam>]`.
+
+- **Before the handler:** the addressed record is loaded with its bound columns. A record outside the read scope answers 404. A write outside the write rule answers 403 `ACCESS_SCOPE_WRITE_DENIED`. A `DELETE` is checked without share terms.
+- **After a GET:** the record in the response whose `id` equals the path id is projected through field access, together with its sibling `customFields` / `customValues`.
+
+### Commands: `defineCommandBinding`
+
+| Property | Meaning |
+|---|---|
+| `entityId`, `commandIds` | The record type and the command ids that write it. A command id belongs to one record type. |
+| `recordId` | Optional `(input) => id`. By default the id is read from `id` or `recordId` in the input, or `id` in its `body` or `query`. |
+| `action` | `'create'`, `'update'` or `'delete'`. By default it is inferred from the last segment of the command id: `create`, anything ending in `delete`, otherwise `update`. |
+| `writeFeatures` | Features used for the write check when the command is not run from an HTTP route with `requireFeatures` |
+
+For every mapped command, the interceptors:
+
+- answer 404 for an unreadable record;
+- answer 403 `ACCESS_SCOPE_WRITE_DENIED` outside the write rule;
+- answer 403 `ACCESS_SCOPE_VALUE_OUTSIDE_SCOPE` for an out-of-scope bound value, or for a parent column pointing to a parent the caller cannot write;
+- answer 403 `ACCESS_SCOPE_REASSIGN_DENIED` for owner changes without the reassign feature;
+- answer 403 `ACCESS_SCOPE_FIELD_READ_ONLY` for changes to non-editable fields.
+
+Bulk inputs (`ids`) are narrowed to writable ids. A command run without a principal (subscriber, job) is checked as the `system` subject.
+
+## Generate-time validation
+
+`yarn generate` reads each `data/access-scopes.ts` as source text and fails on structural errors. Typical messages:
+
+- `Dimension code "<code>" is not a lowercase dotted identifier` / `uses the reserved "custom." prefix`
+- `Dimension "<code>" is already declared by module "<module>"`
+- `Restriction binding names undeclared dimension "<code>"`
+- `Restriction binding for "<code>" must declare exactly one of column or via`
+- `Restriction binding has an incomplete via (extensionEntityId, field and joinOn are required)`
+- `Restriction binding has nullPolicy "<value>" (expected "deny" or "allow")`
+- `Restriction binding ... declares derive on a via binding (derive applies to column bindings only)`
+- `Relationship binding has an unknown team source "<kind>"` / `needs owner or assignee columns, or the assignments team source`
+- `Relationship binding for "<entity>" is already declared by module "<module>"`
+- `Parent binding needs parent.entityId and parent.column`
+- `Field binding on "<entity>" names "<field>", which is neither a column name nor a cf:<key> custom field`
+- `Computed field "<field>" of "<entity>" has no derivedFrom sources`
+- `Route "<path>" must start with /api/ and contain its idParam segment "[<idParam>]"` / `is declared more than once`
+- `Command declaration has an unknown action "<action>"`
+- `<file> exports neither "accessScopes" nor a default declarations object`
+
+Source-text validation resolves string constants declared in the same file. It skips what it cannot decide, such as imported constants, spreads or computed arguments.
+
+### Checks at boot
+
+The same structural rules run again when the registry is loaded at bootstrap, so a malformed file fails the app start. Examples of rules that only run here: derived cycles, duplicate field or parent bindings across modules, a command id bound to two record types, and a parent cycle.
+
+Rules that need entity metadata run once, on first use of the registry:
+
+- an unknown entity id;
+- a column missing on the entity;
+- a `via` extension entity that is not linked in `data/extensions.ts`.
+
+A failure is logged as an error naming the module and binding. The affected binding then fails closed: its record type is denied rather than left open.
+
+## Coverage tests
+
+`packages/enterprise/src/modules/access_scopes/__tests__/accessScopeCoverage.test.ts` scans the repository and fails when:
+
+- **(a)** a route file under `packages/*/src/modules/**/api` reads a bound entity outside the query engine and is neither declared in `routes` nor exempted;
+- **(b)** a command whose id belongs to a bound record type's module is neither mapped in `commands` nor exempted;
+- **(c)** an indexed child entity of a bound parent has no parent binding.
+
+Exemptions live in `__tests__/access-scopes-coverage.exemptions.json` under `routes`, `commands` (wildcards such as `customers.people.*` are allowed) and `children`. Each one needs a reason, and an exemption whose file disappeared fails the test. When you bind a new record type, run the test and either declare or exempt what it reports.
+
+## Custom dimensions in your own code
+
+Admin-defined `custom.*` dimensions are not enforced by any query. Read the caller's allowed values through the `accessScope` DI service and filter your own query:
+
+```ts
+import type { AccessScopeHelper } from '@open-mercato/enterprise/modules/access_scopes/services/accessScopeHelper'
+
+const accessScope = container.resolve<AccessScopeHelper>('accessScope')
+const reach = await accessScope.valuesOf('custom.cost_center', subject, { features: ['reports.cost.view'] })
+if (!reach.unrestricted) {
+  // reach.values holds the allowed values; an empty list means deny
+}
+```
+
+`subject` is an `AccessSubject` from `@open-mercato/shared/lib/access`. A `system` subject is unrestricted. A user without the features gets an empty list. Resolve the service softly (`tryResolve`) if your module must also run without Access Scopes.
+
+## Rules for read paths
+
+- Read bound entities through the query engine or `makeCrudRoute`, which pass the access subject automatically. A custom route that reads a bound entity directly must be declared in `routes`.
+- The OSS `createRecordReadGuard` applies relationship and restriction terms but no company scope. A custom route that uses it must also check that the record's company is in the caller's reach.
+- Background workers that read bound entities should carry the requesting user (`withAccessSubject` / `readAccessSubject` from `@open-mercato/shared/lib/access/job`) or pass a named `system` subject. Otherwise the query engine raises `AccessSubjectRequiredError`.
+- Keep every new behavior inert by data and add a test that a tenant without configuration behaves as in Core.
