@@ -91,8 +91,9 @@ function createStore(profiles: Profile[], balances: Balance[], productVariantIds
       if (entity === ProductInventoryProfile) return profiles.filter((profile) => matches(profile, filter))
       throw new Error('unexpected entity')
     }),
+    execute: jest.fn(async () => productVariantIds.map((id) => ({ id }))),
     getConnection: () => ({
-      execute: jest.fn(async (sql: string) => (sql.includes('catalog_product_variants') ? productVariantIds.map((id) => ({ id })) : [{ id: PRODUCT_ID }])),
+      execute: jest.fn(async () => [{ id: PRODUCT_ID }]),
     }),
     flush: jest.fn(async () => undefined),
     persist: jest.fn(),
