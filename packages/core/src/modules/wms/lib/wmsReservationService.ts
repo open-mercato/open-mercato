@@ -488,6 +488,7 @@ async function listCandidateBalances(
     // Staging/dock are inbound holding locations — not pick/reserve candidates
     // (Phase 2: ASN receive must not reserve staging stock and block putaway).
     if (!isBalanceLocationReservable(balance)) continue
+    if (balance.location.deletedAt) continue
     reservable.push(balance)
   }
   return reservable
