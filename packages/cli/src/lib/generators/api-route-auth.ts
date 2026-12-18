@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import ts from 'typescript-js'
 import { hasStaffApiAuthGuards, isAlternativeApiAuth, readApiAuthMode, readApiMethodMetadata, type RequireAuth } from '@open-mercato/shared/modules/api-auth'
 import type { HttpMethod } from '@open-mercato/shared/modules/registry'
@@ -11,12 +12,14 @@ export type ApiRouteAuthEntry = {
 
 function importsCustomerAuth(sourceFile: string): boolean {
   const parsed = ts.createSourceFile(sourceFile, fs.readFileSync(sourceFile, 'utf8'), ts.ScriptTarget.Latest)
-  return parsed.statements.some((statement) =>
-    ts.isImportDeclaration(statement)
-    && !!statement.importClause
-    && ts.isStringLiteral(statement.moduleSpecifier)
-    && /(?:^|\/)customer_accounts\/lib\/customerAuth(?:\.[cm]?[jt]s)?$/.test(statement.moduleSpecifier.text),
-  )
+  return parsed.statements.some((statement) => {
+    if (!ts.isImportDeclaration(statement) || !statement.importClause || !ts.isStringLiteral(statement.moduleSpecifier)) {
+      return false
+    }
+    const specifier = statement.moduleSpecifier.text
+    const importPath = specifier.startsWith('.') ? path.resolve(path.dirname(sourceFile), specifier) : specifier
+    return /(?:^|\/)customer_accounts\/lib\/customerAuth(?:\.[cm]?[jt]s)?$/.test(importPath.replaceAll('\\', '/'))
+  })
 }
 
 export function inspectApiRouteAuth(

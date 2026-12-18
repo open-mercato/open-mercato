@@ -6,6 +6,8 @@ Issue: #1518
 
 ## Progress
 
+PR: #13073
+
 - [x] Establish the upstream baseline and review the opt-in design.
 - [x] Add typed dispatcher verification, optional SSO integration, and in-process caller protection.
 - [x] Add generation checks, audit output, standalone parity, and focused tests.

@@ -201,6 +201,21 @@ export default function handle() {}
     }
   })
 
+  it('accepts a source-relative import of customer authentication', async () => {
+    const { auditApiRouteAuth } = await import('../module-registry')
+    const moduleRoot = path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'customer_accounts')
+    touchFile(path.join(moduleRoot, 'lib', 'customerAuth.ts'), 'export type CustomerAuthContext = { sub: string }')
+    touchFile(path.join(moduleRoot, 'api', 'portal', 'account.ts'), `
+import type { CustomerAuthContext } from '../../lib/customerAuth'
+export const metadata = { requireAuth: 'customer' } as const
+export function GET(_req: Request, _ctx: { customerAuth: CustomerAuthContext }) {}
+`)
+    const resolver = createMockResolver(tmpDir, [{ id: 'customer_accounts', from: '@open-mercato/core' }])
+    await expect(auditApiRouteAuth(resolver)).resolves.toEqual([
+      { path: '/customer_accounts/portal/account', method: 'GET', mode: 'customer' },
+    ])
+  })
+
   it.each([
     ["{requireAuth: 'customer'}", 'must import customer auth'],
     ["{requireAuth: 'scim', requireFeatures: ['staff.view']}", 'Staff authorization metadata'],
