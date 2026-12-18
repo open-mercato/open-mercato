@@ -1034,6 +1034,7 @@ const documentUpdateFieldsSchema = z
     fulfillmentStatusEntryId: z.string().uuid().nullable().optional(),
     channelId: z.string().uuid().nullable().optional(),
     statusEntryId: z.string().uuid().nullable().optional(),
+    expectedStatusEntryId: z.string().uuid().optional(),
     placedAt: z.union([dateOnlySchema, z.null()]).optional(),
     expectedDeliveryAt: z.union([dateOnlySchema, z.null()]).optional(),
     shippingAddressId: z.string().uuid().nullable().optional(),
@@ -1699,6 +1700,14 @@ async function applyDocumentUpdate({
   }
   // Orders only — SalesQuote has neither the entry-id nor the derived text
   // column for payment and fulfillment status, so both are rejected on a quote.
+  if (kind === "quote" && input.expectedStatusEntryId !== undefined) {
+    throw new CrudHttpError(400, {
+      error: translate(
+        "sales.quotes.expected_status_unsupported",
+        "A status check is not available on quotes.",
+      ),
+    });
+  }
   if (kind === "quote" && input.paymentStatusEntryId !== undefined) {
     throw new CrudHttpError(400, {
       error: translate(

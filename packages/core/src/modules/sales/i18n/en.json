@@ -1396,6 +1396,7 @@
   "sales.quotes.email.total": "Total: {amount} {currency}",
   "sales.quotes.email.validUntil": "Valid until: {date}",
   "sales.quotes.exchange_rate_unsupported": "Exchange rate is not available on quotes.",
+  "sales.quotes.expected_status_unsupported": "A status check is not available on quotes.",
   "sales.quotes.form.general": "General",
   "sales.quotes.form.lines": "Line Items",
   "sales.quotes.form.notes": "Notes",

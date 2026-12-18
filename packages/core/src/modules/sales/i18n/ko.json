@@ -1396,6 +1396,7 @@
   "sales.quotes.email.total": "합계: {amount} {currency}",
   "sales.quotes.email.validUntil": "유효 기간: {date}까지",
   "sales.quotes.exchange_rate_unsupported": "환율은 견적서에서 사용할 수 없습니다.",
+  "sales.quotes.expected_status_unsupported": "견적서에서는 상태 확인을 사용할 수 없습니다.",
   "sales.quotes.form.general": "일반",
   "sales.quotes.form.lines": "라인 항목",
   "sales.quotes.form.notes": "메모",

@@ -1396,6 +1396,7 @@
   "sales.quotes.email.total": "Gesamt: {amount} {currency}",
   "sales.quotes.email.validUntil": "Gültig bis: {date}",
   "sales.quotes.exchange_rate_unsupported": "Der Wechselkurs ist für Angebote nicht verfügbar.",
+  "sales.quotes.expected_status_unsupported": "Eine Statusprüfung ist für Angebote nicht verfügbar.",
   "sales.quotes.form.general": "Allgemein",
   "sales.quotes.form.lines": "Positionen",
   "sales.quotes.form.notes": "Notizen",
