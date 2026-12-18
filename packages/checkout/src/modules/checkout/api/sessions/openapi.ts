@@ -1,15 +1,14 @@
 import { z } from 'zod'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { OpenApiResponseDoc } from '@open-mercato/shared/lib/openapi/types'
-import { checkoutSessionAddressSchema } from '../../data/validators'
+import { checkoutSessionAddressSchema, checkoutSessionStatusSchema } from '../../data/validators'
 import { CHECKOUT_SESSION_STEPS } from '../../lib/sessionSteps'
 
 const stepSchema = z.enum(CHECKOUT_SESSION_STEPS)
-const statusSchema = z.enum(['open', 'awaiting_approval', 'submitting', 'awaiting_payment', 'completed', 'failed', 'canceled', 'expired'])
 
 export const checkoutSessionViewDocSchema = z.object({
   id: z.uuid(),
-  status: statusSchema,
+  status: checkoutSessionStatusSchema,
   step: stepSchema,
   channel: z.string(),
   cartId: z.uuid(),
@@ -69,3 +68,26 @@ export function buyerWriteErrorDocs(extra: OpenApiResponseDoc[] = []): OpenApiRe
     { status: 503, description: 'Checkout sessions are unavailable, or rate limiting could not be enforced', schema: checkoutSessionErrorDocSchema },
   ]
 }
+
+export const checkoutSessionEventDocSchema = z.object({
+  id: z.uuid(),
+  kind: z.string(),
+  actor: z.enum(['buyer', 'system', 'merchant', 'agent']),
+  payload: z.record(z.string(), z.unknown()).nullable(),
+  createdAt: z.string(),
+})
+
+export const checkoutSessionListDocSchema = z.object({
+  items: z.array(checkoutSessionViewDocSchema),
+  total: z.number().int(),
+  page: z.number().int(),
+  pageSize: z.number().int(),
+  totalPages: z.number().int(),
+  canViewPii: z.boolean(),
+})
+
+export const checkoutSessionDetailDocSchema = z.object({
+  session: checkoutSessionViewDocSchema,
+  events: z.array(checkoutSessionEventDocSchema),
+  canViewPii: z.boolean(),
+})

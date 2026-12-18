@@ -20,8 +20,8 @@
 | 1 | 1.2 | Unique indexes MikroORM 7 ignores: entities, snapshot, snapshot test | inline | done | d215cbba34 |
 | 1 | 1.3 | Session view and step rules (lib/sessionSteps.ts, lib/sessionView.ts) | inline | done | 283a4e3a2f |
 | 1 | 1.4 | Session-route plumbing: cart-token read, resolveCurrentSession, §9.2 mapper, schema limits, rate-limit keyOverride and configs, i18n | inline | done | e9c8097a84 |
-| 1 | 1.5 | Buyer routes: POST /sessions, GET/PATCH /current, /step, /cancel | inline | done | pending |
-| 2 | 2.1 | Staff routes: GET /sessions and GET /sessions/:id | inline | todo | — |
+| 1 | 1.5 | Buyer routes: POST /sessions, GET/PATCH /current, /step, /cancel | inline | done | af64ec01d4 |
+| 2 | 2.1 | Staff routes: GET /sessions and GET /sessions/:id | inline | done | pending |
 | 2 | 2.2 | Expiry worker expire-checkout-sessions | inline | todo | — |
 | 2 | 2.3 | Real-PostgreSQL expiry suite and test:pg-integration regex | inline | todo | — |
 | 2 | 2.4 | Schedules for every tenant: ensureCheckoutSessionSchedules, setup.ts, checkout.register-schedules upgrade action | inline | todo | — |
@@ -54,6 +54,8 @@ The link branch of `POST /sessions` (CH3); delivery-options, delivery, payment-m
 - D6. Upgrade actions are module-owned since #10475 (`upgrades.ts` + `defineUpgradeAction`); the spec's DI key `checkoutScheduleUpgradeRegistrar` and the `configs` action are obsolete. §12 and §14a row 21 are reworded in Step 1.1.
 - D7. Mutation-guard `resourceKind` is `checkout.session` (the command's optimistic-lock resource kind, as cart uses `cart.cart`), not the entity id `checkout:checkout_session` that §9 names.
 - D8. Plan §7.6: `checkout_transactions` and `checkout_links.slug` unique indexes declared with `@Index({ options: { unique: true } })` (ignored by MikroORM 7) become `@Unique` under their deployed names; snapshot refreshed, no SQL.
+- D9. `GET /sessions/:id` returns at most 500 events, oldest first, plus `canViewPii` (as the transactions routes do); `GET /sessions` caps `pageSize` at 100 rather than refusing a larger one, matching `GET /transactions`.
+- D10. The 429 body message is the new `checkout.sessions.errors.rate_limited` key (5 locales), not an English literal.
 
 ## Risks
 

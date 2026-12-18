@@ -4,6 +4,7 @@ import { compareDecimals, withDecimalCaps, parseDecimal } from '@open-mercato/sh
 import { DEFAULT_CHECKOUT_CUSTOMER_FIELDS } from '../lib/defaults'
 import { CHECKOUT_LINK_STATUSES } from '../lib/constants'
 import { CHECKOUT_SESSION_STEPS } from '../lib/sessionSteps'
+import type { CheckoutSessionStatus } from './entities'
 
 function normalizeBlankString(value: unknown): unknown {
   if (typeof value !== 'string') return value
@@ -377,11 +378,31 @@ export const checkoutSessionStepSchema = z.object({
   to: z.enum(CHECKOUT_SESSION_STEPS),
 }).strict()
 
+export const CHECKOUT_SESSION_STATUSES = [
+  'open',
+  'awaiting_approval',
+  'submitting',
+  'awaiting_payment',
+  'completed',
+  'failed',
+  'canceled',
+  'expired',
+] as const satisfies readonly CheckoutSessionStatus[]
+
+export const checkoutSessionStatusSchema = z.enum(CHECKOUT_SESSION_STATUSES)
+
+export const checkoutSessionListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).default(25).transform((value) => Math.min(value, 100)),
+  status: checkoutSessionStatusSchema.optional(),
+})
+
 export type CheckoutSessionAddress = z.infer<typeof checkoutSessionAddressSchema>
 export type CheckoutSessionCreateInput = z.infer<typeof checkoutSessionCreateSchema>
 export type CheckoutSessionUpdateInput = z.infer<typeof checkoutSessionUpdateSchema>
 export type CheckoutSessionCancelInput = z.infer<typeof checkoutSessionCancelSchema>
 export type CheckoutSessionStepInput = z.infer<typeof checkoutSessionStepSchema>
+export type CheckoutSessionListQuery = z.infer<typeof checkoutSessionListQuerySchema>
 export type CustomerFieldDefinitionInput = z.infer<typeof customerFieldDefinitionSchema>
 export type PriceListItemInput = z.infer<typeof priceListItemSchema>
 export type CreateTemplateInput = z.infer<typeof createTemplateSchema>

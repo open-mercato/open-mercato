@@ -11,19 +11,28 @@ import {
   type CheckoutSessionCreateCommandInput,
   type CheckoutSessionCreateResult,
 } from '../../commands/session'
-import { checkoutSessionCreateSchema } from '../../data/validators'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CheckoutSession } from '../../data/entities'
+import { checkoutSessionCreateSchema, checkoutSessionListQuerySchema } from '../../data/validators'
 import { CHECKOUT_CART_TOKEN_HEADER, readCheckoutCartRef } from '../../lib/cartCheckoutView'
 import { buildBuyerCommandContext, checkoutSessionRateLimitMessage } from '../../lib/currentSessionWrite'
 import { checkoutSessionCreateRateLimitConfig, enforceCheckoutRateLimit } from '../../lib/rateLimiter'
 import { checkoutSessionNotFoundResponse, toCheckoutSessionErrorResponse } from '../../lib/sessionRouteErrors'
 import { toCheckoutSessionView } from '../../lib/sessionView'
+import { requireAdminContext, userHasCheckoutFeature } from '../helpers'
 import { checkoutTag } from '../openapi'
-import { buyerWriteErrorDocs, checkoutSessionViewDocSchema } from './openapi'
+import {
+  buyerWriteErrorDocs,
+  checkoutSessionErrorDocSchema,
+  checkoutSessionListDocSchema,
+  checkoutSessionViewDocSchema,
+} from './openapi'
 
 const MAX_CART_TOKEN_LENGTH = 512
 
 export const metadata = {
   path: '/checkout/sessions',
+  GET: { requireAuth: true, requireFeatures: ['checkout.sessions.view'] },
   POST: { requireAuth: false },
 }
 
@@ -31,6 +40,34 @@ function readCartToken(request: Request): string | null {
   const value = request.headers.get(CHECKOUT_CART_TOKEN_HEADER)?.trim()
   if (!value || value.length > MAX_CART_TOKEN_LENGTH) return null
   return value
+}
+
+/** §9.0 Admin list: the caller's organization only, newest first; PII only with `checkout.viewPii`. */
+export async function GET(req: Request) {
+  try {
+    const { auth, container, em } = await requireAdminContext(req)
+    const canViewPii = await userHasCheckoutFeature(container, auth, 'checkout.viewPii')
+    const url = new URL(req.url)
+    const query = checkoutSessionListQuerySchema.parse(Object.fromEntries(url.searchParams))
+    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const [items, total] = await findAndCountWithDecryption(
+      em,
+      CheckoutSession,
+      { ...scope, deletedAt: null, ...(query.status ? { status: query.status } : {}) },
+      { orderBy: { createdAt: 'desc', id: 'desc' }, offset: (query.page - 1) * query.pageSize, limit: query.pageSize },
+      scope,
+    )
+    return NextResponse.json({
+      items: items.map((item) => toCheckoutSessionView(item, { includePii: canViewPii })),
+      total,
+      page: query.page,
+      pageSize: query.pageSize,
+      totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
+      canViewPii,
+    })
+  } catch (error) {
+    return toCheckoutSessionErrorResponse(error)
+  }
 }
 
 /** §9.0 buyer-initiated create: `X-Cart-Token` names the cart; the token is returned only here (C4). */
@@ -83,6 +120,17 @@ export const openApi: OpenApiRouteDoc = {
   tag: checkoutTag,
   summary: 'Checkout sessions',
   methods: {
+    GET: {
+      summary: 'List checkout sessions',
+      description: 'Staff list for the selected organization, newest first. Contact and address fields are null without `checkout.viewPii`.',
+      query: checkoutSessionListQuerySchema,
+      responses: [{ status: 200, description: 'A page of sessions', schema: checkoutSessionListDocSchema }],
+      errors: [
+        { status: 400, description: 'Invalid query (invalid_request)', schema: checkoutSessionErrorDocSchema },
+        { status: 401, description: 'Not signed in' },
+        { status: 403, description: 'Missing checkout.sessions.view' },
+      ],
+    },
     POST: {
       summary: 'Create a checkout session from a cart token',
       description: 'Requires `X-Cart-Token`, and the buyer\'s customer session for an identified cart. Returns the plaintext session token once.',

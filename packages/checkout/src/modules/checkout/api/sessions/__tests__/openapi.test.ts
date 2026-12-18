@@ -5,6 +5,7 @@ import { openApi as sessionsOpenApi } from '../route'
 import { openApi as currentOpenApi } from '../current/route'
 import { openApi as stepOpenApi } from '../current/step/route'
 import { openApi as cancelOpenApi } from '../current/cancel/route'
+import { openApi as detailOpenApi } from '../[id]/route'
 
 type Operation = { responses: Record<string, { description?: string }> }
 
@@ -35,5 +36,12 @@ describe('checkout session buyer routes document their refusals', () => {
   it('GET /current lists 404, 429 and 503', () => {
     const operation = operationFor(currentOpenApi, '/api/checkout/sessions/current', 'GET')
     for (const status of ['200', '404', '429', '503']) expect(operation.responses[status]).toBeDefined()
+  })
+
+  it('the staff GETs list their refusals', () => {
+    const listOperation = operationFor(sessionsOpenApi, '/api/checkout/sessions', 'GET')
+    for (const status of ['200', '400', '401', '403']) expect(listOperation.responses[status]).toBeDefined()
+    const detailOperation = operationFor(detailOpenApi, '/api/checkout/sessions/{id}', 'GET')
+    for (const status of ['200', '401', '403', '404']) expect(detailOperation.responses[status]).toBeDefined()
   })
 })
