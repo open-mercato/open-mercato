@@ -20,7 +20,7 @@
 | 1 | 1.2 | Workers: resolve `promotionCodeService` and pass it to both sweeps | inline | done | cbe8f9cdad |
 | 1 | 1.3 | Merge: release the absorbed cart's codes after commit; scope on `cart.cart.merged` / `.adopted` | inline | done | 0934107fcd |
 | 2 | 2.1 | Real PostgreSQL: SWP-01, SWP-02 release, cross-tenant, PROM-04 end to end, SWP-05 cart half and merge release | inline | done | db82726afb |
-| 2 | 2.2 | Upgrade fragment and spec changelog (rev 10.16) | inline | todo | — |
+| 2 | 2.2 | Upgrade fragment and spec changelog (rev 10.16) | inline | done | b4ced3b5b6 |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session, and the Steps share `lib/sweepers.ts`.
 
