@@ -15,6 +15,8 @@ import { POST as retryInstance } from '../instances/[id]/retry/route'
 import { GET as getInstanceEvents } from '../instances/[id]/events/route'
 import { WorkflowInstance, WorkflowDefinition, WorkflowEvent } from '../../data/entities'
 import * as workflowExecutor from '../../lib/workflow-executor'
+import { interpolateVariables } from '../../lib/activity-executor'
+import { resolveTaskAssignment } from '../../lib/task-resolution'
 import {
   expectListHandlerOmitsOrganizationForWildcardScope,
   expectListHandlerScopesToFilterIds,
@@ -805,6 +807,12 @@ describe('Workflow Instances API', () => {
         }),
         mockContainer,
       )
+      const startedOptions = (workflowExecutor.startWorkflow as jest.Mock).mock.calls[0][1]
+      const instance = { ...mockInstance, metadata: startedOptions.metadata }
+      const assignment = resolveTaskAssignment({
+        assignedTo: '{{workflow.initiatedBy}}', assignedToRoles: ['reviewers'],
+      }, (value) => interpolateVariables(value, { initiatedBy: 'spoofed-user' }, instance))
+      expect(assignment).toMatchObject({ assignedTo: testUserId, assignedToRoles: ['reviewers'], fellBackToRoles: false })
     })
 
     test('should ignore client-supplied initiatedBy metadata', async () => {

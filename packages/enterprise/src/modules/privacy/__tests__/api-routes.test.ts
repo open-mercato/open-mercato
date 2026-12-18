@@ -249,6 +249,71 @@ describe('privacy API routes security and contracts', () => {
     ).toBe(false)
   })
 
+  it.each([
+    { tenantScopeWide: undefined, organizationId: undefined, isSuperAdmin: true },
+    { tenantScopeWide: false, organizationId: undefined, isSuperAdmin: true },
+    { tenantScopeWide: undefined, organizationId: null, isSuperAdmin: false },
+    { tenantScopeWide: true, organizationId: undefined, isSuperAdmin: false },
+  ])('rejects implicit or unauthorized tenant intake: %j', async ({ isSuperAdmin, ...scopeInput }) => {
+    const createStaffRequest = jest.fn()
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'staff-1', tenantId, orgId },
+        actor: {
+          userId: 'staff-1', tenantId, organizationId: null, isSuperAdmin,
+          features: ['privacy.requests.intake'], allowedOrganizationIds: [orgId],
+        },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
+        em: {},
+      },
+    })
+    const response = await staffPost(new Request('https://app.example.com/api/privacy/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'tenant-intake-scope' },
+      body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+    }))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'scope_forbidden' })
+    expect(createStaffRequest).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { scopeInput: { organizationId: null }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: null, tenantScopeWide: false }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: null }, selectedOrganizationId: orgId, expectedOrganizationId: null, isSuperAdmin: false, features: ['privacy.requests.intake', 'data_exit.export_tenant'] },
+    { scopeInput: { tenantScopeWide: true }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: {}, selectedOrganizationId: orgId, expectedOrganizationId: orgId, isSuperAdmin: false, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: orgId }, selectedOrganizationId: null, expectedOrganizationId: orgId, isSuperAdmin: false, features: ['privacy.requests.intake'] },
+  ])('preserves explicit and selected intake scope: %j', async ({ scopeInput, selectedOrganizationId, expectedOrganizationId, isSuperAdmin, features }) => {
+    const createStaffRequest = jest.fn(async () => ({
+      created: true,
+      request: {
+        id: 'request-scope', receipt: 'PRV-AAAA-BBBB-CCCC', state: 'received',
+        createdAt: new Date('2026-12-17T10:00:00Z'), updatedAt: new Date('2026-12-17T10:00:00Z'),
+      },
+    }))
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'staff-1', tenantId, orgId },
+        actor: {
+          userId: 'staff-1', tenantId, organizationId: selectedOrganizationId, isSuperAdmin,
+          features, allowedOrganizationIds: null,
+        },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
+        em: {},
+      },
+    })
+    const response = await staffPost(new Request('https://app.example.com/api/privacy/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'explicit-scope' },
+      body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+    }))
+    expect(response.status).toBe(201)
+    expect(createStaffRequest).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId: expectedOrganizationId }))
+  })
+
   it('rejects malformed JSON, missing Idempotency-Key, and unknown staff list query params with 422', async () => {
     const usePolishForNextResponse = () => jest.mocked(resolveTranslations).mockResolvedValueOnce({
       locale: 'pl',

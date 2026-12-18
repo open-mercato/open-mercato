@@ -99,7 +99,7 @@ function mockApi(resolveVariant: (id: string | null) => Array<{ id: string; sku:
         },
       ])
     }
-    if (url.startsWith('/api/catalog/variants')) return pagedResult(resolveVariant(params.get('id')))
+    if (url.startsWith('/api/wms/catalog-variant-labels')) return pagedResult(resolveVariant(params.get('id')))
     if (url.startsWith('/api/wms/locations')) {
       const ids = (params.get('ids') ?? '').split(',').filter((id) => LOCATION_CODES[id])
       return pagedResult(ids.map((id) => ({ id, code: LOCATION_CODES[id] })))
@@ -137,14 +137,14 @@ describe('WMS putaway queue labels', () => {
     await waitFor(() => expect(cell('task-1', 'source').textContent).toBe('DOCK-01'))
     expect(cell('task-1', 'target').textContent).toBe('A1')
     expect(cell('task-1', 'variant').textContent).toBe(VARIANT_ID.slice(0, 8))
-    expect(calledUrls('/api/catalog/variants')).toHaveLength(1)
+    expect(calledUrls('/api/wms/catalog-variant-labels')).toHaveLength(1)
 
     const tasksBefore = calledUrls('/api/wms/putaway-tasks').length
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
     })
     await waitFor(() => expect(calledUrls('/api/wms/putaway-tasks').length).toBeGreaterThan(tasksBefore))
-    expect(calledUrls('/api/catalog/variants')).toHaveLength(1)
+    expect(calledUrls('/api/wms/catalog-variant-labels')).toHaveLength(1)
     expect(cell('task-1', 'source').textContent).toBe('DOCK-01')
   })
 
@@ -167,7 +167,7 @@ describe('WMS putaway queue labels', () => {
           },
         ])
       }
-      if (url.startsWith('/api/catalog/variants')) {
+      if (url.startsWith('/api/wms/catalog-variant-labels')) {
         return pagedResult([{ id: VARIANT_ID, sku: 'LO-SENS-IND-5M' }])
       }
       if (url.startsWith('/api/wms/locations')) {
@@ -192,13 +192,13 @@ describe('WMS putaway queue labels', () => {
     expect(locationUrlCountFor(SOURCE_ID)).toBeGreaterThan(1)
   })
 
-  it('looks up variants only in the catalog and locations only in WMS', async () => {
+  it('sends variants and locations to their respective WMS endpoints', async () => {
     mockApi((id) => (id === VARIANT_ID ? [{ id: VARIANT_ID, sku: 'LO-SENS-IND-5M' }] : []))
     renderWithProviders(<WmsPutawayQueuePage />)
 
     await waitFor(() => expect(cell('task-1', 'variant').textContent).toBe('LO-SENS-IND-5M'))
     await waitFor(() => expect(cell('task-1', 'target').textContent).toBe('A1'))
-    const catalogUrls = calledUrls('/api/catalog/variants')
+    const catalogUrls = calledUrls('/api/wms/catalog-variant-labels')
     const locationUrls = calledUrls('/api/wms/locations')
     expect(catalogUrls.length).toBeGreaterThan(0)
     expect(catalogUrls.every((url) => url.includes(VARIANT_ID))).toBe(true)

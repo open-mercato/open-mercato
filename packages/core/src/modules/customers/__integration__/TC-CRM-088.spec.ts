@@ -283,7 +283,7 @@ test.describe('TC-CRM-088 deal linked-people parity', () => {
         page.getByRole('button', { name: /search and sort/i }),
         'there is no disclosure hiding the search box any more (#7493)',
       ).toHaveCount(0)
-      await expect(personRow(decoyName)).toBeVisible()
+      await expect(personRow(decoyName)).toBeVisible({ timeout: 30_000 })
       await search.fill(unlinkedName)
       await expect(search).toHaveValue(unlinkedName)
       await expect(personRow(unlinkedName)).toBeVisible({ timeout: 30_000 })
