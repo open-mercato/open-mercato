@@ -29,7 +29,7 @@
 | 2 | 2.6-gate-fix | Final gate: the buyer command context names its tenant (core auth-null guard) | inline | done | 93795615ad |
 | 2 | 2.7-gate-fix | Final gate: TC-CHKT-054 links its buyer to a company so the cart read identifies the guest cart | inline | done | c8806d2fa6 |
 | 2 | 2.8-gate-fix | Final gate: the TC-CHKT-054 buyer company joins a b2b group (the buyer digest covers groups), final gate record | inline | done | 30c24bbaf2 |
-| 2 | 2.9-review-fix | Review: per-IP limits without a client IP, create store-scope 404, consentFlags caps, 503 before the token peek | inline | done | pending |
+| 2 | 2.9-review-fix | Review: per-IP limits without a client IP, create store-scope 404, consentFlags caps, 503 before the token peek | inline | done | cba45f898d |
 
 ## Goal
 

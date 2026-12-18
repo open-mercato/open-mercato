@@ -13,3 +13,10 @@
 - Checkout unit suite and typecheck green; db:generate quiet for checkout after the @Unique fix.
 - Decision: mutation-guard resourceKind is `checkout.session` (the optimistic-lock resource kind, cart precedent `cart.cart`), logged as PLAN D7.
 - Decision: `completedSteps` never lists `review` (submit completes it); `availableTransitions` is empty once the session left `open`.
+
+## 2026-12-18T14:03:05Z — final gate, review and run end
+- Final gate: validation.commands pass. `yarn test` failures are pre-existing or environmental except core auth-null-command-context, fixed in 2.6. build:app needs a 16 GB heap here. Playwright TC-CHKT-053…056 pass after the 2.7/2.8 test fixes. The real-PG suite passes.
+- Decision: the review ran as an independent read-only subagent (om-code-review checklist). Its findings were checked against the code and fixed in 2.9-review-fix: per-IP limits fall back to token-hash keys without a client IP; create store-scope 404; consentFlags caps; 503 before the token peek.
+- Follow-up: the create-path mutation-guard identity (anonymous vs the identified buyer).
+- PR: https://github.com/open-mercato/open-mercato/pull/13102, flipped to ready; lock released after this commit.
+
