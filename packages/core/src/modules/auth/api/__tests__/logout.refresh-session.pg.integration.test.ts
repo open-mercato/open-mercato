@@ -90,7 +90,7 @@ describeWithPostgres('refresh-only logout against PostgreSQL', () => {
       expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.logout', {
         id: user.id, tenantId: tenant.id, organizationId: organization.id, sessionId: session.id,
         sessionRevoked: true, at: expect.any(String),
-      }, { persistent: true, tenantId: tenant.id, organizationId: organization.id })
+      }, { persistent: true })
     } finally {
       observation.mockRestore()
     }

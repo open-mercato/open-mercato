@@ -501,7 +501,12 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
         expect.objectContaining({
           operationId,
           status: 'succeeded',
-          result: { ...first, __settledTransactionStatus: 'failed', __reconciliationRequired: true },
+          result: expect.objectContaining({
+            ...first,
+            __settledTransactionStatus: 'failed',
+            __reconciliationRequired: true,
+            __paymentReconciliation: expect.objectContaining({ status: 'required', observedStatus: 'failed' }),
+          }),
         }),
       ])
       expect(eventsFor(txn.id)).toEqual(['failed'])
