@@ -14,7 +14,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec in-place lines and upgrade-notes fragment | inline | todo | — |
+| 1 | 1.1 | Spec in-place lines and upgrade-notes fragment | inline | done | d793a948ad |
 | 1 | 1.2 | Ledger route orderId field | inline | todo | — |
 | 1 | 1.3 | Credit panel read path: accounts, states, ledger, person-to-company | inline | todo | — |
 | 1 | 1.4 | Credit panel create, edit and adjust dialogs | inline | todo | — |
