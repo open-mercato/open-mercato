@@ -423,7 +423,10 @@ describe('attachments API', () => {
     const file = new File([new Uint8Array([1,2,3])], 'doc.pdf', { type: 'application/pdf' })
     const req = new Request('http://x/api/attachments', {
       method: 'POST',
-      body: fdWith(file, { customFields: JSON.stringify({ altText: 'Product spec' }) }) as any,
+      body: fdWith(file, {
+        customFields: JSON.stringify({ altText: 'Product spec' }),
+        __openMercatoUpload: JSON.stringify({ principalId: 'victim', tenantId: 'other', organizationId: 'other' }),
+      }) as any,
     })
     const res = await upload(req)
     expect(res.status).toBe(200)
@@ -432,6 +435,11 @@ describe('attachments API', () => {
     expect(j?.item?.customFields).toEqual({ altText: 'Product spec' })
     const payload = mockEm.create.mock.calls[mockEm.create.mock.calls.length - 1]?.[1]
     expect(payload?.storageMetadata?.assignments).toEqual([{ type: 'example:todo', id: 'r1' }])
+    expect(payload?.storageMetadata?.__openMercatoUpload).toEqual({
+      principalId: 'user-1',
+      tenantId: 't1',
+      organizationId: 'org',
+    })
     expect(mockDataEngine.setCustomFields).toHaveBeenCalledWith(
       expect.objectContaining({
         entityId: expect.any(String),
@@ -741,6 +749,51 @@ describe('attachments API', () => {
     expect(res.status).toBe(400)
     const payload = await res.json()
     expect(payload.error).toMatch(/reserved for system use/i)
+  })
+
+  it('rejects uploads targeting the reserved formLogos partition via override or custom field configJson', async () => {
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+
+    const overrideReq = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { partitionCode: 'formLogos' }) as any },
+    )
+    const overrideRes = await upload(overrideReq)
+    expect(overrideRes.status).toBe(400)
+    expect((await overrideRes.json()).error).toMatch(/reserved for system use/i)
+
+    mockEm.findOne.mockImplementation(async (entity: any, where: any) => {
+      if (entity?.name === 'CustomFieldDef') {
+        return { configJson: { partitionCode: 'formLogos', acceptExtensions: ['pdf'] } }
+      }
+      if (entity?.name === 'AttachmentPartition' && where?.code === 'formLogos') {
+        return { id: 'p-form-logos', code: 'formLogos', title: 'Form logos', isPublic: true, storageDriver: 'local', requiresOcr: false }
+      }
+      return defaultFindOneImpl(entity, where)
+    })
+
+    const customFieldReq = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { fieldKey: 'logo_attachment' }) as any },
+    )
+    const customFieldRes = await upload(customFieldReq)
+    expect(customFieldRes.status).toBe(400)
+    expect((await customFieldRes.json()).error).toMatch(/reserved for system use/i)
+    expect(mockEm.findOne).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        key: 'logo_attachment',
+        deletedAt: null,
+        $and: [
+          { $or: [{ organizationId: defaultAuth().orgId }, { organizationId: null }] },
+          { $or: [{ tenantId: defaultAuth().tenantId }, { tenantId: null }] },
+        ],
+      }),
+      expect.objectContaining({
+        orderBy: { tenantId: 'DESC NULLS LAST', organizationId: 'DESC NULLS LAST', updatedAt: 'DESC' },
+      }),
+    )
   })
 
   it('lists attachments with sanitized metadata via GET', async () => {

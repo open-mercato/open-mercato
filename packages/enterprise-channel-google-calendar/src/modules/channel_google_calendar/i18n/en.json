@@ -1,0 +1,19 @@
+{
+  "calendar_sync.setupErrors.google_calendar_api_disabled": "The Google Calendar API is disabled in this OAuth client’s Google Cloud project. Enable it in Google Cloud, then retry setup.",
+  "calendar_sync.setupErrors.google_calendar_forbidden": "Google denied access to the primary calendar. Check that the Google Calendar API is enabled in the OAuth client’s Google Cloud project and the account can access its primary calendar, then retry setup.",
+  "channel_google_calendar.conference.googleMeet": "Google Meet",
+  "channel_google_calendar.connect.connecting": "Connecting…",
+  "channel_google_calendar.consent.cancel": "Cancel",
+  "channel_google_calendar.consent.continue": "Continue with Google",
+  "channel_google_calendar.consent.continueReconnect": "Continue with Google",
+  "channel_google_calendar.consent.effects": "Open Mercato can read events from your primary calendar and write meetings you choose to sync. Teammates see Busy for non-customer events by default.",
+  "channel_google_calendar.consent.forbidden": "You do not have permission to connect personal accounts. Contact your administrator to request the channel connection permission.",
+  "channel_google_calendar.consent.openIntegrationSetup": "Open Google Calendar integration setup",
+  "channel_google_calendar.consent.reconnectAccount": "Reconnecting account: {account}",
+  "channel_google_calendar.consent.separateEmail": "Gmail access is separate and is not requested or changed by connecting Google Calendar.",
+  "channel_google_calendar.consent.setupRequired": "Google Calendar OAuth is not configured for this workspace yet. Contact your administrator to complete setup.",
+  "channel_google_calendar.consent.subtitle": "Google Calendar · Primary calendar",
+  "channel_google_calendar.credentials.clientId.helpText": "Enable the Google Calendar API in the Google Cloud project that owns your OAuth client. In the Web application OAuth client, add your app’s base URL followed by /api/communication_channels/oauth/google_calendar/callback under Authorized redirect URIs. These steps also apply when you reuse the Gmail OAuth client. Leave both fields blank to reuse it.",
+  "channel_google_calendar.label": "Google Calendar",
+  "channel_google_calendar.suiteLabel": "Google Workspace"
+}

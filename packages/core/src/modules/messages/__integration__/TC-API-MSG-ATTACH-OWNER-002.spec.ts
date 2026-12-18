@@ -20,13 +20,13 @@ const MESSAGE_FEATURES = ['messages.view', 'messages.compose', 'messages.attach_
  * TC-API-MSG-ATTACH-OWNER-002: Messages linking never moves an attachment of
  * another organization or tenant, and honors revoked owner access. Copies of a
  * library file and of a Documents file in a second organization and in a second
- * tenant are ignored by draft linking and by composing with their library
- * record: nothing is linked and every foreign row is unchanged. A document
+ * tenant are outside the linking scope. Explicit attachment IDs are refused,
+ * while composing with the out-of-scope library record links nothing. A document
  * editor links one of its files, loses the share, and is then refused with 403
  * for the next file, which stays on the document unchanged.
  */
 test.describe('TC-API-MSG-ATTACH-OWNER-002: message linking across scopes and after revocation', () => {
-  test('ignores attachments of another organization or tenant', async ({ request }) => {
+  test('keeps attachments of another organization or tenant out of the draft', async ({ request }) => {
     test.slow()
     await withAttachmentOwnerFixture(request, async (fixture) => {
       await setRoleAclFeatures(request, fixture.admin, {
@@ -59,7 +59,7 @@ test.describe('TC-API-MSG-ATTACH-OWNER-002: message linking across scopes and af
         const linked = await ownerPolicyRequest('POST', `/api/messages/${draft}/attachments`, recipientToken, {
           attachmentIds: foreign.map((row) => row.id),
         })
-        expect(linked.status, 'unknown ids are ignored, as for any id outside the caller scope').toBe(200)
+        expect(linked.status, 'explicit ids outside the caller scope are refused').toBe(403)
         const draftAttachments = await ownerPolicyRequest<MessageAttachments>('GET', `/api/messages/${draft}/attachments`, recipientToken)
         expect(draftAttachments.status).toBe(200)
         expect(draftAttachments.body?.attachments ?? [], 'no foreign row is linked').toEqual([])
@@ -114,7 +114,13 @@ test.describe('TC-API-MSG-ATTACH-OWNER-002: message linking across scopes and af
           attachmentIds: [linkedFile],
         })
         expect(allowed.status, 'the editor links a file of the document').toBe(200)
-        expect(await readAttachmentRowInDb(linkedFile)).toMatchObject({ entity_id: 'messages:message', record_id: draft })
+        expect(await readAttachmentRowInDb(linkedFile)).toMatchObject({ entity_id: 'documents:document', record_id: editable })
+        const linked = await ownerPolicyRequest<MessageAttachments>('GET', `/api/messages/${draft}/attachments`, recipientToken)
+        expect(linked.status).toBe(200)
+        expect(linked.body?.attachments).toHaveLength(1)
+        const copyId = linked.body?.attachments?.[0]?.id
+        expect(copyId).toBeTruthy()
+        expect(copyId).not.toBe(linkedFile)
 
         await fixture.unshare(editable, editorShare)
         const denied = await ownerPolicyRequest('POST', `/api/messages/${draft}/attachments`, recipientToken, {
@@ -124,7 +130,7 @@ test.describe('TC-API-MSG-ATTACH-OWNER-002: message linking across scopes and af
         expect(denied.body?.error, 'the refusal names the attachment owner policy').toBe(ATTACHMENT_ACCESS_DENIED)
         expect(await readAttachmentRowInDb(keptFile), 'the refused file stays on the document unchanged').toEqual(keptBefore)
         const draftAttachments = await ownerPolicyRequest<MessageAttachments>('GET', `/api/messages/${draft}/attachments`, recipientToken)
-        expect(draftAttachments.body?.attachments?.map((item) => item.id)).toEqual([linkedFile])
+        expect(draftAttachments.body?.attachments?.map((item) => item.id)).toEqual([copyId])
       } finally {
         for (const id of drafts) await deleteMessageIfExists(request, recipientToken, id)
       }

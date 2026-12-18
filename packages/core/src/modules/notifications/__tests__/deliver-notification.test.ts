@@ -133,6 +133,22 @@ describe('deliver notification subscriber', () => {
     })
   })
 
+  it('skips external delivery for an existing grouped notification refreshed in place', async () => {
+    const { default: handle } = await import('../subscribers/deliver-notification')
+    const resolve = jest.fn()
+
+    await handle({
+      notificationId: notification.id,
+      recipientUserId: notification.recipientUserId,
+      tenantId: notification.tenantId,
+      organizationId: null,
+      refreshed: true,
+    }, { resolve })
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(NotificationEmail).not.toHaveBeenCalled()
+  })
+
   it('sends email notifications when enabled', async () => {
     resolveNotificationDeliveryConfig.mockResolvedValue(baseConfig)
     resolveNotificationPanelUrl.mockReturnValue('https://app.example.com/backend/notifications')

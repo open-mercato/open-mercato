@@ -17,6 +17,8 @@ import { executeActivity, executeCallApi, executeUpdateEntity, resolveCallApiRol
 import { executeRegistryActivity } from '../activity-worker-handler'
 import { clearWorkflowSafeCommandsForTests, registerWorkflowSafeCommands } from '../workflow-safe-commands'
 import { startWorkflow, executeWorkflow } from '../workflow-executor'
+import { executeStep } from '../step-handler'
+import { decideTaskVisibility, type BackofficeTaskPrincipal, type TaskFacts } from '../task-visibility'
 import { invalidateTriggerCache, processEventTriggers, resetTriggerDebounceState } from '../event-trigger-service'
 
 const tenantId = 'tenant-identity'
@@ -97,6 +99,40 @@ describe.each(['legacy', 'embedded', 'code'] as const)('%s trigger identity', (s
     expect(startOptions.metadata?.initiatedBy).toBe(`trigger:${result.instances[0].triggerId}`)
     expect(startOptions.initialContext?.__trigger).toEqual(expect.objectContaining({ eventPayload: payload, source }))
     expect(mockExecute).toHaveBeenCalledWith(em, container, 'instance-identity', undefined)
+
+    const taskDefinition = {
+      ...definition,
+      definition: {
+        steps: [{
+          stepId: 'review', stepName: 'Review', stepType: 'USER_TASK',
+          userTaskConfig: { assignedTo: '{{workflow.initiatedBy}}', assignedToRoles: ['reviewers'] },
+        }],
+        transitions: [],
+      },
+    }
+    const taskEm = {
+      findOne: jest.fn().mockResolvedValue(taskDefinition),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
+      persist: jest.fn(function (this: unknown) { return this }), flush: jest.fn().mockResolvedValue(undefined),
+    }
+    const instance = {
+      id: 'instance-identity', definitionId: definition.id, workflowId: definition.workflowId,
+      version: 1, tenantId, organizationId,
+      metadata: startOptions.metadata, context: startOptions.initialContext,
+    } as WorkflowInstance
+    const step = await executeStep(taskEm as unknown as EntityManager, instance, 'review', {
+      workflowContext: instance.context,
+      userId: 'worker-user',
+    })
+    expect(step.waitReason).toBe('USER_TASK')
+    const taskData = taskEm.create.mock.calls.find(([, data]) => 'assignedTo' in data)?.[1]
+    expect(taskData).toMatchObject({ assignedTo: null, assignedToRoles: ['reviewers'], assigneeKind: 'user' })
+    const principal: BackofficeTaskPrincipal = {
+      kind: 'backoffice', userId: 'reviewer-user', tenantId, organizationIds: [organizationId],
+      roleNames: ['reviewers'], grantedFeatures: [], isSuperAdmin: false,
+    }
+    const task = { ...taskData, id: 'review-task', claimedBy: null, entityBindings: [] } as TaskFacts
+    expect(decideTaskVisibility(principal, task, new Map(), { businessContextEnabled: true }).claimable).toBe(true)
   })
 })
 

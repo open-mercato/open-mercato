@@ -52,6 +52,15 @@ test('a new database still requires a ready explicit driver and the probe waits 
   const marker = path.join(dir, 'closed')
   try {
     writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', `
+      exports.assertEncryptionKeyPolicy = () => {
+        if (process.env.FIXTURE_PUBLISHED_KEY) {
+          throw Object.assign(new Error('TENANT_DATA_ENCRYPTION_FALLBACK_KEY is published; see #replace-a-published-key'), {
+            [Symbol.for('@open-mercato/shared/encryption/PublishedEncryptionKeyError')]: true,
+          })
+        }
+      }
+    `)
     writeModule('pg/index.js', `
       exports.Client = class {
         on() {}
@@ -74,6 +83,14 @@ test('a new database still requires a ready explicit driver and the probe waits 
       projectDir: dir,
       env: { ...process.env, DATABASE_URL: 'postgres://localhost/fixture', OM_KMS_DRIVER: driver, FIXTURE_CLOSE_MARKER: marker },
     })
+    await assert.rejects(assertEncryptionCompatible({
+      projectDir: dir,
+      env: { FIXTURE_PUBLISHED_KEY: '1' },
+    }), {
+      message: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY is published; see #replace-a-published-key',
+      reason: 'published-key',
+    })
+    assert.equal(fs.existsSync(marker), false)
     assert.equal((await run('fixture/ready')).status, 'empty')
     assert.equal(fs.readFileSync(marker, 'utf8'), 'closed')
     await assert.rejects(run('fixture/offline'), /writes are blocked/)
@@ -211,6 +228,7 @@ test('the isolated probe derives its client and process limits from the configur
   }
   try {
     writeModule('@open-mercato/cli/index.js', '')
+    writeModule('@open-mercato/shared/lib/encryption/keyPolicy.js', 'exports.assertEncryptionKeyPolicy = () => {}')
     writeModule('pg/index.js', `
       exports.Client = class {
         constructor(options) { require('node:fs').writeFileSync(process.env.FIXTURE_OPTIONS_MARKER, JSON.stringify(options)) }

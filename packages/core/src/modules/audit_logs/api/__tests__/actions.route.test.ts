@@ -182,6 +182,22 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     expect(contextJson.extensions.erp.supplier).toBe(snapshot)
   })
 
+  it('keeps the in-flight redo state out of the public action log response', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    mockActionLogs.list.mockResolvedValue({
+      items: [makeActionLogEntry({ executionState: 'redoing', undoToken: null })],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ items: [{ executionState: 'redone', undoToken: null }] })
+  })
+
   // Regression for issue #8887 — the route used to serialize decrypted CRM
   // interaction snapshots verbatim, exposing private email subjects/bodies to
   // any viewer with audit_logs.view_tenant regardless of CRM ownership.
@@ -1075,6 +1091,39 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
 
       expect(res.status).toBe(200)
       expect(await res.text()).toContain('SECRET-NEW-PRICE')
+    })
+  })
+
+  it('serializes strippedAt as ISO string when present and null when absent', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    const strippedAt = new Date('2026-12-10T15:30:00.000Z')
+    mockActionLogs.list.mockResolvedValue({
+      items: [
+        makeActionLogEntry({ id: 'action-stripped', undoToken: null, strippedAt }),
+        makeActionLogEntry({ id: 'action-active', strippedAt: null }),
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0]).toMatchObject({
+      id: 'action-stripped',
+      undoToken: null,
+      strippedAt: strippedAt.toISOString(),
+    })
+    expect(data.items[1]).toMatchObject({
+      id: 'action-active',
+      strippedAt: null,
     })
   })
 })

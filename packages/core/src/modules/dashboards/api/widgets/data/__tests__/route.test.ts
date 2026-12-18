@@ -38,8 +38,15 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({ selectedId: organizationId })),
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({ selectedId: organizationId, filterIds: [organizationId], tenantId })),
   resolveFeatureScopedOrganizationIds: jest.fn(),
+}))
+
+jest.mock('@open-mercato/core/modules/customers/lib/dealStatusVocabulary', () => ({
+  resolveDealStatusVocabulary: jest.fn(async () => ({
+    vocabulary: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed'] },
+    source: 'default', updatedAt: null,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({
@@ -67,6 +74,9 @@ import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/intercep
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi'
 import type { Module } from '@open-mercato/shared/modules/registry'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { interceptors } from '@open-mercato/core/modules/customers/api/interceptors'
+import { resolveDealStatusVocabulary } from '@open-mercato/core/modules/customers/lib/dealStatusVocabulary'
 
 type OpenApiSchemaNode = {
   type?: string
@@ -471,6 +481,70 @@ describe('widget data organization scope', () => {
       undefined,
       expect.anything(),
     )
+  })
+
+
+  test.each(['eq', 'neq'])('preserves scalar %s arrays without a trusted set predicate', async (operator) => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async (args) => {
+      const result = await interceptors[0].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const filters = [{ field: 'status', operator, value: ['win', ...Array.from({ length: 200 }, (_, index) => `Review ${index}`)] }]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    expect((await POST(buildRequest({ entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters }))).status).toBe(200)
+    expect(fetchWidgetData.mock.calls[0][0]).toMatchObject({ filters })
+    expect(fetchWidgetData.mock.calls[0][0]).not.toHaveProperty('authorizationPredicate')
+  })
+
+  test('accepts a full mixed status set through bounded normalization', async () => {
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async (args) => {
+      const result = await interceptors[0].before!(args.request, args.context)
+      return { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+    })
+    const values = ['win', ...Array.from({ length: 199 }, (_, index) => `Review ${index}`)]
+    fetchWidgetData.mockResolvedValue({ value: 1 })
+    const response = await POST(buildRequest({
+      entityType: 'customers:deals', metric: { field: 'id', aggregate: 'count' }, filters: [{ field: 'status', operator: 'in', value: values }],
+    }))
+    expect(response.status).toBe(200)
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
+      authorizationPredicate: { sql: expect.stringContaining(' OR status IN ('), params: values },
+    }))
+  })
+
+  test('normalizes a headerless trusted-auth request using the original authenticated scope', async () => {
+    const actualAuth = jest.requireActual<typeof import('@open-mercato/shared/lib/auth/server')>('@open-mercato/shared/lib/auth/server')
+    const auth = { sub: userId, tenantId, orgId: organizationId, features: ['analytics.view', 'customers.deals.view'] }
+    const original = actualAuth.attachTrustedAuthContext(buildRequest({
+      entityType: 'customers:deals',
+      metric: { field: 'valueAmount', aggregate: 'sum' },
+      filters: [{ field: 'status', operator: 'neq', value: 'win' }],
+      metadata: { authenticatedScope: { auth: { sub: 'untrusted', tenantId: 'other-tenant' } } },
+    }), { auth })
+    jest.mocked(getAuthFromRequest).mockImplementationOnce(actualAuth.getAuthFromRequest)
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async (args) => {
+      const result = await interceptors[0].before!(args.request, args.context)
+      return result.ok
+        ? { ok: true, request: { ...args.request, body: result.body ?? args.request.body }, metadataByInterceptor: { vocabulary: result.metadata ?? {} } }
+        : { ok: false, statusCode: result.statusCode ?? 400, body: { error: result.message } }
+    })
+
+    const response = await POST(original)
+
+    expect(response.status).toBe(200)
+    expect(original.headers.has('authorization')).toBe(false)
+    expect(original.headers.has('cookie')).toBe(false)
+    expect(getAuthFromRequest).toHaveBeenCalledTimes(1)
+    expect(getAuthFromRequest).toHaveBeenCalledWith(original)
+    expect(runApiInterceptorsBefore).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ metadata: { authenticatedScope: expect.objectContaining({
+        auth, organizationIds: [organizationId], organizationScope: expect.objectContaining({ tenantId, filterIds: [organizationId] }),
+      }) } }),
+    }))
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
+      filters: [{ field: 'status', operator: 'is_not_null' }],
+      authorizationPredicate: { sql: expect.stringContaining('NOT ('), params: ['win'] },
+    }))
   })
 })
 

@@ -2,16 +2,14 @@ import {
   computeSystemEmailBackoffMs,
   enqueueSystemEmailDelivery,
   resolveSystemEmailMaxAttempts,
+  purgeSystemEmailDeliveryContent,
 } from '../system-email-queue'
 
 const enqueueMock = jest.fn(async () => 'job-1')
-jest.mock('../queue', () => {
-  const actual = jest.requireActual('../queue')
-  return {
-    ...actual,
-    getCommunicationChannelsQueue: jest.fn(() => ({ enqueue: enqueueMock })),
-  }
-})
+jest.mock('../queue', () => ({
+  COMMUNICATION_CHANNELS_QUEUES: { systemEmail: 'communication-channels-system-email' },
+  getCommunicationChannelsQueue: jest.fn(() => ({ enqueue: enqueueMock })),
+}))
 
 const reportErrorMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -136,14 +134,35 @@ describe('system email queue helpers', () => {
 
     expect(created[0]).toEqual(expect.objectContaining({
       status: 'failed',
-      lastError: 'queue down',
+      lastError: null,
       recipient: null,
       htmlBody: null,
       textBody: null,
       attachments: null,
     }))
     expect(flush).toHaveBeenCalledTimes(2)
-    expect(reportErrorMock).toHaveBeenCalledWith(error, expect.objectContaining({ module: 'communication_channels' }))
+    expect(reportErrorMock).toHaveBeenCalledWith(new Error('[internal] system email enqueue failure'), expect.objectContaining({ module: 'communication_channels' }))
+  })
+
+  it('purges retained provider errors along with content', () => {
+    const row = { lastError: 'Rejected user@example.com', recipient: 'user@example.com' }
+    purgeSystemEmailDeliveryContent(row as never)
+    expect(row.lastError).toBeNull()
+    expect(row.recipient).toBeNull()
+  })
+
+  it('does not retain or report raw enqueue diagnostics', async () => {
+    const { container, created } = buildContainer()
+    const error = Object.assign(new Error('queue down for user@example.com secret-token'), {
+      cause: new Error('user@example.com'),
+    })
+    enqueueMock.mockRejectedValueOnce(error)
+    await expect(enqueueSystemEmailDelivery(container as never, payload, body)).rejects.toBe(error)
+    expect(created[0].lastError).toBeNull()
+    const [reported] = reportErrorMock.mock.calls[0]
+    expect(reported.message).toBe('[internal] system email enqueue failure')
+    expect(reported.cause).toBeUndefined()
+    expect(reported.stack).not.toContain('user@example.com')
   })
 
   it('refuses a tenantless payload', async () => {

@@ -67,6 +67,8 @@ describe('product command outputSchema', () => {
       entries: [
         { path: 'productId', type: 'text' },
         { path: 'updatedAt', type: 'text' },
+        { path: 'offers', type: 'object' },
+        { path: 'offerChangesProtocol', type: 'unknown' },
       ],
     })
   })

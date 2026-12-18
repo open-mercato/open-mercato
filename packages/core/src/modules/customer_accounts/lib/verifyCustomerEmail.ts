@@ -26,20 +26,21 @@ export async function verifyCustomerEmail(
 
   const now = new Date()
   const newlyVerified = !user.emailVerifiedAt
-  if (newlyVerified && !user.lastLoginAt && user.createdAt <= signupExpiryCutoff(now)) return null
+  const isPendingSignup = newlyVerified && !user.lastLoginAt && !user.sessionsRevokedAt
+  if (isPendingSignup && user.createdAt <= signupExpiryCutoff(now)) return null
   if (!newlyVerified && !options) return { user, newlyVerified }
   if (!newlyVerified && !options?.reset && user.passwordHash) {
     return null
   }
 
   const scope = { id: user.id, tenantId, organizationId: user.organizationId }
-  if (options) {
+  if (options && (isPendingSignup || !newlyVerified || options.reset)) {
     await options.users.updatePassword(user, options.password, em)
   }
   if (newlyVerified) {
     await em.nativeUpdate(CustomerUser, scope, {
       emailVerifiedAt: now,
-      ...(options ? {} : { passwordHash: null }),
+      ...(options || !isPendingSignup ? {} : { passwordHash: null }),
     })
   }
   await sessions.revokeAllUserSessions(user.id, em)
