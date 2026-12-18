@@ -36,6 +36,7 @@ import {
 import { createPaymentGatewayService } from '../gateway-service'
 import { processPaymentGatewayWebhookJob } from '../webhook-processor'
 import handleStatusPoll from '../../workers/status-poller'
+import handleWebhookJob from '../../workers/webhook-processor'
 
 const MANUAL_DATABASE_URL = process.env.OM_PAYMENT_GATEWAYS_RACE_DATABASE_URL ?? ''
 const ROUNDS = Number(process.env.OM_PAYMENT_GATEWAYS_RACE_ROUNDS ?? '50')
@@ -194,6 +195,58 @@ async function deliverWebhook(
       },
     }, 'inbound-webhook'),
   )
+}
+
+type PaymentGatewayServiceUnderTest = ReturnType<typeof buildService>
+
+async function deliverWebhookVia(
+  mode: 'sync' | 'async',
+  transaction: { id: string; organizationId: string },
+  status: UnifiedPaymentStatus,
+  idempotencyKey: string,
+  overrides: {
+    mutateEm?: (em: EntityManager) => void
+    mutateService?: (service: PaymentGatewayServiceUnderTest) => PaymentGatewayServiceUnderTest
+  } = {},
+): Promise<void> {
+  const em = orm.em.fork() as unknown as EntityManager
+  overrides.mutateEm?.(em)
+  const realService = buildService(orm.em.fork() as unknown as EntityManager)
+  const service = overrides.mutateService ? overrides.mutateService(realService) : realService
+  const payload = markQueueJobOrigin({
+    providerKey: PROVIDER_KEY,
+    transactionId: transaction.id,
+    scope: { organizationId: transaction.organizationId, tenantId: TENANT_ID },
+    event: {
+      eventType: `race.${status}`,
+      eventId: idempotencyKey,
+      idempotencyKey,
+      timestamp: new Date(),
+      data: { status },
+    },
+  }, 'inbound-webhook')
+  if (mode === 'sync') {
+    await processPaymentGatewayWebhookJob(
+      { em, paymentGatewayService: service, integrationLogService: integrationLogService as never },
+      payload,
+    )
+    return
+  }
+  await handleWebhookJob(
+    { id: randomUUID(), payload, createdAt: new Date().toISOString() } as never,
+    {
+      resolve: <T,>(name: string): T => {
+        if (name === 'em') return em as T
+        if (name === 'paymentGatewayService') return service as T
+        if (name === 'integrationLogService') return integrationLogService as T
+        throw new Error(`[internal] unexpected resolve ${name}`)
+      },
+    } as never,
+  )
+}
+
+async function countWebhookClaims(organizationId: string, idempotencyKey: string): Promise<number> {
+  return orm.em.fork().count(WebhookProcessedEvent, { organizationId, idempotencyKey, providerKey: PROVIDER_KEY })
 }
 
 async function manualCapture(transaction: { id: string; organizationId: string }): Promise<void> {
@@ -610,6 +663,93 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       expect(eventsFor(txn.id)).toEqual(['captured'])
       expect((await readOperations(txn.id)).map((operation) => [operation.status, operation.attemptCount]))
         .toEqual([['succeeded', 2]])
+    })
+  })
+
+  describe.each(['sync', 'async'] as const)('webhook redelivery after an interrupted %s delivery', (mode) => {
+    it('captures once when the process dies before the status update commits', async () => {
+      const txn = await seedTransaction('pending', {})
+      const idempotencyKey = randomUUID()
+      const reachedStatusUpdate = deferred()
+
+      void deliverWebhookVia(mode, txn, 'captured', idempotencyKey, {
+        mutateService: (service) => ({
+          ...service,
+          syncTransactionStatus: () => {
+            reachedStatusUpdate.resolve()
+            return new Promise<never>(() => undefined)
+          },
+        }),
+      })
+      await reachedStatusUpdate.promise
+
+      await deliverWebhookVia(mode, txn, 'captured', idempotencyKey)
+      await deliverWebhookVia(mode, txn, 'captured', idempotencyKey)
+
+      const row = await readTransaction(txn.id)
+      expect(row.unifiedStatus).toBe('captured')
+      expect(row.webhookLog).toHaveLength(1)
+      expect(eventsFor(txn.id)).toEqual(['captured'])
+      expect(await countWebhookClaims(txn.organizationId, idempotencyKey)).toBe(1)
+    })
+
+    it('captures once when the status update and the claim cleanup both fail', async () => {
+      const txn = await seedTransaction('pending', {})
+      const idempotencyKey = randomUUID()
+
+      await expect(deliverWebhookVia(mode, txn, 'captured', idempotencyKey, {
+        mutateEm: (em) => {
+          em.remove = () => {
+            throw new Error('[internal] simulated lost connection')
+          }
+        },
+        mutateService: (service) => ({
+          ...service,
+          syncTransactionStatus: async () => {
+            throw new Error('[internal] simulated status update outage')
+          },
+        }),
+      })).rejects.toThrow()
+
+      await deliverWebhookVia(mode, txn, 'captured', idempotencyKey)
+      await deliverWebhookVia(mode, txn, 'captured', idempotencyKey)
+
+      const row = await readTransaction(txn.id)
+      expect(row.unifiedStatus).toBe('captured')
+      expect(row.webhookLog).toHaveLength(1)
+      expect(eventsFor(txn.id)).toEqual(['captured'])
+      expect(await countWebhookClaims(txn.organizationId, idempotencyKey)).toBe(1)
+    })
+
+    it('applies concurrent deliveries of one event once', async () => {
+      const txn = await seedTransaction('pending', {})
+      const idempotencyKey = randomUUID()
+
+      await Promise.all(Array.from({ length: 5 }, () => deliverWebhookVia(mode, txn, 'captured', idempotencyKey)))
+
+      const row = await readTransaction(txn.id)
+      expect(row.unifiedStatus).toBe('captured')
+      expect(row.webhookLog).toHaveLength(1)
+      expect(eventsFor(txn.id)).toEqual(['captured'])
+      expect(await countWebhookClaims(txn.organizationId, idempotencyKey)).toBe(1)
+    })
+
+    it('applies one event key once across two transactions of the same organization', async () => {
+      const first = await seedTransaction('pending', {})
+      const second = await seedTransaction('pending', {})
+      await orm.em.fork().nativeUpdate(GatewayTransaction, { id: second.id }, { organizationId: first.organizationId })
+      const sibling = { id: second.id, organizationId: first.organizationId }
+      const idempotencyKey = randomUUID()
+
+      await Promise.all([
+        deliverWebhookVia(mode, first, 'captured', idempotencyKey),
+        deliverWebhookVia(mode, sibling, 'captured', idempotencyKey),
+      ])
+
+      const statuses = [(await readTransaction(first.id)).unifiedStatus, (await readTransaction(second.id)).unifiedStatus]
+      expect(statuses.sort()).toEqual(['captured', 'pending'])
+      expect([...eventsFor(first.id), ...eventsFor(second.id)]).toEqual(['captured'])
+      expect(await countWebhookClaims(first.organizationId, idempotencyKey)).toBe(1)
     })
   })
 
