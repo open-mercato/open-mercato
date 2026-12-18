@@ -29,7 +29,7 @@ export type PurgeIndexedRecordsOptions = Omit<z.input<typeof purgeScopeSchema>, 
 
 export async function purgeIndexedRecords(em: EntityManager, options: PurgeIndexedRecordsOptions): Promise<void> {
   const { recordIds, ...scope } = purgeScopeSchema.parse(options)
-  const ids = [...new Set(recordIds)].sort()
+  const ids = [...new Set(recordIds)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
   if (!ids.length) return
 
   const db = options.trx ?? em.getKysely()
