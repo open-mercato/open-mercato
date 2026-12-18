@@ -118,6 +118,7 @@ function CurrencyInlineEditor({
   onClearError,
   locked,
   onLocked,
+  readOnly = false,
 }: {
   label: string
   value: string | null | undefined
@@ -130,6 +131,7 @@ function CurrencyInlineEditor({
   onClearError: () => void
   locked?: boolean
   onLocked?: () => void
+  readOnly?: boolean
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -193,14 +195,14 @@ function CurrencyInlineEditor({
     <div
       className={cn(
         'group rounded-lg border bg-card p-4',
-        !editing ? 'cursor-pointer' : null,
-        locked ? 'cursor-not-allowed opacity-80' : null
+        !editing && !readOnly ? 'cursor-pointer' : null,
+        locked && !readOnly ? 'cursor-not-allowed opacity-80' : null
       )}
-      role={!editing ? 'button' : undefined}
-      tabIndex={!editing ? 0 : undefined}
-      onClick={handleActivate}
+      role={!editing && !readOnly ? 'button' : undefined}
+      tabIndex={!editing && !readOnly ? 0 : undefined}
+      onClick={readOnly ? undefined : handleActivate}
       onKeyDown={(event) => {
-        if (editing) return
+        if (editing || readOnly) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           handleActivate()
@@ -289,32 +291,34 @@ function CurrencyInlineEditor({
             />
           </div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={cn(
-            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            !editing ? 'row-span-2' : null,
-          )}
-          onClick={(event) => {
-            event.stopPropagation()
-            if (locked) {
-              onClearError()
-              handleLocked()
-              return
-            }
-            if (editing) {
-              onClearError()
-              setDraft(value ?? undefined)
-            }
-            setEditing((prev) => !prev)
-          }}
-          aria-disabled={locked ? true : undefined}
-          aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
-        >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-        </Button>
+        {readOnly ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn(
+              'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              !editing ? 'row-span-2' : null,
+            )}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (locked) {
+                onClearError()
+                handleLocked()
+                return
+              }
+              if (editing) {
+                onClearError()
+                setDraft(value ?? undefined)
+              }
+              setEditing((prev) => !prev)
+            }}
+            aria-disabled={locked ? true : undefined}
+            aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
+          >
+            {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -1146,6 +1150,7 @@ function ContactEmailInlineEditor({
   renderDisplay,
   recordId,
   customersEnabled,
+  readOnly = false,
 }: {
   label: string
   value: string | null | undefined
@@ -1155,6 +1160,7 @@ function ContactEmailInlineEditor({
   onSave: (next: string | null) => Promise<void>
   recordId?: string | null
   customersEnabled: boolean
+  readOnly?: boolean
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -1202,7 +1208,7 @@ function ContactEmailInlineEditor({
   }, [onSave, t, trimmedDraft])
 
   const interactiveProps =
-    !editing && !saving
+    !editing && !saving && !readOnly
       ? {
           role: 'button' as const,
           tabIndex: 0,
@@ -1217,7 +1223,7 @@ function ContactEmailInlineEditor({
       : {}
 
   return (
-    <div className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)} {...interactiveProps}>
+    <div className={cn('group rounded-lg border bg-card p-4', !editing && !readOnly ? 'cursor-pointer' : null)} {...interactiveProps}>
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
         <p className="col-start-1 row-start-1 min-w-0 text-xs uppercase tracking-wide text-muted-foreground">
           {label}
@@ -1290,27 +1296,29 @@ function ContactEmailInlineEditor({
         ) : (
           <div className="col-start-1 row-start-2 mt-1 min-w-0">{renderDisplay({ value, emptyLabel })}</div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={cn(
-            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100',
-            !editing ? 'row-span-2' : null,
-          )}
-          onClick={(event) => {
-            event.stopPropagation()
-            if (editing) {
-              setDraft(value ?? '')
-              setError(null)
-            }
-            setEditing((prev) => !prev)
-          }}
-          aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
-          disabled={saving}
-        >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-        </Button>
+        {readOnly ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn(
+              'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100',
+              !editing ? 'row-span-2' : null,
+            )}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (editing) {
+                setDraft(value ?? '')
+                setError(null)
+              }
+              setEditing((prev) => !prev)
+            }}
+            aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
+            disabled={saving}
+          >
+            {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -1325,6 +1333,7 @@ function ChannelInlineEditor({
   onLoadOptions,
   onSave,
   saveLabel,
+  readOnly = false,
 }: {
   label: string
   value: string | null | undefined
@@ -1334,6 +1343,7 @@ function ChannelInlineEditor({
   onLoadOptions: (query?: string) => Promise<ChannelOption[]>
   onSave: (next: string | null) => Promise<void>
   saveLabel: string
+  readOnly?: boolean
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -1403,12 +1413,12 @@ function ChannelInlineEditor({
 
   return (
     <div
-      className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)}
-      role={!editing ? 'button' : undefined}
-      tabIndex={!editing ? 0 : undefined}
-      onClick={handleActivate}
+      className={cn('group rounded-lg border bg-card p-4', !editing && !readOnly ? 'cursor-pointer' : null)}
+      role={!editing && !readOnly ? 'button' : undefined}
+      tabIndex={!editing && !readOnly ? 0 : undefined}
+      onClick={readOnly ? undefined : handleActivate}
       onKeyDown={(event) => {
-        if (editing) return
+        if (editing || readOnly) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           handleActivate()
@@ -1493,31 +1503,33 @@ function ChannelInlineEditor({
             )}
           </div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={cn(
-            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            !editing ? 'row-span-2' : null,
-          )}
-          onClick={(event) => {
-            event.stopPropagation()
-            if (editing) {
-              setDraft(value ?? null)
-              setError(null)
-            }
-            setEditing((prev) => {
-              const next = !prev
-              if (!prev && next) prefillSearch()
-              return next
-            })
-            void onLoadOptions()
-          }}
-          aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
-        >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-        </Button>
+        {readOnly ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn(
+              'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              !editing ? 'row-span-2' : null,
+            )}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (editing) {
+                setDraft(value ?? null)
+                setError(null)
+              }
+              setEditing((prev) => {
+                const next = !prev
+                if (!prev && next) prefillSearch()
+                return next
+              })
+              void onLoadOptions()
+            }}
+            aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
+          >
+            {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -1806,6 +1818,7 @@ function StatusInlineEditor({
   saveLabel,
   dictionaryMap,
   appearance = 'plain',
+  readOnly = false,
 }: {
   kind: 'order' | 'quote'
   label: string
@@ -1820,6 +1833,7 @@ function StatusInlineEditor({
   saveLabel: string
   dictionaryMap: DictionaryMap
   appearance?: 'plain' | 'dot' | 'icon'
+  readOnly?: boolean
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -1869,17 +1883,17 @@ function StatusInlineEditor({
 
   return (
     <div
-      className={cn('group rounded-lg border bg-card p-4', !editing ? 'cursor-pointer' : null)}
-      role={!editing ? 'button' : undefined}
-      tabIndex={!editing ? 0 : undefined}
+      className={cn('group rounded-lg border bg-card p-4', !editing && !readOnly ? 'cursor-pointer' : null)}
+      role={!editing && !readOnly ? 'button' : undefined}
+      tabIndex={!editing && !readOnly ? 0 : undefined}
       onClick={() => {
-        if (!editing) {
+        if (!editing && !readOnly) {
           setEditing(true)
           void onLoadOptions()
         }
       }}
       onKeyDown={(event) => {
-        if (editing) return
+        if (editing || readOnly) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           setEditing(true)
@@ -1963,30 +1977,32 @@ function StatusInlineEditor({
             />
           </div>
         )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={cn(
-            'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            !editing ? 'row-span-2' : null,
-          )}
-          onClick={(event) => {
-            event.stopPropagation()
-            if (editing) {
-              setDraft(value ?? undefined)
-              setError(null)
-              setEditing(false)
-              return
-            }
-            setEditing(true)
-            void onLoadOptions()
-          }}
-          disabled={saving}
-          aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
-        >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-        </Button>
+        {readOnly ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn(
+              'col-start-2 row-start-1 h-8 w-8 shrink-0 text-muted-foreground transition-opacity duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              !editing ? 'row-span-2' : null,
+            )}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (editing) {
+                setDraft(value ?? undefined)
+                setError(null)
+                setEditing(false)
+                return
+              }
+              setEditing(true)
+              void onLoadOptions()
+            }}
+            disabled={saving}
+            aria-label={editing ? t('ui.detail.inline.cancel', 'Cancel') : t('ui.detail.inline.edit', 'Edit')}
+          >
+            {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+          </Button>
+        )}
       </div>
     </div>
   )
@@ -2119,6 +2135,11 @@ function ScopedSalesDocumentDetail({
   const { data: currencyDictionary } = useCurrencyDictionary(customersEnabled)
   const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canSendQuote = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.manage')
+  // Header cards save through PUT /api/sales/{orders|quotes}, which requires the document's
+  // manage feature; a viewer without it gets read-only cards instead of an editor that ends in 403.
+  const canManageDocument =
+    backendChromeReady &&
+    hasFeature(backendChromePayload?.grantedFeatures, kind === 'order' ? 'sales.orders.manage' : 'sales.quotes.manage')
   const parseNumber = React.useCallback((value: unknown): number => {
     if (typeof value === 'number' && Number.isFinite(value)) return value
     if (typeof value === 'string' && value.trim().length) {
@@ -4959,6 +4980,7 @@ function ScopedSalesDocumentDetail({
                   renderDisplay={renderEmailDisplay}
                   recordId={contactRecordId}
                   customersEnabled={customersEnabled}
+                  readOnly={!canManageDocument}
                 />
               )
             }
@@ -4974,6 +4996,7 @@ function ScopedSalesDocumentDetail({
                   onLoadOptions={loadChannels}
                   onSave={handleUpdateChannel}
                   saveLabel={saveShortcutLabel}
+                  readOnly={!canManageDocument}
                 />
               )
             }
@@ -4994,6 +5017,7 @@ function ScopedSalesDocumentDetail({
                   saveLabel={saveShortcutLabel}
                   dictionaryMap={statusDictionaryMap}
                   appearance="dot"
+                  readOnly={!canManageDocument}
                 />
               )
             }
@@ -5031,6 +5055,7 @@ function ScopedSalesDocumentDetail({
                   error={currencyError}
                   onClearError={() => setCurrencyError(null)}
                   locked={currencyLocked}
+                  readOnly={!canManageDocument}
                   onLocked={() => {
                     if (currencyLockMessage) {
                       flash(currencyLockMessage, 'error')
