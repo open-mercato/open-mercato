@@ -791,6 +791,7 @@ export function InventoryReservationsSection({
   const t = useT()
   const queryClient = useQueryClient()
   const { quantityFormatter } = useInventoryDisplayFormatters()
+  const canAllocate = access.canAllocate && access.scopeReady
   const [releaseOpen, setReleaseOpen] = React.useState(false)
   const [releasePreset, setReleasePreset] = React.useState<InventoryReservationRow | null>(null)
   const [activeOnly, setActiveOnly] = React.useState(true)
@@ -937,7 +938,7 @@ export function InventoryReservationsSection({
       const status = (row.status ?? '').trim().toLowerCase()
       const isSystemOnlySource = row.source_type?.trim() === 'checkout'
       const items = []
-      if (access.canAllocate && status === 'active' && row.allocation_state === 'reserved' && !isSystemOnlySource) {
+      if (canAllocate && status === 'active' && row.allocation_state === 'reserved' && !isSystemOnlySource) {
         items.push({
           id: 'allocate',
           label: t('wms.backend.inventory.reservations.actions.allocate', 'Allocate'),
@@ -955,7 +956,7 @@ export function InventoryReservationsSection({
       if (items.length === 0) return null
       return <RowActions items={items} />
     },
-    [access.canAllocate, access.canRelease, handleAllocate, openReleaseDialog, t],
+    [access.canRelease, canAllocate, handleAllocate, openReleaseDialog, t],
   )
 
   return (

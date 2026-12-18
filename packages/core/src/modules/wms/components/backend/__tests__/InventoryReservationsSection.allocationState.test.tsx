@@ -111,11 +111,11 @@ function okResult(result: unknown) {
   return { ok: true, status: 200, result, response: new Response() } as Awaited<ReturnType<typeof apiCall>>
 }
 
-function renderSection() {
+function renderSection(reservationAccess = access) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
-      <InventoryReservationsSection access={access} />
+      <InventoryReservationsSection access={reservationAccess} />
     </QueryClientProvider>,
   )
 }
@@ -178,5 +178,13 @@ describe('InventoryReservationsSection allocation state', () => {
       '/api/wms/inventory/allocate',
       expect.objectContaining({ method: 'POST' }),
     )
+  })
+
+  it('waits for the organization scope before showing Allocate', async () => {
+    renderSection({ ...access, organizationId: null, tenantId: null, scopeReady: false })
+
+    const plainRow = await screen.findByTestId('reservation-row-res-plain')
+    expect(within(plainRow).getByText('Active')).toBeInTheDocument()
+    expect(within(plainRow).queryByRole('button', { name: 'Allocate' })).not.toBeInTheDocument()
   })
 })
