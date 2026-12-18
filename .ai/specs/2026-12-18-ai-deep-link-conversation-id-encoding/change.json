@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-ai-deep-link-conversation-id-encoding",
+  "title": "AI assistant deep-link conversation id is interpolated unencoded into API paths",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/ai-deep-link-conversation-id-encoding",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:21:24.322Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/ui && npx jest src/ai/__tests__/AiAssistantLauncher.test.tsx src/ai/__tests__/ConversationShareDialog.test.tsx",
+    "red": {
+      "state": "8ead4e322a5f",
+      "code": 1,
+      "at": "2026-12-18T22:21:10.156Z"
+    }
+  }
+}
