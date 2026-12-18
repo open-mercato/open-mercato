@@ -52,6 +52,7 @@ export type ActivitySummary = {
   body?: string | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null

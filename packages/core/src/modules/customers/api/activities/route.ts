@@ -23,6 +23,11 @@ import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkRes
 import {
   mapInteractionRecordToActivitySummary,
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
+<<<<<<< HEAD
+=======
+  LEGACY_ACTIVITY_WRITE,
+  CUSTOMER_INTERACTION_ENTITY_ID,
+>>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 } from '../../lib/interactionCompatibility'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
@@ -95,6 +100,7 @@ type ActivityItem = {
   body?: string | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null
@@ -274,6 +280,7 @@ function mapLegacyActivity(activity: CustomerActivity): ActivityItem {
     body: activity.body ?? null,
     occurredAt: activity.occurredAt ? activity.occurredAt.toISOString() : null,
     createdAt: activity.createdAt.toISOString(),
+    updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
     appearanceIcon: activity.appearanceIcon ?? null,
     appearanceColor: activity.appearanceColor ?? null,
     entityId: typeof activity.entity === 'string' ? activity.entity : activity.entity.id,
@@ -586,6 +593,7 @@ export async function POST(request: Request): Promise<Response> {
       return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
     }
     const commandBus = container.resolve('commandBus') as CommandBus
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { result, logEntry } = await commandBus.execute('customers.interactions.create', {
       input: {
         tenantId: auth.tenantId,
@@ -604,7 +612,7 @@ export async function POST(request: Request): Promise<Response> {
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(container, {
@@ -683,6 +691,7 @@ export async function PUT(request: Request): Promise<Response> {
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
 
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
       input: {
         id: interactionId,
@@ -698,7 +707,7 @@ export async function PUT(request: Request): Promise<Response> {
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(container, {
@@ -769,9 +778,10 @@ export async function DELETE(request: Request): Promise<Response> {
     const interactionId = flags.unified
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.delete', {
       input: { id: interactionId },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
       await runCrudMutationGuardAfterSuccess(container, {
@@ -821,6 +831,7 @@ const activityListItemSchema = z
     body: z.string().nullable().optional(),
     occurredAt: z.string().nullable().optional(),
     createdAt: z.string(),
+    updatedAt: z.string().nullable().optional(),
     appearanceIcon: z.string().nullable().optional(),
     appearanceColor: z.string().nullable().optional(),
     entityId: z.string().uuid().nullable().optional(),
