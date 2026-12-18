@@ -1092,6 +1092,12 @@ const statusChangeTaskCommand: CommandHandler<
     if (!task) throw notFoundError(translate)
     ensureTenantScope(ctx, task.tenantId)
     ensureOrganizationScope(ctx, task.organizationId)
+    await assertTaskProjectWriteAccess(
+      ctx,
+      task.timeProjectId,
+      { tenantId: task.tenantId, organizationId: task.organizationId },
+      () => notFoundError(translate),
+    )
 
     // Two people dragging the same card is the realistic conflict on this board,
     // so a stale version loses here and the client rolls the card back to the
