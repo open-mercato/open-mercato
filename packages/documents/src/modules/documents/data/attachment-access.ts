@@ -10,10 +10,6 @@ import { loadScopedDocument, resolveActiveSubjectRoleIds, resolvePermission } fr
 const ownerIdSchema = z.string().uuid()
 const resolverId = 'documents.document-attachments'
 
-// Mutating actions ('create'/'reassign'/'delete') require edit capability
-// below; only those are worth re-evaluating under the owner's own lock at
-// the commit boundary. A read/render/metadata check never races a mutation
-// it could invalidate, so it keeps the cheap unlocked read.
 const EDIT_ACTIONS: ReadonlySet<AttachmentAccessInput['action']> = new Set(['create', 'reassign', 'delete'])
 
 async function capabilitiesForDocument(input: AttachmentAccessInput, documentId: string): Promise<DocumentCapabilities | null> {
@@ -28,18 +24,14 @@ async function capabilitiesForDocument(input: AttachmentAccessInput, documentId:
     throw error
   }
   const principalKey = JSON.stringify([subject.auth.sub, tenantId, organizationId])
-  const cacheKey = JSON.stringify(['document', principalKey, documentId])
+  const lockForMutation = commitBoundary === true && EDIT_ACTIONS.has(input.action)
+  const cacheKey = JSON.stringify(['document', principalKey, documentId, lockForMutation])
   const cached = cache.get(cacheKey) as Promise<DocumentCapabilities | null> | undefined
   if (cached) return cached
   const scope = { tenantId, organizationId }
-  // Serialize the recheck against Documents' own aggregate-lock protocol
-  // (archive/share mutations all take this same lock before writing) so a
-  // revoke or archive racing the upload's commit cannot land after this
-  // read — whichever side takes the lock first finishes first, and the
-  // loser always observes the winner's committed result (#8975 review).
-  const lockForMutation = commitBoundary === true && em !== undefined && EDIT_ACTIONS.has(input.action)
   const pending = (async () => {
-    const docEm = lockForMutation ? em! : container.resolve<EntityManager>('em')
+    const docEm = lockForMutation ? em : container.resolve<EntityManager>('em')
+    if (!docEm) return null
     const document = lockForMutation
       ? await lockDocumentAggregateRoot(docEm, documentId, scope).catch((error) => {
           if (isCrudHttpError(error) && error.status === 404) return null
@@ -62,9 +54,6 @@ async function capabilitiesForDocument(input: AttachmentAccessInput, documentId:
       isSuperAdmin: subject.isSuperAdmin,
     }
     if (signal.aborted) return null
-    // Reuse the same (now locked, when applicable) EntityManager so the
-    // share lookup below is read inside the lock's transaction and reflects
-    // whatever the lock serialized ahead of it.
     const relationshipTier = await resolvePermission(docEm, documentId, projectedAuth)
     return deriveDocumentCapabilities({
       relationshipTier,
@@ -87,17 +76,17 @@ export const attachmentAccessResolvers: AttachmentAccessResolver[] = [{
       return { ok: false, status: 404, reason: 'document_not_found' }
     }
     const requireEvery = input.action !== 'read' && input.action !== 'render'
+    const requiresEdit = EDIT_ACTIONS.has(input.action)
+    const documentIds = [...new Set(targets.map((target) => target.recordId.toLowerCase()))]
+      .sort((left, right) => {
+      if (left < right) return -1
+      if (left > right) return 1
+      return 0
+    })
     let visible = false
-    // Acquire locks (below, when `commitBoundary` is set) in a document-id
-    // order every caller agrees on, not request order. `collectAttachmentAccessTargets`
-    // always puts the primary owner first, so two uploads whose primary/assignment
-    // pair is reversed (A/B vs B/A) would otherwise each hold their first document
-    // while waiting for the other's lock — a real Postgres deadlock, not just a
-    // slow path (#8975 re-review).
-    const orderedTargets = [...targets].sort((left, right) => left.recordId.localeCompare(right.recordId))
-    for (const target of orderedTargets) {
-      const capabilities = await capabilitiesForDocument(input, target.recordId)
-      const allowed = input.action === 'delete' || input.action === 'reassign' || input.action === 'create'
+    for (const documentId of documentIds) {
+      const capabilities = await capabilitiesForDocument(input, documentId)
+      const allowed = requiresEdit
         ? capabilities?.canEdit === true
         : capabilities?.canView === true
       if (!allowed && requireEvery) return { ok: false, status: 404, reason: 'document_not_found' }
