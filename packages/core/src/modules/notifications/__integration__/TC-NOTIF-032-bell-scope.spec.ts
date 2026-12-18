@@ -12,7 +12,6 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
-  ALL_ORGANIZATIONS_COOKIE_VALUE,
   parseScopeSelectionCookie,
   SELECTED_ORGANIZATION_COOKIE,
   SELECTED_TENANT_COOKIE,
@@ -97,24 +96,24 @@ const test = base.extend<{ selected: boolean; bellScope: BellScope }>({
 
       const seedNotification = async (
         label: string,
-        organizationId: string,
+        organizationId: string | null,
         recipientUserId = actor.userId,
         tenantId = actor.tenantId,
         channel = 'in_app',
       ) => {
+        const id = randomUUID()
         const title = `Bell scope ${label} ${stamp}`
-        const response = await apiRequest(request, 'POST', '/api/notifications', {
-          token: rootToken,
-          headers: { Cookie: `${SELECTED_TENANT_COOKIE}=${tenantId}; ${SELECTED_ORGANIZATION_COOKIE}=${organizationId}` },
-          data: { type, title, recipientUserId, channels: [channel] },
-        })
-        expect(response.status(), `create ${label} notification fixture`).toBe(201)
-        const id = expectId((await readJsonSafe<{ id?: string }>(response))?.id, label)
+        await withClient((client) => client.query(
+          `insert into notifications
+            (id, recipient_user_id, type, title, severity, status, channels, tenant_id, organization_id, created_at)
+           values ($1, $2, $3, $4, 'info', 'unread', $5::jsonb, $6, $7, now())`,
+          [id, recipientUserId, type, title, JSON.stringify([channel]), tenantId, organizationId],
+        ))
         return {
           id,
           title,
           tenant_id: tenantId,
-          organization_id: organizationId === ALL_ORGANIZATIONS_COOKIE_VALUE ? null : organizationId,
+          organization_id: organizationId,
           recipient_user_id: recipientUserId,
           channels: [channel],
         }
@@ -123,7 +122,7 @@ const test = base.extend<{ selected: boolean; bellScope: BellScope }>({
       const visible = [
         await seedNotification('parent', parentOrgId),
         await seedNotification('child', childOrgId),
-        await seedNotification('tenant-wide', ALL_ORGANIZATIONS_COOKIE_VALUE),
+        await seedNotification('tenant-wide', null),
       ]
       const hidden = [
         await seedNotification('sibling', siblingOrgId),
