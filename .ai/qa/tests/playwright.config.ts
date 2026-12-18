@@ -66,6 +66,7 @@ const DEFAULT_TEST_TIMEOUT_MS = 20_000;
 // browser sessions or scoped tenant fixtures end to end, or bootstraps the whole app inside
 // the Playwright worker, and cannot fit the default budget.
 const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
+  'packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-ACTIONS-SCOPE-012-transformed-attachments.spec.ts': 120_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-046-consent-events-and-panel.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-047-consent-erasure-cli.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-048-user-delete-undo-consent-untouched.spec.ts': 90_000,
