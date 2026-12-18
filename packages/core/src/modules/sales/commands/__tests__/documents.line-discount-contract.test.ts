@@ -740,4 +740,22 @@ describe('document currency integrity at persistence boundaries', () => {
     expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ currencyCode: 'USD', amountNet: '19.8' }))
   })
 
+  it('persists an explicit PLN shipping charge and PLN totals on a PLN order', async () => {
+    const line = buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '123', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '369' })
+    Object.assign(line, { currencyCode: 'PLN' })
+    const document = setWorld([line])
+    document.currencyCode = 'PLN'
+    const em = makeEm()
+    await commandRegistry.get('sales.orders.adjustments.upsert')!.execute({ body: {
+      orderId: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'shipping', scope: 'order', currencyCode: 'PLN', amountNet: '80', amountGross: '98.4',
+      metadata: { shipmentId: 'shipment-id', shippingMethodId: 'usd-method', calculation: 'manual_document_currency' },
+    } } as never, makeCtx(em) as never)
+    expect(document.currencyCode).toBe('PLN')
+    expect(num((document as Record<string, unknown>).grandTotalNetAmount)).toBeCloseTo(380, 4)
+    expect(num((document as Record<string, unknown>).grandTotalGrossAmount)).toBeCloseTo(467.4, 4)
+    expect(line.totalNetAmount).toBe('300')
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ currencyCode: 'PLN', amountNet: '80', amountGross: '98.4' }))
+  })
+
 })
