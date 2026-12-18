@@ -117,7 +117,7 @@ test('TC-TRANS-019: injected dictionary action saves entry translations', async 
   const { translate, dialog, translationRequests } = await openDictionary(page, entry, baseURL)
   await translate.click()
   await dialog.getByRole('tab', { name: 'DE', exact: true }).click()
-  const translationInput = dialog.getByRole('textbox', { name: 'Label — Translation (DE)', exact: true })
+  const translationInput = dialog.getByRole('textbox', { name: 'Label translation (DE)', exact: true })
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })
     await expect(translationInput).toBeInViewport({ ratio: 1 })
