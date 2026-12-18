@@ -108,6 +108,8 @@ import {
   customerSnapshotSchema,
   recurrenceInputSchema,
   type QuoteCreateInput,
+  type QuoteCreateCommandInput,
+  type QuoteApprovalClaim,
   type QuoteLineCreateInput,
   type QuoteAdjustmentCreateInput,
   type OrderCreateInput,
@@ -286,12 +288,9 @@ import type { TranslateWithFallbackFn } from "@open-mercato/shared/lib/i18n/tran
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   buildQuoteApprovalRequirement,
-  extractPendingApprovalClaim,
-  isTrustedSystemCommandContext,
-  omitPendingApprovalMetadata,
-  resolveEffectiveApprovalRequirement,
-} from "../lib/quoteApprovalRequirement";
-import { createQuoteApprovalLookup } from "../lib/quoteApprovalLookup";
+  createQuoteApprovalLookup,
+  readTrustedQuoteApprovalClaim,
+} from "../lib/publicQuoteTenantScope";
 
 const logger = createLogger('sales')
 const documentCreateReplay = Symbol('sales.documentCreateReplay');
@@ -1619,16 +1618,7 @@ async function applyDocumentUpdate({
     entity.customerSnapshot = input.customerSnapshot ?? null;
   }
   if (input.metadata !== undefined) {
-    if (kind === "quote") {
-      const quote = entity as SalesQuote;
-      const legacyRequirement = quote.approvalRequirement
-        ? null
-        : resolveEffectiveApprovalRequirement(null, quote.metadata);
-      if (legacyRequirement) quote.approvalRequirement = legacyRequirement;
-      quote.metadata = omitPendingApprovalMetadata(input.metadata ?? null);
-    } else {
-      entity.metadata = input.metadata ?? null;
-    }
+    entity.metadata = input.metadata ?? null;
   }
   if (input.externalReference !== undefined) {
     const normalized =
@@ -6093,18 +6083,18 @@ async function restoreOrderGraph(
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
 
 /**
- * The approval verdict is honoured only from a trusted system caller; a redo replays the
- * recorded verdict verbatim. `metadata.pendingApproval` from anyone else is ignored.
+ * The approval verdict is honoured only from a trusted system caller's `approvalClaim`; a redo
+ * replays the recorded verdict verbatim. Anyone else's claim is ignored.
  */
 async function resolveCreatedQuoteApprovalRequirement(
   ctx: CommandRuntimeContext,
   parsed: QuoteCreateInput,
+  claim: QuoteApprovalClaim | null,
   replay: DocumentCreateReplay | undefined,
   totals: SalesDocumentCalculationResult["totals"],
 ): Promise<Record<string, unknown> | null> {
   if (replay) return replay.approvalRequirement ? cloneJson(replay.approvalRequirement) : null;
-  const claim = extractPendingApprovalClaim(parsed.metadata);
-  if (!claim || !isTrustedSystemCommandContext(ctx)) return null;
+  if (!claim) return null;
   const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId };
   const shippingGross = resolveExactDecimal(totals.shippingGrossAmountExact, totals.shippingGrossAmount);
   const quotedShippingGross = shippingGross && !isZeroDecimal(shippingGross)
@@ -6122,12 +6112,13 @@ async function resolveCreatedQuoteApprovalRequirement(
 const createQuoteCommand = {
   id: "sales.quotes.create",
   async execute(
-    rawInput: QuoteCreateInput,
+    rawInput: QuoteCreateCommandInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
     redoLogEntry?: CommandUndoLogEntry,
   ): Promise<CreateQuoteResult> {
     const initial = quoteCreateSchema.parse(rawInput ?? {});
+    const approvalClaim = readTrustedQuoteApprovalClaim(rawInput, ctx);
     if (initial.recurrence) {
       ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
       await ensureRecurrenceWritePermission(ctx, "quote", {
@@ -6278,9 +6269,7 @@ const createQuoteCommand = {
                   : null,
             }
           : null,
-      metadata: parsed.metadata
-        ? cloneJson(omitPendingApprovalMetadata(parsed.metadata))
-        : null,
+      metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
       channelId: parsed.channelId ?? null,
       customFieldSetId: parsed.customFieldSetId ?? null,
       subtotalNetAmount: "0",
@@ -6379,7 +6368,7 @@ const createQuoteCommand = {
       adjustments: adjustmentDrafts,
       context: calculationContext,
     });
-    quote.approvalRequirement = await resolveCreatedQuoteApprovalRequirement(ctx, parsed, replay, calculation.totals);
+    quote.approvalRequirement = await resolveCreatedQuoteApprovalRequirement(ctx, parsed, approvalClaim, replay, calculation.totals);
 
     let eventBus: EventBus | null = null;
     try {
@@ -6606,7 +6595,7 @@ const createQuoteCommand = {
     };
     return createQuoteCommand.execute(input, replayCtx, true, logEntry);
   },
-} satisfies CommandHandler<QuoteCreateInput, CreateQuoteResult>;
+} satisfies CommandHandler<QuoteCreateCommandInput, CreateQuoteResult>;
 
 const deleteQuoteCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },

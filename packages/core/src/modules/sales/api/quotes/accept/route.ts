@@ -19,12 +19,14 @@ import { SalesOrder, SalesQuote } from '../../../data/entities'
 import { quoteAcceptSchema } from '../../../data/validators'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { resolveStatusEntryIdByValue } from '../../../lib/statusHelpers'
-import { resolveEffectiveTenantId } from '../../../lib/publicQuoteTenantScope'
+import {
+  createQuoteApprovalLookup,
+  evaluateQuoteApprovalGate,
+  resolveEffectiveTenantId,
+} from '../../../lib/publicQuoteTenantScope'
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { evaluateQuoteApprovalGate, resolveEffectiveApprovalRequirement } from '../../../lib/quoteApprovalRequirement'
-import { createQuoteApprovalLookup } from '../../../lib/quoteApprovalLookup'
 
 const logger = createLogger('sales')
 
@@ -135,7 +137,7 @@ export async function POST(req: Request) {
         })
       }
 
-      const rawRequirement = resolveEffectiveApprovalRequirement(quote.approvalRequirement, quote.metadata)
+      const rawRequirement = quote.approvalRequirement ?? null
       const gate = rawRequirement
         ? await evaluateQuoteApprovalGate({
             rawRequirement,

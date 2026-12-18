@@ -196,7 +196,8 @@ function quoteInput(extra: Record<string, unknown> = {}) {
     customerEntityId: BUYER_ID,
     lines: [{ name: 'Item', quantity: 1, currencyCode: 'EUR', unitPriceNet: 100, unitPriceGross: 100 }],
     adjustments: [{ scope: 'order', kind: 'shipping', label: 'Delivery', amountNet: 5, amountGross: 5, currencyCode: 'EUR' }],
-    metadata: { sourceModule: 'checkout', pendingApproval: claim },
+    metadata: { sourceModule: 'checkout' },
+    approvalClaim: claim,
     ...extra,
   }
 }
@@ -224,7 +225,7 @@ describe('sales.quotes.create — protected approval requirement', () => {
     registerCommandInterceptors([])
   })
 
-  it('records the requirement, provenance and quoted delivery charge for a trusted system caller and strips the claim', async () => {
+  it('records the requirement, provenance and quoted delivery charge for a trusted system caller', async () => {
     const { bus, trusted, em, getApproval } = harness()
     await bus.execute('sales.quotes.create', { input: quoteInput(), ctx: trusted })
     const row = quoteRow(em)
@@ -239,7 +240,7 @@ describe('sales.quotes.create — protected approval requirement', () => {
     expect(quoteRow(em).approvalRequirement).toMatchObject({ ...expectedRequirement, quotedShippingGross: null })
   })
 
-  it('never records a requirement for a staff caller and drops the metadata claim', async () => {
+  it('never records a requirement from a staff caller\'s approvalClaim', async () => {
     const { bus, staff, em, getApproval } = harness()
     await bus.execute('sales.quotes.create', { input: quoteInput(), ctx: staff })
     const row = quoteRow(em)
@@ -248,13 +249,36 @@ describe('sales.quotes.create — protected approval requirement', () => {
     expect(getApproval).not.toHaveBeenCalled()
   })
 
+  it('stores metadata.pendingApproval as ordinary metadata and binds nothing from it', async () => {
+    const legacyKey = { pendingApproval: { required: true, approvalId: APPROVAL_ID }, note: 'caller data' }
+    for (const ctxName of ['staff', 'trusted'] as const) {
+      const run = harness()
+      await run.bus.execute('sales.quotes.create', {
+        input: quoteInput({ metadata: legacyKey, approvalClaim: undefined }),
+        ctx: run[ctxName],
+      })
+      const row = quoteRow(run.em)
+      expect(row.metadata).toEqual(legacyKey)
+      expect(row.approvalRequirement).toBeNull()
+      expect(run.getApproval).not.toHaveBeenCalled()
+    }
+  })
+
+  it('rejects a trusted caller\'s malformed approvalClaim and writes no quote', async () => {
+    const { bus, trusted, em } = harness()
+    await expect(
+      bus.execute('sales.quotes.create', { input: quoteInput({ approvalClaim: { required: true, approvalId: 'not-a-uuid' } }), ctx: trusted }),
+    ).rejects.toThrow()
+    expect(em.rows.get('SalesQuote') ?? []).toHaveLength(0)
+  })
+
   it('ignores an approvalRequirement field on the create input', async () => {
     const forged = { ...expectedRequirement, recordedAt: '2026-12-18T00:00:00.000Z' }
     const staffRun = harness()
     await staffRun.bus.execute('sales.quotes.create', { input: quoteInput({ approvalRequirement: forged }), ctx: staffRun.staff })
     expect(quoteRow(staffRun.em).approvalRequirement).toBeNull()
     const trustedRun = harness()
-    await trustedRun.bus.execute('sales.quotes.create', { input: quoteInput({ approvalRequirement: forged, metadata: { sourceModule: 'checkout' } }), ctx: trustedRun.trusted })
+    await trustedRun.bus.execute('sales.quotes.create', { input: quoteInput({ approvalRequirement: forged, approvalClaim: undefined }), ctx: trustedRun.trusted })
     expect(quoteRow(trustedRun.em).approvalRequirement).toBeNull()
   })
 
@@ -310,27 +334,31 @@ describe('sales.quotes.create — protected approval requirement', () => {
     expect(quoteRow(em).approvalRequirement).toEqual(recorded)
   })
 
-  it('keeps a legacy metadata-only flag gated when an update strips it', async () => {
+  it('leaves a pre-upgrade quote with metadata.pendingApproval ungated and its metadata intact through an update', async () => {
     const { bus, staff, em } = harness()
-    await bus.execute('sales.quotes.create', { input: quoteInput({ metadata: { note: 'legacy' } }), ctx: staff })
+    await bus.execute('sales.quotes.create', { input: quoteInput({ metadata: { note: 'legacy' }, approvalClaim: undefined }), ctx: staff })
     const quote = quoteRow(em)
-    expect(quote.approvalRequirement).toBeNull()
     quote.metadata = { note: 'legacy', pendingApproval: { required: true, approvalId: APPROVAL_ID } }
-    await bus.execute('sales.quotes.update', { input: { id: quote.id, metadata: { note: 'edited' } }, ctx: staff })
-    expect(quote.metadata).toEqual({ note: 'edited' })
-    expect(quote.approvalRequirement).toEqual({ legacyUnboundRequirement: true })
+    await bus.execute('sales.quotes.update', { input: { id: quote.id, comments: 'edited' }, ctx: staff })
+    expect(quote.metadata).toEqual({ note: 'legacy', pendingApproval: { required: true, approvalId: APPROVAL_ID } })
+    expect(quote.approvalRequirement).toBeNull()
+    const edited = { note: 'edited', pendingApproval: { required: true, approvalId: APPROVAL_ID } }
+    await bus.execute('sales.quotes.update', { input: { id: quote.id, metadata: edited }, ctx: staff })
+    expect(quote.metadata).toEqual(edited)
+    expect(quote.approvalRequirement).toBeNull()
   })
 
-  it('strips metadata.pendingApproval on update and never touches the requirement', async () => {
+  it('round-trips metadata.pendingApproval on update and never touches the requirement', async () => {
     const { bus, trusted, em } = harness()
     await bus.execute('sales.quotes.create', { input: quoteInput(), ctx: trusted })
     const quote = quoteRow(em)
     const recorded = quote.approvalRequirement
+    const metadata = { note: 'x', pendingApproval: { required: false, approvalId: null } }
     await bus.execute('sales.quotes.update', {
-      input: { id: quote.id, metadata: { note: 'x', pendingApproval: { required: false, approvalId: null } }, approvalRequirement: null },
+      input: { id: quote.id, metadata, approvalRequirement: null, approvalClaim: { required: false, approvalId: null } },
       ctx: trusted,
     })
-    expect(quote.metadata).toEqual({ note: 'x' })
+    expect(quote.metadata).toEqual(metadata)
     expect(quote.approvalRequirement).toEqual(recorded)
   })
 })

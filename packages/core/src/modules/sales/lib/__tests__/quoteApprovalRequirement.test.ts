@@ -1,14 +1,13 @@
 import { restoreMoney, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import {
   buildQuoteApprovalRequirement,
+  createQuoteApprovalLookup,
   evaluateQuoteApprovalGate,
-  extractPendingApprovalClaim,
   isTrustedSystemCommandContext,
-  omitPendingApprovalMetadata,
   parseQuoteApprovalRequirement,
+  readTrustedQuoteApprovalClaim,
   type QuoteApprovalProofView,
-} from '../quoteApprovalRequirement'
-import { createQuoteApprovalLookup } from '../quoteApprovalLookup'
+} from '../publicQuoteTenantScope'
 
 const APPROVAL_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const CART_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
@@ -62,18 +61,23 @@ describe('quote approval requirement helpers', () => {
     expect(isTrustedSystemCommandContext({ auth: null })).toBe(false)
   })
 
-  it('extracts the claim and drops an approval id that is not a uuid', () => {
-    expect(extractPendingApprovalClaim({ pendingApproval: { required: true, approvalId: APPROVAL_ID } })).toEqual({ required: true, approvalId: APPROVAL_ID })
-    expect(extractPendingApprovalClaim({ pendingApproval: { required: 'yes', approvalId: 'not-a-uuid' } })).toEqual({ required: false, approvalId: null })
-    expect(extractPendingApprovalClaim({ other: 1 })).toBeNull()
-    expect(extractPendingApprovalClaim(null)).toBeNull()
+  it('reads the approvalClaim input only from a trusted system caller', () => {
+    const trusted = { systemActor: true, auth: null }
+    const claim = { required: true, approvalId: APPROVAL_ID }
+    expect(readTrustedQuoteApprovalClaim({ approvalClaim: claim }, trusted)).toEqual(claim)
+    expect(readTrustedQuoteApprovalClaim({ approvalClaim: { required: false, approvalId: null } }, trusted)).toEqual({ required: false, approvalId: null })
+    expect(readTrustedQuoteApprovalClaim({ approvalClaim: claim }, { systemActor: true, auth: { sub: 'user-1' } as never })).toBeNull()
+    expect(readTrustedQuoteApprovalClaim({ approvalClaim: claim }, { auth: null })).toBeNull()
+    expect(readTrustedQuoteApprovalClaim({ metadata: { pendingApproval: claim } }, trusted)).toBeNull()
+    expect(readTrustedQuoteApprovalClaim({ approvalClaim: null }, trusted)).toBeNull()
+    expect(readTrustedQuoteApprovalClaim(null, trusted)).toBeNull()
   })
 
-  it('strips only the pendingApproval key', () => {
-    expect(omitPendingApprovalMetadata({ a: 1, pendingApproval: { required: false } })).toEqual({ a: 1 })
-    const untouched = { a: 1 }
-    expect(omitPendingApprovalMetadata(untouched)).toBe(untouched)
-    expect(omitPendingApprovalMetadata(null)).toBeNull()
+  it('rejects a trusted caller\'s malformed claim instead of guessing', () => {
+    const trusted = { systemActor: true, auth: null }
+    expect(() => readTrustedQuoteApprovalClaim({ approvalClaim: { required: 'yes', approvalId: APPROVAL_ID } }, trusted)).toThrow()
+    expect(() => readTrustedQuoteApprovalClaim({ approvalClaim: { required: true, approvalId: 'not-a-uuid' } }, trusted)).toThrow()
+    expect(readTrustedQuoteApprovalClaim({ approvalClaim: { required: 'yes' } }, { auth: null })).toBeNull()
   })
 
   it('records the approval provenance and the quoted delivery charge', async () => {
@@ -153,7 +157,7 @@ describe('evaluateQuoteApprovalGate — total ceiling (DEC-SA3-1 = B)', () => {
   })
 
   it('fails closed for a malformed requirement', async () => {
-    expect(await gate('1.00', { raw: { legacyUnboundRequirement: true } })).toBe('unsatisfied')
+    expect(await gate('1.00', { raw: { unexpected: true } })).toBe('unsatisfied')
     expect(await gate('1.00', { raw: requirement({ quotedShippingGross: { amount: 5 } }) })).toBe('unsatisfied')
   })
 })

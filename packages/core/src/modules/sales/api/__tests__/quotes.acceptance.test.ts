@@ -1683,12 +1683,13 @@ describe('accept - re-checks the approval bound to a checkout quote', () => {
     )
   })
 
-  test('fails closed for a legacy quote flagged only through metadata', async () => {
-    await expectRefusedWithApproval(
+  test('does not gate a quote whose metadata carries pendingApproval but has no protected requirement', async () => {
+    await expectAccepted(
       makeFlaggedQuote({
         approvalRequirement: null,
         metadata: { sourceModule: 'checkout', pendingApproval: { required: true, approvalId: APPROVAL_ID } },
       }),
+      'order-metadata-only',
     )
     expect(mockApprovalService.getApproval).not.toHaveBeenCalled()
   })
