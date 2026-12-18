@@ -1,6 +1,6 @@
 {
   "changeClass": "knowledge-contract",
-  "baseRef": "ec3f86a713571ff709b1664b3cd19914620891d4",
+  "baseRef": "966470cedd2c8559d0d0fba062ad6a205f9506b1",
   "affectedCaseIds": [
     "OMH-030",
     "OMH-221",
@@ -13,7 +13,8 @@
     "source-link",
     "context-read",
     "evaluator",
-    "oracle"
+    "oracle",
+    "example-source"
   ],
   "focusedTestFiles": [
     "packages/create-app/src/lib/business-blocks-guidance.test.ts"
