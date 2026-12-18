@@ -4,6 +4,7 @@ import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CheckoutSession } from '../data/entities'
 import { canBuyerAccessCart, readCartCheckoutView, type CartCheckoutView } from './cartCheckoutView'
+import { resolveRequestStoreScope } from './cartSessionConsistency'
 import { hashCheckoutSessionToken } from './sessionToken'
 
 /** §9.0, C4: the only transport of the session token; never a path segment or a query parameter. */
@@ -32,8 +33,8 @@ export type ResolvedCurrentSession = {
 
 /**
  * Resolves the session a `X-Checkout-Session-Token` names. The scope-free peek by `token_hash`
- * reads no encrypted column; the live cart's buyer binding (D-R5-33, §9.0) is checked before the
- * session itself is decrypted. Every refusal is the same `404` (R10, C21).
+ * reads no encrypted column; a storefront host of another tenant or organization and the live
+ * cart's buyer binding (D-R5-33, §9.0) are checked before the session itself is decrypted. Every refusal is the same `404` (R10, C21).
  */
 export async function resolveCurrentSession(
   container: SoftResolver,
@@ -50,6 +51,10 @@ export async function resolveCurrentSession(
   if (!peek) throw checkoutSessionNotFoundError()
 
   const scope: CheckoutSessionScope = { tenantId: peek.tenantId, organizationId: peek.organizationId }
+  const storeScope = await resolveRequestStoreScope(container, request)
+  if (storeScope && (storeScope.tenantId !== scope.tenantId || storeScope.organizationId !== scope.organizationId)) {
+    throw checkoutSessionNotFoundError()
+  }
   const view = await readCartCheckoutView(container, { cartId: peek.cartId, ...scope })
   if (!view) throw checkoutSessionNotFoundError()
   if (!(await canBuyerAccessCart(view, scope, request))) throw checkoutSessionNotFoundError()

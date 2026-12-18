@@ -160,6 +160,29 @@ describe('assertCartReadyForCheckout', () => {
     })).rejects.toEqual(mismatch('store'))
   })
 
+  it.each([
+    ['another tenant', { tenantId: 'tenant-2', organizationId: 'org-1' }],
+    ['another organization', { tenantId: 'tenant-1', organizationId: 'org-2' }],
+  ])('answers the unknown-cart 404 when the store belongs to %s', async (_label, scope) => {
+    const service = { resolve: jest.fn(async () => ({ store: { id: 'store-a' }, channel: { salesChannelId: 'ch-a' }, ...scope })) }
+    await expect(assertCartReadyForCheckout({
+      container: containerWith({ storeContextService: service }),
+      cart: { ...base, storeId: 'store-a', salesChannelId: null },
+      session: base,
+      request,
+    })).rejects.toEqual(expect.objectContaining({ status: 404 }))
+  })
+
+  it('accepts a store of the cart scope', async () => {
+    const service = { resolve: jest.fn(async () => ({ store: { id: 'store-a' }, channel: { salesChannelId: 'ch-a' }, tenantId: 'tenant-1', organizationId: 'org-1' })) }
+    await expect(assertCartReadyForCheckout({
+      container: containerWith({ storeContextService: service }),
+      cart: { ...base, storeId: 'store-a', salesChannelId: null },
+      session: base,
+      request,
+    })).resolves.toEqual({ salesChannelId: 'ch-a' })
+  })
+
   it('refuses a cart without a sales channel with 422 sales_channel_unresolved', async () => {
     await expect(assertCartReadyForCheckout({
       container: containerWith({}),

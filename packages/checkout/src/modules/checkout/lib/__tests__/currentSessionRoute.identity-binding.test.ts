@@ -63,7 +63,7 @@ function makeEm() {
 
 type ViewOverrides = { customerUserId?: string | null }
 
-function containerWith(options: { view?: ViewOverrides | null; cartService?: unknown }) {
+function containerWith(options: { view?: ViewOverrides | null; cartService?: unknown; storeContextService?: unknown }) {
   const em = makeEm()
   const getCheckoutView = jest.fn(async () => {
     callOrder.push('cart')
@@ -87,7 +87,7 @@ function containerWith(options: { view?: ViewOverrides | null; cartService?: unk
     }
   })
   const cartService = options.cartService === undefined ? { getCheckoutView } : options.cartService
-  const registrations: Record<string, unknown> = { em, cartService }
+  const registrations: Record<string, unknown> = { em, cartService, storeContextService: options.storeContextService }
   return {
     em,
     getCheckoutView,
@@ -215,5 +215,30 @@ describe('resolveCurrentSession — live-cart buyer binding (D-R5-33)', () => {
         body: { code: 'checkout_sessions_unavailable' },
       })
     }
+  })
+
+  it('answers the uniform 404 on a storefront host of another tenant or organization, before the cart read', async () => {
+    for (const storeScope of [{ tenantId: OTHER_TENANT_ID, organizationId: ORG_ID }, { tenantId: TENANT_ID, organizationId: 'org-other' }]) {
+      const storeContextService = { resolve: jest.fn(async () => ({ store: { id: 'store-1' }, channel: null, ...storeScope })) }
+      const { container, getCheckoutView } = containerWith({ view: {}, storeContextService })
+      await expectUniformNotFound(resolveCurrentSession(container, request(), TOKEN))
+      expect(getCheckoutView).not.toHaveBeenCalled()
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    }
+  })
+
+  it('accepts the session own store host and a host no store answers for', async () => {
+    const ownStore = { resolve: jest.fn(async () => ({ store: { id: 'store-1' }, channel: null, tenantId: TENANT_ID, organizationId: ORG_ID })) }
+    await expect(resolveCurrentSession(containerWith({ view: {}, storeContextService: ownStore }).container, request(), TOKEN))
+      .resolves.toEqual(expect.objectContaining({ scope: { tenantId: TENANT_ID, organizationId: ORG_ID } }))
+    const refused = { resolve: jest.fn(async () => { throw Object.assign(new Error('store_not_found'), { status: 404 }) }) }
+    await expect(resolveCurrentSession(containerWith({ view: {}, storeContextService: refused }).container, request(), TOKEN))
+      .resolves.toEqual(expect.objectContaining({ scope: { tenantId: TENANT_ID, organizationId: ORG_ID } }))
+  })
+
+  it('answers 503 when the store context fails server-side', async () => {
+    const broken = { resolve: jest.fn(async () => { throw Object.assign(new Error('store_misconfigured'), { status: 503 }) }) }
+    await expect(resolveCurrentSession(containerWith({ view: {}, storeContextService: broken }).container, request(), TOKEN))
+      .rejects.toMatchObject({ status: 503, body: { code: 'checkout_sessions_unavailable' } })
   })
 })
