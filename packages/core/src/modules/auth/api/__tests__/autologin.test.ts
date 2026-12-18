@@ -21,9 +21,15 @@ const authServiceMock = {
   createSession: jest.fn(async () => ({ session: { id: 'session-1' }, token: 'session-token' })),
 }
 
+const mfaAdmissionMock = {
+  admit: jest.fn(async (): Promise<Record<string, unknown>> => ({ status: 'not_required' })),
+}
+let mfaAdmissionRegistered = false
+
 const containerMock = {
   resolve: jest.fn((name: string) => {
     if (name === 'authService') return authServiceMock
+    if (name === 'loginMfaAdmissionService') return mfaAdmissionRegistered ? mfaAdmissionMock : null
     return null
   }),
 }
@@ -66,6 +72,7 @@ describe('GET /api/auth/autologin', () => {
     mockTenantLookup.mockResolvedValue({ id: tenantId })
     getAuthFromRequestMock.mockResolvedValue(null)
     setAutoLoginEnv({})
+    mfaAdmissionRegistered = false
   })
 
   afterAll(() => {
@@ -182,5 +189,53 @@ describe('GET /api/auth/autologin', () => {
     const location = res.headers.get('location') ?? ''
     expect(location).toContain('/backend')
     expect(location).not.toContain('evil.com')
+  })
+
+  test('AC-1: falls back to /login without a session when the account requires an MFA challenge', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'superadmin@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
+    mfaAdmissionRegistered = true
+    mfaAdmissionMock.admit.mockResolvedValueOnce({
+      status: 'challenge',
+      challengeId: 'challenge-1',
+      availableMethods: [],
+      pendingToken: 'pending-token',
+    })
+
+    const res = await GET(autologinRequest())
+
+    expect(res.status).toBe(307)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+    expect(authServiceMock.updateLastLoginAt).not.toHaveBeenCalled()
+    expect(mfaAdmissionMock.admit).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: '1', tenantId, organizationId: orgId }),
+      { source: 'auth/autologin' },
+    )
+  })
+
+  test('AC-2: falls back to /login without a session when the MFA admission decision fails', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'superadmin@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
+    mfaAdmissionRegistered = true
+    mfaAdmissionMock.admit.mockRejectedValueOnce(new Error('[internal] MFA verification service unavailable'))
+
+    const res = await GET(autologinRequest())
+
+    expect(res.status).toBe(307)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('AC-3: signs the visitor in when the MFA admission does not require a challenge', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'superadmin@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
+    mfaAdmissionRegistered = true
+    mfaAdmissionMock.admit.mockResolvedValueOnce({ status: 'not_required' })
+
+    const res = await GET(autologinRequest())
+
+    expect(res.headers.get('location')).toContain('/backend')
+    expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=jwt-token')
+    expect(mfaAdmissionMock.admit).toHaveBeenCalledTimes(1)
   })
 })
