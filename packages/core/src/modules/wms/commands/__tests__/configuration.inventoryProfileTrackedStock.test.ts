@@ -249,6 +249,12 @@ describe('wms inventory profile tracked-stock guard', () => {
       [buildProfile(PRODUCT_LEVEL), buildProfile({ trackLot: false, deletedAt: new Date('2026-04-16T00:00:00.000Z') })],
       { before: { ...BASE_PROFILE, trackLot: false } },
     ],
+    [
+      'an update of a since-deleted variant profile without lot tracking over a lot-tracking product-level profile',
+      'wms.inventoryProfiles.update',
+      [buildProfile(PRODUCT_LEVEL), buildProfile({ trackLot: false, deletedAt: new Date('2026-04-16T00:00:00.000Z') })],
+      { before: { ...BASE_PROFILE, trackLot: false } },
+    ],
   ])('refuses to undo %s while its variant holds stock in a lot', async (_label, id, profiles, undo) => {
     const store = createStore(profiles, [buildBalance()])
 
