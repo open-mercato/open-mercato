@@ -599,6 +599,13 @@ describe('catalog.products.update redo — fields edited after the undo', () => 
     expect(harness.record.description).toBe('Original description')
   })
 
+  it('keeps a field already set to the redo target after the undo', async () => {
+    const harness = createHarness([], [], { title: 'New title', description: 'Edited after the undo' })
+    await redo(harness)
+    expect(harness.record.title).toBe('New title')
+    expect(harness.record.description).toBe('Edited after the undo')
+  })
+
   it('refuses the redo when a field the update changes was also edited after the undo', async () => {
     const harness = createHarness([], [], {
       title: 'Renamed after the undo',

@@ -1151,15 +1151,15 @@ function resolveRedoFieldAction(
   translate: (key: string, fallback?: string) => string,
 ): "apply" | "keep" {
   if (sameFieldValue(currentValue, beforeValue)) return "apply";
-  if (sameFieldValue(beforeValue, afterValue)) return "keep";
+  if (sameFieldValue(beforeValue, afterValue) || sameFieldValue(currentValue, afterValue)) return "keep";
   throwRedoConflict(translate);
 }
 
 /**
  * Redo replays the whole form that was saved, so a field the original update did not
  * change would overwrite an edit made after the undo. Such a field keeps its current
- * value. A field that the update changed and that was also edited after the undo
- * cannot keep both, so the redo is refused with 409 before anything is written.
+ * value. A field already at its target needs no write. A different edit to a field
+ * changed by the update causes a 409 before anything is written.
  */
 async function keepEditsMadeAfterUndo(params: {
   em: EntityManager;
