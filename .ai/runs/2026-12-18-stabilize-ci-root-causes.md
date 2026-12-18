@@ -52,8 +52,8 @@ Eliminate the root causes behind the failing and 100%-recurring flaky CI tests o
 
 ### Phase 1: Unit test & UI race fixes
 
-- [ ] 1.1 Fix submit re-enable race and act wrapping in CompletePutawayTaskDialog.test.tsx
-- [ ] 1.2 Fix companies-v2 tab sync bounce and add regression test
+- [x] 1.1 Fix submit re-enable race and act wrapping in CompletePutawayTaskDialog.test.tsx — c29f2af984
+- [x] 1.2 Fix companies-v2 tab sync bounce and add regression test — dff465fef8
 
 ### Phase 2: Worker-global-state isolation in isolated-schema integration specs
 
