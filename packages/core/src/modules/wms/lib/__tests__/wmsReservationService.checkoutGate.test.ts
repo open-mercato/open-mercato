@@ -302,6 +302,23 @@ describe('WmsReservationService.reserveLinesForCheckout', () => {
     expect(result).toEqual({ ok: false, lines: [{ key: 'a', requested: 2, sellable: 1 }] })
   })
 
+  it('does not count stock in an archived location', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    mockStore({
+      balances: [
+        makeBalance({ id: 'b1', quantityOnHand: '1' }),
+        makeBalance({ id: 'b2', location: { id: 'loc-archived', type: 'bin', deletedAt: new Date('2024-01-01') }, quantityOnHand: '10' }),
+      ],
+    })
+
+    const result = await service.reserveLinesForCheckout(em as never, createCtx(em), makeInput([
+      { key: 'a', catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, quantity: 2, mode: 'exact' },
+    ]))
+
+    expect(result).toEqual({ ok: false, lines: [{ key: 'a', requested: 2, sellable: 1 }] })
+  })
+
   it('holds min(quantity, sellable) for an up_to_sellable line and nothing when sellable is zero', async () => {
     const service = new WmsReservationService()
     const em = createEm()
