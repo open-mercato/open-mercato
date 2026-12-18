@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-18-pin-publishing-job-actions",
+  "title": "npm publishing jobs run mutable-tag actions with the npm token and OIDC identity",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/pin-publishing-job-actions",
+  "stages": {
+    "diagnose": {
+      "status": "pending"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "node --test scripts/__tests__/publishing-job-action-pins.test.mjs",
+    "red": {
+      "state": "b2c4aef36083",
+      "code": 1,
+      "at": "2026-12-18T23:49:08.022Z"
+    }
+  }
+}
