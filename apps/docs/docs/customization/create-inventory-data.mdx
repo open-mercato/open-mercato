@@ -16,11 +16,15 @@ touch apps/mercato/src/modules/inventory/data/validators.ts
 ```
 
 ```ts title="apps/mercato/src/modules/inventory/data/entities.ts"
-import { Entity, Property, PrimaryKey } from '@mikro-orm/core';
+import { OptionalProps } from '@mikro-orm/core';
+import { Entity, Property, PrimaryKey } from '@mikro-orm/decorators/legacy';
 import { v4 as uuid } from 'uuid';
 
 @Entity({ tableName: 'inventory_items' })
 export class InventoryItemEntity {
+  // Columns with a default value, so `em.create` does not require them
+  [OptionalProps]?: 'created_at' | 'updated_at';
+
   @PrimaryKey({ columnType: 'uuid' })
   id = uuid();
 
