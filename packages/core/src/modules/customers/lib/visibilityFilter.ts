@@ -3,6 +3,8 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CustomerInteraction } from '../data/entities'
 import type { ConversationShareGrant } from './conversationShares'
 
+export const NO_EMAIL_BROWSER_RECIPIENT = '00000000-0000-0000-0000-000000000000'
+
 /**
  * The ACL feature that grants admins the right to see private emails authored
  * by other users. Declared in `acl.ts` but granted to NO role in v1 (reserved

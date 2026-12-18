@@ -437,6 +437,8 @@ The route lives under `customers/api/interactions/[id]/visibility/route.ts` (not
   clientBroadcast: true }
 ```
 
+The staff browser receives refresh signals containing tenant and organization scope and an opaque per-emission refresh ID. The ID lets distinct refreshes pass client deduplication. The bridge sends unshared private links only to the author and sends links readable through email, conversation, or mailbox sharing to the organization. Both visibility transitions send the same kind of organization-scoped refresh so a fresh read can reflect the current access policy. An unshared private link with no author or a visibility change with no organization has no browser recipient. Server-side subscribers still receive the full event data.
+
 ### `OpenAPI` exports
 
 All three new routes (`POST .../emails`, `GET .../email-threads`, `PATCH .../interactions/{id}/visibility`) export an `openApi` block per `packages/core/AGENTS.md`. Ad-hoc shapes for the compose POST, the threaded GET, and the visibility PATCH.
@@ -802,6 +804,10 @@ None.
 ---
 
 ## Changelog
+
+### 2026-12-19 — Scope CRM email refresh signals (#13181)
+
+- Restrict unshared private link refreshes to the author. Project both email events to refresh-only browser data and retain organization refreshes for shared links and visibility transitions.
 
 ### 2026-09-15 — Interactions dated with the provider timestamp (#6095)
 
