@@ -33,6 +33,7 @@ import {
 } from '../../../lib/customFieldRouting'
 import { isOpenInteractionStatus, TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus'
 import { isOpenDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { DEAL_STATUS_VOCABULARY_RESOURCE_KIND, resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import {
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
   EXAMPLE_TODO_SOURCE,
@@ -102,7 +103,8 @@ const COMPANY_DETAIL_CACHE_RESOURCE_KINDS = [
 ] as const
 
 function buildCompanyDetailCacheTags(tenantId: string | null, organizationId: string | null): string[] {
-  const tags = new Set<string>()
+  const vocabularyResource = canonicalizeResourceTag(DEAL_STATUS_VOCABULARY_RESOURCE_KIND) ?? DEAL_STATUS_VOCABULARY_RESOURCE_KIND
+  const tags = new Set<string>(buildCollectionTags(vocabularyResource, tenantId, [null]))
   for (const resourceKind of COMPANY_DETAIL_CACHE_RESOURCE_KINDS) {
     const resource = canonicalizeResourceTag(resourceKind) ?? resourceKind
     for (const tag of buildCollectionTags(resource, tenantId, [organizationId])) {
@@ -149,6 +151,7 @@ function buildCompanyDetailCacheKey(parts: {
   tenantId: string | null
   organizationId: string | null
   companyId: string
+  updatedAt: string
   selectedOrganizationId: string | null
   filterIds: string[] | null
   allowedIds: string[] | null
@@ -165,10 +168,11 @@ function buildCompanyDetailCacheKey(parts: {
   const allowedIds = parts.allowedIds ? sortKeys(parts.allowedIds).join(',') : 'all'
   const includeTokens = sortKeys(parts.includeTokens).join(',')
   return [
-    'customers:companies:detail:v3',
+    'customers:companies:detail:v4',
     `tenant:${parts.tenantId ?? 'null'}`,
     `org:${parts.organizationId ?? 'null'}`,
     `company:${parts.companyId}`,
+    `version:${parts.updatedAt}`,
     `selected:${parts.selectedOrganizationId ?? 'null'}`,
     `filter:${filterIds}`,
     `allowed:${allowedIds}`,
@@ -577,6 +581,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         tenantId: cacheTenantId,
         organizationId: companyScope.organizationId,
         companyId: company.id,
+        updatedAt: company.updatedAt.toISOString(),
         selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
         filterIds: scope?.filterIds ?? null,
         allowedIds: scope?.allowedIds ?? null,
@@ -590,7 +595,14 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     : null
   if (cache && cacheKey) {
     const cached = await runWithCacheTenant(cacheTenantId, () => cache.get(cacheKey))
-    if (cached) return respond(cached as Record<string, unknown>)
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile === null && !company.companyProfile) {
+      return respond(cached)
+    }
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile && typeof cached.profile === 'object' &&
+        'id' in cached.profile && company.companyProfile && cached.profile.id === company.companyProfile.id &&
+        company.companyProfile.tenantId === company.tenantId && company.companyProfile.organizationId === company.organizationId) {
+      return respond({ ...cached, profile: { ...cached.profile, taxId: company.companyProfile.taxId ?? null } })
+    }
   }
 
   const shouldLoadCanonicalInteractions = includeInteractions || includeActivities || includeTodos
@@ -1005,8 +1017,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       .map((value) => (value instanceof Date ? value.toISOString() : typeof value === 'string' ? value : ''))
       .filter((value) => value.length > 0),
   )
-  const activeDeals = deals.filter((deal) => isOpenDealStatus(deal.status))
-  const wonDeals = deals.filter((deal) => isWonDealStatus(deal.status))
+  const { vocabulary } = await resolveDealStatusVocabulary(container, company.tenantId)
+  const activeDeals = deals.filter((deal) => isOpenDealStatus(deal.status, vocabulary))
+  const wonDeals = deals.filter((deal) => isWonDealStatus(deal.status, vocabulary))
   const activeDealsValue = activeDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
   const ltvValue = wonDeals.length
     ? wonDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
@@ -1279,7 +1292,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   if (cache && cacheKey) {
     try {
       await runWithCacheTenant(cacheTenantId, () =>
-        cache.set(cacheKey, payload, {
+        cache.set(cacheKey, { ...payload, profile: payload.profile ? { ...payload.profile, taxId: null } : null }, {
           ttl: COMPANY_DETAIL_CACHE_TTL_MS,
           tags: buildCompanyDetailCacheTags(cacheTenantId, companyScope.organizationId),
         }),

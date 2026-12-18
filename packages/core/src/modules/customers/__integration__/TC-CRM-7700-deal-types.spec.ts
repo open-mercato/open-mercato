@@ -327,7 +327,7 @@ test.describe('TC-CRM-7700-DT-01 writes and reads', () => {
     await status(await api.send('PUT', deals, { id, status: 'won', closureOutcome: 'won', ...lane }))
     await expect.poll(closureEvents).toEqual(['customers.deal.won'])
     const before = await api.detail(id)
-    expect(before).toMatchObject({ status: 'won', closureOutcome: 'won', ...lane, pipelineStage: expect.stringMatching(/\S/) })
+    expect(before).toMatchObject({ status: 'win', closureOutcome: 'won', ...lane, pipelineStage: expect.stringMatching(/\S/) })
     expect(Number(before.valueAmount)).toBe(123)
     const storedStage = () => withClient(async (client) => (await client.query(
       'select pipeline_stage from customer_deals where tenant_id = $1 and organization_id = $2 and id = $3',

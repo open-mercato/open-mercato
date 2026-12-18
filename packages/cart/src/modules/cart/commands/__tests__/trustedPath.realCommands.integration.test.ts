@@ -5,8 +5,10 @@ import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { Cart } from '../../data/entities'
 import type { CartCreateCommandInput, CartCreateResult, CartRepriceInput } from '../cart'
 import type { CartLinesAddInput, CartLinesBulkAddInput } from '../lines'
+import type { CartLockInput, CartLockResult } from '../lock'
 import '../cart'
 import '../lines'
+import '../lock'
 import {
   cartRacesRunAgainstPostgres,
   createRecordingActionLogService,
@@ -265,6 +267,84 @@ describeWithPostgres('cart trusted path (real commands, PostgreSQL) — TC-CART-
     expect(expectHttpRejection(outcome).status).toBe(403)
     expect(await countCarts(scope)).toBe(0)
     expectFulfilled(await track(runSystem('cart.create', payLinkInput({ tenantId: scope.tenantId }), scope)).settled)
+  })
+  describe('TC-CART-TRUST-06: a fresh lock of an api cart with a buyer refreshes its identity', () => {
+    async function apiCartWithBuyer(scope: TenantScope, buyer: Record<string, unknown>, services?: HarnessContextServices) {
+      const product = await current().seedPricedProduct(scope)
+      const created = await runStaff<CartCreateCommandInput, CartCreateResult>('cart.create', payLinkInput({ channel: 'api', ...buyer }), scope, services)
+      await runStaff<CartLinesAddInput, unknown>('cart.lines.add', {
+        ...scope, cartId: created.cartId, productId: product.productId, quantity: '1', addedByActorType: 'rep',
+      }, scope)
+      return created.cartId
+    }
+
+    function lockInput(scope: TenantScope, cartId: string): CartLockInput {
+      return { cartId, ...scope, checkoutSessionId: `session-trust-06-${cartId}`, checkoutAttempt: 1 }
+    }
+
+    it('locks with the stored identity when the service is not registered', async () => {
+      const scope = current().newTenant()
+      const customerId = randomUUID()
+      const cartId = await apiCartWithBuyer(scope, { customerId })
+      const result = await runStaff<CartLockInput, CartLockResult>('cart.lock', lockInput(scope, cartId), scope)
+      expect(result.cart.status).toBe('locked')
+      const cart = await current().readCart(cartId)
+      expect(cart.customerIds).toEqual([customerId])
+      expect(cart.checkoutAttempt).toBe(1)
+    })
+
+    const refusals: Array<[string, HarnessContextServices, number, string]> = [
+      ['a service without resolveForBuyer', { storeContextService: { resolve: async () => null } }, 503, 'buyer_resolution_unavailable'],
+      ['a refused refresh', { storeContextService: { resolveForBuyer: async () => { throw new StorefrontResolutionError(403, 'buyer_out_of_scope') } } }, 409, 'cart_buyer_unresolvable'],
+    ]
+
+    it.each(refusals)('%s refuses the lock, the cart stays active and nothing is written', async (_label, services, status, code) => {
+      const scope = current().newTenant()
+      const cartId = await apiCartWithBuyer(scope, { customerId: randomUUID() })
+      const before = await current().readCart(cartId)
+
+      const outcome = await track(runStaff('cart.lock', lockInput(scope, cartId), scope, services)).settled
+
+      expect(expectHttpRejection(outcome)).toEqual({ status, body: { error: `[internal] ${code}`, code } })
+      const after = await current().readCart(cartId)
+      expect(after.status).toBe('active')
+      expect(after.checkoutSessionId ?? null).toBeNull()
+      expect(after.checkoutAttempt ?? null).toBeNull()
+      expect(after.updatedAt.getTime()).toBe(before.updatedAt.getTime())
+      expect(after.customerIds).toEqual(before.customerIds)
+    })
+
+    it('passes customerUserId alone and re-prices with the refreshed buyer', async () => {
+      const scope = current().newTenant()
+      const personId = randomUUID()
+      const companyId = randomUUID()
+      const customerUserId = randomUUID()
+      const resolvedFor = (priceKindId: string | null, groups: string[]) => async () => ({
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        storeId: null,
+        customerId: companyId,
+        customerIds: [personId, companyId],
+        customerUserId,
+        customerGroupIds: groups,
+        priceKindId,
+        taxMode: 'net' as const,
+        currencyCode: null,
+        buyerDigest: `digest-${groups.length}`,
+      })
+      const cartId = await apiCartWithBuyer(scope, { customerUserId }, { storeContextService: { resolveForBuyer: resolvedFor(null, []) } })
+      const refreshedGroup = randomUUID()
+      const resolveForBuyer = jest.fn(resolvedFor(null, [refreshedGroup]))
+
+      const result = await runStaff<CartLockInput, CartLockResult>('cart.lock', lockInput(scope, cartId), scope, { storeContextService: { resolveForBuyer } })
+
+      expect(result.cart.status).toBe('locked')
+      expect(resolveForBuyer).toHaveBeenCalledWith({ tenantId: scope.tenantId, organizationId: scope.organizationId, customerUserId })
+      const cart = await current().readCart(cartId)
+      expect(cart.customerGroupIds).toEqual([refreshedGroup])
+      expect(cart.buyerDigest).toBe('digest-1')
+      expect(cart.customerIds).toEqual([personId, companyId])
+    })
   })
 })
 

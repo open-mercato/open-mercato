@@ -7,6 +7,7 @@
   "currencies.currencies.update": "Aktualizuj walutę",
   "currencies.edit.title": "Edytuj Walutę",
   "currencies.errors.baseCurrencyUnset": "Zamiast odznaczać walutę bazową, wybierz inną walutę jako bazową.",
+  "currencies.errors.codeChangeHasRates": "Nie można zmienić kodu tej waluty, dopóki używają go aktywne kursy wymiany. Najpierw usuń lub dezaktywuj te kursy wymiany.",
   "currencies.errors.undoHasRates": "Tej zmiany nie można cofnąć, ponieważ kursy wymiany korzystają teraz z tej waluty. Najpierw usuń lub dezaktywuj te kursy wymiany.",
   "currencies.errors.undoRateChanged": "Nie można cofnąć tej zmiany, ponieważ kurs walutowy został zmieniony od czasu tej edycji.",
   "currencies.errors.undoRateKeyOccupied": "Nie można cofnąć tej zmiany, ponieważ inny kurs walutowy zajmuje już pierwotną parę walut, datę i źródło.",
