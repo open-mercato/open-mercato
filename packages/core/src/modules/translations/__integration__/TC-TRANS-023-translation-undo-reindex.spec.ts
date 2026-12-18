@@ -18,7 +18,7 @@ type ProductFixture = {
 }
 
 const test = base.extend<{ product: ProductFixture }>({
-  product: async ({ request }, use) => {
+  product: async ({ request }, provideProduct) => {
     const token = await getAuthToken(request, 'admin')
     const { tenantId, organizationId } = getTokenScope(token)
     expect(tenantId, 'the fixture has a tenant').toBeTruthy()
@@ -26,7 +26,7 @@ const test = base.extend<{ product: ProductFixture }>({
     const stamp = randomUUID()
     const id = await createProductFixture(request, token, { title: `Undo reindex ${stamp}`, sku: `QA-UNDO-${stamp}` })
     try {
-      await use({ id, token, tenantId, organizationId })
+      await provideProduct({ id, token, tenantId, organizationId })
     } finally {
       await deleteTranslationIfExists(request, token, entityType, id)
       await deleteCatalogProductIfExists(request, token, id)
