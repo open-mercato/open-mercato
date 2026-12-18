@@ -9543,6 +9543,42 @@ function createTaxCalculationServiceResolver(container: {
   };
 }
 
+function resolveUpsertLineUnitPrices(
+  parsed: {
+    unitPriceNet?: number | null;
+    unitPriceGross?: number | null;
+    priceMode?: string | null;
+  },
+  existingSnapshot: {
+    unitPriceNet?: number | null;
+    unitPriceGross?: number | null;
+  } | null,
+): {
+  unitPriceNet: number | null;
+  unitPriceGross: number | null;
+  derivationMode: "net" | "gross" | null;
+} {
+  const suppliedNet = parsed.unitPriceNet ?? null;
+  const suppliedGross = parsed.unitPriceGross ?? null;
+  if ((suppliedNet === null) !== (suppliedGross === null)) {
+    return {
+      unitPriceNet: suppliedNet,
+      unitPriceGross: suppliedGross,
+      derivationMode: suppliedGross !== null ? "gross" : "net",
+    };
+  }
+  return {
+    unitPriceNet: suppliedNet ?? existingSnapshot?.unitPriceNet ?? null,
+    unitPriceGross: suppliedGross ?? existingSnapshot?.unitPriceGross ?? null,
+    derivationMode:
+      parsed.priceMode === "gross"
+        ? "gross"
+        : parsed.priceMode === "net"
+          ? "net"
+          : null,
+  };
+}
+
 /**
  * Resolve one order-line upsert entry into the line snapshot it should become:
  * price-mode net/gross fallback, metadata merge, UoM normalization and the
@@ -9572,21 +9608,21 @@ async function buildUpsertedOrderLineSnapshot(
       : parsed.priceMode === "net"
         ? "net"
         : null;
-  let unitPriceNet =
-    parsed.unitPriceNet ?? existingSnapshot?.unitPriceNet ?? null;
-  let unitPriceGross =
-    parsed.unitPriceGross ?? existingSnapshot?.unitPriceGross ?? null;
+  const resolvedUnitPrices = resolveUpsertLineUnitPrices(parsed, existingSnapshot);
+  const derivationMode = resolvedUnitPrices.derivationMode;
+  let unitPriceNet = resolvedUnitPrices.unitPriceNet;
+  let unitPriceGross = resolvedUnitPrices.unitPriceGross;
   let taxRate = parsed.taxRate ?? existingSnapshot?.taxRate ?? null;
   const unitPriceSupplied = unitPriceNet !== null || unitPriceGross !== null;
   let unitPriceExactFromTax: { net?: string; gross?: string } | null = null;
   const lineAmountDecimalPlaces = await resolveAmountDecimalPlaces(
     resolveUpsertLineCurrencyCode(parsed, existingSnapshot, order.currencyCode),
   );
-  if (priceMode && (unitPriceNet === null || unitPriceGross === null)) {
+  if (derivationMode && (unitPriceNet === null || unitPriceGross === null)) {
     const taxService = resolveTaxCalculationService();
     if (taxService) {
       const taxAmountInput =
-        priceMode === "gross"
+        derivationMode === "gross"
           ? (unitPriceGross ?? unitPriceNet ?? 0)
           : (unitPriceNet ?? unitPriceGross ?? 0);
       const taxResult = await taxService.calculateUnitAmounts({
@@ -9599,7 +9635,7 @@ async function buildUpsertedOrderLineSnapshot(
           existingSnapshot?.unitPriceNetExact,
         ),
         amountDecimalPlaces: lineAmountDecimalPlaces,
-        mode: priceMode,
+        mode: derivationMode,
         organizationId: parsed.organizationId,
         tenantId: parsed.tenantId,
         taxRateId: parsed.taxRateId ?? undefined,
@@ -9722,16 +9758,16 @@ async function buildUpsertedOrderLineSnapshot(
       parsed.currencyCode ??
       existingSnapshot?.currencyCode ??
       order.currencyCode,
-    unitPriceNet: unitPriceNet ?? 0,
+    unitPriceNet: unitPriceNet ?? (unitPriceGross === null ? 0 : null),
     unitPriceNetExact: exactFor(
-      unitPriceNet ?? 0,
+      unitPriceNet ?? (unitPriceGross === null ? 0 : null),
       parsed.unitPriceNetExact,
       existingSnapshot?.unitPriceNetExact,
       unitPriceExactFromTax?.net,
     ),
-    unitPriceGross: unitPriceGross ?? unitPriceNet ?? 0,
+    unitPriceGross: unitPriceGross ?? (unitPriceNet === null ? 0 : null),
     unitPriceGrossExact: exactFor(
-      unitPriceGross ?? unitPriceNet ?? 0,
+      unitPriceGross ?? (unitPriceNet === null ? 0 : null),
       parsed.unitPriceGrossExact,
       existingSnapshot?.unitPriceGrossExact,
       unitPriceExactFromTax?.gross,
@@ -10493,10 +10529,10 @@ const quoteLineUpsertCommand: CommandHandler<
           : parsed.priceMode === "net"
             ? "net"
             : null;
-      let unitPriceNet =
-        parsed.unitPriceNet ?? existingSnapshot?.unitPriceNet ?? null;
-      let unitPriceGross =
-        parsed.unitPriceGross ?? existingSnapshot?.unitPriceGross ?? null;
+      const resolvedUnitPrices = resolveUpsertLineUnitPrices(parsed, existingSnapshot);
+      const derivationMode = resolvedUnitPrices.derivationMode;
+      let unitPriceNet = resolvedUnitPrices.unitPriceNet;
+      let unitPriceGross = resolvedUnitPrices.unitPriceGross;
       let taxRate = parsed.taxRate ?? existingSnapshot?.taxRate ?? null;
       let unitPriceExactFromTax: { net?: string; gross?: string } | null = null;
       const lineAmountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
@@ -10504,7 +10540,7 @@ const quoteLineUpsertCommand: CommandHandler<
         tenantId: parsed.tenantId,
         organizationId: parsed.organizationId,
       });
-      if (priceMode && (unitPriceNet === null || unitPriceGross === null)) {
+      if (derivationMode && (unitPriceNet === null || unitPriceGross === null)) {
         let taxService: TaxCalculationService | null = null;
         try {
           taxService = ctx.container.resolve(
@@ -10515,7 +10551,7 @@ const quoteLineUpsertCommand: CommandHandler<
         }
         if (taxService) {
           const taxAmountInput =
-            priceMode === "gross"
+            derivationMode === "gross"
               ? (unitPriceGross ?? unitPriceNet ?? 0)
               : (unitPriceNet ?? unitPriceGross ?? 0);
           const taxResult = await taxService.calculateUnitAmounts({
@@ -10528,7 +10564,7 @@ const quoteLineUpsertCommand: CommandHandler<
               existingSnapshot?.unitPriceNetExact,
             ),
             amountDecimalPlaces: lineAmountDecimalPlaces,
-            mode: priceMode,
+            mode: derivationMode,
             organizationId: parsed.organizationId,
             tenantId: parsed.tenantId,
             taxRateId: parsed.taxRateId ?? undefined,
@@ -10655,16 +10691,16 @@ const quoteLineUpsertCommand: CommandHandler<
           parsed.currencyCode ??
           existingSnapshot?.currencyCode ??
           quote.currencyCode,
-        unitPriceNet: unitPriceNet ?? 0,
+        unitPriceNet: unitPriceNet ?? (unitPriceGross === null ? 0 : null),
         unitPriceNetExact: exactFor(
-          unitPriceNet ?? 0,
+          unitPriceNet ?? (unitPriceGross === null ? 0 : null),
           parsed.unitPriceNetExact,
           existingSnapshot?.unitPriceNetExact,
           unitPriceExactFromTax?.net,
         ),
-        unitPriceGross: unitPriceGross ?? unitPriceNet ?? 0,
+        unitPriceGross: unitPriceGross ?? (unitPriceNet === null ? 0 : null),
         unitPriceGrossExact: exactFor(
-          unitPriceGross ?? unitPriceNet ?? 0,
+          unitPriceGross ?? (unitPriceNet === null ? 0 : null),
           parsed.unitPriceGrossExact,
           existingSnapshot?.unitPriceGrossExact,
           unitPriceExactFromTax?.gross,
