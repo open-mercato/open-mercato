@@ -57,8 +57,8 @@ Eliminate the root causes behind the failing and 100%-recurring flaky CI tests o
 
 ### Phase 2: Worker-global-state isolation in isolated-schema integration specs
 
-- [ ] 2.1 Use enabled ai_assistant feature in TC-AI-PENDING-CLAIM-002.spec.ts
-- [ ] 2.2 Provision encryption_maps in isolated schema of TC-ATT-STRUCT-011.spec.ts
+- [x] 2.1 Use enabled ai_assistant feature in TC-AI-PENDING-CLAIM-002.spec.ts — cb57d45f49
+- [x] 2.2 Provision encryption_maps in isolated schema of TC-ATT-STRUCT-011.spec.ts — 2f301e946c
 
 ### Phase 3: Integration test timing & measurement stability
 
