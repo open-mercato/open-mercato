@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-forms-auth-attachment-role-write-policy",
+  "title": "Authenticated form attachment upload skips the role write-policy check",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/forms-auth-attachment-role-write-policy",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T23:52:49.249Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/forms/__tests__/authenticated-attachment-route.test.ts",
+    "red": {
+      "state": "fa1eb7b41685",
+      "code": 1,
+      "at": "2026-12-18T23:52:32.505Z"
+    }
+  }
+}
