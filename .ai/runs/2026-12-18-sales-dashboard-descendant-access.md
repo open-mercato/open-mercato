@@ -1,0 +1,48 @@
+# Sales dashboard descendant access correction
+
+Status: in-progress
+
+## Goal
+
+New Orders and New Quotes must exclude documents in descendant organizations where the actor lacks canonical document and widget permission, including an explicit parent selection.
+
+## Scope
+
+Base: fresh main `4139028d1fbd3404244d08530f03b4db39b54b1b`. Correct `resolveContext` in the shared Sales widget factory; add both-handler canonical RBAC regressions and native parent/child direct-ACL coverage. This implements the completed independent round-three B1 finding on merged #12984 (reviewer run `21eccb07`). Preserve its authorship and earlier R1/R2/R3 attributions; this new PR does not replay those changes.
+
+Non-goals: record locks, providers, notifications, permissions/schema/public contracts, production dependencies, governance, original PR or release-branch edits. No merge or waiver.
+
+## Implementation plan
+
+### Phase 1: Qualify and correct
+
+1.1 Commit this plan and open an early draft after current-main, ownership and duplicate checks.
+
+1.2 Reproduce both handlers using real RBAC and organization resolution; retain explicit denial, singleton, empty/null, cache and provider boundaries. Independently narrow every nonempty concrete resolved scope after explicit validation.
+
+### Phase 2: Prove and publish
+
+2.1 Explore real API fixtures in an owned native environment, add parent/child direct-ACL regressions for both widgets, and run three new headless API rounds with exact source-head raw evidence. Normal supported 12 GiB native build/type/encryption gates remain enabled.
+
+2.2 Obtain an authoritative independent source review of this new fix, disposition findings, read current-head GitHub checks without duplicating pending full gates, and publish the bounded outcome.
+
+2.3 Stop only owned resources, finish parent evidence and release only this run's claim last. Parent retains outstanding CI/readiness work.
+
+## Risks and compatibility
+
+No contract surface changes: denied descendant reads violate the existing feature contract. Preserve unauthorized explicit-parent rejection, empty-array row denial, null/global scope, tenant/deleted/date predicates, narrowed cache key and optional row hooks. Do not extend the earlier human record-lock exception to this fix. Pending CI or native failures remain explicit blockers, never successful evidence.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Qualify and correct
+
+- [ ] 1.1 Commit plan and open early draft
+- [ ] 1.2 Regress and correct both widget handlers
+
+### Phase 2: Prove and publish
+
+- [ ] 2.1 Run three actual native API rounds
+- [ ] 2.2 Review new fix and publish current evidence
+- [ ] 2.3 Clean resources and release own claim
