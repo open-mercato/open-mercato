@@ -203,7 +203,17 @@ function planRuleGroupTree(
       error: '[internal] root rule group id does not match the promotion\'s existing root group',
     })
   }
+  if (!isRoot && node.id === rootGroupId) {
+    throw new CrudHttpError(422, {
+      error: '[internal] only the root node may carry the promotion\'s root rule group id',
+    })
+  }
   const groupId = isRoot ? rootGroupId : node.id ?? randomUUID()
+  if (plan.visitedGroupIds.has(groupId)) {
+    throw new CrudHttpError(422, {
+      error: '[internal] rule group id appears more than once in the submitted tree',
+    })
+  }
 
   plan.groups.push({ id: groupId, parentRuleGroupId, operator: node.operator, sortOrder: node.sortOrder, depth })
   plan.visitedGroupIds.add(groupId)
