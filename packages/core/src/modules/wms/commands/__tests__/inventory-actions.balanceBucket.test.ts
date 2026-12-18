@@ -77,11 +77,7 @@ function buildBalance(id: string, locationId: string, onHand: string): BalanceRo
 }
 
 function bucketKey(locationId: string): string {
-<<<<<<< HEAD
-  return ['wms:inventory-balance-bucket', WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
-=======
   return ['wms:inventory-balance-bucket', TENANT, ORG, WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 }
 
 function createTrx(calls: string[]) {
@@ -217,26 +213,6 @@ describe('wms inventory balance bucket creation', () => {
     ]))
   })
 
-<<<<<<< HEAD
-=======
-  it('requires a catalog variant in the stock scope before creating a bucket', async () => {
-    const calls: string[] = []
-    const em = createEm(calls)
-    mockLookups(calls, [null, null])
-    em.trx.query.mockResolvedValue([])
-
-    await expect(
-      commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(5), createCtx(em) as never),
-    ).rejects.toMatchObject({ status: 422 })
-
-    expect(em.trx.query).toHaveBeenCalledWith(
-      expect.stringContaining('where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null'),
-      [VARIANT_ID, ORG, TENANT],
-    )
-    expect(em.trx.create).not.toHaveBeenCalled()
-  })
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   it('rejects a foreign or unscoped lotId before creating a new bucket', async () => {
     const calls: string[] = []
     const em = createEm(calls)
@@ -305,11 +281,7 @@ describe('wms inventory balance bucket creation', () => {
     expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
   })
 
-<<<<<<< HEAD
   it('locks only the new target bucket when moving into an empty location', async () => {
-=======
-  it('moves existing stock into an empty location after its catalog variant is removed', async () => {
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')

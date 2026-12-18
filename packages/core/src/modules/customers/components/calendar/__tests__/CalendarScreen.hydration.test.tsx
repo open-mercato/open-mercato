@@ -5,8 +5,6 @@ import { act } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
 import { hydrateRoot, type Root } from 'react-dom/client'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
-import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 
 jest.mock('next/dynamic', () => ({ __esModule: true, default: () => () => null }))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({ useCurrentOrganization: () => null }))
@@ -36,13 +34,10 @@ jest.mock('../CalendarSettingsModal', () => ({ CalendarSettingsModal: () => null
 
 import { CalendarScreen } from '../CalendarScreen'
 
-function calendar(timeZone: string | null) {
-  const settings = { ...resolveDateLocaleSettings({}), timeZone }
+function calendar() {
   return (
     <I18nProvider locale="en" dict={{}}>
-      <DateLocaleSettingsProvider value={settings}>
-        <CalendarScreen />
-      </DateLocaleSettingsProvider>
+      <CalendarScreen />
     </I18nProvider>
   )
 }
@@ -58,7 +53,7 @@ describe('CalendarScreen timezone footer hydration', () => {
       ...options,
       timeZone: options?.timeZone ?? runtimeZone,
     }))
-    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-18T12:00:00Z'))
+    jest.spyOn(Date.prototype, 'getTimezoneOffset').mockImplementation(() => ({ UTC: 0, 'Europe/Warsaw': -60, 'Asia/Kolkata': -330 })[runtimeZone] ?? 0)
     container = document.createElement('div')
     document.body.appendChild(container)
     window.sessionStorage.clear()
@@ -72,23 +67,20 @@ describe('CalendarScreen timezone footer hydration', () => {
   })
 
   it.each([
-    { configured: null, expected: 'Europe/Warsaw (GMT+1)' },
-    { configured: 'Europe/Warsaw', expected: 'Europe/Warsaw (GMT+1)' },
-    { configured: 'Asia/Kolkata', expected: 'Asia/Kolkata (GMT+5:30)' },
-  ])('hydrates UTC server HTML in a Warsaw browser with timezone $configured', async ({ configured, expected }) => {
+    { browserZone: 'Europe/Warsaw', expected: 'Europe/Warsaw (GMT+1)' },
+    { browserZone: 'Asia/Kolkata', expected: 'Asia/Kolkata (GMT+5:30)' },
+  ])('hydrates UTC server HTML in a $browserZone browser', async ({ browserZone, expected }) => {
     runtimeZone = 'UTC'
-    const serverHtml = renderToString(calendar(configured))
-    runtimeZone = 'Europe/Warsaw'
-    const initialClientHtml = renderToString(calendar(configured))
+    const serverHtml = renderToString(calendar())
+    runtimeZone = browserZone
+    const initialClientHtml = renderToString(calendar())
     container.innerHTML = serverHtml
     const onRecoverableError = jest.fn()
     await act(async () => {
-      root = hydrateRoot(container, calendar(configured), { onRecoverableError })
+      root = hydrateRoot(container, calendar(), { onRecoverableError })
     })
     expect(onRecoverableError).not.toHaveBeenCalled()
     expect(initialClientHtml).toBe(serverHtml)
     expect(container.querySelector('footer')?.textContent).toContain(expected)
-    await act(async () => { root?.render(calendar('America/New_York')) })
-    expect(container.querySelector('footer')?.textContent).toContain('America/New_York (GMT-5)')
   })
 })

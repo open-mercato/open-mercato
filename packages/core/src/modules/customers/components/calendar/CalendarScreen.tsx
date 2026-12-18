@@ -309,14 +309,11 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       .sort((first, second) => first.label.localeCompare(second.label))
   }, [visibleItems])
 
-<<<<<<< HEAD
-  const timezoneLabel = React.useMemo(() => buildTimezoneLabel(), [])
-=======
   const [timezoneLabel, setTimezoneLabel] = React.useState('')
   React.useEffect(() => {
-    setTimezoneLabel(buildTimezoneLabel(timeZone))
-  }, [timeZone])
->>>>>>> b1cbe19179 (fix(customers): prevent calendar timezone footer hydration mismatch (#13121))
+    setTimezoneLabel(buildTimezoneLabel())
+  }, [])
+
 
   const canManage = useCanManageInteractions()
 
