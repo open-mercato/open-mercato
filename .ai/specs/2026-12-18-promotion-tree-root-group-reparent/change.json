@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-promotion-tree-root-group-reparent",
+  "title": "Rule-tree reconcile lets a client-supplied group id re-parent or duplicate the promotion root rule group",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/promotion-tree-root-group-reparent",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:03:31.520Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/promotions && npx jest --config jest.config.cjs src/modules/promotions/commands/__tests__/rule-tree.reconcile.test.ts",
+    "red": {
+      "state": "0561559f968a",
+      "code": 1,
+      "at": "2026-12-18T22:02:49.607Z"
+    }
+  }
+}
