@@ -18,13 +18,9 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-<<<<<<< HEAD
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-=======
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
->>>>>>> 0d1ab1f34d (fix(commerce): bundle 6 catalog, promotions, sales, and payment-gateway fixes (#12981))
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
