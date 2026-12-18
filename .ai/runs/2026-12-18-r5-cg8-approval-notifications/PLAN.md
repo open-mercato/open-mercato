@@ -17,7 +17,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec first: §5.6a, §10.2 and §8.4 amendments for CG8 | inline | done | pending |
-| 1 | 1.2 | Delivery ledger entity, migration and snapshot | inline | todo | — |
+| 1 | 1.2 | Delivery ledger entity, migration and snapshot | inline | done | pending |
 | 1 | 1.3 | Ledger privacy class and data exit | inline | todo | — |
 | 1 | 1.4 | Approval e-mail recipients with organization scope and decryption guard | inline | todo | — |
 | 1 | 1.5 | Approval e-mails, template, switch, locale key and ledger writes | inline | todo | — |
