@@ -14,7 +14,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec amendment: §14a rows 3 and 26, upgrade step 1, §16 cross-module sales row | inline | done | aa25f59d7a |
+| 1 | 1.1 | Spec amendment: §14a rows 3 and 26, upgrade step 1, §16 cross-module sales row | inline | done | 9fb99833b7 |
 | 1 | 1.2 | Schema: expectedStatusEntryId and suppressStaffNotification inputs, two sales_orders columns, migration, snapshot, data-exit | inline | todo | — |
 | 1 | 1.3 | Order status transition helper and the staff notification helper | inline | todo | — |
 | 1 | 1.4 | Lifecycle events: transitionId, the enqueue-only cancel mode and the cancellation replay | inline | todo | — |
