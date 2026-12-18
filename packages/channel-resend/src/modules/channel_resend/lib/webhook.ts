@@ -56,7 +56,8 @@ export function buildResendScopeTags(scope: { tenantId: string; organizationId: 
  * A signed event tagged with another scope than the verifying channel's belongs to another channel that
  * shares the signing secret. Throwing makes the generic route try the next candidate instead of pinning
  * the event to the wrong tenant. A tenant-wide channel (its scope organization falls back to the tenant
- * id) accepts every organization of its tenant. Untagged events (sent before tagging) are accepted.
+ * id) accepts every organization of its tenant. Untagged events (sent before tagging) verify here; the
+ * generic route records a delivery status only when no channel of another tenant also verifies it.
  */
 function assertEventBelongsToScope(data: Record<string, unknown> | null, scope: VerifyWebhookInput['scope']): void {
   const tags = readRecord(data?.tags)

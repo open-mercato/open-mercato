@@ -28,7 +28,9 @@ const logger = createLogger('communication_channels').child({ component: 'inboun
  * deleted_at IS NULL)` across tenants and asks each adapter to verify the
  * signature with that channel's credentials. The first successful verification
  * pins the request to that channel's tenant scope; we then enqueue an inbound
- * processor job and return 202.
+ * processor job and return 202. A delivery status is recorded only when no channel
+ * of another tenant also verifies it (tenants can share one provider signing secret);
+ * otherwise it is acknowledged with 202 and dropped (`ambiguous_scope`).
  *
  * Fail-closed: if no candidate verifies, we return 401 — never 200. This mirrors
  * the per-tenant authentication model used by `shipping_carriers/api/webhook/[provider]`
@@ -112,10 +114,13 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
 
     let matchedChannel: CommunicationChannel | null = null
     let matchedScope: { tenantId: string; organizationId: string } | null = null
+    let matchedIndex = -1
     let event: InboundMessage | null = null
     let lastVerificationError: unknown = null
 
-    for (const candidate of candidates as CommunicationChannel[]) {
+    const verifyAgainst = async (
+      candidate: CommunicationChannel,
+    ): Promise<{ event: InboundMessage; scope: { tenantId: string; organizationId: string } }> => {
       const candidateScope = {
         tenantId: candidate.tenantId,
         organizationId: candidate.organizationId ?? candidate.tenantId,
@@ -138,15 +143,23 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
           credentials = {}
         }
       }
+      const verified = await adapter.verifyWebhook({
+        rawBody,
+        headers,
+        credentials,
+        scope: candidateScope,
+      })
+      return { event: verified, scope: candidateScope }
+    }
+
+    const channels = candidates as CommunicationChannel[]
+    for (let index = 0; index < channels.length; index += 1) {
       try {
-        event = await adapter.verifyWebhook({
-          rawBody,
-          headers,
-          credentials,
-          scope: candidateScope,
-        })
-        matchedChannel = candidate
-        matchedScope = candidateScope
+        const verified = await verifyAgainst(channels[index])
+        event = verified.event
+        matchedScope = verified.scope
+        matchedChannel = channels[index]
+        matchedIndex = index
         break
       } catch (error: unknown) {
         lastVerificationError = error
@@ -165,6 +178,30 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
     //   - 'status_update' with `deliveryStatus` → `communication_channels.message.delivery_status`
     //   - other 'status_update' / 'other' → 202 not handled
     if (event.eventType === 'status_update' && event.deliveryStatus) {
+      // A delivery status carries a tenant-scoped fact, and tenants may share one provider
+      // signing secret (one provider account and webhook per instance). When the event also
+      // verifies for a channel of ANOTHER tenant (e.g. an untagged event the adapter cannot
+      // attribute), its owner is unknown: fail closed and record nothing. 202, because a
+      // provider retry would be just as ambiguous.
+      const matchedTenantId = matchedScope.tenantId
+      let ambiguous = false
+      for (const other of channels.slice(matchedIndex + 1)) {
+        if (other.tenantId === matchedTenantId) continue
+        try {
+          await verifyAgainst(other)
+          ambiguous = true
+          break
+        } catch {
+          // Does not verify for this tenant: not a competing owner.
+        }
+      }
+      if (ambiguous) {
+        logger.warn('delivery status verified for channels of several tenants; not recorded', { providerKey })
+        return NextResponse.json(
+          { received: true, queued: false, kind: 'delivery_status', reason: 'ambiguous_scope' },
+          { status: 202 },
+        )
+      }
       const update = event.deliveryStatus
       const reason = typeof update.reason === 'string' && update.reason.trim()
         ? update.reason.trim().slice(0, DELIVERY_STATUS_REASON_MAX_LENGTH)
@@ -271,7 +308,7 @@ export const openApi = {
       summary: 'Process an inbound channel webhook (Slack, WhatsApp, Email, ...)',
       tags: ['CommunicationChannels'],
       responses: [
-        { status: 202, description: 'Webhook accepted for async processing' },
+        { status: 202, description: 'Webhook accepted for async processing; a delivery status that verifies for channels of several tenants is acknowledged but not recorded (reason ambiguous_scope)' },
         { status: 500, description: 'Delivery status verified but could not be recorded; the provider should retry' },
         { status: 401, description: 'Signature verification failed against every candidate channel' },
         { status: 413, description: 'Webhook payload too large' },

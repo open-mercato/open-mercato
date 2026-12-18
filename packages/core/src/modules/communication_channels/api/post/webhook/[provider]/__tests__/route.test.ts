@@ -192,6 +192,70 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
       expect(mockEnqueue).not.toHaveBeenCalled()
     })
 
+    describe('tenants sharing one provider signing secret', () => {
+      // Mirrors the Resend adapter: one shared secret verifies for every channel; a scope tag on
+      // the event makes channels of other tenants reject it, an untagged event verifies for all.
+      function sharedSecretAdapter(tenantTag: string | null) {
+        return {
+          verifyWebhook: jest.fn(async ({ scope }: { scope: { tenantId: string } }) => {
+            if (tenantTag && tenantTag !== scope.tenantId) throw new Error('event belongs to another tenant')
+            return { eventType: 'status_update', raw: {}, deliveryStatus: bounceUpdate }
+          }),
+        }
+      }
+
+      it('never records an untagged delivery status under a guessed tenant', async () => {
+        mockFindWithDecryption.mockResolvedValue([
+          systemEmailChannel({ id: 'channel-newest', tenantId: 'tenant-2', organizationId: 'org-2' }),
+          systemEmailChannel(),
+        ])
+        const adapter = sharedSecretAdapter(null)
+        mockRegistryGet.mockReturnValue(adapter)
+
+        const response = await postWebhook()
+
+        expect(response.status).toBe(202)
+        await expect(response.json()).resolves.toEqual({
+          received: true,
+          queued: false,
+          kind: 'delivery_status',
+          reason: 'ambiguous_scope',
+        })
+        expect(adapter.verifyWebhook).toHaveBeenCalledTimes(2)
+        expect(mockEmitEvent).not.toHaveBeenCalled()
+        expect(mockEnqueue).not.toHaveBeenCalled()
+      })
+
+      it('records a tagged delivery status under the tagged tenant, not the newest channel', async () => {
+        mockFindWithDecryption.mockResolvedValue([
+          systemEmailChannel({ id: 'channel-newest', tenantId: 'tenant-2', organizationId: 'org-2' }),
+          systemEmailChannel(),
+          systemEmailChannel({ id: 'channel-oldest', tenantId: 'tenant-3', organizationId: 'org-3' }),
+        ])
+        mockRegistryGet.mockReturnValue(sharedSecretAdapter('tenant-1'))
+
+        const response = await postWebhook()
+
+        expect(response.status).toBe(202)
+        expect(mockEmitEvent).toHaveBeenCalledTimes(1)
+        expect(mockEmitEvent.mock.calls[0][1]).toMatchObject({ channelId: 'channel-1', tenantId: 'tenant-1', organizationId: 'org-1' })
+      })
+
+      it('records an untagged delivery status when only channels of one tenant verify it', async () => {
+        mockFindWithDecryption.mockResolvedValue([
+          systemEmailChannel({ id: 'channel-org-2', organizationId: 'org-2' }),
+          systemEmailChannel(),
+        ])
+        mockRegistryGet.mockReturnValue(sharedSecretAdapter(null))
+
+        const response = await postWebhook()
+
+        expect(response.status).toBe(202)
+        expect(mockEmitEvent).toHaveBeenCalledTimes(1)
+        expect(mockEmitEvent.mock.calls[0][1]).toMatchObject({ channelId: 'channel-org-2', tenantId: 'tenant-1' })
+      })
+    })
+
     it('passes the tenant-wide channel credentials to verification even without a credentialsRef', async () => {
       mockFindWithDecryption.mockResolvedValue([systemEmailChannel()])
       mockCredentialsResolve.mockResolvedValue({ apiKey: 'key', webhookSecret: 'whsec_x' })
