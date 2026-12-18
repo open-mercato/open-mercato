@@ -143,9 +143,11 @@ describe('wms.putaway-tasks.assign — assignee must be a user of the task tenan
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('looks the assignee up by id, task tenant and not-deleted', async () => {
-    const { run } = await assign(TENANT_USER_ID)
-    await run
+  it('assigns a user of the same tenant', async () => {
+    const { em, task, run } = await assign(TENANT_USER_ID)
+    await expect(run).resolves.toEqual({ taskId: TASK_ID })
+    expect(task.assignedTo).toBe(TENANT_USER_ID)
+    expect(em.flush).toHaveBeenCalled()
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       expect.anything(),
       User,
@@ -153,13 +155,6 @@ describe('wms.putaway-tasks.assign — assignee must be a user of the task tenan
       undefined,
       { tenantId: TENANT },
     )
-  })
-
-  it('assigns a user of the same tenant', async () => {
-    const { em, task, run } = await assign(TENANT_USER_ID)
-    await expect(run).resolves.toEqual({ taskId: TASK_ID })
-    expect(task.assignedTo).toBe(TENANT_USER_ID)
-    expect(em.flush).toHaveBeenCalled()
   })
 
   it('assigns the acting user without a directory lookup', async () => {

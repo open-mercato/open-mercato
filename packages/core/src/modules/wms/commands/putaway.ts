@@ -234,16 +234,16 @@ async function assertPutawayAssigneeExists(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   assignedTo: string,
-  scope: Scope,
+  tenantId: string,
 ): Promise<void> {
   const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.toLowerCase() : null
   if (actorUserId && actorUserId === assignedTo.toLowerCase()) return
   const user = await findOneWithDecryption(
     em,
     User,
-    { id: assignedTo, tenantId: scope.tenantId, deletedAt: null },
+    { id: assignedTo, tenantId, deletedAt: null },
     undefined,
-    { tenantId: scope.tenantId },
+    { tenantId },
   )
   if (!user) throw new CrudHttpError(400, { error: 'putaway_assignee_not_found' })
 }
@@ -919,7 +919,7 @@ const assignPutawayTaskCommand: CommandHandler<PutawayTaskAssignInput, { taskId:
     const scope = resolveScope(ctx, input)
     const task = await withLockedPutawayTask(em, ctx, input.id, scope, async (locked, trx) => {
       assertPutawayAssignable(locked.status)
-      await assertPutawayAssigneeExists(trx, ctx, input.assignedTo, scope)
+      await assertPutawayAssigneeExists(trx, ctx, input.assignedTo, locked.tenantId)
       locked.assignedTo = input.assignedTo
       await trx.flush()
       return locked
