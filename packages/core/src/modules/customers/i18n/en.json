@@ -1030,6 +1030,7 @@
   "customers.companyLinkTypes.inUse.close": "Close",
   "customers.companyLinkTypes.inUse.text": "\"{{name}}\" is in use (relationships: {{count}}). Remove them or change their type before deleting it.",
   "customers.companyLinkTypes.inUse.title": "Relationship type is in use",
+  "customers.companyLinkTypes.noMatches": "No relationship types match the search.",
   "customers.companyLinkTypes.searchPlaceholder": "Search relationship types…",
   "customers.companyLinkTypes.title": "Company relationship types",
   "customers.companyLinks.actions.add": "Add relationship",

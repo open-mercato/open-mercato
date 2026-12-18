@@ -15,7 +15,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { useLiveRefetch } from '@open-mercato/ui/backend/injection/useLiveRefetch'
 import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
@@ -38,6 +38,7 @@ import {
 import { loadAllCompanyLinkTypes } from './loadCompanyLinkTypes'
 
 const PAGE_SIZE = 20
+const MAX_SEARCH_LENGTH = 200
 const LINKS_ENDPOINT = '/api/customers/company-links'
 const ALL_LINK_TYPES = 'all'
 const DEFAULT_SORTING: SortingState = [{ id: 'relatedCompany', desc: false }]
@@ -111,7 +112,7 @@ export function CompanyLinksSection({
   const [dialog, setDialog] = React.useState<LinkDialogState>({ open: false, link: null })
   const loadErrorLabel = t('customers.companyLinks.errors.loadFailed', 'Failed to load the company relationships.')
   const typesLoadErrorLabel = t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.')
-  const appliedSearch = search.trim()
+  const appliedSearch = search.trim().slice(0, MAX_SEARCH_LENGTH)
   const sortParam = sorting[0]?.desc ? 'name-desc' : 'name-asc'
 
   const reload = React.useCallback(() => setReloadToken((value) => value + 1), [])
@@ -153,7 +154,6 @@ export function CompanyLinksSection({
       .catch((err: unknown) => {
         if (cancelled) return
         reportCompanyLinkFailure('customers.company_link_types_load_failed', err)
-        setTypes((current) => (current.length ? [] : current))
         setTypesStatus('failed')
       })
     return () => {
@@ -202,15 +202,15 @@ export function CompanyLinksSection({
     }
   }, [appliedSearch, companyId, linkTypeFilter, loadErrorLabel, page, reloadToken, reportTotal, sortParam])
 
-  const reloadOnCompanyLinkEvent = React.useCallback(
+  const involvesCompany = React.useCallback(
     (event: AppEventPayload) => {
       const payload = event.payload as { sourceCompanyEntityId?: unknown; targetCompanyEntityId?: unknown } | null | undefined
-      if (payload?.sourceCompanyEntityId === companyId || payload?.targetCompanyEntityId === companyId) reload()
+      return payload?.sourceCompanyEntityId === companyId || payload?.targetCompanyEntityId === companyId
     },
-    [companyId, reload],
+    [companyId],
   )
 
-  useAppEvent('customers.company_link.*', reloadOnCompanyLinkEvent, [reloadOnCompanyLinkEvent])
+  useLiveRefetch('customers.company_link.*', reload, { filter: involvesCompany, deps: [involvesCompany, reload] })
 
   const canAdd = canManage && types.length > 0
   const openAdd = React.useCallback(() => setDialog({ open: true, link: null }), [])
@@ -307,7 +307,7 @@ export function CompanyLinksSection({
     [adjustTotal, confirm, reload, runGuardedMutation, t],
   )
 
-  const canEdit = canManage && typesStatus === 'ready'
+  const canEdit = canManage && types.length > 0
   const renderRowActions = React.useCallback(
     (row: CompanyLinkRow) => (
       <RowActions

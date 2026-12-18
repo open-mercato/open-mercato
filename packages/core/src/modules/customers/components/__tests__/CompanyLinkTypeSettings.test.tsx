@@ -216,7 +216,8 @@ describe('CompanyLinkTypeSettings', () => {
     fireEvent.change(screen.getByLabelText('search'), { target: { value: 'franchisee' } })
     expect(rowOrder()).toEqual(['row-type-franchise'])
     fireEvent.change(screen.getByLabelText('search'), { target: { value: 'nothing' } })
-    expect(screen.getByText('No relationship types yet.')).toBeTruthy()
+    expect(screen.getByText('No relationship types match the search.')).toBeTruthy()
+    expect(screen.queryByText('No relationship types yet.')).toBeNull()
   })
 
   it('shows a load error with a retry instead of the empty state', async () => {

@@ -1030,6 +1030,7 @@
   "customers.companyLinkTypes.inUse.close": "닫기",
   "customers.companyLinkTypes.inUse.text": "\"{{name}}\" 유형을 {{count}}개의 관계가 사용 중입니다. 삭제하기 전에 해당 관계를 제거하거나 유형을 변경하세요.",
   "customers.companyLinkTypes.inUse.title": "사용 중인 관계 유형입니다",
+  "customers.companyLinkTypes.noMatches": "검색과 일치하는 관계 유형이 없습니다.",
   "customers.companyLinkTypes.searchPlaceholder": "관계 유형 검색…",
   "customers.companyLinkTypes.title": "회사 관계 유형",
   "customers.companyLinks.actions.add": "관계 추가",

@@ -393,7 +393,9 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
               isLoading={loading}
               emptyState={(
                 <p className="py-10 text-center text-sm text-muted-foreground">
-                  {t('customers.companyLinkTypes.empty', 'No relationship types yet.')}
+                  {search.trim()
+                    ? t('customers.companyLinkTypes.noMatches', 'No relationship types match the search.')
+                    : t('customers.companyLinkTypes.empty', 'No relationship types yet.')}
                 </p>
               )}
               pagination={{ page: currentPage, pageSize: PAGE_SIZE, total: visibleTypes.length, totalPages, onPageChange: setPage }}

@@ -1030,6 +1030,7 @@
   "customers.companyLinkTypes.inUse.close": "Cerrar",
   "customers.companyLinkTypes.inUse.text": "«{{name}}» está en uso (relaciones: {{count}}). Elimínalas o cambia su tipo antes de borrarlo.",
   "customers.companyLinkTypes.inUse.title": "El tipo de relación está en uso",
+  "customers.companyLinkTypes.noMatches": "Ningún tipo de relación coincide con la búsqueda.",
   "customers.companyLinkTypes.searchPlaceholder": "Buscar tipos de relación…",
   "customers.companyLinkTypes.title": "Tipos de relación entre empresas",
   "customers.companyLinks.actions.add": "Añadir relación",

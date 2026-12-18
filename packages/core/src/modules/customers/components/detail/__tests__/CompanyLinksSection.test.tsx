@@ -47,9 +47,17 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 
 const mockAppEventHandlers: Array<(event: { id: string; payload: Record<string, unknown> }) => void> = []
-jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
-  useAppEvent: (_pattern: string, handler: (event: { id: string; payload: Record<string, unknown> }) => void) => {
-    mockAppEventHandlers.push(handler)
+const mockLiveRefetchPatterns: string[] = []
+jest.mock('@open-mercato/ui/backend/injection/useLiveRefetch', () => ({
+  useLiveRefetch: (
+    pattern: string,
+    refetch: () => void,
+    options?: { filter?: (event: { id: string; payload: Record<string, unknown> }) => boolean },
+  ) => {
+    mockLiveRefetchPatterns.push(pattern)
+    mockAppEventHandlers.push((event) => {
+      if (!options?.filter || options.filter(event)) refetch()
+    })
   },
 }))
 
@@ -253,6 +261,7 @@ function linksUrls(): string[] {
 beforeEach(() => {
   jest.clearAllMocks()
   mockAppEventHandlers.length = 0
+  mockLiveRefetchPatterns.length = 0
   mockLinkDialogProps.length = 0
   mockTableProps.length = 0
   mockWithScopedApiRequestHeaders.mockImplementation(async (_headers: unknown, run: () => Promise<unknown>) => run())
@@ -355,6 +364,36 @@ describe('CompanyLinksSection', () => {
     expect(screen.getByTestId('type-filter')).toBeTruthy()
     await act(async () => releaseUnfiltered?.())
     expect(await screen.findByRole('link', { name: 'Related Retail' })).toBeTruthy()
+  })
+
+  it('sends at most the 200 characters of a search the API accepts', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.change(screen.getByLabelText('search'), { target: { value: 'x'.repeat(300) } })
+    await waitFor(() => expect(linksUrls().at(-1)).toContain('search='))
+    expect(new URL(linksUrls().at(-1) as string, 'http://localhost').searchParams.get('search')).toBe('x'.repeat(200))
+  })
+
+  it('keeps the known types, the filter and Edit when a later types refresh fails', async () => {
+    let failTypes = false
+    mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/company-link-types')) {
+        if (failTypes) throw new Error('boom')
+        return { items: [FRANCHISE_TYPE, PARTNER_TYPE] }
+      }
+      return { items: [CHILD_ROW], total: 1, page: 1, pageSize: 20, totalPages: 1 }
+    })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    fireEvent.change(screen.getByTestId('type-filter'), { target: { value: 'type-franchise' } })
+    await waitFor(() => expect(linksUrls().at(-1)).toContain('linkTypeId=type-franchise'))
+    failTypes = true
+    act(() => emitAppEvent({ sourceCompanyEntityId: COMPANY_ID, targetCompanyEntityId: 'company-related' }))
+    await screen.findByTestId('company-links-types-error')
+    expect((screen.getByTestId('type-filter') as HTMLSelectElement).value).toBe('type-franchise')
+    expect(linksUrls().at(-1)).toContain('linkTypeId=type-franchise')
+    expect(rowAction('Edit')).toBeTruthy()
   })
 
   it('drops the type filter when its type is gone', async () => {
@@ -653,6 +692,7 @@ describe('CompanyLinksSection live updates', () => {
     mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
+    expect(new Set(mockLiveRefetchPatterns)).toEqual(new Set(['customers.company_link.*']))
     const requestsBefore = linksRequestCount()
     emitAppEvent({ sourceCompanyEntityId: 'company-x', targetCompanyEntityId: 'company-y' })
     await new Promise((resolve) => setTimeout(resolve, 20))
