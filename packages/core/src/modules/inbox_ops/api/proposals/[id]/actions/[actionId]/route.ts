@@ -65,10 +65,11 @@ export async function PATCH(req: Request) {
         throw err
       }
 
-      let mergedPayload = normalizeContactActionPayload(action.actionType, {
-        ...action.payload as Record<string, unknown>,
-        ...parsed.data.payload,
-      })
+      const mergePayload = (payload: Record<string, unknown>) => normalizeContactActionPayload(
+        action.actionType,
+        { ...action.payload as Record<string, unknown>, ...payload },
+      )
+      let mergedPayload = mergePayload(parsed.data.payload)
       const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
       const definition = getInboxAction(action.actionType)
       const validatePayload = (payload: Record<string, unknown>) => {
@@ -99,10 +100,7 @@ export async function PATCH(req: Request) {
       if (guardResult.modifiedPayload) {
         const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
         if (!updated.success) return invalidPayloadResponse(updated.error)
-        mergedPayload = normalizeContactActionPayload(action.actionType, {
-          ...action.payload as Record<string, unknown>,
-          ...updated.data.payload,
-        })
+        mergedPayload = mergePayload(updated.data.payload)
         payloadError = validatePayload(mergedPayload)
         if (payloadError) return payloadError
       }

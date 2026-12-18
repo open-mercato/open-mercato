@@ -14,7 +14,7 @@ import {
 import { fetchProposalDetail } from '@open-mercato/core/modules/core/__integration__/helpers/inboxFixtures'
 
 /**
- * TC-INBOX-013: create_contact execution permissions follow the normalized contact type.
+ * TC-INBOX-017: create_contact execution permissions follow the normalized contact type.
  *
  * A create_contact action whose contact type is stored as "Company" (as an LLM may
  * write it) executes as a company, so accepting it requires `customers.companies.manage`:
@@ -36,19 +36,19 @@ async function seedContactAction(scope: Scope, payload: Record<string, unknown>)
     await client.query(
       `insert into inbox_emails
          (id, forwarded_by_address, to_address, subject, received_at, status, is_active, organization_id, tenant_id, created_at, updated_at)
-       values ($1, 'sender@example.test', 'inbox@example.test', 'TC-INBOX-013 fixture', now(), 'processed', true, $2, $3, now(), now())`,
+       values ($1, 'sender@example.test', 'inbox@example.test', 'TC-INBOX-017 fixture', now(), 'processed', true, $2, $3, now(), now())`,
       [fixture.emailId, scope.organizationId, scope.tenantId],
     )
     await client.query(
       `insert into inbox_proposals
          (id, inbox_email_id, summary, participants, confidence, status, possibly_incomplete, is_active, organization_id, tenant_id, created_at, updated_at)
-       values ($1, $2, 'TC-INBOX-013 proposal', '[]'::jsonb, 0.95, 'pending', false, true, $3, $4, now(), now())`,
+       values ($1, $2, 'TC-INBOX-017 proposal', '[]'::jsonb, 0.95, 'pending', false, true, $3, $4, now(), now())`,
       [fixture.proposalId, fixture.emailId, scope.organizationId, scope.tenantId],
     )
     await client.query(
       `insert into inbox_proposal_actions
          (id, proposal_id, sort_order, action_type, description, payload, status, confidence, is_active, organization_id, tenant_id, created_at, updated_at)
-       values ($1, $2, 0, 'create_contact', 'TC-INBOX-013 action', $3::jsonb, 'pending', 0.90, true, $4, $5, now(), now())`,
+       values ($1, $2, 0, 'create_contact', 'TC-INBOX-017 action', $3::jsonb, 'pending', 0.90, true, $4, $5, now(), now())`,
       [fixture.actionId, fixture.proposalId, JSON.stringify(payload), scope.organizationId, scope.tenantId],
     )
   })
@@ -92,7 +92,7 @@ function acceptPath(fixture: Fixture): string {
   return `/api/inbox_ops/proposals/${fixture.proposalId}/actions/${fixture.actionId}/accept`
 }
 
-test.describe('TC-INBOX-013: create_contact permissions follow the normalized contact type', () => {
+test.describe('TC-INBOX-017: create_contact permissions follow the normalized contact type', () => {
   const stamp = Date.now()
   const peopleOnlyEmail = `inbox-people-only-${stamp}@example.com`
   const peopleOnlyPassword = 'QaPeopleOnly123!'
@@ -119,7 +119,7 @@ test.describe('TC-INBOX-013: create_contact permissions follow the normalized co
       password: peopleOnlyPassword,
       organizationId: scope.organizationId,
       roles: [roleId],
-      name: 'Inbox People Only (TC-INBOX-013)',
+      name: 'Inbox People Only (TC-INBOX-017)',
     })
     peopleOnlyToken = await getAuthToken(request, peopleOnlyEmail, peopleOnlyPassword)
   })
@@ -133,7 +133,7 @@ test.describe('TC-INBOX-013: create_contact permissions follow the normalized co
   test('a stored "Company" contact type needs company access to execute', async ({ request }) => {
     const fixture = await seedContactAction(scope, {
       type: 'Company',
-      name: `TC013 Wholesale ${stamp}`,
+      name: `TC017 Wholesale ${stamp}`,
       source: 'inbox_ops',
     })
     fixtures.push(fixture)
@@ -154,7 +154,7 @@ test.describe('TC-INBOX-013: create_contact permissions follow the normalized co
   test('an edit to "Company" is stored normalized and gated by company access', async ({ request }) => {
     const fixture = await seedContactAction(scope, {
       type: 'person',
-      name: `TC013 Edited Wholesale ${stamp}`,
+      name: `TC017 Edited Wholesale ${stamp}`,
       source: 'inbox_ops',
     })
     fixtures.push(fixture)

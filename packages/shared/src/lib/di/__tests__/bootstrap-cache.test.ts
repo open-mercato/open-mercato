@@ -263,6 +263,24 @@ describe('bootstrap once-guard cache', () => {
     await expect(createRequestContainer()).rejects.toBe(driverError)
   })
 
+  it('rethrows a missing tenant encryption key refusal so production never stores plaintext', async () => {
+    const { TenantEncryptionKeyMissingError } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+    const refusal = new TenantEncryptionKeyMissingError()
+    bootstrapMock.mockImplementationOnce(async () => { throw refusal })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+
+    await expect(createRequestContainer()).rejects.toBe(refusal)
+  })
+
+  it('rethrows a missing tenant key refusal from an app DI override', async () => {
+    const { TenantEncryptionKeyMissingError } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+    const refusal = new TenantEncryptionKeyMissingError()
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    registerAppDiRegistrar(() => { throw refusal })
+
+    await expect(createRequestContainer()).rejects.toBe(refusal)
+  })
+
   it('rethrows a rate-limit provider startup failure from the optional bootstrap instead of tolerating it', async () => {
     const { RateLimitProviderError } = await import('@open-mercato/shared/lib/ratelimit/provider')
     const providerError = new RateLimitProviderError('unavailable', 'Rate-limit provider "acme/redis" failed startup healthcheck')
