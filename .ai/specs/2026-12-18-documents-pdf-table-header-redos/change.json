@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-documents-pdf-table-header-redos",
+  "title": "Quadratic regex in PDF export sanitizer lets an editor stall the server",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/documents-pdf-table-header-redos",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:40:45.852Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/documents && npx jest --config jest.config.cjs src/modules/documents/__tests__/exportRequestPolicy.test.ts -t \"AC-\"",
+    "red": {
+      "state": "de5715e5e65f",
+      "code": 1,
+      "at": "2026-12-18T22:40:11.593Z"
+    }
+  }
+}
