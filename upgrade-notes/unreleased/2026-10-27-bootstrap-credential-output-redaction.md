@@ -27,4 +27,4 @@ removed by this upgrade.
 
 This narrow production security-output removal has no compatibility toggle: a bridge would
 retain the disclosure. See the [spec](../../.ai/specs/2026-10-27-bootstrap-credential-output-redaction.md)
-and the [compatibility record](../compatibility-records/2026-10-27-bootstrap-credential-output-redaction.md). [Author acknowledgment](https://github.com/open-mercato/open-mercato/pull/8089#issuecomment-6505347774).
+and the [compatibility record](../compatibility-records/2026-10-27-bootstrap-credential-output-redaction.md). [Author acknowledgment](https://github.com/open-mercato/open-mercato/pull/8089#issuecomment-6505347774) · [Maintainer waiver (@pkarw, 2026-12-18)](https://github.com/open-mercato/open-mercato/pull/13063#issuecomment-7846053751).
