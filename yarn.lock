@@ -3534,6 +3534,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@bufbuild/protobuf@npm:^1.10.0":
+  version: 1.10.1
+  resolution: "@bufbuild/protobuf@npm:1.10.1"
+  checksum: 10/402e8d093d97eb9ea28bb65a667125cf20842f1d88767b36659a6d970222eb9c96c01c03a3429fbbaf1f40cde545d40a10c19b14741ef3cea29b98ad2f7109fa
+  languageName: node
+  linkType: hard
+
 "@chevrotain/types@npm:~11.1.2":
   version: 11.1.2
   resolution: "@chevrotain/types@npm:11.1.2"
@@ -5954,6 +5961,23 @@ __metadata:
     open-ask-ai:
       optional: true
   checksum: 10/676783dc8c6e339a40630cc23a0e9c559ba86edf690fbda8a73590704953774dda440d7756a5acbf90b2b53009aeb301ba36298dc82c6d57d3b26810dfa965df
+  languageName: node
+  linkType: hard
+
+"@elevenlabs/client@npm:1.39.2":
+  version: 1.39.2
+  resolution: "@elevenlabs/client@npm:1.39.2"
+  dependencies:
+    "@elevenlabs/types": "npm:0.32.0"
+    livekit-client: "npm:^2.21.0"
+  checksum: 10/12f717da2fd760ac8f726115ae15a3e37783f90eb639b095c1480616cb673148fe9db4b3d150b0dd84a43798ca4a1485767d19b0a1a91181aea5969bd0104269
+  languageName: node
+  linkType: hard
+
+"@elevenlabs/types@npm:0.32.0":
+  version: 0.32.0
+  resolution: "@elevenlabs/types@npm:0.32.0"
+  checksum: 10/6943240757f8b5cc75caa19724e6f4d283dd8553ea126c0cc11f4262b26ba4df475ea66d09956a6b82316515c5964101d24aa74d7b53fc020483513150c73fc6
   languageName: node
   linkType: hard
 
@@ -9042,6 +9066,22 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@livekit/mutex@npm:1.1.1":
+  version: 1.1.1
+  resolution: "@livekit/mutex@npm:1.1.1"
+  checksum: 10/63e2d402615ad2787c823e0bc55db0d65958e645dc3dff8e11d5f94d35aacdcdf6e8ba75e812e5cca71152183129ec06ebaa0c6dd46258c4524366053cff1212
+  languageName: node
+  linkType: hard
+
+"@livekit/protocol@npm:1.56.0":
+  version: 1.56.0
+  resolution: "@livekit/protocol@npm:1.56.0"
+  dependencies:
+    "@bufbuild/protobuf": "npm:^1.10.0"
+  checksum: 10/57ef5fb95b87876f388cd216a8d43594416198d06f2addcca573c4611b6a05fd99c0bcadb8b48d8f86e1c838e30a0c7a71e223a77b701f8034835dde2dce9ca0
+  languageName: node
+  linkType: hard
+
 "@marijn/find-cluster-break@npm:^1.0.0":
   version: 1.0.2
   resolution: "@marijn/find-cluster-break@npm:1.0.2"
@@ -10429,6 +10469,7 @@ __metadata:
     "@open-mercato/ecommerce": "workspace:*"
     "@open-mercato/enterprise": "workspace:*"
     "@open-mercato/enterprise-channel-google-calendar": "workspace:*"
+    "@open-mercato/enterprise-elevenlabs": "workspace:*"
     "@open-mercato/enterprise-ocr-provider-antigravity": "workspace:*"
     "@open-mercato/enterprise-ocr-provider-azure": "workspace:*"
     "@open-mercato/enterprise-ocr-provider-claude": "workspace:*"
@@ -11761,6 +11802,39 @@ __metadata:
     typescript: "npm:7.0.2"
   peerDependencies:
     "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-elevenlabs@workspace:*, @open-mercato/enterprise-elevenlabs@workspace:packages/enterprise-elevenlabs":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-elevenlabs@workspace:packages/enterprise-elevenlabs"
+  dependencies:
+    "@elevenlabs/client": "npm:1.39.2"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     react: ^19.0.0
     react-dom: ^19.0.0
@@ -20237,6 +20311,13 @@ __metadata:
   dependencies:
     "@types/node": "npm:*"
   checksum: 10/7ece5fbb5d9c8fc76ab0de2f99d705edf92f18e701d4f9d9b0647275e32eb65e656c1badf9dfaa12f4e1ff3e250561c8c9cfe79e8b5f33dd1417ac0f1804f6cc
+  languageName: node
+  linkType: hard
+
+"@types/sdp-transform@npm:^2.15.0":
+  version: 2.15.0
+  resolution: "@types/sdp-transform@npm:2.15.0"
+  checksum: 10/4959381837749f3b870fc74659e7d4b1e9f6539cedb1ce5c013278831cf9a62b840fd2698d27dc283603311c03a28cd5d7e0a4c9a8e870df2862df2fc69b160f
   languageName: node
   linkType: hard
 
@@ -31295,6 +31376,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"jose@npm:^6.1.0":
+  version: 6.3.1
+  resolution: "jose@npm:6.3.1"
+  checksum: 10/28641958349f5cbbaa6fe5b8821555a67df5565f68357d945fa005da4c892d9642780757b13a1ed65b2a391c7e9125f62397503235fcf028713db7fbe6dcb254
+  languageName: node
+  linkType: hard
+
 "jose@npm:^6.1.3, jose@npm:^6.2.2":
   version: 6.2.2
   resolution: "jose@npm:6.2.2"
@@ -32220,6 +32308,27 @@ __metadata:
   languageName: node
   linkType: hard
 
+"livekit-client@npm:^2.21.0":
+  version: 2.26.3
+  resolution: "livekit-client@npm:2.26.3"
+  dependencies:
+    "@livekit/mutex": "npm:1.1.1"
+    "@livekit/protocol": "npm:1.56.0"
+    "@types/sdp-transform": "npm:^2.15.0"
+    events: "npm:^3.3.0"
+    jose: "npm:^6.1.0"
+    loglevel: "npm:^1.9.2"
+    machina: "npm:^7.0.0"
+    sdp-transform: "npm:^2.15.0"
+    tslib: "npm:2.8.1"
+    typed-emitter: "npm:^2.1.0"
+    webrtc-adapter: "npm:9.0.6"
+  peerDependencies:
+    "@types/dom-mediacapture-record": ^1
+  checksum: 10/24bf94a0cce5fc0588d49fa571d357bdd078a98f47c97c9e5f0a1309a3afdea933b51f392a102e7e5977889ee9c1df680193e976505921a561dd33a7a262e797
+  languageName: node
+  linkType: hard
+
 "loader-runner@npm:^4.3.1":
   version: 4.3.1
   resolution: "loader-runner@npm:4.3.1"
@@ -32459,6 +32568,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"loglevel@npm:^1.9.2":
+  version: 1.9.2
+  resolution: "loglevel@npm:1.9.2"
+  checksum: 10/6153d8db308323f7ee20130bc40309e7a976c30a10379d8666b596d9c6441965c3e074c8d7ee3347fe5cfc059c0375b6f3e8a10b93d5b813cc5547f5aa412a29
+  languageName: node
+  linkType: hard
+
 "long@npm:5.3.2, long@npm:^5.0.0, long@npm:^5.3.1, long@npm:^5.3.2":
   version: 5.3.2
   resolution: "long@npm:5.3.2"
@@ -32601,6 +32717,13 @@ __metadata:
   bin:
     lz-string: bin/bin.js
   checksum: 10/e86f0280e99a8d8cd4eef24d8601ddae15ce54e43ac9990dfcb79e1e081c255ad24424a30d78d2ad8e51a8ce82a66a930047fed4b4aa38c6f0b392ff9300edfc
+  languageName: node
+  linkType: hard
+
+"machina@npm:^7.0.0":
+  version: 7.0.1
+  resolution: "machina@npm:7.0.1"
+  checksum: 10/f870eb6a84f71675c0114ecf6e17ebf70e53e7f050d89d5a6581bfb392b5d4ca4258f56947eb236acb934d696c98fe8255e987fd99223778e6b2f58d9fb8cd89
   languageName: node
   linkType: hard
 
@@ -39041,7 +39164,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"rxjs@npm:~7.8.1":
+"rxjs@npm:*, rxjs@npm:~7.8.1":
   version: 7.8.2
   resolution: "rxjs@npm:7.8.2"
   dependencies:
@@ -39206,6 +39329,22 @@ __metadata:
   version: 1.3.0
   resolution: "scule@npm:1.3.0"
   checksum: 10/f2968b292e33c0eddca4a68b5c70f08dfc8479e492461c248f72873deaf77ae87c9f27dde7a342b3cb6394d2fae9665890b07a2243f79cff5cba65c9525ccf7e
+  languageName: node
+  linkType: hard
+
+"sdp-transform@npm:^2.15.0":
+  version: 2.15.0
+  resolution: "sdp-transform@npm:2.15.0"
+  bin:
+    sdp-verify: checker.js
+  checksum: 10/20506388f86a52c8cd86cb855ce2b3dc13bff74d702ed8519cb9994c39f921dad0e47d726330206a4afdd6c491c26b70c17b72955ba2f4ac26b9859f97626faa
+  languageName: node
+  linkType: hard
+
+"sdp@npm:^3.2.0":
+  version: 3.2.3
+  resolution: "sdp@npm:3.2.3"
+  checksum: 10/865f763c908f3839da11891a13ca2d8d762983fc6888f437da98203605089ad683afbde28864e77035ade34a232550ee4cd03c84de89fd459d4539b1de8f9f73
   languageName: node
   linkType: hard
 
@@ -41680,6 +41819,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"typed-emitter@npm:^2.1.0":
+  version: 2.1.0
+  resolution: "typed-emitter@npm:2.1.0"
+  dependencies:
+    rxjs: "npm:*"
+  dependenciesMeta:
+    rxjs:
+      optional: true
+  checksum: 10/95821a9e05784b972cc9d152891fd12a56cb4b1a7c57e768c02bea6a8984da7aff8f19404a7b69eea11fae2a3b6c0c510a4c510f575f50162c759ae9059f2520
+  languageName: node
+  linkType: hard
+
 "typed-inject@npm:~5.0.0":
   version: 5.0.0
   resolution: "typed-inject@npm:5.0.0"
@@ -43129,6 +43280,15 @@ __metadata:
     webpack:
       optional: true
   checksum: 10/d123164e26cf3ab77611574602cc2bdd339b3f7e929074d90b53bd4409ab1b778e746cd0ea232f78a7746a938638d1bc4d218fe69aff396c41c77da15a26e659
+  languageName: node
+  linkType: hard
+
+"webrtc-adapter@npm:9.0.6":
+  version: 9.0.6
+  resolution: "webrtc-adapter@npm:9.0.6"
+  dependencies:
+    sdp: "npm:^3.2.0"
+  checksum: 10/f9bbaf85122205a507e63e3bfb033029ff27440f1f17a82c9f476082cf180edc90756ba7a87668dcd5e5122a70110313da2b226b9c274a018e4dd3c1c65667a2
   languageName: node
   linkType: hard
 

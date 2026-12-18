@@ -224,6 +224,8 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
 - **`workflows.task.detail:context`** (`lib/work-inbox/navigation.ts`) is the task-detail injection
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
+- **`workflows.instance.step:deferred-agent`** (`lib/deferred-agent-spot.ts`): spot beside a step waiting
+  for an external agent runtime; the runtime's owner injects its live status there.
 
 - **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
   the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
