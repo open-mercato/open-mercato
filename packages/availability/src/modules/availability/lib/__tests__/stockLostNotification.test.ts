@@ -85,6 +85,16 @@ describe('notifyStockLostAfterPayment', () => {
     expect(reportError).toHaveBeenCalledWith(failure, expect.objectContaining({ code: 'stock_lost_notification_failed' }))
   })
 
+  it('does not throw when notification delivery and error reporting both fail', async () => {
+    createForFeature.mockRejectedValueOnce(new Error('[internal] notification insert failed'))
+    reportError.mockImplementationOnce(() => {
+      throw new Error('[internal] telemetry provider failed')
+    })
+
+    await expect(notifyStockLostAfterPayment(container, input)).resolves.toBeUndefined()
+    expect(reportError).toHaveBeenCalledTimes(1)
+  })
+
   it('omits the order link when the sales module is disabled', async () => {
     mockIsModuleEnabled.mockImplementation((moduleId: string) => moduleId !== 'sales')
 

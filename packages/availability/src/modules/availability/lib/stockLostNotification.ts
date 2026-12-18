@@ -44,6 +44,10 @@ export async function notifyStockLostAfterPayment(container: SoftResolver, input
   } catch (err) {
     const attributes = { holdId: input.holdId, orderId: input.orderId }
     logger.warn('stock-lost notification failed', { ...attributes, err })
-    getTelemetryRuntime()?.reportError(err, { module: 'availability', code: 'stock_lost_notification_failed', attributes })
+    try {
+      getTelemetryRuntime()?.reportError(err, { module: 'availability', code: 'stock_lost_notification_failed', attributes })
+    } catch (reportingError) {
+      logger.warn('stock-lost notification error reporting failed', { ...attributes, err: reportingError })
+    }
   }
 }
