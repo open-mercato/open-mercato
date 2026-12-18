@@ -544,3 +544,38 @@ describe('POST /api/customer_accounts/login — password work profile across rej
     expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
   })
 })
+
+describe('POST /api/customer_accounts/login — rate limit precedes tenant resolution', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('AC-1: a rate-limited caller is refused before any tenant/organization lookup', async () => {
+    const { NextResponse } = await import('next/server')
+    mockCheckAuthRateLimit.mockResolvedValue({
+      error: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      compoundKey: null,
+    })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(429)
+    expect(mockResolveTenantContext).not.toHaveBeenCalled()
+  })
+
+  test('AC-1: an unknown organization is only reported after the rate limit admitted the request', async () => {
+    const { TenantResolutionError } = jest.requireMock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext') as {
+      TenantResolutionError: new (message: string, status?: number) => Error
+    }
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockRejectedValue(new TenantResolutionError('Organization not found', 400))
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(400)
+    expect(mockCheckAuthRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockResolveTenantContext.mock.invocationCallOrder[0])
+  })
+})
