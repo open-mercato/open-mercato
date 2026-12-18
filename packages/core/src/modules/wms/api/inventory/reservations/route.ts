@@ -123,7 +123,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List inventory reservations',
-      description: 'Returns paginated inventory reservations for the authenticated organization.',
+      description: 'Returns paginated inventory reservations for the authenticated organization. For active reservations, allocation_state indicates whether stock has been allocated.',
       query: inventoryReservationListQuerySchema,
       responses: [
         {

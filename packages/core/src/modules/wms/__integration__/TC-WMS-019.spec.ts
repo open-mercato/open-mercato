@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import {
   createProductFixture,
   createVariantFixture,
@@ -22,7 +22,6 @@ import {
   toNumber,
 } from './helpers/wmsFixtures'
 import {
-  ensureEnglishLocale,
   inventoryConsoleSection,
   openInventoryConsoleRowAction,
   WMS_INVENTORY_ROW_ACTION_LABELS,
@@ -261,10 +260,9 @@ test.describe('TC-WMS-019: Cycle count and reservation allocation', () => {
       const reservationId = reserveResult.reservationId ?? null
       expect(reservationId).toBeTruthy()
 
-      await login(page, 'admin')
-      await ensureEnglishLocale(page)
+      await setAuthSessionCookies(page, adminToken, { locale: 'en' })
       const filters = new URLSearchParams({ warehouseId, catalogVariantId: variantId })
-      await page.goto(`/backend/wms/reservations?${filters}`)
+      await page.goto(`/backend/wms/reservations?${filters}`, { waitUntil: 'domcontentloaded' })
 
       const variantSku = `TCW19-AV-${suffix}`
       const section = inventoryConsoleSection(page, 'reservations')
@@ -307,7 +305,7 @@ test.describe('TC-WMS-019: Cycle count and reservation allocation', () => {
       expect(toNumber(balance?.quantity_allocated)).toBe(3)
       expect(balance?.quantity_available).toBe(2)
 
-      await page.goto(`/backend/wms/inventory?${filters}`)
+      await page.goto(`/backend/wms/inventory?${filters}`, { waitUntil: 'domcontentloaded' })
       const inventoryRow = inventoryConsoleSection(page, 'reservations').getByRole('row').filter({ hasText: variantSku })
       await expect(inventoryRow.getByText('Allocated', { exact: true })).toBeVisible()
     } finally {
