@@ -330,7 +330,7 @@ async function loadScopedCatalogProductId(
   const rows = typeof em.execute === 'function'
     ? await em.execute<Array<{ product_id: string }>>(sql, params)
     : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
-  return rows[0]?.product_id ?? null
+  return rows?.[0]?.product_id ?? null
 }
 
 function assertLocationAcceptsStock(location: WarehouseLocation) {

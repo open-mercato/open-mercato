@@ -55,6 +55,7 @@ jest.mock('../modules/search/lib/reindex-lock', () => ({
 }))
 
 jest.mock('../modules/search/lib/reindex-progress', () => ({
+  findActiveReindexProgressJob: jest.fn(),
   hasActiveReindexProgress: jest.fn().mockResolvedValue(true),
   incrementReindexProgress: jest.fn().mockResolvedValue(true),
   completeReindexProgress: jest.fn().mockResolvedValue(undefined),

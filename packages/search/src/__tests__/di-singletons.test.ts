@@ -44,6 +44,7 @@ jest.mock('../fulltext/drivers', () => ({
   createFulltextDriver: jest.fn().mockImplementation(() => ({ _id: Math.random() })),
 }))
 
+import { createContainer, InjectionMode } from 'awilix'
 import { register } from '../modules/search/di'
 import { registerSearchModule } from '../di'
 import { createFulltextDriver } from '../fulltext/drivers'

@@ -145,7 +145,13 @@ async function emitTranslationChange(
     reportTelemetryError(err, {
       module: 'translations',
       code: 'translations.reindex_event_enqueue_failed',
-      attributes,
+      attributes: {
+        eventId,
+        entityType: target.entityType,
+        entityId: target.entityId,
+        tenantId: target.tenantId ?? undefined,
+        organizationId: target.organizationId ?? undefined,
+      },
     })
   })
 }

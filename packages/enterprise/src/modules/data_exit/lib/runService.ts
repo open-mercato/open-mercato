@@ -10,6 +10,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
 import { DataExitRun, DataExitRunItem } from '../data/entities'
 import { emitDataExitEvent } from '../events'
@@ -114,7 +115,7 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
       try {
         return await resolveArchiveStorageDriver(factory)
       } catch (error) {
-        if (isAttachmentStorageConfigurationError(error) || isStorageDriverError(error)) {
+        if (isAttachmentStorageConfigurationError(error)) {
           throw new DataExitError('storage_unavailable', '[internal] Data exit storage provider unavailable')
         }
         throw error

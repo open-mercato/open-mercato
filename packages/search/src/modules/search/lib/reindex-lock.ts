@@ -199,7 +199,20 @@ export async function clearReindexLock(
   tenantId: string,
   type: ReindexLockType,
   organizationId?: string | null,
+  generation?: string,
 ): Promise<void> {
+  if (generation !== undefined) {
+    await db.updateTable('entity_index_jobs')
+      .set({ finished_at: sql`clock_timestamp()`, heartbeat_at: sql`clock_timestamp()` })
+      .where('entity_type', '=', LOCK_ENTITY_TYPES[type])
+      .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
+      .where(sql<boolean>`organization_id is not distinct from ${organizationId ?? null}`)
+      .where(sql<boolean>`partition_index is null and partition_count is null`)
+      .where('finished_at', 'is', null)
+      .where(sql<boolean>`started_at::text = ${generation}`)
+      .execute()
+    return
+  }
   try {
     const scope = buildScope(type, tenantId, organizationId)
     await finalizeJob(db, scope)
