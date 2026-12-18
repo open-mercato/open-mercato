@@ -45,6 +45,7 @@ const TENANT_ID = '33333333-3333-4333-8333-333333333333'
 const DRAFT_ENTRY_ID = '44444444-4444-4444-8444-444444444444'
 const CANCELED_ENTRY_ID = '55555555-5555-4555-8555-555555555555'
 const CONFIRMED_ENTRY_ID = '66666666-6666-4666-8666-666666666666'
+const ON_HOLD_ENTRY_ID = '99999999-9999-4999-8999-999999999999'
 const UNKNOWN_ENTRY_ID = '77777777-7777-4777-8777-777777777777'
 const STORED_TRANSITION_ID = '88888888-8888-4888-8888-888888888888'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -53,6 +54,7 @@ const DICTIONARY_ENTRIES: Record<string, string> = {
   [DRAFT_ENTRY_ID]: 'draft',
   [CANCELED_ENTRY_ID]: 'canceled',
   [CONFIRMED_ENTRY_ID]: 'confirmed',
+  [ON_HOLD_ENTRY_ID]: 'on_hold',
 }
 
 const trustedOptions = { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID }
@@ -406,5 +408,32 @@ describe('sales.orders.update — deferred staff notification', () => {
       expect.objectContaining({ type: 'sales.order.created', sourceEntityId: ORDER_ID }),
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
+  })
+
+  it('sends it once across confirm, on_hold and confirm again, fenced or not', async () => {
+    const order = makeOrder({ staffNotificationDeferred: true })
+    const em = makeEm(order, [])
+
+    await updateHandler().execute(
+      { id: ORDER_ID, statusEntryId: CONFIRMED_ENTRY_ID, expectedStatusEntryId: DRAFT_ENTRY_ID },
+      makeCtx(em).ctx,
+    )
+    await updateHandler().execute({ id: ORDER_ID, statusEntryId: ON_HOLD_ENTRY_ID }, makeCtx(em).ctx)
+    await updateHandler().execute({ id: ORDER_ID, statusEntryId: CONFIRMED_ENTRY_ID }, makeCtx(em).ctx)
+
+    expect(order.status).toBe('confirmed')
+    expect(createForFeatureMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends it once for a draft cancelled and then revived straight to confirmed', async () => {
+    const order = makeOrder({ staffNotificationDeferred: true })
+    const em = makeEm(order, [])
+
+    await updateHandler().execute({ id: ORDER_ID, statusEntryId: CANCELED_ENTRY_ID }, makeCtx(em).ctx)
+    expect(createForFeatureMock).not.toHaveBeenCalled()
+    await updateHandler().execute({ id: ORDER_ID, statusEntryId: CONFIRMED_ENTRY_ID }, makeCtx(em).ctx)
+    await updateHandler().execute({ id: ORDER_ID, statusEntryId: CONFIRMED_ENTRY_ID, comments: 'again' }, makeCtx(em).ctx)
+
+    expect(createForFeatureMock).toHaveBeenCalledTimes(1)
   })
 })

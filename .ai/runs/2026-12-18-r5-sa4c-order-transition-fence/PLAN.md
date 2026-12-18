@@ -20,7 +20,7 @@
 | 1 | 1.4 | Lifecycle events: transitionId, the enqueue-only cancel mode and the cancellation replay | inline | done | 75fee5dc3b |
 | 1 | 1.5 | Fenced sales.orders.update: 409 order_status_conflict, replay, 503 order_event_not_enqueued | inline | done | 5c6bcad1b7 |
 | 1 | 1.6 | Typecheck fix: type the enqueue-only emit options with the event bus EmitOptions | inline | done | 89b638e2de |
-| 2 | 2.1 | suppressStaffNotification on create, transition state on create and undo restore | inline | todo | — |
+| 2 | 2.1 | suppressStaffNotification on create, transition state on create and undo restore | inline | done | b6cc71c037 |
 | 2 | 2.2 | Transition state on the payment and shipment status writes | inline | todo | — |
 | 2 | 2.3 | OpenAPI: the new inputs and the 409/503 answers on the order routes | inline | todo | — |
 | 2 | 2.4 | Real-Postgres proofs: fence races, replay, 503, scope, migration | inline | todo | — |

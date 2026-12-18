@@ -776,6 +776,8 @@ type OrderGraphSnapshot = {
     totalsSnapshot: Record<string, unknown> | null;
     lineItemCount: number;
     totalsMode: SalesAmountsMode;
+    cancellationTransitionId?: string | null;
+    staffNotificationDeferred?: boolean;
   };
   lines: OrderLineSnapshot[];
   adjustments: OrderAdjustmentSnapshot[];
@@ -2516,6 +2518,8 @@ async function loadOrderSnapshot(
         : null,
       lineItemCount: order.lineItemCount,
       totalsMode: order.totalsMode ?? "computed",
+      cancellationTransitionId: order.cancellationTransitionId ?? null,
+      staffNotificationDeferred: order.staffNotificationDeferred === true,
     },
     lines: lines.map((line) => ({
       id: line.id,
@@ -5588,6 +5592,7 @@ async function undoOrderGraph(
   let restored: SalesOrder | undefined;
   let previousStatus: string | null = null;
   let restoredFromDeletion = false;
+  let notifyCreated = false;
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -5612,6 +5617,7 @@ async function undoOrderGraph(
       restored = result.order;
       previousStatus = result.previousStatus;
       restoredFromDeletion = !result.existedBeforeRestore;
+      notifyCreated = result.notifyCreated;
       await tx.flush();
       if (restoredFromDeletion) {
         await restoreDocumentCreationKey(tx, {
@@ -5626,6 +5632,7 @@ async function undoOrderGraph(
   );
   if (!restored) return;
   await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus, restoredFromDeletion });
+  if (notifyCreated) await notifyStaffOfCreatedOrder(ctx, restored);
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -5645,7 +5652,7 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   ctx: CommandRuntimeContext,
   verified: OrderGraphSnapshot | null = null,
-): Promise<{ order: SalesOrder; previousStatus: string | null; existedBeforeRestore: boolean }> {
+): Promise<{ order: SalesOrder; previousStatus: string | null; existedBeforeRestore: boolean; notifyCreated: boolean }> {
   const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
   const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
@@ -5755,6 +5762,8 @@ async function restoreOrderGraph(
         : null,
       lineItemCount: snapshot.order.lineItemCount,
       totalsMode: snapshot.order.totalsMode ?? "computed",
+      cancellationTransitionId: snapshot.order.cancellationTransitionId ?? null,
+      staffNotificationDeferred: snapshot.order.staffNotificationDeferred ?? false,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
@@ -5762,6 +5771,11 @@ async function restoreOrderGraph(
   }
   const previousStatus = existedBeforeRestore ? normalizeStatusValue(order.status) : null;
   applyOrderSnapshot(order, snapshot.order);
+  const { notifyCreated } = applyOrderStatusTransitionState(order, {
+    previousStatus,
+    nextStatus: order.status,
+    restoredFromDeletion: !existedBeforeRestore,
+  });
   order.addressCustomValues = await sealPrimaryAddressValues(
     em, ctx, "order", snapshot.order, snapshot.order.addressCustomValues ?? null,
   );
@@ -6036,7 +6050,7 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
-  return { order, previousStatus, existedBeforeRestore };
+  return { order, previousStatus, existedBeforeRestore, notifyCreated };
 }
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
@@ -7904,6 +7918,10 @@ const createOrderCommand = {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    if (parsed.suppressStaffNotification === true && normalizeStatusValue(status) !== "confirmed") {
+      order.staffNotificationDeferred = true;
+    }
+    applyOrderStatusTransitionState(order, { previousStatus: null, nextStatus: status });
     const lineInputs = (parsed.lines ?? []).map((line, index) =>
       withExactAmounts(
         orderLineCreateSchema.parse({
@@ -8084,7 +8102,7 @@ const createOrderCommand = {
     ));
     if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
 
-    await notifyStaffOfCreatedOrder(ctx, order);
+    if (!order.staffNotificationDeferred) await notifyStaffOfCreatedOrder(ctx, order);
 
     // Emit CRUD side effects to trigger workflow event listeners
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
