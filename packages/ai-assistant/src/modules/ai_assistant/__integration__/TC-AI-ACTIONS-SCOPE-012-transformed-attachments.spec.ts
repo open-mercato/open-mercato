@@ -4,6 +4,7 @@ import path from 'node:path'
 import { Client } from 'pg'
 import { z } from 'zod'
 import { register } from 'tsx/esm/api'
+import { didBootstrapRegistrationsFail } from '@open-mercato/shared/lib/bootstrap/bootstrapRegistrations'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
@@ -13,7 +14,6 @@ import type { AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_as
 export const integrationMeta = { dependsOnModules: ['catalog'] }
 
 test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage before confirmation writes', async ({ request }) => {
-  test.slow()
   expect(['1', 'true']).toContain(process.env.OM_INTEGRATION_TEST)
   expect(process.env.DATABASE_URL).toBeTruthy()
   const unregister = register()
@@ -47,6 +47,7 @@ test('TC-AI-ACTIONS-SCOPE-012: transformed attachment scope uses real storage be
     try {
       await client.connect()
       await bootstrapFromAppRoot(path.resolve(process.cwd(), 'apps/mercato'))
+      expect(didBootstrapRegistrationsFail(), 'Attachment owner policies must load in the test worker').toBe(false)
       container = await createRequestContainer()
       const queryLogger = (await getOrm()).config.getLogger()
       const originalLogQuery = queryLogger.logQuery

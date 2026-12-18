@@ -110,9 +110,19 @@ test('TC-ENTITIES-9106: product and portal user relation labels display and sear
       const lookups: Record<string, string>[] = [{ ids: id }, { ids: id, labelField: selector }, { q: label }]
       for (const lookup of lookups) {
         const params = new URLSearchParams({ entityId, ...lookup })
-        const response = await apiRequest(request, 'GET', `/api/entities/relations/options?${params}`, { token })
-        expect(response.status(), `${entityId} ${params}`).toBe(200)
-        expect(await response.json()).toEqual({ items: [{ value: id, label }] })
+        const readOptions = async () => {
+          const response = await apiRequest(request, 'GET', `/api/entities/relations/options?${params}`, { token })
+          expect(response.status(), params.toString()).toBe(200)
+          return readJsonSafe<{ items: { value: string; label: string }[] }>(response)
+        }
+        let result = await readOptions()
+        if (entityId === 'customer_accounts:customer_user' && lookup.q && result?.items?.length === 0) {
+          await expect.poll(async () => {
+            result = await readOptions()
+            return result?.items?.length
+          }, { message: `Waiting for portal user search indexing: ${params}`, timeout: 10_000 }).not.toBe(0)
+        }
+        expect(result, params.toString()).toEqual({ items: [{ value: id, label }] })
       }
     }
   } finally {

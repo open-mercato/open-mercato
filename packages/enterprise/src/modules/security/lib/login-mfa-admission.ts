@@ -85,7 +85,7 @@ function reportMfaLoginFailure(
 export async function resolveLoginMfaAdmission(
   container: ResolverLike,
   identity: StaffSessionIdentity,
-  options: { source?: string; signIn?: SignInMfaIdentity } = {},
+  options: { source?: string; signIn?: SignInMfaIdentity; existingDeviceId?: string } = {},
 ): Promise<LoginMfaAdmission> {
   const source = options.source ?? 'auth/login'
   if (readSecurityModuleConfig().mfa.emergencyBypass) {
@@ -114,7 +114,11 @@ export async function resolveLoginMfaAdmission(
       status: 'challenge',
       challengeId: challenge.challengeId,
       availableMethods: challenge.availableMethods,
-      pendingToken: issueStaffSessionToken(identity, { stage: 'pending' }),
+      pendingToken: issueStaffSessionToken(identity, {
+        stage: 'pending',
+        existingDeviceId: options.existingDeviceId,
+        recordsPasswordAttempt: Boolean(options.signIn),
+      }),
     }
   } catch (error) {
     if (error instanceof Error && error.name === 'MfaVerificationServiceError'
