@@ -56,7 +56,8 @@
     "^packages/enterprise/src/lib/",
     "^packages/cli/src/lib/testing/",
     "^apps/mercato/src/(app|lib|components|layout\\.|page\\.)",
-    "^scripts/ci/test-configs-omitted\\.sh$"
+    "^scripts/ci/test-configs-omitted\\.sh$",
+    "^\\.github/actions/"
   ],
   "docsOnly": [
     ".ai/specs/**/*.md",

@@ -1,0 +1,69 @@
+name: Setup Playwright Chromium
+description: Restore full Chromium for the installed Playwright version, repair an incomplete restore and check the runner's system packages.
+inputs:
+  save-cache:
+    description: Seed the browser cache on push from this job.
+    default: 'false'
+  install-deps:
+    description: Check and install Playwright's system packages when the job will run Chromium.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Resolve installed Playwright version
+      id: version
+      shell: bash
+      run: node -p '"version=" + require("./node_modules/playwright/package.json").version' >> "$GITHUB_OUTPUT"
+
+    - name: Restore Playwright Chromium
+      id: browser
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ runner.os }}-${{ steps.version.outputs.version }}
+
+    - name: Install Playwright Chromium
+      if: steps.browser.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install chromium
+
+    - name: Verify Playwright Chromium installation
+      shell: bash
+      run: |
+        browser_complete() {
+          local chromium shell_dir headless_shell
+          chromium=$(node -p 'require("playwright").chromium.executablePath()')
+          shell_dir=$(yarn playwright install --dry-run chromium | sed -n 's|^ *Install location: *\(.*/chromium_headless_shell-[0-9][0-9]*\)$|\1|p')
+          [[ -x "$chromium" && -n "$shell_dir" ]] || return 1
+          for headless_shell in "$shell_dir"/chrome-headless-shell-*/chrome-headless-shell "$shell_dir"/chrome-linux/headless_shell; do
+            [[ -x "$headless_shell" ]] && return 0
+          done
+          return 1
+        }
+
+        if ! browser_complete; then
+          # A restored directory that kept Playwright's INSTALLATION_COMPLETE marker is skipped by a plain install.
+          echo "Chromium installation is incomplete; forcing a reinstall."
+          bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install --force chromium
+          if ! browser_complete; then
+            echo "::error::Chromium or its headless shell is missing after a forced reinstall."
+            exit 1
+          fi
+        fi
+
+    - name: Check Chromium system dependencies
+      if: inputs.install-deps == 'true'
+      shell: bash
+      run: |
+        if yarn playwright install-deps --dry-run chromium; then
+          echo "Playwright reports every Chromium system package installed; skipping install-deps."
+        else
+          bash "$GITHUB_ACTION_PATH/../../../scripts/ci/playwright-install-with-retry.sh" yarn playwright install-deps chromium
+        fi
+
+    - name: Save Playwright Chromium
+      if: inputs.save-cache == 'true' && github.event_name == 'push' && steps.browser.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ steps.browser.outputs.cache-primary-key }}
