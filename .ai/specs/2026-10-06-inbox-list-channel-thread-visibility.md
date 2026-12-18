@@ -1,31 +1,29 @@
 # Inbox List — Channel-Thread Visibility for Unassigned Conversations
 
-> **Status:** Implemented for owner review. Messages and Communication Channels sign-off remains pending.
+> **Status:** Approved and implemented per Messages and Communication Channels owner decisions (@pkarw, 2026-12-18: [decision record](https://github.com/open-mercato/open-mercato/pull/13029#issuecomment-7846198977)).
 > **Issue:** [open-mercato#6106](https://github.com/open-mercato/open-mercato/issues/6106) (follow-up to #5645 / #5535)
-> **PR:** [open-mercato#9634](https://github.com/open-mercato/open-mercato/pull/9634), carried forward from [open-mercato#6964](https://github.com/open-mercato/open-mercato/pull/6964)
-> **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`) and `communication_channels` (`lib/channel-inbox-predicate.ts`, `data/enrichers.ts`, `di.ts`)
+> **PR:** [open-mercato#13029](https://github.com/open-mercato/open-mercato/pull/13029) (superseding #9634 and #6964)
+> **Scope:** OSS — `messages` (`api/route.ts`, `api/unread-count/route.ts`, `api/[id]/{route,read,archive}`, `lib/participantScope.ts`, `lib/channelThreadWidening.ts`, `lib/channelInboxRecipient.ts`, `di.ts`), `communication_channels` (`lib/channel-inbox-predicate.ts`, `lib/channel-thread-access.ts`, `lib/clear-channel-inbox-states.ts`, `commands/reassign-conversation.ts`, `commands/admin-delete-channel.ts`, `commands/delete-channel.ts`, `data/enrichers.ts`, `di.ts`), and `auth` (`commands/acl.ts`, `commands/users.ts`)
 
-## Access policy proposed for owner review
+## Access policy (owner-approved 2026-12-18)
 
-Channel-only inbox actions save state in `message_channel_inbox_states`. A saved row confers no participant rights, never appears in recipient lists or reply-all audiences and cannot grant search or attachment access. Direct thread reads retain the existing independent authorization rule. A channel-only operator can see their saved status only while eligible for that inbox.
+Channel-only inbox actions save state in `message_channel_inbox_states`. A saved row confers no participant rights, never appears in recipient lists or reply-all audiences and cannot grant search or attachment access. A channel-only operator can see and mutate their saved status only while eligible for that inbox.
 
-| Change | Proposed behavior for channel-only state | Independent access |
+| Change | Enforced behavior for channel-only state | Independent access |
 | --- | --- | --- |
-| Assignment to another operator | Exclude from Inbox, All, Archived, unread counts, enrichers and recipient actions. | An existing direct thread read rule may still authorize detail. Owners should confirm whether that rule should also change. |
-| Mailbox access or effective feature revoked | Deny channel-derived detail, enumeration and actions, including when a cached result exists. | Preserve explicit recipient and sender grants under their existing rules. |
-| Eligibility restored | Reapply the same operator's saved status. Keep archived items out of Inbox and deleted items hidden. | Explicit recipient status remains independent. |
+| Assignment to another operator | Exclude from Inbox, All, Archived, unread counts, enrichers and recipient actions, and **clear** channel-only state for the thread. | Direct channel-thread fallback (`resolveChannelThreadAccess`) is **also narrowed** to deny non-assigned operators (`GET /api/messages/{id}`, attachments, forward preview, reply). Explicit sender/recipient grants stay independent. |
+| Mailbox access or effective feature revoked | Deny channel-derived detail, enumeration and actions, including when a cached result exists, and **prune** ineligible channel-only state rows. | Preserve explicit recipient and sender grants under their existing rules. |
+| Eligibility restored | **Do not restore** prior saved channel-only state after eligibility was lost; returning to eligibility starts fresh as unread. | Explicit recipient status remains independent. |
 
-### Rollout evidence and outstanding decisions
+### Rollout evidence and resolved owner decisions
 
-On 2026-12-17, GitHub reported no deployment records in `open-mercato/open-mercato` for either PR branch or any of the 34 commits on the ancestry path from [the provisional writer](https://github.com/open-mercato/open-mercato/commit/7e7c191d7e42912cb7e1153584797bb06dd42ed0) through [the last head before separation](https://github.com/open-mercato/open-mercato/commit/161aab239ab2f6f006ddb4ab8c228ce4e90fa387), inclusive. [#6964](https://github.com/open-mercato/open-mercato/pull/6964) closed unmerged and [#9634](https://github.com/open-mercato/open-mercato/pull/9634) remained open. **Whether the writer ran anywhere is unknown.** These checks cannot exclude private deployments, previews, cherry-picks or downstream builds. No application data was inspected.
+On 2026-12-17, GitHub reported no deployment records in `open-mercato/open-mercato` for either PR branch or any of the 34 commits on the ancestry path from [the provisional writer](https://github.com/open-mercato/open-mercato/commit/7e7c191d7e42912cb7e1153584797bb06dd42ed0) through [the last head before separation](https://github.com/open-mercato/open-mercato/commit/161aab239ab2f6f006ddb4ab8c228ce4e90fa387), inclusive. [#6964](https://github.com/open-mercato/open-mercato/pull/6964) closed unmerged and [#9634](https://github.com/open-mercato/open-mercato/pull/9634) remained unmerged.
 
-Before rollout, record the following in a restricted deployment review.
+**Owner decisions resolved (@pkarw, 2026-12-18 — [PR #13029 decision](https://github.com/open-mercato/open-mercato/pull/13029#issuecomment-7846198977)):**
 
-1. Have each environment operator confirm deployed builds and dates against release logs and artifact provenance, including previews that shared persistent storage. Record the operator, environment, evidence and conclusion. If exposure is confirmed or cannot be ruled out, review affected tenants separately.
-2. Within each tenant and organization, use a read-only check to match candidate recipient rows to scoped inbound channel messages during the exposure window. Compare message and user IDs against independent delivery or explicit addressing records and audit evidence of the original write. A `to` row, a read action or a timestamp alone cannot establish its origin.
-3. Record counts, evidence references, reviewer and disposition for confirmed grants, confirmed channel-only writes and unresolved rows. Preserve legitimate grants. Leave ambiguous rows unchanged and escalate them for a documented decision before enabling rollout in that environment. Any corrective data change requires separate authorization. This migration neither deletes nor reclassifies recipients.
-
-**Owner decisions pending.** Both the Messages owner and the Communication Channels owner must record and link their decisions here on independent detail access after reassignment, restoration of saved status when eligibility returns, and treatment of confirmed or ambiguous historical writes. The [review request](https://github.com/open-mercato/open-mercato/pull/9634#pullrequestreview-6386523977) remains open.
+1. **Direct detail access after reassignment:** narrowed in `resolveChannelThreadAccess` so conversations assigned to another operator deny channel-thread fallback access to non-assigned operators (while preserving access for the assigned operator and explicit senders/recipients).
+2. **Saved channel-only state after eligibility loss:** not restored when eligibility later returns. Channel-only state rows in `message_channel_inbox_states` are cleared eagerly on reassignment (`reassign-conversation.ts`), channel soft-deletion (`admin-delete-channel.ts`, `delete-channel.ts`), and RBAC ACL / user-role updates (`auth/commands/acl.ts`, `auth/commands/users.ts`), and pruned on ineligible access checks (`ensureChannelInboxRecipient` and `GET /api/messages`).
+3. **Historical prototype writes (`#6964` / `#9634`):** confirmed never deployed to any environment; no restricted deployment audit or historical `message_recipients` cleanup is required. This migration neither deletes nor reclassifies recipients.
 
 ## TLDR
 
