@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-18-cart-unbounded-request-body",
+  "title": "Public cart endpoints buffer unbounded request bodies",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/cart-unbounded-request-body",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T21:58:24.693Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/cart && npx jest src/modules/cart/api/current/__tests__/request-body-limit.test.ts",
+    "red": {
+      "state": "7e628befd25a",
+      "code": 1,
+      "at": "2026-12-18T21:57:32.445Z"
+    }
+  }
+}
