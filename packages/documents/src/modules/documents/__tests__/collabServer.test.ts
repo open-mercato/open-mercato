@@ -40,6 +40,7 @@ import {
   createCollabHooks,
   DocumentsCollabRedisExtension,
   DOCUMENTS_COLLAB_AUTHORIZATION_TICKET_TIMEOUT_MS,
+  DOCUMENTS_COLLAB_CONTENT_SAVE_MIN_INTERVAL_MS,
   DOCUMENTS_COLLAB_MAX_AWARENESS_FRAME_BYTES,
   DOCUMENTS_COLLAB_MAX_CONTROL_FRAME_BYTES,
   DOCUMENTS_COLLAB_MAX_PENDING_BYTES,
@@ -151,6 +152,35 @@ describe('named version durable collaboration barrier', () => {
     complete()
     await expect(saving).resolves.toBe(true)
     test.document.destroy()
+  })
+
+  it('AC-1: coalesces a burst of save requests for one room into a bounded number of stores', async () => {
+    const test = await fixture()
+    try {
+      const results = await Promise.all(Array.from({ length: 20 }, () => test.save()))
+      expect(results.every(Boolean)).toBe(true)
+      expect(test.persistContent.mock.calls.length).toBeLessThanOrEqual(2)
+    } finally {
+      test.document.destroy()
+    }
+  })
+
+  it('AC-2: spaces sequential forced stores of one room by the minimum save interval', async () => {
+    jest.useFakeTimers()
+    const test = await fixture()
+    try {
+      await expect(test.save()).resolves.toBe(true)
+      expect(test.persistContent).toHaveBeenCalledTimes(1)
+      const second = test.save()
+      await jest.advanceTimersByTimeAsync(DOCUMENTS_COLLAB_CONTENT_SAVE_MIN_INTERVAL_MS - 1)
+      expect(test.persistContent).toHaveBeenCalledTimes(1)
+      await jest.advanceTimersByTimeAsync(1)
+      await expect(second).resolves.toBe(true)
+      expect(test.persistContent).toHaveBeenCalledTimes(2)
+    } finally {
+      jest.useRealTimers()
+      test.document.destroy()
+    }
   })
 
   it('does not mistake a swallowed store failure for persistence', async () => {
