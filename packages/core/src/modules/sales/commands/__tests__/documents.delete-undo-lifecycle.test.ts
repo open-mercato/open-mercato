@@ -235,10 +235,15 @@ describe('sales order lifecycle events on undo and delete', () => {
     expect(emitSalesEventMock).not.toHaveBeenCalled()
   })
 
-  it('undo of a delete recreates a confirmed order and emits sales.order.confirmed, never revived', async () => {
+  it('undo of a delete recreates a confirmed order and emits sales.order.revived then sales.order.confirmed', async () => {
     await undo('sales.orders.delete', 'confirmed', createFakeEm(null))
 
     expect(emitted()).toEqual([
+      {
+        id: 'sales.order.revived',
+        payload: expect.objectContaining({ orderId: ORDER_ID, previousStatus: null, status: 'confirmed' }),
+        options: TRUSTED_OPTIONS,
+      },
       {
         id: 'sales.order.confirmed',
         payload: expect.objectContaining({ orderId: ORDER_ID, previousStatus: null, status: 'confirmed' }),
@@ -253,10 +258,16 @@ describe('sales order lifecycle events on undo and delete', () => {
     expect(emitted().map((event) => event.id)).toEqual(['sales.order.cancelled'])
   })
 
-  it('undo of a delete emits nothing for an order that was neither confirmed nor cancelled', async () => {
+  it('undo of a delete emits sales.order.revived for a live non-confirmed order', async () => {
     await undo('sales.orders.delete', 'draft', createFakeEm(null))
 
-    expect(emitSalesEventMock).not.toHaveBeenCalled()
+    expect(emitted()).toEqual([
+      {
+        id: 'sales.order.revived',
+        payload: expect.objectContaining({ orderId: ORDER_ID, previousStatus: null, status: 'draft' }),
+        options: TRUSTED_OPTIONS,
+      },
+    ])
   })
 
   it('undo of a cancellation emits sales.order.revived and sales.order.confirmed', async () => {

@@ -160,6 +160,7 @@ export class IntegrationState {
 @Entity({ tableName: 'integration_logs' })
 @Index({ properties: ['integrationId', 'organizationId', 'tenantId', 'createdAt'] })
 @Index({ properties: ['level', 'organizationId', 'tenantId', 'createdAt'] })
+@Index({ name: 'integration_logs_created_at_idx', properties: ['createdAt'] })
 export class IntegrationLog {
   [OptionalProps]?: 'runId' | 'scopeEntityType' | 'scopeEntityId' | 'code' | 'payload' | 'createdAt'
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })

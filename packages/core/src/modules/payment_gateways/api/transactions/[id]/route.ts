@@ -4,9 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { IntegrationLogService } from '../../../../integrations/lib/log-service'
-import { GatewayTransaction } from '../../../data/entities'
+import { GatewayPaymentOperation, GatewayTransaction } from '../../../data/entities'
+import { readPaymentOperationReconciliation } from '../../../lib/payment-operation-idempotency'
 import { readGatewayMetadata, readWebhookLog } from '../../../lib/transaction-fields'
 import { paymentGatewaysTag } from '../../openapi'
 
@@ -66,16 +67,33 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   }
 
   const integrationId = `gateway_${transaction.providerKey}`
-  const { items: logRows } = await integrationLogService.query(
-    {
-      integrationId,
-      entityType: 'payment_transaction',
-      entityId: transactionId,
-      page: 1,
-      pageSize: 100,
-    },
-    scope,
-  )
+  const [{ items: logRows }, operationRows] = await Promise.all([
+    integrationLogService.query(
+      {
+        integrationId,
+        entityType: 'payment_transaction',
+        entityId: transactionId,
+        page: 1,
+        pageSize: 100,
+      },
+      scope,
+    ),
+    findWithDecryption(
+      em,
+      GatewayPaymentOperation,
+      {
+        transactionId: transaction.id,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        status: 'succeeded',
+      },
+      { orderBy: { updatedAt: 'desc', id: 'desc' }, limit: 100 },
+      scope,
+    ),
+  ])
+  const reconciliationOperations = operationRows
+    .map(readPaymentOperationReconciliation)
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
 
   return NextResponse.json({
     transaction: {
@@ -110,6 +128,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       payload: row.payload ?? null,
       createdAt: toIsoString(row.createdAt),
     })),
+    reconciliationOperations,
   })
 }
 

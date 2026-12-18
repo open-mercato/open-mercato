@@ -5,5 +5,15 @@
   "cli.init.errors.superadminPasswordPolicy": "Das Superadmin-Passwort für die Produktion erfüllt die konfigurierte Passwortrichtlinie nicht. Flags zum Umgehen der Passwortrichtlinie gelten nur außerhalb der Produktion.",
   "cli.init.errors.superadminPasswordRequired": "Die Produktionsinitialisierung erfordert ein eindeutiges Superadmin-Passwort über OM_INIT_SUPERADMIN_PASSWORD oder --password; integrierte Platzhalter sind nicht zulässig.",
   "cli.init.messages.interruptedAttemptCleared": "♻️  Ein unterbrochener Initialisierungsversuch ohne angelegte Benutzer wurde entfernt.",
-  "cli.init.messages.standaloneDevSuperadminConfig": "Setzen Sie vor yarn dev die Variablen {variables} in der .env-Datei der Anwendung auf die Werte des gerade eingerichteten Superadmin-Kontos."
+  "cli.init.messages.standaloneDevSuperadminConfig": "Setzen Sie vor yarn dev die Variablen {variables} in der .env-Datei der Anwendung auf die Werte des gerade eingerichteten Superadmin-Kontos.",
+  "cli.init.passwordProvided": "wie angegeben",
+  "cli.reset.greenfieldRequiresYes": "Greenfield löscht Daten und Migrationsdateien. Bestätigen Sie mit --yes (-y).",
+  "cli.reset.redisDatabaseFlushed": "   Logische Redis-Datenbank {database} geleert.",
+  "cli.reset.reinstallCancelled": "Neuinstallation abgebrochen.",
+  "cli.reset.reinstallHelp": "Die Neuinstallation fragt im Terminal nach; die Zustimmung ohne Terminal ist in 0.12.x veraltet. Verwenden Sie --yes zur ausdrücklichen Bestätigung.",
+  "cli.reset.reinstallPrompt": "Geben Sie zur Bestätigung der Neuinstallation den Datenbanknamen {database} ein: ",
+  "cli.reset.reinstallRequiresYes": "Ohne Terminal als Standardeingabe erfordert die Neuinstallation --yes.",
+  "cli.reset.reinstallTargetChanged": "Die Datenbank hat sich seit der Vorschau geändert. Prüfen Sie das Ziel und versuchen Sie es erneut.",
+  "cli.reset.reinstallUnattendedDeprecated": "Veraltet: Die unbeaufsichtigte Neuinstallation ohne --yes setzt das angezeigte Ziel während der Kompatibilitätsphase 0.12.x weiterhin zurück; früheste Entfernung: 0.13.0. Ergänzen Sie --yes in Automatisierungen, die diese Datenbank absichtlich zurücksetzen.",
+  "cli.reset.target": "Ziel des Datenbank-Resets: {target}, Schema: {schema}, Tabellen: {tableCount}."
 }

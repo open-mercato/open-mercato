@@ -84,6 +84,11 @@ function createFakeEm(seed: Map<unknown, Row[]>) {
       return undefined
     },
     fork: () => em,
+    async nativeUpdate(entity: unknown, where: Row, data: Row) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
   }
   return { em: em as unknown as EntityManager, storeFor }
 }

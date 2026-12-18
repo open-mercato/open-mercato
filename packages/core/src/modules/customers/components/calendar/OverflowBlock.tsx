@@ -7,7 +7,7 @@ import { Video } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
-import { formatTimeRange, readableTypeColor, resolveEventTone } from './EventBlock'
+import { calendarItemTitle, formatTimeRange, readableTypeColor, resolveEventTone } from './EventBlock'
 import { EventPeekPopover, resolveEventTypeIcon } from './EventPeekPopover'
 import type { CalendarItem } from './types'
 
@@ -34,6 +34,7 @@ export type OverflowBlockProps = {
   nowMs: number
   resolveJoinUrl(location: string | null): string | null
   onOpenChange(open: boolean): void
+  onExternalMutated?(): void
   onJoin(item: CalendarItem): void
   /** Opens the event editor for a listed meeting. A row is that action directly; a viewer's row opens the peek instead. */
   onEdit(item: CalendarItem): void
@@ -78,6 +79,7 @@ export function OverflowBlock({
   nowMs,
   resolveJoinUrl,
   onOpenChange,
+  onExternalMutated,
   onJoin,
   onEdit,
   peekSide = 'right',
@@ -89,7 +91,6 @@ export function OverflowBlock({
   const rangeLabel = formatTimeRange(locale, start, end)
   const conflicted = showConflicts && items.some((item) => conflictIds.has(item.id))
   const highlighted = Boolean(highlightItemId) && items.some((item) => item.id === highlightItemId)
-  const untitled = t('customers.calendar.grid.untitled', 'Untitled')
   // Rows that fit under the "+N more" header; the rest stays behind the disclosure.
   const visibleRows = Math.max(0, Math.floor((height - HEADER_HEIGHT_PX - STACK_EDGE_HEIGHT_PX) / ROW_HEIGHT_PX))
   const previewItems = items.slice(0, visibleRows)
@@ -126,7 +127,7 @@ export function OverflowBlock({
             <span key={item.id} className="flex w-full min-w-0 items-center gap-1.5">
               <TypeIcon item={item} typeIcons={typeIcons} className="size-3" />
               <span className={cn('min-w-0 flex-1 truncate text-overline leading-4', resolveEventTone(item, nowMs).subClassName)}>
-                {item.title || untitled}
+                {calendarItemTitle(item, t)}
               </span>
             </span>
           ))}
@@ -142,9 +143,9 @@ export function OverflowBlock({
         <ul className="flex max-h-80 flex-col gap-0.5 overflow-y-auto">
           {items.map((item) => {
             const rowTone = resolveEventTone(item, nowMs)
-            const title = item.title || untitled
+            const title = calendarItemTitle(item, t)
             const timeRange = formatTimeRange(locale, item.start, item.end)
-            const joinUrl = resolveJoinUrl(item.location)
+            const joinUrl = item.external?.redacted ? null : resolveJoinUrl(item.meetingUrl ?? item.location)
             const conflictDescription = showConflicts ? conflictDescriptions?.get(item.id) : undefined
             const rowClassName = cn(
               'flex min-w-0 flex-1 flex-col items-start gap-0.5 rounded-md px-2 py-1.5 text-start',
@@ -165,7 +166,7 @@ export function OverflowBlock({
             )
             return (
               <li key={item.id} className="flex items-stretch gap-1">
-                {canManage ? (
+                {canManage && !item.external ? (
                   <Button
                     type="button"
                     variant="ghost"
@@ -191,6 +192,10 @@ export function OverflowBlock({
                     typeIcon={typeIcons?.[item.interactionType]}
                     onOpenChange={(next) => setPeekItemId(next ? item.id : null)}
                     onJoin={onJoin}
+                    onExternalMutated={() => {
+                      onOpenChange(false)
+                      onExternalMutated?.()
+                    }}
                     onEdit={onEdit}
                   >
                     <Button

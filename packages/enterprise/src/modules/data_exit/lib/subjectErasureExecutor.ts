@@ -29,6 +29,7 @@ import type {
 import { erasureReportExpiry, resolveDataExitConfig, type DataExitRuntimeConfig } from './config'
 import type { DataExitItemStatus } from './constants'
 import {
+  buildCoverageUnknownBlockers,
   canonicalJson,
   normalizeErasureRefs,
   previewSubjectErasure,
@@ -36,6 +37,8 @@ import {
   type SubjectErasurePreviewBlocker,
 } from './subjectErasurePlanner'
 import {
+  assertKnownSubjectKinds,
+  getCanonicalSubjectKinds,
   getEffectiveErasePhase,
   getOrderedErasureClasses,
   getSupportedEraseModes,
@@ -335,6 +338,7 @@ export async function executeSubjectErasure(
     kind: s.kind,
     id: s.id,
   }))
+  assertKnownSubjectKinds(input.registry, subjects)
   const normalizedIdentifiers: PrivacyIdentifier[] = (input.subjectRequest?.identifiers ?? [])
     .map((entry) => normalizePrivacyIdentifier(entry, input.registry.normalizeModes))
     .filter((entry) => entry.value.length > 0)
@@ -414,6 +418,8 @@ export async function executeSubjectErasure(
   }
 
   // Step 1: Pre-flight dry-run recheck (TOCTOU protection) before ANY lock or write
+  const coverageBlockers = buildCoverageUnknownBlockers(input.registry)
+  const hasCoverageGap = coverageBlockers.length > 0
   const hasOwnerReceipts = Boolean(
     Object.keys(checkpoint.ownerReceipts?.erase ?? {}).length ||
     Object.keys(checkpoint.ownerReceipts?.lock ?? {}).length,
@@ -438,23 +444,29 @@ export async function executeSubjectErasure(
       },
     )
 
-    if (!preflight.canApply || preflight.planDigest !== input.run.planHash) {
+    if (!preflight.canApply || !input.run.planHash || preflight.planDigest !== input.run.planHash) {
       const effectsUncertain = checkpoint.effectsStarted === true
+      const preflightHasCoverageUnknown =
+        hasCoverageGap || preflight.blockers.some((blocker) => blocker.reason === 'coverage_unknown')
       return {
         status: effectsUncertain ? 'incomplete' : 'refused',
         items: orderedItemArray(),
         checkpoint,
         scrubbedSubjectRequest: effectsUncertain ? null : scrubSubjectRequestPii(input.subjectRequest),
         report: null,
-        reportExpiresAt: null,
+        reportExpiresAt: effectsUncertain ? erasureReportExpiry(config, nowFn()) : null,
         blockers: preflight.blockers,
-        errorCode: preflight.canApply ? 'plan_stale' : 'erasure_refused_preflight',
+        errorCode: preflightHasCoverageUnknown
+          ? 'coverage_unknown'
+          : preflight.canApply
+            ? 'plan_stale'
+            : 'erasure_refused_preflight',
         totals: { deleted: 0, anonymized: 0, retained: 0, files: 0, records: 0 },
       }
     }
   }
 
-  if (deps.beginEffects && !await deps.beginEffects(checkpoint)) {
+  if (!hasCoverageGap && deps.beginEffects && !await deps.beginEffects(checkpoint)) {
     return {
       status: 'cancelled',
       items: orderedItemArray(),
@@ -486,7 +498,7 @@ export async function executeSubjectErasure(
     })
   }
 
-  const runtimeBlockers: SubjectErasurePreviewBlocker[] = []
+  const runtimeBlockers: SubjectErasurePreviewBlocker[] = [...coverageBlockers]
   const recordBlockers = (
     dataClass: RegisteredPrivacyClass,
     blockers: ReadonlyArray<Omit<SubjectErasurePreviewBlocker, 'classId' | 'moduleId'>>,
@@ -498,8 +510,8 @@ export async function executeSubjectErasure(
     })))
   }
 
-  // Step 2: lockSubject on root handlers before any domain mutation
-  lockRoots: for (const dataClass of ordered.roots) {
+  // Step 2: lockSubject on root handlers before any domain mutation (skipped when coverage is unknown)
+  lockRoots: for (const dataClass of hasCoverageGap ? [] : ordered.roots) {
     const handler = getAnyHandler(dataClass)
     if (!handler || typeof handler.lockSubject !== 'function') continue
     const matching = subjects.filter((s) => dataClass.subjectKinds.includes(s.kind))
@@ -563,8 +575,11 @@ export async function executeSubjectErasure(
       subjects.length === 0 &&
       normalizedIdentifiers.length > 0 &&
       (dataClass.identifierKinds ?? []).some((kind) => requestedIdKinds.has(kind))
+    const forceEvaluate =
+      dataClass.alwaysEvaluateOnErasure === true &&
+      (subjects.length > 0 || normalizedIdentifiers.length > 0)
 
-    if (matchingSubjects.length === 0 && !matchesByIdentifier) {
+    if (matchingSubjects.length === 0 && !matchesByIdentifier && !forceEvaluate) {
       item.status = 'skipped'
       completedClasses += 1
       return { failed: false }
@@ -738,7 +753,15 @@ export async function executeSubjectErasure(
   }
 
   const domainBlocked = runtimeBlockers.length > 0
-  if (domainBlocked && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0 && !input.existingCheckpoint?.effectsStarted) {
+  const hasCoverageUnknownBlocker =
+    hasCoverageGap || runtimeBlockers.some((blocker) => blocker.reason === 'coverage_unknown')
+  if (
+    domainBlocked &&
+    !hasOwnerReceipts &&
+    !checkpoint.domainEffectsCommitted &&
+    checkpoint.lockedSubjects.length === 0 &&
+    !input.existingCheckpoint?.effectsStarted
+  ) {
     const items = orderedItemArray()
     return {
       status: 'refused',
@@ -748,16 +771,20 @@ export async function executeSubjectErasure(
       report: null,
       reportExpiresAt: null,
       blockers: runtimeBlockers,
-      errorCode: 'erasure_live_blocker',
+      errorCode: hasCoverageUnknownBlocker ? 'coverage_unknown' : 'erasure_live_blocker',
       totals: summarizeTotals(items, checkpoint),
     }
   }
 
   // Step 5: post_erase drivers (ALWAYS run for already-committed refs/files!)
+  const canonicalSubjectKinds = getCanonicalSubjectKinds(input.registry)
+  const canonicalPostSubjects = domainBlocked
+    ? []
+    : subjects.filter((subject) => canonicalSubjectKinds.has(subject.kind))
   const postContext: PrivacyPostEraseContext = {
     scope,
     mode,
-    subjects: domainBlocked ? [] : subjects,
+    subjects: canonicalPostSubjects,
     touchedRefs: checkpoint.touchedRefs,
     deletedRefs: checkpoint.deletedRefs,
     anonymizedRefs: checkpoint.anonymizedRefs,
@@ -788,7 +815,14 @@ export async function executeSubjectErasure(
     item.status = 'running'
     item.errorCode = null
     try {
-      const result = await postHandler.postErase(postContext, {
+      const classPostContext: PrivacyPostEraseContext = {
+        ...postContext,
+        subjects:
+          dataClass.subjectKinds.length > 0
+            ? canonicalPostSubjects.filter((subject) => dataClass.subjectKinds.includes(subject.kind))
+            : canonicalPostSubjects,
+      }
+      const result = await postHandler.postErase(classPostContext, {
         dryRun: false,
         mode,
         fallbackToAnonymize: policy === 'fallback_anonymize',
@@ -851,7 +885,9 @@ export async function executeSubjectErasure(
   )
   const totals = summarizeTotals(items, checkpoint)
 
-  if (hasUnfinished) {
+  if (hasUnfinished || hasCoverageGap || runtimeBlockers.length > 0) {
+    const hasCoverageUnknownFinal =
+      hasCoverageGap || runtimeBlockers.some((blocker) => blocker.reason === 'coverage_unknown')
     return {
       status: 'incomplete',
       items,
@@ -860,7 +896,11 @@ export async function executeSubjectErasure(
       report: null,
       reportExpiresAt,
       blockers: runtimeBlockers,
-      errorCode: runtimeBlockers.length > 0 ? 'erasure_live_blocker' : 'erasure_incomplete',
+      errorCode: hasCoverageUnknownFinal
+        ? 'coverage_unknown'
+        : runtimeBlockers.length > 0
+          ? 'erasure_live_blocker'
+          : 'erasure_incomplete',
       totals,
     }
   }

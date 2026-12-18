@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { AppShell, ApplyBreadcrumb } from '../AppShell'
 import { saveBrandStyle } from '../../theme/brand-style'
 import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
@@ -1600,6 +1600,127 @@ describe('AppShell', () => {
       } finally {
         restore()
       }
+    })
+  })
+
+  describe('sidebar navigation search', () => {
+    const searchDict = {
+      ...dict,
+      'appShell.openMenu': 'Open menu',
+      'appShell.searchNavAria': 'Search navigation',
+      'settings.sections.warehouse': 'Warehouse Ops',
+    }
+
+    afterEach(() => {
+      window.localStorage.removeItem('om:sidebarOpenGroups')
+    })
+
+    it('matches main sidebar group titles case-insensitively, expands collapsed groups, and excludes hidden items', () => {
+      const searchGroups = [
+        ...groups,
+        {
+          id: 'wms',
+          name: 'WMS',
+          items: [
+            {
+              href: '/backend/wms/warehouses',
+              title: 'Warehouses',
+              children: [{ href: '/backend/wms/warehouses/zones', title: 'Zones' }],
+            },
+            { href: '/backend/wms/receiving', title: 'Receiving' },
+            { href: '/backend/wms/debug', title: 'Internal Debug', hidden: true },
+          ],
+        },
+        {
+          id: 'wms-hidden',
+          name: 'WMS Hidden',
+          items: [{ href: '/backend/wms/secret', title: 'Secret', hidden: true }],
+        },
+      ]
+
+      renderWithProviders(
+        <AppShell email="demo@example.com" groups={searchGroups}>
+          <div>Content</div>
+        </AppShell>,
+        { dict: searchDict },
+      )
+
+      const sidebar = screen.getByTestId('sidebar')
+      const wmsToggle = within(sidebar).getByRole('button', { name: 'WMS' })
+      fireEvent.click(wmsToggle)
+      expect(within(sidebar).queryByText('Warehouses')).not.toBeInTheDocument()
+
+      const searchInput = screen.getByLabelText('Search navigation')
+      fireEvent.change(searchInput, { target: { value: '  wms ' } })
+
+      expect(within(sidebar).getByRole('button', { name: 'WMS' })).toHaveAttribute('aria-expanded', 'true')
+      expect(within(sidebar).getByText('Warehouses')).toBeInTheDocument()
+      expect(within(sidebar).getByText('Receiving')).toBeInTheDocument()
+      expect(within(sidebar).queryByText('Internal Debug')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('Zones')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('WMS Hidden')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('Core')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('Users List')).not.toBeInTheDocument()
+
+      fireEvent.change(searchInput, { target: { value: 'roles' } })
+      expect(within(sidebar).getByText('Core')).toBeInTheDocument()
+      expect(within(sidebar).getByText('Roles')).toBeInTheDocument()
+      expect(within(sidebar).queryByText('Users List')).not.toBeInTheDocument()
+      expect(within(sidebar).queryByText('WMS')).not.toBeInTheDocument()
+    })
+
+    it('matches translated section titles and expands collapsed sections in the searchable section sidebar', async () => {
+      mockPathname = '/backend/settings'
+
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          settingsPathPrefixes={['/backend/settings']}
+          settingsSections={[
+            {
+              id: 'warehouse',
+              label: 'Fallback Label',
+              labelKey: 'settings.sections.warehouse',
+              items: [{ id: 'bin-rules', label: 'Bin Rules', href: '/backend/settings/bin-rules' }],
+            },
+            {
+              id: 'security',
+              label: 'Security',
+              items: [{ id: 'audit-log', label: 'Audit Log', href: '/backend/settings/audit-log' }],
+            },
+          ]}
+        >
+          <div>Settings content</div>
+        </AppShell>,
+        { dict: searchDict },
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+      const drawerPanel = document.getElementById('mobile-drawer-tabpanel') as HTMLElement
+      expect(drawerPanel).not.toBeNull()
+
+      const settingsTab = screen.getByRole('tab', { name: 'Settings' })
+      if (settingsTab.getAttribute('aria-selected') !== 'true') {
+        fireEvent.click(settingsTab)
+      }
+
+      const warehouseToggle = await within(drawerPanel).findByRole('button', { name: 'Warehouse Ops' })
+      fireEvent.click(warehouseToggle)
+      expect(within(drawerPanel).queryByText('Bin Rules')).not.toBeInTheDocument()
+
+      const drawerSearch = within(drawerPanel).getByLabelText('Search navigation')
+      fireEvent.change(drawerSearch, { target: { value: 'warehouse' } })
+
+      expect(within(drawerPanel).getByRole('button', { name: 'Warehouse Ops' })).toHaveAttribute('aria-expanded', 'true')
+      expect(within(drawerPanel).getByText('Bin Rules')).toBeInTheDocument()
+      expect(within(drawerPanel).queryByText('Security')).not.toBeInTheDocument()
+      expect(within(drawerPanel).queryByText('Audit Log')).not.toBeInTheDocument()
+
+      // Desktop section sidebar sets hideSearch=true and must remain unfiltered.
+      const desktopSectionAside = screen.getByTestId('appshell-section-sidebar')
+      expect(within(desktopSectionAside).getByText('Security')).toBeInTheDocument()
+      expect(within(desktopSectionAside).getByText('Audit Log')).toBeInTheDocument()
     })
   })
 })

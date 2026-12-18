@@ -449,7 +449,7 @@ async function findCancelledPutawayForReceipt(
   return findOneWithDecryption(
     em,
     PutawayTask,
-    { id, deletedAt: null, status: 'cancelled' },
+    { id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null, status: 'cancelled' },
     undefined,
     scope,
   )
@@ -480,6 +480,7 @@ async function resolveUncommittedStagingPutawayQuantity(
     InventoryBalance,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,
@@ -496,6 +497,7 @@ async function resolveUncommittedStagingPutawayQuantity(
     PutawayTask,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       sourceLocationId: input.sourceLocationId,
       catalogVariantId: input.catalogVariantId,

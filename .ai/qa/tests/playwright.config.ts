@@ -63,19 +63,25 @@ const DEFAULT_TEST_TIMEOUT_MS = 20_000;
 
 // Test budgets are owned here, never by `test.setTimeout` / `describe.configure` in a spec.
 // List a spec (projectRoot-relative path) only when a single test legitimately drives several
-// browser sessions end to end, or bootstraps the whole app inside the Playwright worker, and
-// cannot fit the default budget.
+// browser sessions or scoped tenant fixtures end to end, or bootstraps the whole app inside
+// the Playwright worker, and cannot fit the default budget.
 const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/auth/__integration__/TC-AUTH-046-consent-events-and-panel.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-047-consent-erasure-cli.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-048-user-delete-undo-consent-untouched.spec.ts': 90_000,
   'packages/core/src/modules/auth/__integration__/TC-AUTH-049-consent-idempotency.spec.ts': 90_000,
+  'packages/core/src/modules/auth/__integration__/TC-AUTH-12644-erasure-consent-log.spec.ts': 90_000,
   'packages/content/src/modules/content/__integration__/TC-CONTENT-006-legal-import-cli.spec.ts': 60_000,
   'packages/core/src/modules/customer_accounts/__integration__/TC-AI-INJECT-010-portal-inject.spec.ts': 120_000,
   'packages/core/src/modules/catalog/__integration__/TC-CAT-OMNI-007-variant-persistence-ui.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-12644-exists-tasks.spec.ts': 90_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-8989-root-workload.spec.ts': 60_000,
   'packages/core/src/modules/dashboards/__integration__/TC-DASH-013-seed-defaults-tenant-role.spec.ts': 120_000,
+  'packages/core/src/modules/sales/__integration__/TC-SALES-055-recurrence-scope.spec.ts': 60_000,
+  'packages/core/src/modules/sales/__integration__/TC-SALES-10567-order-undo-audit.spec.ts': 60_000,
+  'packages/core/src/modules/sales/__integration__/TC-SALES-10676-converted-order-search.spec.ts': 60_000,
   'packages/core/src/modules/warranty_claims/__integration__/TC-WC-9743-portal-record-lock-boundary.spec.ts': 180_000,
+  'packages/core/src/modules/wms/__integration__/TC-WMS-004-sales-order-warehouse-assignment.spec.ts': 120_000,
 };
 
 const specPathsByTimeout = new Map<number, string[]>();

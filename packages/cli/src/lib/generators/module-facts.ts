@@ -24,6 +24,14 @@ import {
   type ModuleExtensionSurfaceFacts,
   type ModuleExtensionTargetRef,
 } from '@open-mercato/shared/modules/widgets/extension-points'
+import {
+  privacyClassRetentionPolicySchema,
+  privacyOperationalRetentionScheduleSchema,
+  privacyTableTenantPurgeSchema,
+  type PrivacyClassRetentionPolicy,
+  type PrivacyOperationalRetentionScheduleDeclaration,
+  type PrivacyTableTenantPurgeDeclaration,
+} from '@open-mercato/shared/modules/privacy'
 import { toSnake } from '../utils'
 import { extractCommandIdsFromSource } from './module-registry'
 import { MODULE_CODE_EXTENSIONS } from './scanner'
@@ -277,6 +285,10 @@ export interface ModulePrivacyClassFact {
   capabilities?: string[]
   identifierKinds?: string[]
   retentionSetting?: string
+  labelKey?: string
+  retentionMinDays?: number
+  retentionRecommendedDays?: number | null
+  retentionPolicy?: PrivacyClassRetentionPolicy
   source: ModuleFactSourceRef
 }
 
@@ -290,6 +302,8 @@ export interface ModulePrivacyFact {
   sourcePath: string
   dataClasses: ModulePrivacyClassFact[]
   exemptTables: ModulePrivacyExemptTableFact[]
+  operationalRetention?: PrivacyOperationalRetentionScheduleDeclaration[]
+  tenantPurge?: Record<string, PrivacyTableTenantPurgeDeclaration>
   identifierKinds?: string[]
 }
 
@@ -321,6 +335,7 @@ export interface ModuleFacts {
   factSources?: ModuleFactSourceEntry[]
   ownedContracts?: ModuleOwnedContracts
   privacy?: ModulePrivacyFact
+  dataExit?: { declared: boolean; sourcePath?: string }
   factDiagnostics?: ModuleFactDiagnostic[]
   formSectionContributions?: ModuleFormSectionContributionFact[]
   overrideTargets?: ModuleOverrideTarget[]
@@ -1855,6 +1870,28 @@ function extractEncryptionContracts(
   return dedupeOwnedContractFacts(facts)
 }
 
+function readPrivacyLiteral(expression: ts.Expression | undefined): unknown {
+  if (!expression) return undefined
+  const value = unwrapExpression(expression)
+  if (ts.isStringLiteralLike(value)) return value.text
+  if (ts.isNumericLiteral(value)) return Number(value.text)
+  if (value.kind === ts.SyntaxKind.NullKeyword) return null
+  if (value.kind === ts.SyntaxKind.TrueKeyword) return true
+  if (value.kind === ts.SyntaxKind.FalseKeyword) return false
+  if (ts.isArrayLiteralExpression(value)) return value.elements.map(readPrivacyLiteral)
+  if (ts.isObjectLiteralExpression(value)) {
+    const properties: [string, unknown][] = []
+    for (const property of value.properties) {
+      if (!ts.isPropertyAssignment(property)) continue
+      const key = getPropertyName(property)
+      const entry = readPrivacyLiteral(property.initializer)
+      if (key !== undefined && entry !== undefined) properties.push([key, entry])
+    }
+    return Object.fromEntries(properties)
+  }
+  return undefined
+}
+
 function extractPrivacyFacts(
   privacyFilePath: string | null,
   sourcePath: string | null,
@@ -1899,6 +1936,17 @@ function extractPrivacyFacts(
       const capabilities = (readStringArrayPropertyInitializer(element, 'capabilities') ?? []).sort((a, b) => a.localeCompare(b))
       const identifierKinds = (readStringArrayPropertyInitializer(element, 'identifierKinds') ?? []).sort((a, b) => a.localeCompare(b))
       const retentionSetting = readStringPropertyInitializer(element, 'retentionSetting') ?? undefined
+      const labelKey = readStringPropertyInitializer(element, 'labelKey')
+      const retentionMinDays = readNumericProperty(element, 'retentionMinDays')
+      const recommended = readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionRecommendedDays'))
+      const policy = privacyClassRetentionPolicySchema.safeParse(
+        readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionPolicy')),
+      )
+      const retentionMetadata = {
+        ...(labelKey !== undefined ? { labelKey } : {}),
+        ...(retentionMinDays !== undefined ? { retentionMinDays } : {}),
+        ...(recommended === null || typeof recommended === 'number' ? { retentionRecommendedDays: recommended } : {}),
+      }
       const source: ModuleFactSourceRef = { sourcePath, exportName: 'privacy', line: nodeLine(sourceFile, element) }
 
       dataClasses.push({
@@ -1913,6 +1961,8 @@ function extractPrivacyFacts(
         ...(capabilities.length > 0 ? { capabilities } : {}),
         ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
         ...(retentionSetting ? { retentionSetting } : {}),
+        ...retentionMetadata,
+        ...(policy.success ? { retentionPolicy: policy.data } : {}),
         source,
       })
 
@@ -1928,7 +1978,12 @@ function extractPrivacyFacts(
           ...(subjectKinds.length > 0 ? { subjectKinds } : {}),
           ...(tables.length > 0 ? { tables } : {}),
           ...(derivedStores.length > 0 ? { derivedStores } : {}),
+          ...(supportedEraseModes.length > 0 ? { supportedEraseModes } : {}),
           ...(capabilities.length > 0 ? { capabilities } : {}),
+          ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
+          ...(retentionSetting ? { retentionSetting } : {}),
+          ...retentionMetadata,
+          ...(policy.success ? { retentionPolicy: JSON.stringify(policy.data) } : {}),
         },
       })
     }
@@ -1954,6 +2009,7 @@ function extractPrivacyFacts(
         metadata: {
           entryKind: 'exempt_table',
           table,
+          ...(reason ? { reason } : {}),
         },
       })
     }
@@ -1974,10 +2030,44 @@ function extractPrivacyFacts(
   exemptTables.sort((a, b) => a.table.localeCompare(b.table))
   identifierKinds.sort((a, b) => a.localeCompare(b))
 
+  const operationalRetention: PrivacyOperationalRetentionScheduleDeclaration[] = []
+  const schedules = getObjectPropertyInitializer(declarationObject, 'operationalRetention')
+  for (const element of (schedules && unwrapArrayLiteral(schedules)?.elements) || []) {
+    const parsed = privacyOperationalRetentionScheduleSchema.safeParse(readPrivacyLiteral(element))
+    if (!parsed.success) continue
+    operationalRetention.push(parsed.data)
+    ownedFacts.push({
+      kind: 'privacy',
+      id: `retention:${parsed.data.key}`,
+      source: { sourcePath, exportName: 'privacy', line: nodeLine(sourceFile, element) },
+      metadata: { entryKind: 'operational_retention', schedule: JSON.stringify(parsed.data) },
+    })
+  }
+  const purgeRules: Array<[string, PrivacyTableTenantPurgeDeclaration]> = []
+  const purgeInitializer = getObjectPropertyInitializer(declarationObject, 'tenantPurge')
+  const purgeObject = purgeInitializer && unwrapExpression(purgeInitializer)
+  if (purgeObject && ts.isObjectLiteralExpression(purgeObject)) {
+    for (const property of purgeObject.properties) {
+      if (!ts.isPropertyAssignment(property)) continue
+      const table = getPropertyName(property)
+      const parsed = privacyTableTenantPurgeSchema.safeParse(readPrivacyLiteral(property.initializer))
+      if (!table || !parsed.success) continue
+      purgeRules.push([table, parsed.data])
+      ownedFacts.push({
+        kind: 'privacy',
+        id: `tenant-purge:${table}`,
+        source: { sourcePath, exportName: 'privacy', line: nodeLine(sourceFile, property) },
+        metadata: { entryKind: 'tenant_purge', rule: JSON.stringify(parsed.data) },
+      })
+    }
+  }
+
   const privacyFact: ModulePrivacyFact = {
     sourcePath,
     dataClasses,
     exemptTables,
+    ...(operationalRetention.length ? { operationalRetention } : {}),
+    ...(purgeRules.length ? { tenantPurge: Object.fromEntries(purgeRules) } : {}),
     ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
   }
 
@@ -2273,6 +2363,7 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
   const setupFilePath = resolveConventionFile(moduleRoot, 'setup')
   const encryptionFilePath = resolveConventionFile(moduleRoot, 'encryption')
   const privacyFilePath = resolveConventionFile(moduleRoot, 'privacy')
+  const dataExitFilePath = resolveConventionFile(moduleRoot, 'data-exit')
 
   const portableOf = (filePath: string | null): string | null =>
     filePath ? toPortableSourcePath(moduleRoot, sourceRoot, filePath) : null
@@ -2556,6 +2647,7 @@ export function extractModuleFacts(options: ExtractModuleFactsOptions): ModuleFa
     ...(provenance.factSources.length > 0 ? { factSources: provenance.factSources } : {}),
     ...(ownedContracts ? { ownedContracts } : {}),
     ...(privacyFact ? { privacy: privacyFact } : {}),
+    dataExit: { declared: Boolean(dataExitFilePath), sourcePath: portableOf(dataExitFilePath) ?? undefined },
     ...(formSectionContributions.length ? { formSectionContributions } : {}),
     ...(factDiagnostics.length > 0 ? { factDiagnostics } : {}),
     warnings,
@@ -2606,6 +2698,7 @@ export interface ModuleFactsJsonEntry {
   factSources?: ModuleFactSourceEntry[]
   ownedContracts?: ModuleOwnedContracts
   privacy?: ModulePrivacyFact
+  dataExit?: { declared: boolean; sourcePath?: string }
   factDiagnostics?: ModuleFactDiagnostic[]
   formSectionContributions?: ModuleFormSectionContributionFact[]
   overrideTargets?: ModuleOverrideTarget[]
@@ -2779,8 +2872,10 @@ function renderLookedUpSource(
 
 function renderSafeScalar(value: ModuleFactSafeScalar | ModuleFactSafeScalar[] | undefined): string {
   if (value === undefined || value === null) return '—'
-  if (Array.isArray(value)) return value.length > 0 ? value.map((entry) => String(entry)).join(', ') : '—'
-  return String(value)
+  const sanitize = (entry: ModuleFactSafeScalar): string =>
+    String(entry).replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
+  if (Array.isArray(value)) return value.length > 0 ? value.map(sanitize).join(', ') : '—'
+  return sanitize(value)
 }
 
 function renderOwnedContractMetadata(metadata: ModuleOwnedContractFact['metadata']): string {
@@ -3159,6 +3254,11 @@ function buildModuleFactsSections(
     renderOwnedContractSection('## Setup', owned.setup, context),
     renderOwnedContractSection('## Encryption', owned.encryption, context),
     renderOwnedContractSection('## Privacy', owned.privacy, context),
+    facts.dataExit
+      ? `## Data exit\n\n${facts.dataExit.sourcePath
+        ? renderSourceRefLink({ sourcePath: facts.dataExit.sourcePath }, context)
+        : 'No data-exit declaration found.'}`
+      : '',
     renderDiRegistrationsSection(owned['di-registration'], context),
     renderOwnedContractSection('## Custom entities', owned['custom-entity'], context),
     renderOwnedContractSection('## AI extensions', owned['ai-extension'], context),
@@ -3352,6 +3452,7 @@ export function toModuleFactsJsonEntry(facts: ModuleFacts): ModuleFactsJsonEntry
       ? { ownedContracts: facts.ownedContracts }
       : {}),
     ...(facts.privacy ? { privacy: facts.privacy } : {}),
+    ...(facts.dataExit?.declared ? { dataExit: facts.dataExit } : {}),
     ...(facts.factDiagnostics && facts.factDiagnostics.length > 0
       ? { factDiagnostics: facts.factDiagnostics }
       : {}),

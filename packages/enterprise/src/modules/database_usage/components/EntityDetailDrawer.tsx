@@ -17,6 +17,7 @@ import {
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import {
   formatBytesDecimal,
   formatEstimatedRowsDecimal,
@@ -41,6 +42,7 @@ function retentionBadgeVariant(status: DatabaseUsageRetentionStatus): 'default' 
 export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDetailDrawerProps) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [detail, setDetail] = React.useState<DatabaseUsageEntityDetailDto | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -169,7 +171,7 @@ export function EntityDetailDrawer({ entityId, triggerRef, onClose }: EntityDeta
                   ) : null}
                   <span>
                     {t('database_usage.detail.snapshotAt', 'Snapshot: {timestamp}', {
-                      timestamp: formatSnapshotTimestamp(detail.collectedAt, locale),
+                      timestamp: formatSnapshotTimestamp(detail.collectedAt, locale, dateLocaleSettings),
                     })}
                   </span>
                 </div>

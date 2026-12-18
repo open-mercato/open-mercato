@@ -41,6 +41,8 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
 import { formatDateTime, formatDurationMs } from '../../../components/types'
@@ -379,6 +381,7 @@ function GoldenCase({ state, evalCaseId }: { state: EvalCaseState; evalCaseId: s
 function AssertionResults({ state }: { state: ResultsState }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   if (state.status === 'loading') {
     return (
       <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
@@ -411,7 +414,7 @@ function AssertionResults({ state }: { state: ResultsState }) {
                 </span>
               ) : null}
               <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                {formatDateTime(result.evaluatedAt, locale) ?? '—'}
+                {formatDateTime(result.evaluatedAt, locale, dateLocaleSettings) ?? '—'}
               </span>
             </div>
             <MismatchTable evidence={result.evidence} />
@@ -434,7 +437,10 @@ function AssertionResults({ state }: { state: ResultsState }) {
 export default function AgentEvalRunDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const agentLabels = useAgentLabelMap()
   const suiteRunId = params?.id ?? ''
 
@@ -464,19 +470,34 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ features: [EVAL_EXPORT_FEATURE] }) },
       { fallback: { granted: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
-      const granted = Array.isArray(call.result?.granted) ? call.result.granted : []
+      if (cancelled) return
+      const granted = call.ok && Array.isArray(call.result?.granted) ? call.result.granted : []
       setMayExport(granted.includes(EVAL_EXPORT_FEATURE))
+    }).catch(() => {
+      if (!cancelled) setMayExport(false)
     })
     return () => { cancelled = true }
-  }, [])
+  }, [scopeVersion])
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      loadedRunRef.current = null
+      requestedResultsRef.current.clear()
+      requestedCasesRef.current.clear()
+      setRun(null)
+      setCaseRuns([])
+      setNextCursor(null)
+      setExpandedId(null)
+      setResults({})
+      setEvalCases({})
+    }
     async function load() {
       // Live-driven reloads of an already-rendered suite refetch silently, so the
       // page does not flash a loading state while the operator is reading it.
-      const silent = loadedRunRef.current === suiteRunId
+      const silent = !scopeChanged && loadedRunRef.current === suiteRunId
       if (!silent) setIsLoading(true)
       setError(null)
       const call = await apiCall<EvalRunDetailResponse>(
@@ -486,6 +507,10 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
       )
       if (cancelled) return
       if (!call.ok || !call.result?.run) {
+        loadedRunRef.current = null
+        setRun(null)
+        setCaseRuns([])
+        setNextCursor(null)
         setError(t('agent_orchestrator.evalRuns.detail.error'))
         setIsLoading(false)
         return
@@ -499,10 +524,11 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
     }
     if (suiteRunId) void load()
     return () => { cancelled = true }
-  }, [t, suiteRunId, reloadToken])
+  }, [t, suiteRunId, reloadToken, scopeVersion])
 
   const loadMore = React.useCallback(async () => {
     if (!nextCursor) return
+    const reqScope = lastScopeVersionRef.current
     setIsLoadingMore(true)
     const params = new URLSearchParams({ pageSize: String(CASE_RUN_PAGE_SIZE), after: nextCursor })
     const call = await apiCall<EvalRunDetailResponse>(
@@ -510,6 +536,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
       undefined,
       { fallback: {} },
     )
+    if (reqScope !== lastScopeVersionRef.current) return
     if (!call.ok) {
       flash(t('agent_orchestrator.evalRuns.detail.loadMoreError'), 'error')
       setIsLoadingMore(false)
@@ -540,6 +567,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
 
   const loadEvalCase = React.useCallback((evalCaseId: string) => {
     if (!evalCaseId || requestedCasesRef.current.has(evalCaseId)) return
+    const reqScope = lastScopeVersionRef.current
     requestedCasesRef.current.add(evalCaseId)
     setEvalCases((current) => ({ ...current, [evalCaseId]: { status: 'loading', evalCase: null } }))
     void (async () => {
@@ -548,6 +576,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
         undefined,
         { fallback: {} },
       )
+      if (reqScope !== lastScopeVersionRef.current) return
       const mapped = call.ok && call.result ? mapEvalCase(call.result) : null
       if (!mapped) {
         // Dropped from the requested set so collapsing and re-expanding retries.
@@ -565,6 +594,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
     setExpandedId((current) => (current === caseRunId ? null : caseRunId))
     if (!isFileSet) loadEvalCase(evalCaseId)
     if (requestedResultsRef.current.has(caseRunId)) return
+    const reqScope = lastScopeVersionRef.current
     requestedResultsRef.current.add(caseRunId)
     setResults((current) => ({ ...current, [caseRunId]: { status: 'loading', items: [] } }))
     void (async () => {
@@ -573,6 +603,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
         undefined,
         { fallback: { items: [] } },
       )
+      if (reqScope !== lastScopeVersionRef.current) return
       if (!call.ok) {
         // Dropped from the requested set so the operator can retry by collapsing
         // and re-expanding the row.
@@ -720,11 +751,11 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                     <p className="mt-0.5 font-mono text-xs text-muted-foreground">{run.agentDefinitionId}</p>
                     <p className="mt-0.5 text-sm text-muted-foreground">
                       {t('agent_orchestrator.evalRuns.detail.startedAt', undefined, {
-                        value: formatDateTime(run.startedAt ?? run.createdAt, locale) ?? '—',
+                        value: formatDateTime(run.startedAt ?? run.createdAt, locale, dateLocaleSettings) ?? '—',
                       })}
                       {run.finishedAt
                         ? ` · ${t('agent_orchestrator.evalRuns.finishedAt', undefined, {
-                            value: formatDateTime(run.finishedAt, locale) ?? '—',
+                            value: formatDateTime(run.finishedAt, locale, dateLocaleSettings) ?? '—',
                           })}`
                         : ''}
                     </p>

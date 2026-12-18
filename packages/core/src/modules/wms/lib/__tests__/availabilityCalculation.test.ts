@@ -64,6 +64,19 @@ function makeQuery(items: AvailabilityQuery['items'], overrides: Partial<Availab
 }
 
 describe('computeAvailability — sellable quantity (R1)', () => {
+  it('only sums balances belonging to a live warehouse in the same scope', async () => {
+    const { em, execute } = makeEm()
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery([
+      { catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 },
+    ]))
+
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringMatching(/join wms_warehouses w\s+on w\.id = b\.warehouse_id\s+and w\.tenant_id = b\.tenant_id\s+and w\.organization_id = b\.organization_id\s+and w\.deleted_at is null/),
+      [ORG, TENANT, 'v1', 'staging', 'dock'],
+    )
+  })
+
   it('subtracts safety stock once per variant after aggregating across 4 locations with asymmetric balances', async () => {
     const { em } = makeEm({
       balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '20' }],
@@ -315,6 +328,13 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
     expect(params).toEqual([ORG, TENANT, 'v1', 'wh-1', 'loc-1', 'staging', 'dock'])
   })
 
+  it('excludes balances on an archived location from the balance aggregation', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
+    await loadBalanceAggregates(em, TENANT, ORG, ['v1'])
+    const sql = String(execute.mock.calls[0][0]).replace(/\s+/g, ' ')
+    expect(sql).toContain('and loc.deleted_at is null')
+  })
+
   it('treats an empty warehouseIds like an omitted one: no warehouse filter', async () => {
     const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '7' }] })
     const resolveMany = jest.fn().mockResolvedValue([overlay()])
@@ -323,7 +343,7 @@ describe('computeAvailability — Phase 2 alignment (A2)', () => {
       { warehouseIds: [] },
     ))
     const balanceCall = execute.mock.calls.find(([sql]) => typeof sql === 'string' && sql.includes('wms_inventory_balances'))
-    expect(String(balanceCall?.[0])).not.toMatch(/b\.warehouse_id/i)
+    expect(String(balanceCall?.[0])).not.toMatch(/b\.warehouse_id in/i)
     expect(balanceCall?.[1]).toEqual([ORG, TENANT, 'v1', 'staging', 'dock'])
   })
 })
@@ -524,5 +544,23 @@ describe('computeAvailability — no policy service registered (availability eje
     expect(result.byItem['p1:v1'].state).toBe('in_stock')
     expect(result.byItem['p2:v2'].state).toBe('not_tracked')
     expect(result.byItem['p2:v2'].canFulfil).toBe(true)
+  })
+})
+
+describe('computeAvailability — lot eligibility', () => {
+  it('aggregates only balances whose lot reserve would allocate from', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '5' }] })
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery([
+      { catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 },
+    ]))
+    const balanceCall = execute.mock.calls.find(([sql]) => String(sql).includes('wms_inventory_balances'))
+    const balanceSql = String(balanceCall?.[0] ?? '').replace(/\s+/g, ' ')
+    expect(balanceSql).toContain(
+      'left join wms_inventory_lots l on l.id = b.lot_id and l.deleted_at is null and l.organization_id = b.organization_id and l.tenant_id = b.tenant_id',
+    )
+    expect(balanceSql).toContain(
+      "(b.lot_id is null or (l.status = 'available' and (l.expires_at is null or l.expires_at > now())))",
+    )
   })
 })

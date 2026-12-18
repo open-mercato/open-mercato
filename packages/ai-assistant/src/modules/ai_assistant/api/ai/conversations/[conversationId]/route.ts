@@ -85,8 +85,10 @@ export const openApi: OpenApiRouteDoc = {
         'View-only callers can delete only their own conversations. Callers with ' +
         '`ai_assistant.conversations.manage` can delete conversations in the same tenant/organization. ' +
         'Marks the conversation row and every undeleted message row with a `deleted_at` timestamp ' +
-        'in one transaction. The transcript remains in the database for audit/restore until a future ' +
-        'retention worker hard-deletes it.',
+        'in one transaction. The transcript remains in the database for audit/restore until the ' +
+        'operational retention worker (`ai_assistant:retention-prune`) hard-deletes soft-deleted ' +
+        'conversations with their participants and messages after ' +
+        '`OM_AI_ASSISTANT_AI_CHAT_CONVERSATIONS_RETENTION_DAYS` (default 30 days; `0` disables).',
       responses: [
         {
           status: 200,

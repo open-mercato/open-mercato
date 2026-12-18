@@ -1762,6 +1762,7 @@ test('documents-multi-instance gates each suite on its package and core-timezone
     'Run advisory lock suite against real Postgres': ['shared'],
     'Run integrations module suites against real Postgres': ['core'],
     'Run Discord auto-reply repeat-delivery suite against real Postgres': ['channel-discord'],
+    'Run calendar sync and provider webhook suites against real Postgres': ['calendar-sync', 'enterprise-channel-google-calendar'],
     'Run checkout migration suite against real Postgres': ['checkout'],
     'Run webhook delivery claim suite against real Postgres': ['webhooks'],
     'Install Redis durability test client': ['webhooks', 'queue'],

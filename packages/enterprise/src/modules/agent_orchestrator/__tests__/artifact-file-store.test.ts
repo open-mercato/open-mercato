@@ -64,6 +64,22 @@ describe('artifactFileStore — deleteArtifactBytes', () => {
     expect(blobs.has('f-1')).toBe(false)
   })
 
+  it('treats NoSuchKey and 404 errors as idempotent deletion success', async () => {
+    const errors = [
+      Object.assign(new Error('missing'), { name: 'NoSuchKey' }),
+      Object.assign(new Error('not found'), { code: 'NotFound' }),
+      Object.assign(new Error('gone'), { $metadata: { httpStatusCode: 404 } }),
+    ]
+    for (const error of errors) {
+      const remove = jest.fn(async () => { throw error })
+      const container = makeContainer({
+        storageService: { _resolveService: async () => ({ delete: remove }) },
+      })
+      await expect(deleteArtifactBytes(container, SCOPE, 'f-1')).resolves.toBeUndefined()
+      expect(remove).toHaveBeenCalledWith({ key: 'f-1', scope: SCOPE })
+    }
+  })
+
   it('propagates a scoped storage delete failure', async () => {
     const failure = new Error('storage outage')
     const remove = jest.fn(async () => { throw failure })

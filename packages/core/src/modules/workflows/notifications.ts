@@ -1,4 +1,6 @@
 import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { gateTaskAction } from './lib/task-visibility-request'
 import { buildTaskQuickCompleteAction, TASK_COMPLETE_REQUIRED_FEATURE } from './lib/task-quick-action'
 
 const taskDeepLink = '/backend/tasks/{sourceEntityId}'
@@ -23,7 +25,25 @@ export const notificationTypes: NotificationTypeDefinition[] = [
     severity: 'info',
     actions: [viewTaskAction],
     optionalActions: [
-      { ...buildTaskQuickCompleteAction(), requiredFeatures: [TASK_COMPLETE_REQUIRED_FEATURE] },
+      {
+        ...buildTaskQuickCompleteAction(),
+        requiredFeatures: [TASK_COMPLETE_REQUIRED_FEATURE],
+        mutationGuard: {
+          resourceKind: 'workflows.user_task',
+          async authorize(taskId, { auth, container, selectedOrganizationId }) {
+            if (!auth?.tenantId || !selectedOrganizationId) return false
+            const gate = await gateTaskAction({
+              container,
+              em: container.resolve<EntityManager>('em'),
+              auth: { userId: auth.sub, tenantId: auth.tenantId, roleNames: auth.roles ?? [] },
+              taskId,
+              organizationId: selectedOrganizationId,
+              requireOwnership: true,
+            })
+            return gate.allowed
+          },
+        },
+      },
     ],
     linkHref: taskDeepLink,
     expiresAfterHours: 168, // 7 days
