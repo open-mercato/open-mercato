@@ -53,6 +53,35 @@ graph TB
     Cache -.-> CRUD
 ```
 
+## Authentication modes
+
+The catch-all dispatcher enforces `requireAuth` on each module API method. You can use a flat metadata object when all methods share one policy.
+
+| Mode | Behavior |
+| --- | --- |
+| Omitted or `true` | Requires staff authentication. Use `requireFeatures` for staff authorization. |
+| `false` | Preserves legacy public and handler-managed authentication behavior. |
+| `'customer'` | Requires a valid customer session. The handler receives `context.customerAuth`. |
+| `'scim'` | Requires a valid SCIM credential and an eligible SSO configuration. The handler receives `context.scimContext`. The SSO module must be enabled. |
+| `'custom'` | The route implements its own authentication, such as a signed webhook. |
+
+```typescript
+import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import type { ApiMethodAuthMetadata } from '@open-mercato/shared/modules/api-auth'
+
+export const metadata = {
+  GET: { requireAuth: 'customer' },
+} satisfies Record<'GET', ApiMethodAuthMetadata>
+
+export async function GET(_request: Request, context: { customerAuth: CustomerAuthContext }) {
+  return Response.json({ id: context.customerAuth.sub })
+}
+```
+
+Customer and SCIM handlers keep their resource and feature checks. Their authentication context includes the verified scope. Staff authorization metadata such as `requireFeatures` applies only to the legacy boolean and default policies. A `beforeAuth` hook on a customer or SCIM method can return an error response to reject a request before verification.
+
+Run `yarn audit:auth-routes` to list the authentication modes for module API routes discovered in the app's enabled modules. During generation, a TypeScript customer route must import customer auth. A portal route that uses `false` produces an advisory warning.
+
 ## Core Components
 
 ### 1. CRUD Factory

@@ -1,3 +1,4 @@
+import { isAlternativeApiAuth, readApiAuthMode, readApiMethodMetadata } from '../../modules/api-auth'
 // Phase 1 of spec 2026-04-27-ai-tools-api-backed-dry-refactor.md.
 //
 // In-process API operation runner used by typed AI tools to reuse existing
@@ -75,7 +76,6 @@ type ResolvedHandler = (req: Request, ctx?: { params: RouteMatchParams }) => Pro
 type LoadedRouteModule = Record<string, unknown>
 
 type MethodMetadata = {
-  requireAuth?: boolean
   requireFeatures?: string[]
   /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
   legacyRequireFeatures?: string[][]
@@ -173,16 +173,9 @@ function pickHandler(entry: ApiRouteManifestEntry, mod: LoadedRouteModule, metho
 }
 
 function extractMethodMetadata(metadata: unknown, method: AiApiHttpMethod): MethodMetadata | null {
-  if (!metadata || typeof metadata !== 'object') return null
-  const record = metadata as Record<string, unknown>
-  const perMethod = record[method]
-  const source: Record<string, unknown> = perMethod && typeof perMethod === 'object'
-    ? (perMethod as Record<string, unknown>)
-    : record
+  const source = readApiMethodMetadata(metadata, method)
+  if (!source) return null
   const result: MethodMetadata = {}
-  if (typeof source.requireAuth === 'boolean') {
-    result.requireAuth = source.requireAuth
-  }
   if (Array.isArray(source.requireFeatures)) {
     const features = source.requireFeatures.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
     if (features.length > 0) result.requireFeatures = features
@@ -333,6 +326,10 @@ export function createAiApiOperationRunner(
         ) as AiApiOperationResponse<T>
       }
 
+      const authMode = readApiAuthMode(readApiMethodMetadata(mod.metadata, method)?.requireAuth)
+      if (isAlternativeApiAuth(authMode) || authMode === 'invalid') {
+        return failure(403, 'Route authentication is unavailable to staff tools') as AiApiOperationResponse<T>
+      }
       const methodMetadata = extractMethodMetadata(mod.metadata, method)
       const routeFeatures = methodMetadata?.requireFeatures ?? []
       const isMutation = MUTATION_METHODS.has(method)
