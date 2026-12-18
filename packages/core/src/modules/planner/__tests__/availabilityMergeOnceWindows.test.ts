@@ -59,4 +59,17 @@ describe('getMergedAvailabilityWindows once rules', () => {
       { id: 'closed', rrule: 'DTSTART:20261223T110000Z\nDURATION:PT24H\nRRULE:FREQ=DAILY;COUNT=1', timezone, kind: 'unavailability' },
     ])).toEqual([])
   })
+
+  it.each(['availability', 'unavailability'] as const)('leaves weekly hours in place when a once %s is excluded', (kind) => {
+    expect(merge([
+      thursdayHours,
+      {
+        id: 'excluded-override',
+        rrule: 'DTSTART:20261223T200000Z\nDURATION:PT3H\nRRULE:FREQ=DAILY;COUNT=1',
+        timezone,
+        kind,
+        exdates: ['2026-12-24'],
+      },
+    ])).toEqual([{ start: '2026-12-23T19:00:00.000Z', end: '2026-12-24T05:00:00.000Z' }])
+  })
 })

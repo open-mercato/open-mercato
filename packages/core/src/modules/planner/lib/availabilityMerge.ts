@@ -223,7 +223,7 @@ export function getMergedAvailabilityWindows(params: {
 
   const overrideDays = new Map<string, { kind: AvailabilityKind }>()
   parsedRules
-    .filter(({ parsed }) => parsed.repeat === 'once')
+    .filter(({ parsed, rule }) => parsed.repeat === 'once' && !shouldExcludeOccurrence(parsed.startAt, rule.exdates, rule.timezone))
     .forEach(({ rule, parsed }) => {
       const dayKey = dayKeyForRule(parsed.startAt, rule.timezone)
       const overrideKey = `${rule.timezone ?? 'UTC'}|${dayKey}`

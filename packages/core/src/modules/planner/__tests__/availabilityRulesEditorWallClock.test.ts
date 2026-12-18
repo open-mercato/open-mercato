@@ -25,11 +25,27 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 import { buildZonedWeeklyRrule } from '../lib/availabilityTimezone'
-import { resolveRuleWallWindow } from '../components/availabilityRulesEditorState'
+import { buildWeeklyPayload, resolveRuleWallWindow } from '../components/availabilityRulesEditorState'
 
 const MONDAY = 1
 const FROM_WINTER = new Date('2026-01-14T12:00:00Z')
 const FROM_SUMMER = new Date('2026-07-15T12:00:00Z')
+
+describe('buildWeeklyPayload', () => {
+  it('keeps a valid Warsaw window during the New York spring clock change', () => {
+    const from = new Date('2026-03-07T17:00:00Z')
+    jest.useFakeTimers({ now: from })
+    try {
+      const windows = [{ start: '02:30', end: '03:00' }]
+      const payload = buildWeeklyPayload([windows])
+      expect(payload).toEqual([{ weekday: 0, start: '02:30', end: '03:00' }])
+      expect(payload.map(({ weekday, start, end }) => buildZonedWeeklyRrule(weekday, start, end, 'Europe/Warsaw', from)))
+        .toEqual(['DTSTART:20260308T013000Z\nDURATION:PT30M\nRRULE:FREQ=WEEKLY;BYDAY=SU'])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+})
 
 describe('buildZonedWeeklyRrule', () => {
   it('anchors a Europe/Warsaw Monday 09:00–17:00 at 09:00 Warsaw time in winter', () => {

@@ -41,10 +41,13 @@ import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { Calendar, Clock, List, PencilLine, Plus, Trash2 } from 'lucide-react'
 import { buildZonedWeeklyRrule } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import {
+  buildWeeklyPayload,
+  parseTimeInput,
   resolveRuleSetSelectValue,
   resolveRuleWallWindow,
   requiresResetConfirmation,
   selectCustomRuleIdsToDelete,
+  type TimeWindow,
 } from './availabilityRulesEditorState'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
@@ -113,7 +116,6 @@ export type AvailabilityRulesEditorProps = {
   allowUnavailability?: boolean
 }
 
-type TimeWindow = { start: string; end: string }
 type RuleSetFormValues = {
   name: string
 }
@@ -244,24 +246,6 @@ function parseDateInput(value: string): Date | null {
   return date
 }
 
-function parseTimeInput(value: string): { hours: number; minutes: number } | null {
-  const [hours, minutes] = value.split(':').map((part) => Number(part))
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return null
-  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null
-  return { hours, minutes }
-}
-
-function toDateForWeekday(weekday: number, time: string): Date | null {
-  const parsed = parseTimeInput(time)
-  if (!parsed) return null
-  const now = new Date()
-  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const diff = (weekday - base.getDay() + 7) % 7
-  const target = new Date(base.getTime() + diff * 24 * 60 * 60 * 1000)
-  target.setHours(parsed.hours, parsed.minutes, 0, 0)
-  return target
-}
-
 function toDateForDay(value: string, time: string): Date | null {
   if (!value) return null
   const parsed = parseTimeInput(time)
@@ -282,7 +266,7 @@ function getWindowError(window: TimeWindow, labels: { windowErrorRequired: strin
   const start = parseTimeInput(window.start)
   const end = parseTimeInput(window.end)
   if (!start || !end) return labels.windowErrorRequired
-  if (start.hours > end.hours || (start.hours === end.hours && start.minutes >= end.minutes)) {
+  if (start.minutesOfDay >= end.minutesOfDay) {
     return labels.windowErrorRange
   }
   return null
@@ -349,23 +333,6 @@ function buildWeeklyDraft(rules: AvailabilityRule[]): WeeklyWindows {
 function serializeWeeklyWindows(windows: WeeklyWindows): string {
   const payload = windows.map((dayWindows) => dayWindows.map((window) => ({ start: window.start, end: window.end })))
   return JSON.stringify(payload)
-}
-
-function buildWeeklyPayload(windows: WeeklyWindows): Array<{ weekday: number; start: string; end: string }> {
-  const payload: Array<{ weekday: number; start: string; end: string }> = []
-  const seen = new Set<string>()
-  windows.forEach((dayWindows, day) => {
-    dayWindows.forEach((window) => {
-      const start = toDateForWeekday(day, window.start)
-      const end = toDateForWeekday(day, window.end)
-      if (!start || !end || start >= end) return
-      const key = `${day}:${window.start}:${window.end}`
-      if (seen.has(key)) return
-      seen.add(key)
-      payload.push({ weekday: day, start: window.start, end: window.end })
-    })
-  })
-  return payload
 }
 
 export function AvailabilityRulesEditor({
@@ -1247,6 +1214,10 @@ export function AvailabilityRulesEditor({
     if (isReadOnly) return
     const name = values.name.trim()
     const timezoneValue = timezone
+    const weeklyWindows = buildWeeklyPayload(normalizeWeeklyWindows(weeklyWindowsRef.current))
+    const anchorFrom = new Date()
+    const rrules = weeklyWindows.map((window) => buildZonedWeeklyRrule(window.weekday, window.start, window.end, timezoneValue, anchorFrom))
+    if (!rrules.every((rrule) => rrule !== null)) throw new Error(listLabels.ruleSetCreateError)
     const response = await createCrud('planner/availability-rule-sets', {
       name,
       timezone: timezoneValue,
@@ -1254,22 +1225,15 @@ export function AvailabilityRulesEditor({
     }, { errorMessage: listLabels.ruleSetCreateError })
     const id = typeof response.result?.id === 'string' ? response.result.id : null
     if (!id) throw new Error(listLabels.ruleSetCreateError)
-    const creations: Array<Promise<unknown>> = []
-    const weeklyWindows = buildWeeklyPayload(normalizeWeeklyWindows(weeklyWindowsRef.current))
-    const anchorFrom = new Date()
-    weeklyWindows.forEach((window) => {
-      const rrule = buildZonedWeeklyRrule(window.weekday, window.start, window.end, timezoneValue, anchorFrom)
-      if (!rrule) return
-      creations.push(createCrud('planner/availability', {
-        subjectType: 'ruleset',
-        subjectId: id,
-        timezone: timezoneValue,
-        rrule,
-        exdates: [],
-        kind: 'availability',
-        note: null,
-      }, { errorMessage: listLabels.ruleSetCreateError }))
-    })
+    const creations: Array<Promise<unknown>> = rrules.map((rrule) => createCrud('planner/availability', {
+      subjectType: 'ruleset',
+      subjectId: id,
+      timezone: timezoneValue,
+      rrule,
+      exdates: [],
+      kind: 'availability',
+      note: null,
+    }, { errorMessage: listLabels.ruleSetCreateError }))
     if (dateSpecificRules.length) {
       dateSpecificRules.forEach((rule) => {
         creations.push(createCrud('planner/availability', {
@@ -1419,6 +1383,9 @@ export function AvailabilityRulesEditor({
           body: JSON.stringify(payload),
         }, { errorMessage: listLabels.saveDateError }))
       } else {
+        const anchorFrom = new Date()
+        const rrules = validWindows.map((window) => buildZonedWeeklyRrule(editorWeekday, window.start, window.end, timezone, anchorFrom))
+        if (!rrules.every((rrule) => rrule !== null)) throw new Error(listLabels.saveDateError)
         const rulesToDelete = editorRules
         const uniqueRulesById = new Map(rulesToDelete.map((rule) => [rule.id, rule]))
         await Promise.all(
@@ -1428,22 +1395,15 @@ export function AvailabilityRulesEditor({
           )),
         )
 
-        const creations: Array<Promise<unknown>> = []
-        const anchorFrom = new Date()
-        validWindows.forEach((window) => {
-          const rrule = buildZonedWeeklyRrule(editorWeekday, window.start, window.end, timezone, anchorFrom)
-          if (!rrule) return
-          creations.push(createCrud('planner/availability', {
-            subjectType: subjectForRules,
-            subjectId: subjectIdForRules,
-            timezone,
-            rrule,
-            exdates: [],
-            kind: 'availability',
-            note: null,
-          }, { errorMessage: listLabels.saveDateError }))
-        })
-        await Promise.all(creations)
+        await Promise.all(rrules.map((rrule) => createCrud('planner/availability', {
+          subjectType: subjectForRules,
+          subjectId: subjectIdForRules,
+          timezone,
+          rrule,
+          exdates: [],
+          kind: 'availability',
+          note: null,
+        }, { errorMessage: listLabels.saveDateError })))
       }
       flash(listLabels.saveDateSuccess, 'success')
       setEditorOpen(false)

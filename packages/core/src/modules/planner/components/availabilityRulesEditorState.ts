@@ -38,6 +38,32 @@ export function requiresResetConfirmation(rules: AvailabilityRuleRef[]): boolean
   return rules.length > 0
 }
 
+export type TimeWindow = { start: string; end: string }
+
+export function parseTimeInput(value: string): { hours: number; minutes: number; minutesOfDay: number } | null {
+  const [hours, minutes] = value.split(':').map((part) => Number(part))
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return null
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null
+  return { hours, minutes, minutesOfDay: hours * 60 + minutes }
+}
+
+export function buildWeeklyPayload(windows: TimeWindow[][]): Array<TimeWindow & { weekday: number }> {
+  const payload: Array<TimeWindow & { weekday: number }> = []
+  const seen = new Set<string>()
+  windows.forEach((dayWindows, weekday) => {
+    dayWindows.forEach((window) => {
+      const start = parseTimeInput(window.start)
+      const end = parseTimeInput(window.end)
+      if (!start || !end || start.minutesOfDay >= end.minutesOfDay) return
+      const key = `${weekday}:${window.start}:${window.end}`
+      if (seen.has(key)) return
+      seen.add(key)
+      payload.push({ weekday, start: window.start, end: window.end })
+    })
+  })
+  return payload
+}
+
 export type AvailabilityRuleWallWindow = {
   repeat: AvailabilityRepeat
   weekday: number
