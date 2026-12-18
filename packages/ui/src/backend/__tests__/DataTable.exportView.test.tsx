@@ -133,6 +133,36 @@ it('supplies the current view to explicit URL builders and preserves the legacy 
   }
 })
 
+it.each([
+  [422, 'EXPORT_SORT_ROW_CAP_EXCEEDED', 'Too many rows to export with this sort. Narrow your filters or sort by a non-encrypted column, such as ID.'],
+  [422, 'OTHER_FAILURE', 'Could not export the data. Please try again.'],
+  [500, 'EXPORT_SORT_ROW_CAP_EXCEEDED', 'Could not export the data. Please try again.'],
+])('reports CRUD export failure (%s, %s) in the current page', async (status, code, message) => {
+  const href = '/api/customers/companies?exportScope=full&format=csv'
+  const browser = window as Window & { __omOriginalFetch?: typeof fetch }
+  const previousFetch = browser.__omOriginalFetch
+  const fetchMock = jest.fn(async (input: RequestInfo | URL) => (
+    String(input).endsWith(href)
+      ? new Response(JSON.stringify({ code }), { status, headers: { 'content-type': 'application/json' } })
+      : new Response('{}')
+  ))
+  const open = jest.spyOn(window, 'open').mockImplementation(() => null)
+  const listener = jest.fn()
+  browser.__omOriginalFetch = fetchMock
+  window.addEventListener('flash', listener)
+  try {
+    mountTable({ full: { getUrl: () => href } })
+    await chooseFormat()
+    expect(fetchMock).toHaveBeenCalledWith(new URL(href, window.location.href), expect.anything())
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ detail: { message, type: 'error' } }))
+    expect(open).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener('flash', listener)
+    open.mockRestore()
+    browser.__omOriginalFetch = previousFetch
+  }
+})
+
 it('keeps distinct values when an explicit ID matches another visible column’s nested accessor key', async () => {
   const prepare = jest.fn(() => null)
   const uppercase = jest.fn((row: (typeof data)[number]) => row.customer.name.toUpperCase())

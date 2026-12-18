@@ -819,6 +819,10 @@ export default function ProcessDefinitionsPage() {
 
   if (canManage && mode !== 'list') {
     const isEdit = mode === 'edit' && editing
+    const closeForm = () => {
+      setMode('list')
+      setEditing(null)
+    }
     const initialValues: Partial<FormValues> = isEdit
       ? {
           id: editing!.id,
@@ -862,7 +866,11 @@ export default function ProcessDefinitionsPage() {
               entityIds={[ENTITY_ID]}
               schema={formSchema}
               submitLabel={t('agent_orchestrator.processDefinitions.form.submit')}
-              cancelHref="/backend/processes/definitions"
+              extraActions={(
+                <Button type="button" variant="outline" onClick={closeForm}>
+                  {t('ui.forms.actions.cancel')}
+                </Button>
+              )}
               disableOptimisticLock
               onSubmit={async (values) => {
                 const body = buildBody(values)
@@ -880,8 +888,7 @@ export default function ProcessDefinitionsPage() {
                   throw err
                 }
                 flash(t('agent_orchestrator.processDefinitions.flash.saved'), 'success')
-                setMode('list')
-                setEditing(null)
+                closeForm()
                 await load()
               }}
             />

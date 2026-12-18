@@ -84,14 +84,15 @@ export default function ModelPricingPage() {
     if (debouncedQuery) params.set('q', debouncedQuery)
     if (provider !== 'all') params.set('provider', provider)
     if (refresh) params.set('refresh', 'true')
-    const call = await apiCall<CatalogResponse>(`${CATALOG_URL}?${params.toString()}`)
-    if (call.ok && call.result) {
+    const call = await apiCall<CatalogResponse>(`${CATALOG_URL}?${params.toString()}`).catch(() => null)
+    if (call?.ok && call.result) {
       setData(call.result)
       setError(null)
     } else {
       setError(t('agent_orchestrator.pricing.loadError'))
     }
     setLoading(false)
+    return call?.ok ? call.result : null
   }, [t, scope, page, pageSize, debouncedQuery, provider])
 
   React.useEffect(() => { void load() }, [load])
@@ -101,6 +102,13 @@ export default function ModelPricingPage() {
     if (!refreshed) return
     setSelected((current) => (current ? refreshed.find((entry) => entry.key === current.key) ?? current : current))
   }, [data])
+
+  const refreshAfterRetire = React.useCallback(async (modelKey: string) => {
+    const refreshed = await load()
+    setSelected((current) => current?.key === modelKey
+      ? refreshed?.items?.find((entry) => entry.key === modelKey) ?? null
+      : current)
+  }, [load])
 
   const syncNow = React.useCallback(async () => {
     setSyncing(true)
@@ -426,7 +434,7 @@ export default function ModelPricingPage() {
         canManage={canManageOverrides}
         onOpenChange={(open) => { if (!open) setSelected(null) }}
         onAddVersion={(value) => openOverride(value)}
-        onChanged={() => void load()}
+        onChanged={() => selected ? refreshAfterRetire(selected.key) : undefined}
       />
       <PriceDiscrepanciesDrawer
         open={discrepanciesOpen}

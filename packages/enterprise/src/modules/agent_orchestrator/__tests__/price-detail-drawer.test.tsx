@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../i18n/en.json'
 import { PriceDetailDrawer } from '../backend/settings/model-pricing/PriceDetailDrawer'
@@ -104,8 +104,10 @@ beforeEach(() => {
 })
 
 describe('PriceDetailDrawer after retiring the override in force', () => {
-  it('never shows a retired version as in force nor pre-fills its rates', async () => {
+  it('hides the retired price and blocks prefill while the catalog refresh is pending', async () => {
     const onAddVersion = jest.fn()
+    let finishRefresh = () => {}
+    const refresh = new Promise<void>((resolve) => { finishRefresh = resolve })
     mockApiCall.mockResolvedValueOnce(historyResponse([version(OVERRIDE_ID, 'override', '0.25', null), version(BUILTIN_ID, 'builtin', '1', null)]))
     mockApiCall.mockResolvedValueOnce(historyResponse([
       version(OVERRIDE_ID, 'override', '0.25', '2026-12-13T10:00:00.000Z'),
@@ -119,17 +121,24 @@ describe('PriceDetailDrawer after retiring the override in force', () => {
         canManage
         onOpenChange={jest.fn()}
         onAddVersion={onAddVersion}
-        onChanged={jest.fn()}
+        onChanged={() => refresh}
       />,
       { dict },
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: dict['agent_orchestrator.pricing.retire'] }))
+    const retire = await screen.findByRole('button', { name: dict['agent_orchestrator.pricing.retire'] })
+    expect(screen.queryByText(/^In force since/)).not.toBeNull()
+    fireEvent.click(retire)
     await screen.findByText(dict['agent_orchestrator.pricing.retired'])
 
-    expect(screen.queryByText(dict['agent_orchestrator.pricing.inForce'])).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(dict['agent_orchestrator.pricing.addVersion']) }))
-    expect(onAddVersion).toHaveBeenCalledWith(expect.objectContaining({ rules: undefined }))
+    try {
+      expect(screen.queryByText(dict['agent_orchestrator.pricing.inForce'])).toBeNull()
+      expect(screen.queryByText(/^In force since/)).toBeNull()
+      expect(screen.getByRole('button', { name: dict['agent_orchestrator.pricing.addVersion'] })).toHaveProperty('disabled', true)
+      expect(onAddVersion).not.toHaveBeenCalled()
+    } finally {
+      await act(() => { finishRefresh() })
+    }
   })
 
   it('marks the fallback version in force once the refreshed catalog row arrives, without refetching history', async () => {

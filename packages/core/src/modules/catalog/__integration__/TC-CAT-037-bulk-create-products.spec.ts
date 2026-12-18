@@ -3,12 +3,14 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { login } from '@open-mercato/core/helpers/integration/auth'
 
 export const integrationMeta = { dependsOnModules: ['progress'] }
 
 const POLL_INTERVAL_MS = 200
 const POLL_TIMEOUT_MS = 30_000
 const QUEUE_NAME = 'catalog-product-bulk-create'
+const JOB_TYPE = 'catalog:product-bulk-create'
 
 const TEST_APP_ROOT = process.env.OM_TEST_APP_ROOT?.trim()
 const APP_ROOT = TEST_APP_ROOT ? path.resolve(TEST_APP_ROOT) : path.resolve(process.cwd(), 'apps/mercato')
@@ -84,6 +86,44 @@ async function deleteProductsMatching(
  *   - Schema validation rejects invalid payloads (empty items, missing title)
  */
 test.describe('TC-CAT-037: Bulk create products', () => {
+  test('finds an enqueued product batch by its job type in Queue status', async ({ page, request }, testInfo) => {
+    test.slow()
+    const token = await getAuthToken(request, 'admin')
+    const prefix = `TC-CAT-037 Queue ${Date.now()}`
+    const items = Array.from({ length: 100 }, (_, index) => ({ title: `${prefix} ${index}` }))
+    let progressJobId: string | undefined
+
+    try {
+      await login(page, 'admin')
+      await page.goto('/backend/config/queues-status')
+      await page.getByRole('combobox', { name: 'Queue' }).click()
+      await page.getByRole('option', { name: QUEUE_NAME, exact: true }).click()
+      const filter = page.getByRole('textbox', { name: 'Job type' })
+      const controls = page.getByRole('article').filter({ has: page.getByRole('heading', { name: QUEUE_NAME, exact: true }) })
+      const apply = page.getByRole('button', { name: 'Apply' })
+      await filter.fill(JOB_TYPE)
+
+      const enqueue = await apiRequest(request, 'POST', '/api/catalog/products/bulk-create', { token, data: { items } })
+      expect(enqueue.status()).toBe(202)
+      const body = await enqueue.json() as { progressJobId: string }
+      progressJobId = body.progressJobId
+
+      await apply.click()
+      await expect(controls.getByRole('cell', { name: JOB_TYPE, exact: true }).first()).toBeVisible()
+      await testInfo.attach('catalog-bulk-create-type-filter', { body: await controls.screenshot(), contentType: 'image/png' })
+
+      await filter.fill(`${JOB_TYPE}-other`)
+      await apply.click()
+      await expect(controls.getByRole('cell', { name: JOB_TYPE, exact: true })).toHaveCount(0)
+    } finally {
+      if (progressJobId) {
+        await apiRequest(request, 'DELETE', `/api/progress/jobs/${progressJobId}`, { token })
+        await waitForProgressJob(request, token, progressJobId)
+      }
+      await deleteProductsMatching(request, token, prefix)
+    }
+  })
+
   test('creates products via the async queue worker and reports a batch-collision failure', async ({ request }) => {
     test.slow()
 
