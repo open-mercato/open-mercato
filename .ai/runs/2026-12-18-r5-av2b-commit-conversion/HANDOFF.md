@@ -8,14 +8,14 @@
 
 ## What just happened
 - 1.1 spec amendments (AV2b-D1, lock order, recovery locks, notification rules, D-R5-AV2 superseded).
-- 1.2 wms \ helper shared by the gate, \, \.
-- 1.3 wms \ (covering claims, partial release, \ suffix, hold id in key).
-- 1.4 commit schema, \, notification type, i18n x5 + compat mirrors, docs registry row (count 97).
-- 1.5 \ helper; \ with labels.
+- 1.2 wms `lockGateWarehouses` helper shared by the gate, `lockOrderDemandInTransaction`, `findReservationsByIds`.
+- 1.3 wms `convertInTransaction` (covering claims, partial release, `|converted|<id>` suffix, hold id in key).
+- 1.4 commit schema, `availability.reservation.committed`, notification type, i18n x5 + compat mirrors, docs registry row (count 97).
+- 1.5 `notifyStockLostAfterPayment` helper; `optionalRequires: ['notifications', 'sales']` with labels.
 - Checkpoint 1 green (see checkpoint-1-checks.md); docs registry test red only for the pre-existing customer_groups gap (#13081).
 
 ## Next concrete action
-- Step 2.1: \ + \ command in lib/reservationCommands.ts and commands/reservations.ts.
+- Step 2.1: `commitAvailability` + `availability.commit` command in lib/reservationCommands.ts and commands/reservations.ts.
 
 ## Blockers / open questions
 - none
