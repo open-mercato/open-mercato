@@ -102,6 +102,10 @@ export type ReservationMetadata = {
   allocatedAt?: string
   lastTrimmedReason?: string
   lastTrimmedAt?: string
+  /** Set on a row `convertInTransaction` moved from a checkout hold to its order; such a row never counts as covering. */
+  convertedFromCheckout?: boolean
+  /** How much of this `order` row a conversion of the same order already counted as covering (§4.4). */
+  coverageClaimedForOrderConversion?: number
   [key: string]: unknown
 }
 
@@ -187,6 +191,30 @@ export type ReserveLinesForCheckoutResult =
   | { ok: true; lines: ReserveLinesForCheckoutLineResult[]; sideEffects: WmsSideEffects }
   | { ok: false; lines: ReserveLinesForCheckoutShortfallLine[] }
 
+export type ConvertInTransactionInput = {
+  tenantId: string
+  organizationId: string
+  reservationId: string
+  sourceType: 'order'
+  sourceId: string
+  /** The hold's own `sourceId`; a row owned by another source is `not_convertible`. */
+  expectedSourceId?: string
+  /** The checkout hold the row belongs to; the rebuilt key keeps it (RL-36). */
+  holdId?: string
+}
+
+export type ConvertNotConvertibleReason = 'missing' | 'not_active' | 'not_checkout' | 'source_mismatch'
+
+export type ConvertInTransactionResult = {
+  reservationId: string
+  reservationEntity: InventoryReservation | null
+  outcome: 'converted' | 'already_converted' | 'covered_released' | 'not_convertible'
+  reason?: ConvertNotConvertibleReason
+  touchedBalances: InventoryBalance[]
+  /** Set for `covered_released` and for a `converted` row shrunk by its cover. */
+  releasedQuantity?: string
+}
+
 export type LockOrderDemandInput = {
   scope: Scope
   orderId: string
@@ -195,6 +223,8 @@ export type LockOrderDemandInput = {
 }
 
 const QUANTITY_EPSILON = 0.000001
+
+const COVERED_RELEASE_REASON = 'covered_by_order_reservation'
 
 const logger = createLogger('wms').child({ component: 'wms-reservation-service' })
 
@@ -258,6 +288,24 @@ async function requireScopedWarehouse(
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
   return warehouse
+}
+
+/** Locks a warehouse row without requiring it to be live: a conversion keeps the global lock order even for a row whose warehouse was archived. */
+async function lockWarehouseRow(em: EntityManager, scope: Scope, warehouseId: string): Promise<void> {
+  await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id: warehouseId, ...scopePredicate(scope) },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+}
+
+function compareCreatedAtThenId(left: InventoryReservation, right: InventoryReservation): number {
+  const leftTime = left.createdAt instanceof Date ? left.createdAt.getTime() : 0
+  const rightTime = right.createdAt instanceof Date ? right.createdAt.getTime() : 0
+  if (leftTime !== rightTime) return leftTime - rightTime
+  return compareIds(left.id, right.id)
 }
 
 async function findScopedExactBalanceForUpdate(
@@ -1300,6 +1348,169 @@ export class WmsReservationService {
       }
 
       return { ok: true as const, lines: resultLines, sideEffects: { reservations, balances } }
+    })
+  }
+
+  /**
+   * Converts one active `'checkout'` row of a hold into an `order` row in place (§4.1 "Commit", §4.4):
+   * `source_type`, `source_id` and the idempotency key are rewritten and `expires_at` is cleared, so the
+   * stock is never unheld. Locks in the global order: the row's warehouse, the order demand lock of its
+   * variant (both re-entrant when `commit` already took them), the row, then the covering rows (the
+   * order's other active rows of the variant, across warehouses, not themselves converted from
+   * checkout). Covering quantity is claimed row by row on the covering row's metadata, so two checkout
+   * rows of one order never spend the same cover. A fully covered row is released; a partly covered row
+   * is shrunk newest bucket first, then converted. A row that is missing, not active, not `'checkout'`
+   * or owned by another source is `not_convertible` and left untouched.
+   */
+  async convertInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: ConvertInTransactionInput,
+  ): Promise<ConvertInTransactionResult> {
+    const scope = resolveAuthorizedScope(ctx, input)
+    return runInTransaction(trx, async (innerTrx) => {
+      const missing: ConvertInTransactionResult = {
+        reservationId: input.reservationId,
+        reservationEntity: null,
+        outcome: 'not_convertible',
+        reason: 'missing',
+        touchedBalances: [],
+      }
+      const [located] = await innerTrx.execute<Array<{ warehouse_id: string; catalog_variant_id: string }>>(
+        `select warehouse_id, catalog_variant_id from wms_inventory_reservations
+         where id = ? and tenant_id = ? and organization_id = ? and deleted_at is null`,
+        [input.reservationId, scope.tenantId, scope.organizationId],
+      )
+      if (!located) return missing
+      await lockWarehouseRow(innerTrx, scope, located.warehouse_id)
+      await innerTrx.execute(RESERVATION_DEMAND_LOCK_SQL, [
+        reservationDemandLockKey(scope, {
+          sourceType: input.sourceType,
+          sourceId: input.sourceId,
+          catalogVariantId: located.catalog_variant_id,
+        }),
+      ])
+      const reservation = await findOneWithDecryption(
+        innerTrx,
+        InventoryReservation,
+        { id: input.reservationId, ...scopePredicate(scope), deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!reservation) return missing
+      const notConvertible = (reason: ConvertNotConvertibleReason): ConvertInTransactionResult => ({
+        reservationId: reservation.id,
+        reservationEntity: reservation,
+        outcome: 'not_convertible',
+        reason,
+        touchedBalances: [],
+      })
+      if (
+        reservation.status === 'active' &&
+        reservation.sourceType === input.sourceType &&
+        reservation.sourceId === input.sourceId
+      ) {
+        return { reservationId: reservation.id, reservationEntity: reservation, outcome: 'already_converted', touchedBalances: [] }
+      }
+      if (reservation.status !== 'active') return notConvertible('not_active')
+      if (reservation.sourceType !== 'checkout') return notConvertible('not_checkout')
+      if (input.expectedSourceId && reservation.sourceId !== input.expectedSourceId) return notConvertible('source_mismatch')
+
+      const covering = await findWithDecryption(
+        innerTrx,
+        InventoryReservation,
+        {
+          ...scopePredicate(scope),
+          sourceType: input.sourceType,
+          sourceId: input.sourceId,
+          catalogVariantId: reservation.catalogVariantId,
+          status: 'active',
+          deletedAt: null,
+          id: { $ne: reservation.id },
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { createdAt: 'asc', id: 'asc' }, refresh: true },
+        scope,
+      )
+      const independentCovering = covering
+        .filter((row) => extractReservationMetadata(row).convertedFromCheckout !== true)
+        .sort(compareCreatedAtThenId)
+      const heldQuantity = toNumber(reservation.quantity)
+      let remainingNeed = heldQuantity
+      let coveredQuantity = 0
+      for (const row of independentCovering) {
+        if (remainingNeed <= QUANTITY_EPSILON) break
+        const rowMetadata = extractReservationMetadata(row)
+        const alreadyClaimed = toNumber(rowMetadata.coverageClaimedForOrderConversion)
+        const claimable = roundQuantity(toNumber(row.quantity) - alreadyClaimed)
+        if (claimable <= QUANTITY_EPSILON) continue
+        const claim = roundQuantity(Math.min(claimable, remainingNeed))
+        row.metadata = { ...rowMetadata, coverageClaimedForOrderConversion: roundQuantity(alreadyClaimed + claim) }
+        coveredQuantity = roundQuantity(coveredQuantity + claim)
+        remainingNeed = roundQuantity(remainingNeed - claim)
+      }
+      if (coveredQuantity > QUANTITY_EPSILON) await innerTrx.flush()
+
+      if (coveredQuantity > QUANTITY_EPSILON && coveredQuantity >= heldQuantity - QUANTITY_EPSILON) {
+        const released = await this.releaseInTransaction(innerTrx, ctx, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId: reservation.id,
+          reason: COVERED_RELEASE_REASON,
+        })
+        return {
+          reservationId: reservation.id,
+          reservationEntity: released.reservationEntity,
+          outcome: 'covered_released',
+          touchedBalances: released.touchedBalances,
+          releasedQuantity: released.quantity,
+        }
+      }
+
+      let converted = reservation
+      let touchedBalances: InventoryBalance[] = []
+      let releasedQuantity: string | undefined
+      if (coveredQuantity > QUANTITY_EPSILON) {
+        const shrunk = await this.releaseInTransaction(innerTrx, ctx, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId: reservation.id,
+          reason: COVERED_RELEASE_REASON,
+          quantity: coveredQuantity,
+        })
+        touchedBalances = shrunk.touchedBalances
+        releasedQuantity = shrunk.quantity
+        converted =
+          (await findOneWithDecryption(
+            innerTrx,
+            InventoryReservation,
+            { id: reservation.id, ...scopePredicate(scope), deletedAt: null },
+            { refresh: true },
+            scope,
+          )) ?? reservation
+      }
+
+      const baseKey = buildReservationIdempotencyKey({
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+        catalogVariantId: converted.catalogVariantId,
+        warehouseId: warehouseIdOf(converted),
+        quantity: toNumber(converted.quantity),
+        holdId: input.holdId,
+      })
+      const keyOwner = await findExistingActiveReservationByIdempotencyKey(innerTrx, scope, baseKey)
+      converted.sourceType = input.sourceType
+      converted.sourceId = input.sourceId
+      converted.expiresAt = null
+      converted.metadata = { ...extractReservationMetadata(converted), convertedFromCheckout: true }
+      converted.idempotencyKey = keyOwner && keyOwner.id !== converted.id ? `${baseKey}|converted|${converted.id}` : baseKey
+      await innerTrx.flush()
+      return {
+        reservationId: converted.id,
+        reservationEntity: converted,
+        outcome: 'converted',
+        touchedBalances,
+        ...(releasedQuantity !== undefined ? { releasedQuantity } : {}),
+      }
     })
   }
 
