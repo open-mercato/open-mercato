@@ -28,7 +28,10 @@ import {
 } from './CompanyLinkDialog'
 import {
   COMPANY_LINK_TYPE_SETTINGS_ANCHOR,
+  isCompanyLinkRuleRejection,
   normalizeCompanyLinkRow,
+  readCompanyLinkErrorCode,
+  reportCompanyLinkFailure,
   type CompanyLinkRow,
   type CompanyLinkTypeOption,
 } from './companyLinkTypes'
@@ -80,12 +83,6 @@ function sameLinkTypes(left: CompanyLinkTypeOption[], right: CompanyLinkTypeOpti
   })
 }
 
-function readErrorCode(err: unknown): string | null {
-  if (!err || typeof err !== 'object') return null
-  const code = (err as { code?: unknown }).code
-  return typeof code === 'string' ? code : null
-}
-
 export function CompanyLinksSection({
   companyId,
   companyName,
@@ -121,6 +118,21 @@ export function CompanyLinksSection({
   React.useEffect(() => {
     onTotalChangeRef.current = onTotalChange
   }, [onTotalChange])
+  const unfilteredTotalRef = React.useRef<number | null>(null)
+  React.useEffect(() => {
+    unfilteredTotalRef.current = null
+  }, [companyId])
+  const reportTotal = React.useCallback((next: number) => {
+    unfilteredTotalRef.current = next
+    onTotalChangeRef.current?.(next)
+  }, [])
+  const adjustTotal = React.useCallback(
+    (delta: number) => {
+      if (unfilteredTotalRef.current !== null) reportTotal(Math.max(0, unfilteredTotalRef.current + delta))
+    },
+    [reportTotal],
+  )
+  const closeDialog = React.useCallback(() => setDialog((current) => ({ ...current, open: false })), [])
 
   React.useEffect(() => {
     setPage(1)
@@ -137,8 +149,9 @@ export function CompanyLinksSection({
         setTypes((current) => (sameLinkTypes(current, next) ? current : next))
         setTypesStatus('ready')
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return
+        reportCompanyLinkFailure('customers.company_link_types_load_failed', err)
         setTypes((current) => (current.length ? [] : current))
         setTypesStatus('failed')
       })
@@ -166,11 +179,13 @@ export function CompanyLinksSection({
         const nextTotal = typeof payload?.total === 'number' ? payload.total : 0
         setTotal(nextTotal)
         if (typeof payload?.page === 'number' && payload.page !== page) setPage(payload.page)
-        if (!appliedSearch && !linkTypeFilter) onTotalChangeRef.current?.(nextTotal)
+        if (!appliedSearch && !linkTypeFilter) reportTotal(nextTotal)
         setLoaded(true)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : loadErrorLabel)
+        if (cancelled) return
+        reportCompanyLinkFailure('customers.company_links_load_failed', err)
+        setError(err instanceof Error ? err.message : loadErrorLabel)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -178,7 +193,7 @@ export function CompanyLinksSection({
     return () => {
       cancelled = true
     }
-  }, [appliedSearch, companyId, linkTypeFilter, loadErrorLabel, page, reloadToken, sortParam])
+  }, [appliedSearch, companyId, linkTypeFilter, loadErrorLabel, page, reloadToken, reportTotal, sortParam])
 
   const reloadOnCompanyLinkEvent = React.useCallback(
     (event: AppEventPayload) => {
@@ -222,8 +237,13 @@ export function CompanyLinksSection({
           if (!res.ok) await raiseCrudError(res.response, failure)
         }, { action: link ? 'update' : 'create', ...body })
       } catch (err) {
-        if (surfaceRecordConflict(err, t, { onRefresh: reload })) return { ok: false }
-        if (readErrorCode(err) === 'company_link_parent_exists') {
+        const refreshAfterConflict = () => {
+          closeDialog()
+          reload()
+        }
+        if (surfaceRecordConflict(err, t, { onRefresh: refreshAfterConflict })) return { ok: false }
+        if (!isCompanyLinkRuleRejection(err)) reportCompanyLinkFailure('customers.company_link_save_failed', err)
+        if (readCompanyLinkErrorCode(err) === 'company_link_parent_exists') {
           return {
             ok: false,
             message: t('customers.companyLinks.errors.parentExistsFor', '{{name}} already has a parent of this relationship type.', {
@@ -239,10 +259,11 @@ export function CompanyLinksSection({
           : t('customers.companyLinks.flash.created', 'Relationship added'),
         'success',
       )
+      if (!link) adjustTotal(1)
       reload()
       return { ok: true }
     },
-    [companyId, companyName, companyOrganizationId, reload, runGuardedMutation, t],
+    [adjustTotal, closeDialog, companyId, companyName, companyOrganizationId, reload, runGuardedMutation, t],
   )
 
   const handleRemove = React.useCallback(
@@ -268,13 +289,30 @@ export function CompanyLinksSection({
         }, { action: 'delete', id: link.id })
       } catch (err) {
         if (surfaceRecordConflict(err, t, { onRefresh: reload })) return
+        if (!isCompanyLinkRuleRejection(err)) reportCompanyLinkFailure('customers.company_link_delete_failed', err)
         flash(err instanceof Error && err.message.trim() ? err.message : failure, 'error')
         return
       }
       flash(t('customers.companyLinks.flash.deleted', 'Relationship removed'), 'success')
+      adjustTotal(-1)
       reload()
     },
-    [confirm, reload, runGuardedMutation, t],
+    [adjustTotal, confirm, reload, runGuardedMutation, t],
+  )
+
+  const canEdit = canManage && typesStatus === 'ready'
+  const renderRowActions = React.useCallback(
+    (row: CompanyLinkRow) => (
+      <RowActions
+        items={[
+          ...(canEdit
+            ? [{ id: 'edit', label: t('customers.companyLinks.actions.edit', 'Edit'), onSelect: () => setDialog({ open: true, link: row }) }]
+            : []),
+          { id: 'delete', label: t('customers.companyLinks.actions.remove', 'Remove'), destructive: true, onSelect: () => void handleRemove(row) },
+        ]}
+      />
+    ),
+    [canEdit, handleRemove, t],
   )
 
   const columns = React.useMemo<ColumnDef<CompanyLinkRow>[]>(
@@ -284,17 +322,24 @@ export function CompanyLinksSection({
         accessorFn: (row) => row.relatedCompany.displayName,
         header: t('customers.companyLinks.columns.company', 'Company'),
         enableSorting: true,
-        meta: { truncate: true, maxWidth: '24rem' },
+        meta: { truncate: false },
         cell: (info) => {
           const row = info.row.original
           return (
-            <Link
-              href={relatedCompanyHref(row.relatedCompany.id)}
-              className="font-medium text-foreground hover:underline"
-              onClick={(event) => event.stopPropagation()}
-            >
-              {row.relatedCompany.displayName}
-            </Link>
+            <div className="flex items-center gap-2">
+              <Link
+                href={relatedCompanyHref(row.relatedCompany.id)}
+                className="max-w-56 whitespace-normal break-words font-medium text-foreground hover:underline md:max-w-md"
+                onClick={(event) => event.stopPropagation()}
+              >
+                {row.relatedCompany.displayName}
+              </Link>
+              {canManage ? (
+                <div className="md:hidden" data-testid="company-link-row-actions-inline">
+                  {renderRowActions(row)}
+                </div>
+              ) : null}
+            </div>
           )
         },
       },
@@ -320,7 +365,7 @@ export function CompanyLinksSection({
         },
       },
     ],
-    [t],
+    [canManage, renderRowActions, t],
   )
 
   const pagination: PaginationProps = {
@@ -344,7 +389,7 @@ export function CompanyLinksSection({
             value={linkTypeFilter ?? ALL_LINK_TYPES}
             onValueChange={(next) => setLinkTypeFilter(next === ALL_LINK_TYPES ? null : next)}
           >
-            <SelectTrigger aria-label={typeFilterLabel} className="w-44 sm:w-56" data-testid="company-links-type-filter">
+            <SelectTrigger aria-label={typeFilterLabel} className="w-32 sm:w-56" data-testid="company-links-type-filter">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -420,22 +465,11 @@ export function CompanyLinksSection({
           sortable
           manualSorting
           sorting={sorting}
-          onSortingChange={setSorting}
+          onSortingChange={(next) => setSorting(next.length ? next : DEFAULT_SORTING)}
           toolbar={toolbar}
           stickyActionsColumn
           emptyState={<p className="py-6 text-center text-sm text-muted-foreground">{t('customers.companyLinks.noMatches', 'No relationships match the filters.')}</p>}
-          rowActions={
-            canManage
-              ? (row) => (
-                  <RowActions
-                    items={[
-                      { id: 'edit', label: t('customers.companyLinks.actions.edit', 'Edit'), onSelect: () => setDialog({ open: true, link: row }) },
-                      { id: 'delete', label: t('customers.companyLinks.actions.remove', 'Remove'), destructive: true, onSelect: () => void handleRemove(row) },
-                    ]}
-                  />
-                )
-              : undefined
-          }
+          rowActions={canManage ? renderRowActions : undefined}
         />
       )}
       {canManage ? (
@@ -446,7 +480,7 @@ export function CompanyLinksSection({
           organizationId={companyOrganizationId}
           link={dialog.link}
           types={types}
-          onOpenChange={(open) => { if (!open) setDialog((current) => ({ ...current, open: false })) }}
+          onOpenChange={(open) => { if (!open) closeDialog() }}
           onSubmit={handleSubmit}
         />
       ) : null}

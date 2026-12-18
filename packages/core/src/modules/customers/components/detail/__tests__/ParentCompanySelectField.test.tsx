@@ -179,3 +179,9 @@ it('uses the caller labels in place of the parent-company texts', async () => {
   expect(await screen.findByText('Companies failed to load.')).toBeVisible()
   expect(screen.queryByText(/parent company/i)).toBeNull()
 })
+
+it('uses the caller text when no organization is known', () => {
+  render(<ParentCompanySelectField {...props} organizationId={null} labels={{ label: 'Company', selectOrganization: 'Select an organization to choose a company' }} />)
+  expect(screen.getByRole('button', { name: 'Company' })).toHaveTextContent('Select an organization to choose a company')
+  expect(screen.getByRole('button', { name: 'Company' })).toBeDisabled()
+})

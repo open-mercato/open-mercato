@@ -293,18 +293,15 @@ describe('assertCompanyLinkInvariants', () => {
     expect(count.mock.calls[0][1]).toMatchObject({ id: { $ne: 'link-9' } })
   })
 
-  it('rejects a second parent and reports the existing one', async () => {
+  it('rejects a second parent without naming the existing one', async () => {
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, ctor: unknown) => {
       if (ctor === CustomerCompanyLink) return { id: 'link-1', sourceCompanyEntityId: 'existing-parent', targetCompanyEntityId: HIGHER_ID }
-      if (ctor === CustomerEntity) return { id: 'existing-parent', displayName: 'Existing Holding' }
       return null
     })
     const { em, execute } = makeInvariantEm()
     const error = await captureError(assertCompanyLinkInvariants(em, baseInput(makeType('parent_child'))))
-    expect(error).toMatchObject({
-      status: 409,
-      body: { code: 'company_link_parent_exists', existingParent: { id: 'existing-parent', displayName: 'Existing Holding' } },
-    })
+    expect(error).toMatchObject({ status: 409, body: { code: 'company_link_parent_exists' } })
+    expect(error.body).not.toHaveProperty('existingParent')
     expect(mockFindOneWithDecryption.mock.calls[0][2]).toMatchObject({ targetCompanyEntityId: HIGHER_ID, deletedAt: null })
     expect(execute).not.toHaveBeenCalled()
   })

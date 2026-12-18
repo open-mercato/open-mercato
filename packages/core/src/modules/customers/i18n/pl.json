@@ -1078,6 +1078,7 @@
   "customers.companyLinks.form.companyIs": "{{name}} to",
   "customers.companyLinks.form.companyLoadError": "Nie udało się wczytać firm.",
   "customers.companyLinks.form.companyPlaceholder": "Wyszukaj firmę",
+  "customers.companyLinks.form.companySelectOrganization": "Wybierz organizację, aby wskazać firmę",
   "customers.companyLinks.form.parent": "Nadrzędna",
   "customers.companyLinks.form.summaryDirected": "{{company}} to „{{label}}” dla firmy {{related}}.",
   "customers.companyLinks.form.summaryEqual": "{{company}} i {{related}} łączy relacja „{{label}}”.",

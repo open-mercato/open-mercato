@@ -33,6 +33,10 @@ jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
 }))
 
 const mockSurfaceRecordConflict = jest.fn()
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   surfaceRecordConflict: (...args: unknown[]) => mockSurfaceRecordConflict(...args),
 }))
@@ -102,7 +106,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
                     {column.cell({ row: { original: row } })}
                   </td>
                 ))}
-                <td>{props.rowActions ? props.rowActions(row) : null}</td>
+                <td data-testid="cell-actions">{props.rowActions ? props.rowActions(row) : null}</td>
               </tr>
             ))}
           </tbody>
@@ -217,6 +221,10 @@ function emitAppEvent(payload: Record<string, unknown>) {
   handler({ id: 'customers.company_link.created', payload })
 }
 
+function rowAction(name: string): HTMLElement {
+  return within(screen.getByTestId('cell-actions')).getByRole('button', { name })
+}
+
 function linksRequestCount(): number {
   return mockReadApiResultOrThrow.mock.calls.filter((call) => String(call[0]).includes('/links?')).length
 }
@@ -284,6 +292,32 @@ describe('CompanyLinksSection', () => {
     expect(table.columns.map((column) => column.enableSorting)).toEqual([true, false])
     act(() => table.onSortingChange?.([{ id: 'relatedCompany', desc: true }]))
     await waitFor(() => expect(linksUrls().at(-1)).toContain('sort=name-desc'))
+    act(() => latestTableProps().onSortingChange?.([]))
+    await waitFor(() => expect(linksUrls().at(-1)).toContain('sort=name-asc'))
+    expect(latestTableProps().sorting).toEqual([{ id: 'relatedCompany', desc: false }])
+  })
+
+  it('repeats the row actions next to the company for narrow screens', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    const inline = screen.getByTestId('company-link-row-actions-inline')
+    expect(inline.className).toContain('md:hidden')
+    expect(within(screen.getByTestId('cell-relatedCompany')).getByRole('button', { name: 'Remove' })).toBeTruthy()
+    fireEvent.click(within(inline).getByRole('button', { name: 'Edit' }))
+    expect(screen.getByTestId('link-dialog').getAttribute('data-mode')).toBe('edit')
+  })
+
+  it('offers only Remove while the relationship types are unavailable', async () => {
+    mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/company-link-types')) throw new Error('boom')
+      return { items: [CHILD_ROW], total: 1, page: 1, pageSize: 20, totalPages: 1 }
+    })
+    renderSection()
+    await screen.findByTestId('company-links-types-error')
+    await screen.findByRole('link', { name: 'Related Retail' })
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    expect(rowAction('Remove')).toBeTruthy()
   })
 
   it('filters by type from an inline select only when there is more than one type', async () => {
@@ -340,6 +374,10 @@ describe('CompanyLinksSection', () => {
     expect(typesError.textContent).toContain('Failed to load relationship types.')
     expect(screen.queryByTestId('empty-state')).toBeNull()
     failTypes = false
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'customers', code: 'customers.company_link_types_load_failed' }),
+    )
     fireEvent.click(within(typesError).getByRole('button', { name: 'Retry' }))
     expect(await screen.findByRole('button', { name: 'Add relationship' })).toBeTruthy()
     expect(screen.queryByTestId('company-links-types-error')).toBeNull()
@@ -374,7 +412,7 @@ describe('CompanyLinksSection', () => {
     runGuardedMutation.mockImplementation(async (operation: () => Promise<unknown>) => operation())
     renderSection({ runGuardedMutation })
     await screen.findByRole('link', { name: 'Related Retail' })
-    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    fireEvent.click(rowAction('Remove'))
     await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
     expect(mockConfirm).toHaveBeenCalledWith(expect.objectContaining({ text: 'Remove the relationship with Related Retail?' }))
     expect(mockWithScopedApiRequestHeaders.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: CHILD_ROW.updatedAt })
@@ -391,7 +429,7 @@ describe('CompanyLinksSection', () => {
     mockConfirm.mockResolvedValue(false)
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
-    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    fireEvent.click(rowAction('Remove'))
     await waitFor(() => expect(mockConfirm).toHaveBeenCalled())
     expect(mockApiCall).not.toHaveBeenCalled()
   })
@@ -476,7 +514,7 @@ describe('CompanyLinksSection add and edit', () => {
     mockApi({ types: [FRANCHISE_TYPE, PARTNER_TYPE], links: [CHILD_ROW] })
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(rowAction('Edit'))
     expect(screen.getByTestId('link-dialog').getAttribute('data-mode')).toBe('edit')
     const link = latestLinkDialogProps().link
     expect(link).toEqual(expect.objectContaining({ id: 'link-1' }))
@@ -501,7 +539,7 @@ describe('CompanyLinksSection add and edit', () => {
     mockSurfaceRecordConflict.mockReturnValue(true)
     renderSection()
     await screen.findByRole('link', { name: 'Related Retail' })
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(rowAction('Edit'))
     const link = latestLinkDialogProps().link
     const result = await latestLinkDialogProps().onSubmit(
       { type: FRANCHISE_TYPE as CompanyLinkTypeOption, relatedRole: 'parent', relatedCompany: { id: 'company-related', displayName: 'Related Retail' } },
@@ -509,6 +547,50 @@ describe('CompanyLinksSection add and edit', () => {
     )
     expect(result).toEqual({ ok: false })
     expect(mockFlash).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
+    expect(latestLinkDialogProps().open).toBe(true)
+    const requestsBefore = linksRequestCount()
+    const conflictOptions = mockSurfaceRecordConflict.mock.calls[0][2] as { onRefresh: () => void }
+    act(() => conflictOptions.onRefresh())
+    expect(latestLinkDialogProps().open).toBe(false)
+    await waitFor(() => expect(linksRequestCount()).toBe(requestsBefore + 1))
+  })
+
+  it('reports an unexpected save failure but not an answer from a server rule', async () => {
+    mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    const input = { type: PARTNER_TYPE as CompanyLinkTypeOption, relatedRole: 'child' as const, relatedCompany: ALPHA }
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    mockRaiseCrudError.mockImplementation(async () => {
+      throw Object.assign(new Error('duplicate'), { status: 409, code: 'company_link_duplicate' })
+    })
+    expect(await latestLinkDialogProps().onSubmit(input, null)).toEqual({ ok: false, message: 'duplicate' })
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
+    mockApiCall.mockRejectedValue(new TypeError('network down'))
+    expect(await latestLinkDialogProps().onSubmit(input, null)).toEqual({ ok: false, message: 'network down' })
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'customers', code: 'customers.company_link_save_failed' }),
+    )
+  })
+
+  it('keeps the tab count current when a relationship is added under a filter', async () => {
+    mockApi({ types: [FRANCHISE_TYPE, PARTNER_TYPE], links: [CHILD_ROW], total: 1 })
+    const onTotalChange = jest.fn()
+    renderSection({ onTotalChange })
+    await screen.findByRole('link', { name: 'Related Retail' })
+    expect(onTotalChange).toHaveBeenLastCalledWith(1)
+    fireEvent.change(screen.getByTestId('type-filter'), { target: { value: 'type-partner' } })
+    await waitFor(() => expect(linksUrls()[linksUrls().length - 1]).toContain('linkTypeId=type-partner'))
+    onTotalChange.mockClear()
+    await act(async () => {
+      await latestLinkDialogProps().onSubmit(
+        { type: PARTNER_TYPE as CompanyLinkTypeOption, relatedRole: 'child', relatedCompany: ALPHA },
+        null,
+      )
+    })
+    expect(onTotalChange).toHaveBeenLastCalledWith(2)
   })
 })
 

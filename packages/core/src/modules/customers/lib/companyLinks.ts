@@ -390,11 +390,7 @@ export async function assertCompanyLinkInvariants(
       undefined,
       scope,
     )
-    if (existingParentLink) {
-      throw await companyLinkError('company_link_parent_exists', {
-        existingParent: await loadCompanyRef(em, scope, existingParentLink.sourceCompanyEntityId),
-      })
-    }
+    if (existingParentLink) throw await companyLinkError('company_link_parent_exists')
     const cycle = await wouldCreateCompanyLinkCycle(em, scope, {
       linkTypeId: type.id,
       parentId: sourceCompanyId,
@@ -412,21 +408,6 @@ export async function assertCompanyLinkInvariants(
       }
     }
   }
-}
-
-async function loadCompanyRef(
-  em: EntityManager,
-  scope: CompanyLinkScope,
-  companyId: string,
-): Promise<{ id: string; displayName: string } | null> {
-  const company = await findOneWithDecryption(
-    em,
-    CustomerEntity,
-    { id: companyId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    undefined,
-    scope,
-  )
-  return company ? { id: company.id, displayName: company.displayName } : null
 }
 
 /** Maps a unique-index race the application checks did not catch to the friendly error. */

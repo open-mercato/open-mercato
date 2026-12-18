@@ -32,7 +32,7 @@ type Props = {
   onChange: (id: string | null, displayName: string) => void
   disabled?: boolean
   invalid?: boolean
-  labels?: { label?: string; placeholder?: string; loadError?: string; clear?: string }
+  labels?: { label?: string; placeholder?: string; loadError?: string; clear?: string; selectOrganization?: string }
 }
 
 async function searchCompanies(query: string, organizationId: string, companyId: string | undefined, signal: AbortSignal) {
@@ -116,7 +116,7 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
             className="min-w-0 flex-1 justify-between font-normal"
           >
             <span className="truncate">
-              {selectedName || (targetOrganizationId ? placeholder : t('customers.companies.form.parentCompany.selectOrganization'))}
+              {selectedName || (targetOrganizationId ? placeholder : labels?.selectOrganization ?? t('customers.companies.form.parentCompany.selectOrganization'))}
             </span>
             <ChevronDown className="size-4 shrink-0" aria-hidden />
           </Button>

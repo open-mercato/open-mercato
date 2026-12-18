@@ -156,6 +156,16 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
       const hierarchy = await apiRequest(page.request, 'GET', `${COMPANIES_PATH}/${holding}/hierarchy`, { token })
       expect(await readJsonSafe<{ total?: number }>(hierarchy)).toMatchObject({ total: 0 })
 
+      const desktopViewport = page.viewportSize()
+      await page.setViewportSize({ width: 390, height: 844 })
+      const narrowActions = outletRow.getByTestId('company-link-row-actions-inline').getByRole('button', { name: /Open actions/i })
+      await expect(narrowActions).toBeVisible()
+      const narrowActionsBox = await narrowActions.boundingBox()
+      expect(narrowActionsBox, 'row actions are rendered at 390 px').not.toBeNull()
+      expect(narrowActionsBox!.x, 'row actions start on screen at 390 px').toBeGreaterThanOrEqual(0)
+      expect(narrowActionsBox!.x + narrowActionsBox!.width, 'row actions end on screen at 390 px').toBeLessThanOrEqual(390)
+      if (desktopViewport) await page.setViewportSize(desktopViewport)
+
       await openRowAction(page, outletRow, 'Edit')
       const editDialog = page.getByTestId('company-link-dialog')
       await expect(editDialog.getByTestId('company-link-related-company')).toHaveText(outletName)

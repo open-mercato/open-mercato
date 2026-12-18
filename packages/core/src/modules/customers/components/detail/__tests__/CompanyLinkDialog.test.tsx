@@ -208,10 +208,19 @@ describe('CompanyLinkDialog edit mode', () => {
     expect(submitButton().disabled).toBe(false)
   })
 
+  it('closes without a request when nothing changed', async () => {
+    const { onSubmit, onOpenChange } = renderDialog({ link: LINK })
+    const dialog = await screen.findByTestId('company-link-dialog')
+    fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('stays open without a message when the save is handled elsewhere', async () => {
     const onSubmit = jest.fn(async () => ({ ok: false as const }))
     const { onOpenChange } = renderDialog({ link: LINK, onSubmit })
     const dialog = await screen.findByTestId('company-link-dialog')
+    fireEvent.click(screen.getByTestId('company-link-company-is-child'))
     fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(onOpenChange).not.toHaveBeenCalledWith(false)

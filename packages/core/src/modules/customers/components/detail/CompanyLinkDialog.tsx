@@ -8,7 +8,8 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
-import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
+import { RadioGroup } from '@open-mercato/ui/primitives/radio'
+import { RadioField } from '@open-mercato/ui/primitives/radio-field'
 import { ParentCompanySelectField } from './ParentCompanySelectField'
 import type { CompanyLinkRow, CompanyLinkTypeOption } from './companyLinkTypes'
 
@@ -136,6 +137,10 @@ export function CompanyLinkDialog({
 
   const handleSubmit = React.useCallback(async () => {
     if (!selectedType || !value.relatedCompany || !canSubmit || submitting) return
+    if (link && link.linkType.id === selectedType.id && (!isDirected || link.role === value.relatedRole)) {
+      onOpenChange(false)
+      return
+    }
     setSubmitting(true)
     setError(null)
     try {
@@ -148,7 +153,7 @@ export function CompanyLinkDialog({
     } finally {
       setSubmitting(false)
     }
-  }, [canSubmit, link, onOpenChange, onSubmit, selectedType, submitting, value.relatedCompany, value.relatedRole])
+  }, [canSubmit, isDirected, link, onOpenChange, onSubmit, selectedType, submitting, value.relatedCompany, value.relatedRole])
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -186,19 +191,25 @@ export function CompanyLinkDialog({
           {selectedType && isDirected ? (
             <div className="space-y-2">
               <Label>{directionLabel}</Label>
-              <SegmentedControl
+              <RadioGroup
                 value={companyRole}
                 aria-label={directionLabel}
-                className="max-w-full"
+                disabled={submitting}
                 onValueChange={(next) => update({ relatedRole: next === 'parent' ? 'child' : 'parent' })}
               >
-                <SegmentedControlItem value="parent" data-testid="company-link-company-is-parent">
-                  {selectedType.parentLabel ?? t('customers.companyLinks.form.parent', 'Parent')}
-                </SegmentedControlItem>
-                <SegmentedControlItem value="child" data-testid="company-link-company-is-child">
-                  {selectedType.childLabel ?? t('customers.companyLinks.form.child', 'Child')}
-                </SegmentedControlItem>
-              </SegmentedControl>
+                <RadioField
+                  value="parent"
+                  data-testid="company-link-company-is-parent"
+                  contentClassName="break-words"
+                  label={selectedType.parentLabel ?? t('customers.companyLinks.form.parent', 'Parent')}
+                />
+                <RadioField
+                  value="child"
+                  data-testid="company-link-company-is-child"
+                  contentClassName="break-words"
+                  label={selectedType.childLabel ?? t('customers.companyLinks.form.child', 'Child')}
+                />
+              </RadioGroup>
             </div>
           ) : null}
           <div className="space-y-2">
@@ -220,6 +231,7 @@ export function CompanyLinkDialog({
                   placeholder: t('customers.companyLinks.form.companyPlaceholder', 'Search for a company'),
                   loadError: t('customers.companyLinks.form.companyLoadError', 'Could not load companies.'),
                   clear: t('customers.companyLinks.form.companyClear', 'Clear company'),
+                  selectOrganization: t('customers.companyLinks.form.companySelectOrganization', 'Select an organization to choose a company'),
                 }}
               />
             )}

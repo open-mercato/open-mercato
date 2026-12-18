@@ -26,10 +26,16 @@ import {
   COMPANY_LINK_TYPE_SETTINGS_ANCHOR,
   type CompanyLinkDependencyType,
   type CompanyLinkTypeOption,
+  isCompanyLinkRuleRejection,
+  readCompanyLinkErrorCode,
+  reportCompanyLinkFailure,
 } from './detail/companyLinkTypes'
 import { COMPANY_LINK_TYPES_ENDPOINT, loadAllCompanyLinkTypes } from './detail/loadCompanyLinkTypes'
 
-type DialogState = { mode: 'create' } | { mode: 'edit'; entry: CompanyLinkTypeOption }
+type DialogState = { open: boolean } & ({ mode: 'create' } | { mode: 'edit'; entry: CompanyLinkTypeOption })
+
+const CLOSED_DIALOG: DialogState = { open: false, mode: 'create' }
+const HASH_SCROLL_RETRY_DELAYS_MS = [100, 350, 1000] as const
 
 type FormState = {
   name: string
@@ -42,12 +48,6 @@ const EMPTY_FORM: FormState = { name: '', dependencyType: 'equal', parentLabel: 
 const PAGE_SIZE = 50
 const DEFAULT_SORTING: SortingState = [{ id: 'name', desc: false }]
 const DUPLICATE_NAME_CODE = 'company_link_type_duplicate_name'
-
-function readErrorCode(error: unknown): string | null {
-  if (!error || typeof error !== 'object') return null
-  const code = (error as { code?: unknown }).code
-  return typeof code === 'string' ? code : null
-}
 
 function compareTypes(left: CompanyLinkTypeOption, right: CompanyLinkTypeOption, columnId: string): number {
   if (columnId === 'usageCount') return left.usageCount - right.usageCount
@@ -66,7 +66,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
   const [search, setSearch] = React.useState('')
   const [sorting, setSorting] = React.useState<SortingState>(DEFAULT_SORTING)
   const [page, setPage] = React.useState(1)
-  const [dialog, setDialog] = React.useState<DialogState | null>(null)
+  const [dialog, setDialog] = React.useState<DialogState>(CLOSED_DIALOG)
   const [form, setForm] = React.useState<FormState>(EMPTY_FORM)
   const [nameError, setNameError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
@@ -97,6 +97,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       setTypes(loaded)
     } catch (error) {
       if (requestId !== loadRequestRef.current) return
+      reportCompanyLinkFailure('customers.company_link_types_load_failed', error)
       setTypes([])
       setLoadError(error instanceof Error && error.message.trim() ? error.message : loadFailed)
     } finally {
@@ -110,21 +111,31 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || window.location.hash !== `#${COMPANY_LINK_TYPE_SETTINGS_ANCHOR}`) return
-    sectionRef.current?.scrollIntoView?.({ block: 'start' })
+    const scrollToSection = () => sectionRef.current?.scrollIntoView?.({ block: 'start' })
+    scrollToSection()
+    const timeoutIds = HASH_SCROLL_RETRY_DELAYS_MS.map((delay) => window.setTimeout(scrollToSection, delay))
+    return () => timeoutIds.forEach((timeoutId) => window.clearTimeout(timeoutId))
   }, [])
 
+  const closeDialog = React.useCallback(() => setDialog((current) => ({ ...current, open: false })), [])
+
   const reportError = React.useCallback(
-    (error: unknown, fallback: string) => {
-      if (surfaceRecordConflict(error, t, { onRefresh: () => void loadTypes() })) return
+    (error: unknown, fallback: string, code: string) => {
+      const refreshAfterConflict = () => {
+        closeDialog()
+        void loadTypes()
+      }
+      if (surfaceRecordConflict(error, t, { onRefresh: refreshAfterConflict })) return
+      if (!isCompanyLinkRuleRejection(error)) reportCompanyLinkFailure(code, error)
       flash(error instanceof Error && error.message.trim() ? error.message : fallback, 'error')
     },
-    [loadTypes, t],
+    [closeDialog, loadTypes, t],
   )
 
   const openCreate = React.useCallback(() => {
     setForm(EMPTY_FORM)
     setNameError(null)
-    setDialog({ mode: 'create' })
+    setDialog({ open: true, mode: 'create' })
   }, [])
 
   const openEdit = React.useCallback((entry: CompanyLinkTypeOption) => {
@@ -135,7 +146,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       childLabel: entry.childLabel ?? '',
     })
     setNameError(null)
-    setDialog({ mode: 'edit', entry })
+    setDialog({ open: true, mode: 'edit', entry })
   }, [])
 
   const isParentChild = form.dependencyType === 'parent_child'
@@ -143,7 +154,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     form.name.trim().length > 0 && (!isParentChild || (form.parentLabel.trim().length > 0 && form.childLabel.trim().length > 0))
 
   const handleSubmit = React.useCallback(async () => {
-    if (!dialog || !canSubmit || submitting) return
+    if (!dialog.open || !canSubmit || submitting) return
     const payload = {
       name: form.name.trim(),
       dependencyType: form.dependencyType,
@@ -180,10 +191,10 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
           : t('customers.companyLinkTypes.flash.updated', 'Relationship type updated'),
         'success',
       )
-      setDialog(null)
+      closeDialog()
       await loadTypes()
     } catch (error) {
-      if (readErrorCode(error) === DUPLICATE_NAME_CODE) {
+      if (readCompanyLinkErrorCode(error) === DUPLICATE_NAME_CODE) {
         setNameError(
           error instanceof Error && error.message.trim()
             ? error.message
@@ -191,11 +202,11 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         )
         return
       }
-      reportError(error, failure)
+      reportError(error, failure, 'customers.company_link_type_save_failed')
     } finally {
       setSubmitting(false)
     }
-  }, [canSubmit, dialog, form, isParentChild, loadTypes, mutationContext, reportError, runMutation, submitting, t])
+  }, [canSubmit, closeDialog, dialog, form, isParentChild, loadTypes, mutationContext, reportError, runMutation, submitting, t])
 
   const handleDelete = React.useCallback(
     async (entry: CompanyLinkTypeOption) => {
@@ -204,7 +215,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
           title: t('customers.companyLinkTypes.inUse.title', 'Relationship type is in use'),
           text: t(
             'customers.companyLinkTypes.inUse.text',
-            '"{{name}}" is used by {{count}} relationships. Remove them or change their type before deleting it.',
+            '"{{name}}" is in use (relationships: {{count}}). Remove them or change their type before deleting it.',
             { name: entry.name, count: entry.usageCount },
           ),
           confirmText: false,
@@ -238,7 +249,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         flash(t('customers.companyLinkTypes.flash.deleted', 'Relationship type deleted'), 'success')
         await loadTypes()
       } catch (error) {
-        reportError(error, failure)
+        reportError(error, failure, 'customers.company_link_type_delete_failed')
         await loadTypes()
       }
     },
@@ -325,7 +336,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     [dependencyLabels, t],
   )
 
-  const lockedDependency = dialog?.mode === 'edit' && dialog.entry.usageCount > 0
+  const lockedDependency = dialog.mode === 'edit' && dialog.entry.usageCount > 0
 
   return (
     <section
@@ -410,11 +421,11 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         )}
       </div>
 
-      <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open) setDialog(null) }}>
+      <Dialog open={dialog.open} onOpenChange={(open) => { if (!open && !submitting) closeDialog() }}>
         <DialogContent onKeyDown={handleKeyDown}>
           <DialogHeader>
             <DialogTitle>
-              {dialog?.mode === 'edit'
+              {dialog.mode === 'edit'
                 ? t('customers.companyLinkTypes.dialog.editTitle', 'Edit relationship type')
                 : t('customers.companyLinkTypes.dialog.createTitle', 'Add relationship type')}
             </DialogTitle>
@@ -478,7 +489,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
             ) : null}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDialog(null)} disabled={submitting}>
+            <Button variant="outline" onClick={closeDialog} disabled={submitting}>
               {t('customers.companyLinkTypes.dialog.cancel', 'Cancel')}
             </Button>
             <Button onClick={() => void handleSubmit()} disabled={submitting || !canSubmit}>

@@ -32,8 +32,14 @@ jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   raiseCrudError: (...args: unknown[]) => mockRaiseCrudError(...args),
 }))
 
+const mockSurfaceRecordConflict = jest.fn()
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
-  surfaceRecordConflict: () => false,
+  surfaceRecordConflict: (...args: unknown[]) => mockSurfaceRecordConflict(...args),
+}))
+
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
 const mockConfirm = jest.fn()
@@ -164,6 +170,7 @@ beforeEach(() => {
     throw new Error('request failed')
   })
   mockConfirm.mockResolvedValue(true)
+  mockSurfaceRecordConflict.mockReturnValue(false)
 })
 
 describe('CompanyLinkTypeSettings', () => {
@@ -199,9 +206,12 @@ describe('CompanyLinkTypeSettings', () => {
   it('searches and sorts the loaded types', async () => {
     render(<CompanyLinkTypeSettings />)
     await screen.findByTestId('company-link-type-row-type-partner')
-    act(() => latestTableProps().onSortingChange?.([{ id: 'usageCount', desc: false }]))
-    expect(rowOrder()).toEqual(['row-type-partner', 'row-type-franchise'])
+    expect(rowOrder()).toEqual(['row-type-franchise', 'row-type-partner'])
     act(() => latestTableProps().onSortingChange?.([{ id: 'name', desc: true }]))
+    expect(rowOrder()).toEqual(['row-type-partner', 'row-type-franchise'])
+    act(() => latestTableProps().onSortingChange?.([{ id: 'usageCount', desc: true }]))
+    expect(rowOrder()).toEqual(['row-type-franchise', 'row-type-partner'])
+    act(() => latestTableProps().onSortingChange?.([{ id: 'usageCount', desc: false }]))
     expect(rowOrder()).toEqual(['row-type-partner', 'row-type-franchise'])
     fireEvent.change(screen.getByLabelText('search'), { target: { value: 'franchisee' } })
     expect(rowOrder()).toEqual(['row-type-franchise'])
@@ -214,6 +224,10 @@ describe('CompanyLinkTypeSettings', () => {
     render(<CompanyLinkTypeSettings />)
     expect(await screen.findByText('Failed to load relationship types.')).toBeTruthy()
     expect(screen.queryByText('No relationship types yet.')).toBeNull()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'customers', code: 'customers.company_link_types_load_failed' }),
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('company-link-type-row-type-partner')).toBeTruthy()
     expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(2)
@@ -298,10 +312,29 @@ describe('CompanyLinkTypeSettings', () => {
     }))
   })
 
+  it('closes a stale edit and reloads the types when the conflict is refreshed', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    mockSurfaceRecordConflict.mockReturnValue(true)
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-type-partner')
+    fireEvent.click(editButton('type-partner'))
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Alliance' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mockSurfaceRecordConflict).toHaveBeenCalledTimes(1))
+    expect(screen.getByLabelText('Name')).toBeTruthy()
+    expect(mockFlash).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
+    const loadsBefore = mockReadApiResultOrThrow.mock.calls.length
+    const conflictOptions = mockSurfaceRecordConflict.mock.calls[0][2] as { onRefresh: () => void }
+    act(() => conflictOptions.onRefresh())
+    await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
+    await waitFor(() => expect(mockReadApiResultOrThrow.mock.calls.length).toBe(loadsBefore + 1))
+  })
+
   it('reports a duplicate name on the Name field and keeps the dialog open', async () => {
     mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
     mockRaiseCrudError.mockImplementation(async () => {
-      throw Object.assign(new Error('A relationship type with this name already exists.'), { code: 'company_link_type_duplicate_name' })
+      throw Object.assign(new Error('A relationship type with this name already exists.'), { status: 409, code: 'company_link_type_duplicate_name' })
     })
     render(<CompanyLinkTypeSettings />)
     await screen.findByTestId('company-link-type-row-type-partner')
@@ -323,7 +356,7 @@ describe('CompanyLinkTypeSettings', () => {
     await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
     expect(mockConfirm).toHaveBeenCalledWith({
       title: 'Relationship type is in use',
-      text: '"Franchise" is used by 4 relationships. Remove them or change their type before deleting it.',
+      text: '"Franchise" is in use (relationships: 4). Remove them or change their type before deleting it.',
       confirmText: false,
       cancelText: 'Close',
     })

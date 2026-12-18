@@ -1078,6 +1078,7 @@
   "customers.companyLinks.form.companyIs": "{{name}}의 역할",
   "customers.companyLinks.form.companyLoadError": "회사를 불러오지 못했습니다.",
   "customers.companyLinks.form.companyPlaceholder": "회사 검색",
+  "customers.companyLinks.form.companySelectOrganization": "회사를 선택하려면 조직을 선택하세요",
   "customers.companyLinks.form.parent": "상위",
   "customers.companyLinks.form.summaryDirected": "{{company}}은(는) {{related}}의 {{label}}입니다.",
   "customers.companyLinks.form.summaryEqual": "{{company}}와(과) {{related}}은(는) {{label}} 관계입니다.",

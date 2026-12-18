@@ -427,14 +427,14 @@ describe('customers.company_links.create', () => {
     expect(companyError).toMatchObject({ status: 404, body: { code: 'company_link_company_not_found' } })
   })
 
-  it('rejects a second parent of the same type and names the existing one', async () => {
+  it('rejects a second parent of the same type', async () => {
     const store = makeStore()
     const type = addType(store, 'parent_child')
     addLink(store, type, COMPANY_A, COMPANY_C)
     const error = await captureError(createLink.execute({ ...scope, linkTypeId: type.id, sourceCompanyId: COMPANY_B, targetCompanyId: COMPANY_C }, makeCtx(store)))
     expect(error).toMatchObject({
       status: 409,
-      body: { code: 'company_link_parent_exists', existingParent: { id: COMPANY_A } },
+      body: { code: 'company_link_parent_exists' },
     })
   })
 

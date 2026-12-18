@@ -1,3 +1,5 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+
 export type CompanyLinkDependencyType = 'parent_child' | 'equal'
 
 export const COMPANY_LINK_TYPE_SETTINGS_ANCHOR = 'company-link-types'
@@ -80,4 +82,24 @@ export function normalizeCompanyLinkRow(raw: Record<string, unknown>): CompanyLi
       displayName: readString(related, 'displayName') ?? '',
     },
   }
+}
+
+export function readCompanyLinkErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' ? code : null
+}
+
+export function isCompanyLinkRuleRejection(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const status = (error as { status?: unknown }).status
+  return typeof status === 'number' && status >= 400 && status < 500
+}
+
+export function reportCompanyLinkFailure(code: string, error: unknown): void {
+  reportTelemetryError(new Error(`[internal] ${code}`), {
+    module: 'customers',
+    code,
+    attributes: { failure: error instanceof Error ? error.name : typeof error },
+  })
 }
