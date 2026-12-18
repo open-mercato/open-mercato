@@ -25,4 +25,4 @@ SHAs resolved with `gh api repos/<owner>/<repo>/git/ref/tags/<tag>` (annotated t
 - THEN the pin guard test lists it, so it cannot silently use mutable tags
 
 ## Follow-ups
-- Pin the remaining mutable action refs in jobs that hold no publishing credentials (repo-wide convention): ISSUE_PLACEHOLDER
+- Pin the remaining mutable action refs in jobs that hold no publishing credentials (repo-wide convention): https://github.com/open-mercato/open-mercato/issues/13203
