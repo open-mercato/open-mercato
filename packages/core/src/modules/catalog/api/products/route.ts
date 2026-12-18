@@ -872,22 +872,6 @@ export const openApi = createCatalogCrudOpenApi({
       offers: offerChangesResultSchema.shape.offers.optional(),
       offerChangesProtocol: offerChangesResultSchema.shape.offerChangesProtocol.optional(),
     }),
-    errors: [{
-      status: 409,
-      description: "The product or offer has changed, or the request's offer changes protocol does not match.",
-      schema: z.union([
-        z.object({
-          error: z.literal(OPTIMISTIC_LOCK_CONFLICT_ERROR),
-          code: z.literal(OPTIMISTIC_LOCK_CONFLICT_CODE),
-          currentUpdatedAt: z.string(),
-          expectedUpdatedAt: z.string(),
-        }),
-        z.object({
-          error: z.literal(offerProtocolMismatch.error),
-          code: z.literal(offerProtocolMismatch.code),
-        }),
-      ]),
-    }],
     description: "Updates an existing product by id. Versioned offer changes require the x-om-ext-catalog-offer-changes-protocol request header with value catalog.product.offer-changes/v1.",
   },
   del: {
@@ -896,3 +880,22 @@ export const openApi = createCatalogCrudOpenApi({
     description: "Deletes a product by id.",
   },
 });
+
+if (openApi.methods.PUT) {
+  openApi.methods.PUT.errors = [{
+    status: 409,
+    description: "The product or offer has changed, or the request's offer changes protocol does not match.",
+    schema: z.union([
+      z.object({
+        error: z.literal(OPTIMISTIC_LOCK_CONFLICT_ERROR),
+        code: z.literal(OPTIMISTIC_LOCK_CONFLICT_CODE),
+        currentUpdatedAt: z.string(),
+        expectedUpdatedAt: z.string(),
+      }),
+      z.object({
+        error: z.literal(offerProtocolMismatch.error),
+        code: z.literal(offerProtocolMismatch.code),
+      }),
+    ]),
+  }];
+}

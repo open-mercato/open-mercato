@@ -1,4 +1,5 @@
 import { createContainer } from 'awilix'
+import { reconciliationResolutionSchema } from '../../data/validators'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveReconciliation, RECONCILIATION_KEY } from '../reconciliation'
 
@@ -23,6 +24,16 @@ describe('resolveReconciliation provider-wide refund receipt uniqueness', () => 
     confirmedAt: '2026-11-20T09:10:00.000Z',
     confirmed: true as const,
   }
+
+  it('accepts exact decimal strings and strips client-supplied currency precision', () => {
+    const refund = { amount: '100.000000000000000001', currencyCode: 'usd', currencyDecimalPlaces: 0 }
+    expect(reconciliationResolutionSchema.parse({ ...evidence, refund }).refund).toEqual({
+      amount: refund.amount, currencyCode: 'USD',
+    })
+    for (const amount of [100, '0', '-1', 'not-an-amount']) {
+      expect(reconciliationResolutionSchema.safeParse({ ...evidence, refund: { ...refund, amount } }).success).toBe(false)
+    }
+  })
 
   beforeEach(() => {
     jest.clearAllMocks()

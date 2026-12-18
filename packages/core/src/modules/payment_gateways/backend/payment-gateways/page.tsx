@@ -1,11 +1,7 @@
 "use client"
 import * as React from 'react'
-<<<<<<< HEAD
-=======
 import Link from 'next/link'
 import type { CaptureResult } from '@open-mercato/shared/modules/payment_gateways/types'
-import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import { extensionPoints } from '@open-mercato/core/modules/payment_gateways/extension-points'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'

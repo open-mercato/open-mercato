@@ -25,12 +25,8 @@ import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransacti
 import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
-<<<<<<< HEAD
 import { reconcileSessionAmountWithOrder, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
-=======
-import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import {
@@ -343,9 +339,6 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
               ? current.unifiedStatus as UnifiedPaymentStatus
               : null
             input.applyResult(current, result)
-<<<<<<< HEAD
-            return { statusChanged: outcome === 'applied', settledStatus: current.unifiedStatus }
-=======
             const reconciliation = input.action === 'capture'
               ? readReconciliation({ operationType: input.action, status: 'succeeded', updatedAt: new Date(),
                 result: { ...result, __settledTransactionStatus: current.unifiedStatus } }, current.currencyCode)
@@ -357,10 +350,8 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
             return {
               statusChanged: outcome === 'applied',
               settledStatus: current.unifiedStatus,
-              reconciliationRequired: outcome === 'incompatible' || reconciliation !== null,
               ...(reconciliation ? { storedResult: { ...(completionResult as unknown as Record<string, unknown>), [RECONCILIATION_KEY]: storeReconciliationState(reconciliation) } } : {}),
             }
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
           },
         )
         return { result: completionResult, statusChanged }

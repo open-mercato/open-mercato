@@ -2,10 +2,8 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
-import {
-  CurrencyNotResolvedError, createMoney, moneyEquals, resolveMoney, snapshotMoney,
-} from '@open-mercato/shared/lib/money'
+import { decimalsEqual, resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
+import type { CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { GatewayPaymentOperation, GatewayTransaction } from '../data/entities'
@@ -121,16 +119,20 @@ export async function resolveReconciliation(em: EntityManager, input: {
       ...input.scope, providerKey: operation.providerKey, id: { $ne: operation.id },
     }).andWhere(`"operation"."result"->'${RECONCILIATION_KEY}'->'resolution'->>'refundReference' = ?`, [evidence.refundReference]).getCount()
     if (reused) return refuse('receiptUsed')
-    const refundMoney = await resolveMoney(input.container, input.scope, refund).catch((error: unknown) => {
-      if (error instanceof CurrencyNotResolvedError) return refuse('currencyUnavailable')
-      throw error
-    })
-    if (!moneyEquals(refundMoney, createMoney(reconciliation.capture.amount, refundMoney.currency))) {
-      return refuse('evidenceMismatch')
+    let currencyDecimalPlaces: number | null
+    try {
+      const resolver = input.container.resolve<CurrencyPrecisionResolver>('currencyPrecisionService')
+      currencyDecimalPlaces = await resolver.getDecimalPlaces({ ...input.scope, code: refund.currencyCode })
+    } catch {
+      return refuse('currencyUnavailable')
     }
+    if (currencyDecimalPlaces === null || !Number.isInteger(currencyDecimalPlaces) || currencyDecimalPlaces < 0 || currencyDecimalPlaces > 50) {
+      return refuse('currencyUnavailable')
+    }
+    if (!decimalsEqual(refund.amount, reconciliation.capture.amount)) return refuse('evidenceMismatch')
     const resolved: ReconciliationRecord = {
       ...reconciliation, status: 'resolved',
-      resolution: { ...evidence, refund: snapshotMoney(refundMoney), actorUserId: input.actorUserId, recordedAt: new Date().toISOString() },
+      resolution: { ...evidence, refund: { ...refund, currencyDecimalPlaces }, actorUserId: input.actorUserId, recordedAt: new Date().toISOString() },
     }
     operation.result = { ...operation.result, [RECONCILIATION_KEY]: storeReconciliationState(resolved) }
     operation.updatedAt = new Date()

@@ -22,6 +22,12 @@ const runCrudMutationGuardAfterSuccessMock = jest.fn()
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
+    if (name === 'crudMutationGuardService') {
+      return {
+        validateMutation: (input: unknown) => validateCrudMutationGuardMock(container, input),
+        afterMutationSuccess: (input: unknown) => runCrudMutationGuardAfterSuccessMock(container, input),
+      }
+    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }

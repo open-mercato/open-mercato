@@ -169,9 +169,9 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
   async function seed(scope = { tenantId, organizationId }) {
     const em = orm.em.fork()
     const updatedAt = new Date(initialVersion)
-    const product = em.create(CatalogProduct, { ...scope, title: 'Original product', updatedAt })
-    const first = em.create(CatalogOffer, { ...scope, product, channelId: randomUUID(), title: 'First', updatedAt })
-    const second = em.create(CatalogOffer, { ...scope, product, channelId: randomUUID(), title: 'Second', updatedAt })
+    const product = em.create(CatalogProduct, { ...scope, productType: 'simple', isConfigurable: false, isActive: true, title: 'Original product', updatedAt })
+    const first = em.create(CatalogOffer, { ...scope, isActive: true, product, channelId: randomUUID(), title: 'First', updatedAt })
+    const second = em.create(CatalogOffer, { ...scope, isActive: true, product, channelId: randomUUID(), title: 'Second', updatedAt })
     await em.flush()
     return { product, first, second }
   }
@@ -225,11 +225,11 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
     const nested = command('catalog.products.update').execute({
       id: product.id, offerChanges: { upserts: [change(first)], deletes: [] },
     }, context({ parentVersion: initialVersion, pause: locked.pause }))
-    const waiting = Promise.race([locked.reached, nested.then(() => { throw new Error('[internal] expected transaction gate') })])
+    const waiting = Promise.race([locked.reached, Promise.resolve(nested).then(() => { throw new Error('[internal] expected transaction gate') })])
     await waiting
     const direct = command('catalog.offers.' + operation).execute({ id: first.id, title: 'Losing edit' },
       context({ offerVersion: initialVersion, method: operation === 'delete' ? 'DELETE' : 'PUT' }))
-    const directFailure = direct.catch((error: unknown) => error)
+    const directFailure = Promise.resolve(direct).catch((error: unknown) => error)
     let sawBlockedWriter = false
     try {
       const em = orm.em.fork()
@@ -318,7 +318,7 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
     })
     expect(emitEvent.mock.calls.map((call) => call[1].crudAction)).toEqual(['deleted', 'updated'])
     const undoLog = { commandPayload: log?.payload } as CommandUndoLogEntry
-    await update.undo?.({ ctx, logEntry: undoLog })
+    await update.undo?.({ ctx, input, logEntry: undoLog })
     const restored = await orm.em.fork().find(CatalogOffer, { product: product.id }, { orderBy: { title: 'asc' } })
     expect(restored.map((offer) => offer.title)).toEqual(['First', 'Second'])
     expect(customValues.get(first.id)).toEqual({ kept: 'before', cleared: 'before' })

@@ -19,12 +19,7 @@ import {
   omnibusMinimizationAxisSchema,
   omnibusNoChannelModeSchema,
 } from '../lib/omnibusTypes'
-<<<<<<< HEAD
-=======
-import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
-import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
 const uuid = () => z.string().uuid()
 
@@ -115,7 +110,7 @@ const offerInputSchema = offerBaseSchema.extend({
 
 const offerVersionSchema = z.object({
   id: uuid(),
-  updatedAt: z.string().datetime({ offset: true }).refine((value) => !isNotYetSavedVersion(value)),
+  updatedAt: z.string().datetime({ offset: true }).refine((value) => Date.parse(value) !== 0),
 }).strict()
 
 const offerChangeInputSchema = offerInputSchema.extend({

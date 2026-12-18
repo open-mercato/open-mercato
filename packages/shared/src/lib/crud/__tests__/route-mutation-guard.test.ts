@@ -161,9 +161,6 @@ describe('runRouteMutationGuards', () => {
     )
   })
 
-<<<<<<< HEAD
-  it('swallows afterSuccess callback errors so a committed write still succeeds', async () => {
-=======
   it.each([['create', 'create', 'create'], ['custom', 'custom', 'update'], ['custom', 'create', 'create']] as const)(
     'preserves legacy %s while route %s runs registry %s with the committed resource ID',
     async (legacyOperation, routeOperation, operation) => {
@@ -223,7 +220,6 @@ describe('runRouteMutationGuards', () => {
   })
 
   it('reports afterSuccess errors without failing the committed write during a telemetry outage', async () => {
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     loggerError.mockClear()
     const guard = makeGuard({
       id: 'throwing-after-guard',

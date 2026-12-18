@@ -1144,7 +1144,7 @@ describe('ActionLogService.claimForUndo / releaseUndoClaim (TOCTOU guard)', () =
     expect(transactionalUpdate).toHaveBeenNthCalledWith(
       1,
       ActionLog,
-      { id: 'log-1', executionState: 'undone', strippedAt: null, deletedAt: null },
+      { id: 'log-1', executionState: 'undone', deletedAt: null },
       expect.objectContaining({ executionState: 'redoing', undoToken: null, updatedAt: expect.any(Date) }),
     )
     await expect(claim?.[settle]()).resolves.toBe(true)

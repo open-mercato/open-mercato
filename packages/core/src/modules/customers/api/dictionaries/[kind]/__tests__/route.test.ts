@@ -56,18 +56,13 @@ jest.mock('../../../../commands/settings', () => ({
   loadCustomerSettings: jest.fn(async () => null),
 }))
 
-<<<<<<< HEAD
-import { GET, POST } from '../route'
-import { mapDictionaryKind, resolveDictionaryRouteContext } from '../../context'
-=======
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: jest.fn(),
 }))
 
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { GET, POST, metadata } from '../route'
-import { CUSTOMER_DICTIONARY_READ_FEATURES, mapDictionaryKind, resolveDictionaryRouteContext } from '../../context'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+import { mapDictionaryKind, resolveDictionaryRouteContext } from '../../context'
 import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../../lib/dictionaries'
 
 describe('customer dictionary route', () => {
@@ -619,7 +614,7 @@ describe('customer dictionary POST mutation guards', () => {
     expect(em.findOne.mock.calls[0]?.[1]).toEqual({ tenantId, organizationId, kind: 'status', normalizedValue })
     expect(guards).toHaveBeenCalledTimes(1)
     expect(guards).toHaveBeenCalledWith(expect.objectContaining({
-      auth: expect.objectContaining({ userId, tenantId, organizationId }),
+      auth: expect.objectContaining({ userId: defaultAuth.sub, tenantId, organizationId }),
       legacyOperation: 'create',
       legacyValidationResourceId: '',
       input: expect.objectContaining({

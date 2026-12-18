@@ -69,6 +69,7 @@ function buildLock(overrides: Partial<Record<string, unknown>> = {}) {
     token: '30000000-0000-4000-8000-000000000001',
     strategy: 'optimistic',
     status: 'active',
+    releaseReason: null,
     lockedByUserId: '40000000-0000-4000-8000-000000000001',
     baseActionLogId: '50000000-0000-4000-8000-000000000001',
     lockedAt: now,
@@ -1331,185 +1332,6 @@ describe('RecordLockService.resolveConflictById', () => {
     )
   })
 })
-<<<<<<< HEAD
-=======
-
-describe('RecordLockService without the audit history provider', () => {
-  test('validates a live scope without querying audit persistence', async () => {
-    const { service, em } = createService()
-    const lock = buildLock({ expiresAt: new Date(Date.now() + 60_000) })
-    em.find.mockResolvedValue([lock])
-
-    await expect(service.validateMutation({
-      tenantId: lock.tenantId,
-      organizationId: lock.organizationId,
-      userId: lock.lockedByUserId,
-      resourceKind: lock.resourceKind,
-      resourceId: lock.resourceId,
-      method: 'PUT',
-      headers: { token: lock.token },
-    })).resolves.toMatchObject({
-      ok: true,
-      latestActionLogId: null,
-      lock: { id: lock.id },
-    })
-  })
-})
-
-describe('RecordLockService when audit history fails', () => {
-  function guardFor(service: RecordLockService) {
-    return createRecordLockCrudMutationGuardService(service, {
-      validateMutation: jest.fn().mockResolvedValue({ ok: true, shouldRunAfterSuccess: false }),
-      afterMutationSuccess: jest.fn(),
-    }, { envValue: 'on' })
-  }
-
-  function lockMutationScope(lock: ReturnType<typeof buildLock>) {
-    return {
-      tenantId: lock.tenantId,
-      organizationId: lock.organizationId,
-      userId: lock.lockedByUserId,
-      resourceKind: lock.resourceKind,
-      resourceId: lock.resourceId,
-    }
-  }
-
-  test('refuses acquisition and mutation against a competing pessimistic lock without reading history', async () => {
-    const findLatestResourceHistory = jest.fn().mockRejectedValue(new Error('raw database error'))
-    const { service, em } = createService({ ...DEFAULT_SETTINGS, strategy: 'pessimistic' }, { findLatestResourceHistory })
-    const active = buildLock({ strategy: 'pessimistic', expiresAt: new Date(Date.now() + 60_000) })
-    em.find.mockResolvedValue([active])
-    const scope = { ...lockMutationScope(active), userId: '90000000-0000-4000-8000-000000000001' }
-
-    await expect(service.acquire(scope)).resolves.toMatchObject({ ok: false, status: 423, code: 'record_locked' })
-    await expect(guardFor(service).validateMutation({
-      ...scope,
-      operation: 'update',
-      requestMethod: 'PUT',
-      requestHeaders: new Headers(),
-    })).resolves.toMatchObject({ ok: false, status: 423, body: { code: 'record_locked' } })
-    expect(findLatestResourceHistory).not.toHaveBeenCalled()
-  })
-
-  test.each(['base log header', 'active lock'])(
-    'returns a sanitized failure when it cannot check a legacy %s after the OSS floor passes',
-    async (evidence) => {
-      const findLatestResourceHistory = jest.fn().mockRejectedValue(new Error('raw database error'))
-      const { service, em } = createService(DEFAULT_SETTINGS, { findLatestResourceHistory })
-      const lock = buildLock({ expiresAt: new Date(Date.now() + 60_000) })
-      const headers = new Headers()
-      if (evidence === 'base log header') headers.set('x-om-record-lock-base-log-id', lock.baseActionLogId)
-      else em.find.mockResolvedValue([lock])
-
-      await expect(guardFor(service).validateMutation({
-        ...lockMutationScope(lock),
-        operation: 'update',
-        requestMethod: 'PUT',
-        requestHeaders: headers,
-      })).resolves.toEqual({
-        ok: false,
-        status: 503,
-        body: { error: 'Internal server error' },
-      })
-      expect(findLatestResourceHistory).toHaveBeenCalledTimes(1)
-    },
-  )
-
-  test('keeps the stale-base refusal when conflict detail reads fail', async () => {
-    const lock = buildLock()
-    const incomingId = '80000000-0000-4000-8000-000000000001'
-    const findResourceHistoryById = jest.fn().mockRejectedValue(new Error('raw database error'))
-    const { service, em } = createService(DEFAULT_SETTINGS, {
-      findLatestResourceHistory: jest.fn().mockResolvedValue({
-        id: incomingId,
-        actorUserId: '90000000-0000-4000-8000-000000000001',
-        createdAt: new Date(),
-        changesJson: null,
-        snapshotBefore: null,
-        snapshotAfter: null,
-      }),
-      findResourceHistoryById,
-    })
-    em.create.mockImplementation((_entity: unknown, value: Record<string, unknown>) => ({
-      ...value, id: 'a0000000-0000-4000-8000-000000000001',
-    }))
-
-    await expect(guardFor(service).validateMutation({
-      ...lockMutationScope(lock),
-      operation: 'update',
-      requestMethod: 'PUT',
-      requestHeaders: new Headers({ 'x-om-record-lock-base-log-id': lock.baseActionLogId }),
-    })).resolves.toMatchObject({
-      ok: false,
-      status: 409,
-      body: { code: 'record_lock_conflict', conflict: { incomingActionLogId: incomingId, changes: [] } },
-    })
-    expect(findResourceHistoryById).toHaveBeenCalledTimes(2)
-  })
-})
-
-describe('legacy Record Locks construction with a bound Audit Logs owner', () => {
-  test.each(['omitted', 'null', 'explicitly unavailable'] as const)('honors %s legacy provider input', async (mode) => {
-    const lock = buildLock()
-    const entry: AuditHistoryEntry = {
-      id: '80000000-0000-4000-8000-000000000001',
-      actorUserId: lock.lockedByUserId,
-      createdAt: lock.lockedAt,
-      changesJson: null,
-      snapshotBefore: null,
-      snapshotAfter: null,
-    }
-    const findLatestResourceHistory = jest.fn(async () => entry)
-    const scope = createContainer().register({
-      actionLogHistoryService: asValue({
-        findLatestResourceHistory,
-        findLatestActorHistory: jest.fn(),
-        findResourceHistoryById: jest.fn(),
-      }),
-    })
-    const { em, moduleConfigService, rbacService } = createService()
-    em.find.mockResolvedValue([])
-    em.create.mockImplementation((_entity: unknown, value: Record<string, unknown>) => ({
-      ...value, id: 'a0000000-0000-4000-8000-000000000001',
-    }))
-    const service = new RecordLockService({
-      em, moduleConfigService, rbacService,
-      ...(mode === 'null' ? { actionLogService: null } : {}),
-      ...(mode === 'explicitly unavailable' ? { resolveAuditHistory: () => undefined } : {}),
-    })
-
-    const result = await runWithRequestScopeContainer(scope, () => service.validateMutation({
-      tenantId: lock.tenantId,
-      organizationId: lock.organizationId,
-      resourceKind: lock.resourceKind,
-      resourceId: lock.resourceId,
-      userId: lock.lockedByUserId,
-      headers: { baseLogId: lock.baseActionLogId },
-      method: 'PUT',
-    }))
-    const registered = mode !== 'explicitly unavailable'
-    expect(result).toMatchObject(registered
-      ? { ok: false, status: 409, conflict: { incomingActionLogId: entry.id } }
-      : { ok: true, latestActionLogId: null })
-    expect(findLatestResourceHistory).toHaveBeenCalledTimes(registered ? 1 : 0)
-    await scope.dispose()
-  })
-})
-
-describe('post-mutation lock ownership for API keys (#8884)', () => {
-  it('does not query user-owned locks using an API-key subject', async () => {
-    const { service, em } = createService()
-    await service.releaseAfterMutation({
-      tenantId: '11111111-1111-4111-8111-111111111111',
-      organizationId: '22222222-2222-4222-8222-222222222222',
-      userId: 'api_key:33333333-3333-4333-8333-333333333333',
-      resourceKind: 'sales.quote',
-      resourceId: '44444444-4444-4444-8444-444444444444',
-    })
-    expect(em.findOne).not.toHaveBeenCalled()
-    expect(em.flush).not.toHaveBeenCalled()
-  })
-})
 
 describe('consecutive catalog product saves with Enterprise Record Locks (#8070)', () => {
   it('releases the user active lock on save even when the mutation header carried a rotated token', async () => {
@@ -1548,7 +1370,7 @@ describe('consecutive catalog product saves with Enterprise Record Locks (#8070)
       lastHeartbeatAt: now,
       expiresAt: new Date(now.getTime() + 300_000),
     })
-    const justSavedLog: AuditHistoryEntry = {
+    const justSavedLog = {
       id: 'log-2',
       actorUserId: activeLock.lockedByUserId,
       createdAt: new Date(),
@@ -1556,10 +1378,9 @@ describe('consecutive catalog product saves with Enterprise Record Locks (#8070)
       snapshotBefore: null,
       snapshotAfter: null,
     }
-    const { service, em } = createService({ ...DEFAULT_SETTINGS, enabledResources: ['*'] }, {
-      findLatestResourceHistory: jest.fn(async () => justSavedLog),
-    })
+    const { service, em } = createService({ ...DEFAULT_SETTINGS, enabledResources: ['*'] })
     em.find.mockResolvedValue([activeLock])
+    em.findOne.mockResolvedValueOnce(justSavedLog)
     em.findOne.mockResolvedValueOnce(found ? { id: 'recent-saved-release', releaseReason: 'saved' } : null)
     em.findOne.mockResolvedValueOnce({ id: 'other-organization-release', releaseReason: 'saved' })
 
@@ -1576,7 +1397,7 @@ describe('consecutive catalog product saves with Enterprise Record Locks (#8070)
     expect(acquired.latestActionLogId).toBe('log-2')
     expect(acquired.lock?.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
     expect(activeLock.baseActionLogId).toBe(found ? 'log-2' : 'log-1')
-    expect(em.findOne).toHaveBeenCalledTimes(1)
+    expect(em.findOne).toHaveBeenCalledTimes(2)
     expect(em.findOne).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ organizationId: activeLock.organizationId, releaseReason: 'saved' }),
@@ -1584,4 +1405,3 @@ describe('consecutive catalog product saves with Enterprise Record Locks (#8070)
     )
   })
 })
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))

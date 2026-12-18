@@ -53,11 +53,8 @@ type PasskeyEnrollmentResult = {
 const fixturePasswords = new Map<string, string>()
 const fixtureSudoTokens = new Map<string, string>()
 
-export function registerFixturePassword(userId: string, password: string): void {
-  fixturePasswords.set(userId, password)
-}
 
-export function clearFixtureCredentials(userId: string): void {
+function clearFixtureCredentials(userId: string): void {
   fixturePasswords.delete(userId)
   fixtureSudoTokens.delete(userId)
 }

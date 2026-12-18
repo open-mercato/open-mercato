@@ -1,11 +1,6 @@
 /** @jest-environment node */
 
-<<<<<<< HEAD
-=======
-import { asValue, createContainer } from 'awilix'
-import { SyncRunOverlapError } from '../../lib/sync-run-service'
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+import { SyncRunOverlapError } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 const mockFindOneWithDecryption = jest.fn()
 const mockGetSyncQueue = jest.fn()
 
@@ -116,25 +111,6 @@ describe('data-sync scheduled worker', () => {
     expect(createRunInput.resolveCursorOnAdmission).toBe('shared')
   })
 
-<<<<<<< HEAD
-=======
-  it('queues the scheduled run without progress registered', async () => {
-    const container = createContainer()
-    container.register({
-      em: asValue(mockEm),
-      dataSyncRunService: asValue(mockSyncRunService),
-      integrationStateService: asValue(mockIntegrationStateService),
-    })
-    mockFindOneWithDecryption.mockResolvedValue({
-      id: 'schedule-1', integrationId: 'sync_excel', entityType: 'customers.person',
-      direction: 'import', isEnabled: true, fullSync: false,
-    })
-    await handle(buildJob(), { resolve: container.resolve.bind(container) } as ReturnType<typeof buildContext>)
-    await expect(mockSyncRunService.createRun.mock.results[0].value).resolves.toMatchObject({ progressJobId: null })
-    expect(mockEnqueue).toHaveBeenCalledTimes(1)
-  })
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
   it('enqueues the import job with a tenant/organization-scoped payload', async () => {
     mockFindOneWithDecryption.mockResolvedValue({
       id: 'schedule-1',

@@ -4,28 +4,16 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-<<<<<<< HEAD
 import type { ProgressService } from '../../../../progress/lib/progressService'
-import type { SyncRunService } from '../../../lib/sync-run-service'
-import { retrySyncSchema } from '../../../data/validators'
-import { startDataSyncRun } from '../../../lib/start-run'
-import { normalizeRunParameters } from '../../../lib/run-parameters'
-import { resolveAdapterForIntegration, resolveStartCursor } from '../../../lib/start-cursor'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
-=======
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { IntegrationStateService } from '../../../../integrations/lib/state-service'
-import { resolveProgressService } from '../../../lib/resolve-progress-service'
 import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../../../lib/sync-run-service'
 import { retrySyncSchema } from '../../../data/validators'
 import { startDataSyncRun } from '../../../lib/start-run'
 import { normalizeRunParameters } from '../../../lib/run-parameters'
-import { persistsSharedCursor, resolveAdapterForIntegration } from '../../../lib/start-cursor'
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+import { resolveAdapterForIntegration, persistsSharedCursor } from '../../../lib/start-cursor'
+import {
+  runCrudMutationGuardAfterSuccess,
+  validateCrudMutationGuard,
+} from '@open-mercato/shared/lib/crud/mutation-guard'
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 

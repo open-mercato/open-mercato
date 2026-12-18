@@ -29,9 +29,7 @@ registerCommand({
       throw new CrudHttpError(400, { error: 'Invalid payload', issues: parsed.error.issues })
     }
 
-    if (!isCustomerPrincipal(principal)) {
-      await requireMfaCommandSudo(ctx)
-    }
+    await requireMfaCommandSudo(ctx)
 
     const mfaService = ctx.container.resolve<MfaService>('mfaService')
     try {

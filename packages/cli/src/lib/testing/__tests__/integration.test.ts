@@ -602,7 +602,7 @@ describe('integration cache and options', () => {
         res.end('')
         return
       }
-      if (req.url === '/api/auth/profile' && req.method === 'GET') {
+      if (req.url === '/api/customers/people?pageSize=1' && req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ email: 'admin@acme.com', name: null, roles: ['admin'] }))
         return

@@ -255,7 +255,7 @@ withDatabase('capture reconciliation against disposable PostgreSQL', () => {
     em.transactional = (async (...args: Parameters<EntityManager['transactional']>) => original(async (transactionEm) => {
       await args[0](transactionEm)
       throw new Error('[internal] fixture commit refused')
-    }, args[1])) as EntityManager['transactional']
+    }, args[1])) as typeof em.transactional
     await expect(completePaymentOperation(em, { record, attemptToken: record.attemptToken, providerIdempotencyKey: record.providerIdempotencyKey }, { status: 'captured' }, async () => ({
       statusChanged: false, settledStatus: 'cancelled', storedResult: { status: 'captured', [RECONCILIATION_KEY]: { status: 'required' } },
     }))).rejects.toThrow('fixture commit refused')

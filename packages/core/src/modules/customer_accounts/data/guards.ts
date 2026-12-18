@@ -1,13 +1,13 @@
 import type { MutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { getMutationGuardContainer } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
 import type { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
 import { DOMAIN_LIMIT_MESSAGE, DOMAIN_UNAVAILABLE_MESSAGE, MAX_DOMAINS_PER_ORG } from '../lib/domainMappingLifecycle'
 
 async function resolveDomainMappingService(): Promise<DomainMappingService | null> {
   try {
-    const scoped = getRequestScopeContainer()
+    const scoped = getMutationGuardContainer()
     if (scoped) {
       return scoped.resolve<DomainMappingService>('domainMappingService')
     }

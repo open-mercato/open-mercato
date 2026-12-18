@@ -97,14 +97,6 @@ export async function startDataSyncRun(params: {
     deferAfterCommit: (callback: () => void | Promise<void>) => void,
   ) => Promise<void>
 }) {
-<<<<<<< HEAD
-  const { syncRunService, progressService, scope, input } = params
-  const createProgressJob = input.createProgressJob !== false
-
-  const described = createProgressJob ? resolveAdapterProgressJobDescription(input) : {}
-  const progressJob = createProgressJob
-    ? await progressService.createJob(
-=======
   const { syncRunService, progressService, scope, input, onAdmitted } = params
   const createProgressJob = progressService !== null && input.createProgressJob !== false
   const progress: { job: Awaited<ReturnType<ProgressService['createJob']>> | null } = { job: null }
@@ -123,7 +115,6 @@ export async function startDataSyncRun(params: {
     }
     const described = resolveAdapterProgressJobDescription(input)
     progress.job = await progressService.createJob(
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       {
         jobType: input.progressJob?.jobType ?? `data_sync:${input.direction}`,
         name: input.progressJob?.name ?? described.name ?? `Data sync ${input.integrationId} — ${input.entityType}`,
@@ -167,38 +158,18 @@ export async function startDataSyncRun(params: {
     prepareProgressJob,
   )
 
-<<<<<<< HEAD
-  const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
-  const queue = getSyncQueue(queueName)
-  await queue.enqueue({
-    runId: run.id,
-    batchSize: input.batchSize ?? 100,
-    scope: {
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      userId: scope.userId ?? null,
-    },
-  })
-=======
   try {
     const queueName = input.direction === 'import' ? DATA_SYNC_IMPORT_QUEUE : DATA_SYNC_EXPORT_QUEUE
     const queue = getSyncQueue(queueName)
-    await queue.enqueue(withAccessSubject({
+    await queue.enqueue({
       runId: run.id,
-      // Resolved HERE rather than in each caller because every start path funnels
-      // through this helper — the run route, Retry, the scheduled worker, and any
-      // provider route that enqueues a run of its own. A caller that names no page
-      // size gets the adapter's, and a future one cannot forget to ask.
-      batchSize: input.batchSize ?? defaultBatchSizeFor(
-        resolveAdapterForIntegration(input.integrationId),
-        input.entityType,
-      ),
+      batchSize: input.batchSize ?? 100,
       scope: {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         userId: scope.userId ?? null,
       },
-    }, input.accessSubject))
+    })
   } catch (error) {
     logger.error('Failed to enqueue the admitted sync run', { runId: run.id, err: error })
     reportTelemetryError(error, { module: 'data_sync', code: 'data_sync.enqueue_failed' })
@@ -215,7 +186,6 @@ export async function startDataSyncRun(params: {
     }
     throw error
   }
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 
   return {
     run,

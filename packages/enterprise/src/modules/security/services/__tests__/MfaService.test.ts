@@ -196,7 +196,7 @@ describe('MfaService', () => {
     })
   })
 
-  test('reuses one pending Email OTP row under the enrollment lock and updates secretHash', async () => {
+  test('reuses one pending Email OTP row under the enrollment lock and replaces the setup ID', async () => {
     const { service, registry, methods, em } = createServiceContext()
     let sequence = 0
     registry.register(createProvider({
@@ -208,7 +208,6 @@ describe('MfaService', () => {
     await service.setupMethod('user-1', 'otp_email', {})
     expect(methods).toHaveLength(1)
     expect(methods[0].secret).toBe('email-setup-2')
-    expect(methods[0].secretHash).toBe(hashForLookup('email-setup-2'))
     expect(em.execute).toHaveBeenCalledTimes(2)
     expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), ['security:mfa:enrollment:user-1'])
   })

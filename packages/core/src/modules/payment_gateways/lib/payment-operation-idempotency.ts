@@ -27,49 +27,7 @@ export type PreparedPaymentOperation =
 export type PaymentOperationSettlement = {
   statusChanged: boolean
   settledStatus: string
-<<<<<<< HEAD
-=======
-  reconciliationRequired?: boolean
   storedResult?: Record<string, unknown>
-}
-
-export type PaymentOperationReconciliationSummary = {
-  operationId: string
-  action: string
-  settledStatus: string | null
-  resultStatus: string | null
-  updatedAt: string | null
-}
-
-export function readPaymentOperationReconciliation(
-  operation: Pick<GatewayPaymentOperation, 'operationId' | 'operationType' | 'status' | 'result' | 'updatedAt'>,
-): PaymentOperationReconciliationSummary | null {
-  if (
-    operation.status !== 'succeeded'
-    || !operation.result
-    || operation.result[RECONCILIATION_REQUIRED_KEY] !== true
-  ) {
-    return null
-  }
-  const settledStatus = typeof operation.result[SETTLED_STATUS_KEY] === 'string'
-    ? operation.result[SETTLED_STATUS_KEY]
-    : null
-  const resultStatus = typeof operation.result.status === 'string'
-    ? operation.result.status
-    : null
-  const updatedAt = operation.updatedAt instanceof Date
-    ? operation.updatedAt.toISOString()
-    : typeof operation.updatedAt === 'string'
-      ? operation.updatedAt
-      : null
-  return {
-    operationId: operation.operationId,
-    action: operation.operationType,
-    settledStatus,
-    resultStatus,
-    updatedAt,
-  }
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 }
 
 type PreparePaymentOperationInput = {
@@ -152,16 +110,7 @@ function claimFields(now: Date) {
 }
 
 function readStoredResult(stored: Record<string, unknown>) {
-<<<<<<< HEAD
-  const { [SETTLED_STATUS_KEY]: settledStatus, ...result } = stored
-=======
-  const {
-    [SETTLED_STATUS_KEY]: settledStatus,
-    [RECONCILIATION_KEY]: _reconciliation,
-    [RECONCILIATION_REQUIRED_KEY]: _reconciliationRequired,
-    ...result
-  } = stored
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+  const { [SETTLED_STATUS_KEY]: settledStatus, [RECONCILIATION_KEY]: _reconciliation, ...result } = stored
   return { result, settledStatus: typeof settledStatus === 'string' ? settledStatus : null }
 }
 
@@ -298,19 +247,10 @@ export async function completePaymentOperation<T extends Record<string, unknown>
       )
     }
     const settlement = await applyResult(tx)
-<<<<<<< HEAD
-    if (settlement.settledStatus !== result.status) {
-      stored = { ...result, [SETTLED_STATUS_KEY]: settlement.settledStatus }
-=======
     stored = settlement.storedResult ?? result
-    const settledStatusDiffers = settlement.settledStatus !== result.status
-    if (settledStatusDiffers || settlement.storedResult || settlement.reconciliationRequired) {
-      stored = {
-        ...stored,
-        ...(settledStatusDiffers || settlement.reconciliationRequired ? { [SETTLED_STATUS_KEY]: settlement.settledStatus } : {}),
-        ...(settlement.reconciliationRequired ? { [RECONCILIATION_REQUIRED_KEY]: true } : {}),
-      }
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+    const statusDiffers = settlement.settledStatus !== result.status
+    if (statusDiffers || settlement.storedResult) {
+      if (statusDiffers) stored = { ...stored, [SETTLED_STATUS_KEY]: settlement.settledStatus }
       await tx.nativeUpdate(
         GatewayPaymentOperation,
         { id: claim.record.id, status: 'succeeded', attemptToken: claim.attemptToken },

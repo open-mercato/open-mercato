@@ -2,13 +2,8 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
-<<<<<<< HEAD
 import type { ProgressService } from '../../progress/lib/progressService'
-import type { SyncRunService } from '../lib/sync-run-service'
-=======
-import { resolveProgressService } from '../lib/resolve-progress-service'
 import { isSyncRunOverlapError, type SyncRunService } from '../lib/sync-run-service'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import { SyncSchedule } from '../data/entities'
 import { startDataSyncRun } from '../lib/start-run'
 import { persistsSharedCursor, resolveAdapterForIntegration } from '../lib/start-cursor'

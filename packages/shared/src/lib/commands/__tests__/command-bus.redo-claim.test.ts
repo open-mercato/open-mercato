@@ -1,7 +1,6 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import {
   CommandBus,
-  CommandWriteRecoveryError,
   commandRegistry,
   registerCommand,
 } from '@open-mercato/shared/lib/commands'
@@ -112,7 +111,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
     expect(service.overrideCalls).toEqual(['claimForRedo'])
   })
 
-  it('records durable recovery state on redo settlement failure and reconciles without re-running the handler', async () => {
+  it('does not release a committed redo if settlement fails', async () => {
     const completeRedoReplay = jest.fn(async () => true)
     const claim = {
       complete: jest.fn(async () => {
@@ -128,25 +127,11 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
     const execute = jest.fn(async () => ({ ok: true }))
     registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
 
-    const operationId = 'op-redo-settlement-recovery-1'
-    const ctx = buildCtx(service)
     const bus = new CommandBus()
-
     await expect(
-      bus.execute(COMMAND_ID, { input: {}, ctx, redoLogEntry: sourceLog, operationId }),
-    ).rejects.toBeInstanceOf(CommandWriteRecoveryError)
-
-    expect(execute).toHaveBeenCalledTimes(1)
+      bus.execute(COMMAND_ID, { input: {}, ctx: buildCtx(service), redoLogEntry: sourceLog }),
+    ).rejects.toThrow('settlement db hiccup')
     expect(claim.release).not.toHaveBeenCalled()
-
-    const recovered = await bus.reconcileOperation(operationId, ctx)
-    expect(recovered).toMatchObject({
-      reconciled: true,
-      replaySourceFinalized: true,
-      result: { ok: true },
-      logEntry: { id: 'committed-redo-log' },
-    })
-    expect(completeRedoReplay).toHaveBeenCalledWith('source-log')
     expect(execute).toHaveBeenCalledTimes(1)
   })
 

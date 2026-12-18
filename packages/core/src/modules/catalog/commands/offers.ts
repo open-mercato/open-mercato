@@ -1,3 +1,4 @@
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
@@ -468,15 +469,6 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
   async execute(input, ctx) {
     const parsed = { id: requireId(input, 'Offer id is required.') }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-<<<<<<< HEAD
-    const record = await requireOffer(em, parsed.id, commandActorScope(ctx))
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    const baseEm = ctx.container.resolve('em') as EntityManager
-    const snapshot = await loadOfferSnapshot(baseEm, parsed.id)
-    em.remove(record)
-    await em.flush()
-=======
     const actorScope = commandActorScope(ctx)
     const organizationId = actorScope.organizationId
     let record!: CatalogOffer
@@ -501,7 +493,6 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
         em.remove(record)
       },
     ], { transaction: true, label: 'catalog.offers.delete' })
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
     await emitCatalogQueryIndexEvent(ctx, {
       entityType: E.catalog.catalog_offer,
       recordId: parsed.id,
@@ -509,15 +500,15 @@ const deleteOfferCommand: CommandHandler<{ id?: string }, { offerId: string }> =
       tenantId: record.tenantId,
       action: 'deleted',
     })
-    if (snapshot?.custom && Object.keys(snapshot.custom).length) {
-      const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
+    if (custom && Object.keys(custom).length) {
+      const resetValues = buildCustomFieldResetMap(custom, undefined)
       if (Object.keys(resetValues).length) {
         await setCustomFieldsIfAny({
           dataEngine: ctx.container.resolve('dataEngine'),
           entityId: E.catalog.catalog_offer,
           recordId: parsed.id,
-          organizationId: snapshot.organizationId,
-          tenantId: snapshot.tenantId,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
           values: resetValues,
         })
       }

@@ -712,9 +712,6 @@ export default function RecordLockingWidget({
     if (isPrimaryInstance) return
     if (hasAnotherOwnerForForm()) return
     const current = getRecordLockFormState(formId)
-<<<<<<< HEAD
-    if (!current?.lock?.token || !current.resourceKind || !current.resourceId) {
-=======
     if (current?.conflict) return
     const activeOwner = ownerKey ? getRecordLockOwnerMap().get(ownerKey) : undefined
     const handedOffToAnotherOwnerForSameRecord = Boolean(
@@ -726,7 +723,6 @@ export default function RecordLockingWidget({
       || !current.resourceId
       || handedOffToAnotherOwnerForSameRecord
     ) {
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       clearRecordLockFormState(formId)
       return
     }

@@ -6,26 +6,16 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import type { ProgressService } from '../../progress/lib/progressService'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
-<<<<<<< HEAD
-import type { SyncRunService } from '../lib/sync-run-service'
+import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../lib/sync-run-service'
 import { runSyncSchema } from '../data/validators'
 import { startDataSyncRun } from '../lib/start-run'
 import { getDataSyncAdapter } from '../lib/adapter-registry'
 import { normalizeRunParameters } from '../lib/run-parameters'
-import { resolveStartCursor } from '../lib/start-cursor'
+import { persistsSharedCursor } from '../lib/start-cursor'
 import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
-=======
-import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../lib/sync-run-service'
-import { runSyncRequestSchema } from '../data/validators'
-import { startDataSyncRun } from '../lib/start-run'
-import { getDataSyncAdapter } from '../lib/adapter-registry'
-import { normalizeRunParameters, type RunParameterError } from '../lib/run-parameters'
-import { persistsSharedCursor } from '../lib/start-cursor'
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('data_sync').child({ component: 'run' })

@@ -973,7 +973,7 @@ describe('DomainMappingService.resolveByHostname', () => {
       tenantId: TENANT_A,
       organizationId: ORG_A,
     })
-    const em = createFakeEm({ domains: [row], orgs: [{ id: ORG_A, slug: 'acme' }] })
+    const em = createFakeEm({ domains: [row], orgs: [{ id: ORG_A, tenantId: TENANT_A, slug: 'acme' }] })
     const service = new DomainMappingService(em as unknown as EntityManager)
 
     const result = await service.resolveByHostname('shop.example.com')

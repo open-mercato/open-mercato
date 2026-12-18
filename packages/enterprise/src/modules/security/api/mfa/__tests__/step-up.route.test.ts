@@ -54,7 +54,6 @@ function enrollmentContext(activeCount: number) {
   const method = {
     id: 'method-1',
     userId: 'user-1',
-    principalType: 'user',
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     type: 'totp',
@@ -67,7 +66,7 @@ function enrollmentContext(activeCount: number) {
   const em = {
     transactional: async (callback: (value: unknown) => Promise<unknown>): Promise<unknown> => callback(em),
     execute: jest.fn(async () => []),
-    findOne: jest.fn(async (entity: unknown) => (entity === User
+    findOne: jest.fn(async (entity: unknown, _query: Record<string, unknown>): Promise<unknown> => (entity === User
       ? { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null }
       : method)),
     count: jest.fn(async () => activeCount),

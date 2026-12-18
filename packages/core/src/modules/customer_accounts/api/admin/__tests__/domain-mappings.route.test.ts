@@ -38,39 +38,13 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-<<<<<<< HEAD
-  createRequestContainer: async () => ({
-    resolve: (name: string) => {
-      if (name === 'rbacService') return {
-        userHasAllFeatures: mockUserHasAllFeatures,
-        resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
-      }
-      if (name === 'em') return { find: mockFind }
-      if (name === 'domainMappingService') return mockService
-      throw new Error(`[internal] Unexpected service: ${name}`)
-    },
-  }),
-=======
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFind(...args),
 }))
 
-<<<<<<< HEAD
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => mockGuard(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => mockAfterSuccess(...args),
-}))
-
-jest.mock('@open-mercato/core/modules/customer_accounts/services/domainMappingService', () => ({
-  DomainMappingOrgScopeError: class extends Error {},
-}))
-
-=======
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationA = '22222222-2222-4222-8222-222222222222'
 const organizationB = '33333333-3333-4333-8333-333333333333'
@@ -262,7 +236,7 @@ describe('domain registration authorization', () => {
     expect(mockService.register).toHaveBeenCalledWith({
       hostname: 'portal.example.test', tenantId, organizationId: organizationA,
     })
-    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.objectContaining({
       organizationId: organizationA, resourceId: mappingId, operation: 'create',
     }))
   })
@@ -304,8 +278,8 @@ describe.each(actions)('domain $name authorization', ({ invoke, mutation }) => {
 
     expect((await invoke()).status).toBe(200)
     expect(mutation).toHaveBeenCalled()
-    expect(mockGuard).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: organizationA }))
-    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ organizationId: organizationA }))
+    expect(mockGuard).toHaveBeenCalledWith(expect.objectContaining({ organizationId: organizationA }))
+    expect(mockAfterSuccess).toHaveBeenCalledWith(expect.objectContaining({ organizationId: organizationA }))
   })
 
   it('preserves tenant-scoped not-found handling', async () => {
