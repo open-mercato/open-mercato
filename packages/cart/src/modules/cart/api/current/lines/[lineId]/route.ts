@@ -5,7 +5,6 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
@@ -31,6 +30,7 @@ import type { CartViewWarning } from '../../../../lib/cartView'
 import { resolveCartWarningMessage } from '../../../../lib/warningMessages'
 import { enforceCartRateLimit } from '../../../../lib/rateLimit'
 import { hashCartToken } from '../../../../lib/token'
+import { readCartRequestJson } from '../../../../lib/requestBody'
 
 // Step 4.7 — `PATCH /current/lines/[lineId]` → `cart.lines.update`; `DELETE
 // /current/lines/[lineId]` → `cart.lines.remove`. No idempotency wiring here: the
@@ -87,7 +87,7 @@ export async function PATCH(request: Request, context: RouteParams) {
     if (!resolvedCart) return notFoundCartResponse()
     const { cart, priceChanges: contextPriceChanges, versionBumpReason: contextVersionBumpReason } = resolvedCart
 
-    const rawBody = (await readJsonSafe<Record<string, unknown>>(request, {})) ?? {}
+    const rawBody = await readCartRequestJson(request)
     let body: z.infer<typeof cartLineUpdateRequestSchema>
     try {
       body = cartLineUpdateRequestSchema.parse(rawBody)
@@ -259,6 +259,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4), or the line does not exist' },
         { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry), or the line is a promotion (gift) line (`promotion_line_immutable`)' },
         { status: 422, description: 'Quantity rule violation, or an unpriceable product' },
+        { status: 413, description: 'Request body larger than 1 MiB (cart_payload_too_large)' },
         { status: 429, description: 'Rate limited' },
         { status: 503, description: 'No store context resolvable for this request (§6a.1a), or cart_busy after 15 seconds waiting for the cart lock. The locked line update phases did not run; earlier context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
