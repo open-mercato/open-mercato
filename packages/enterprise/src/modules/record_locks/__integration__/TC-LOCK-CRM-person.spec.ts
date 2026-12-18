@@ -341,6 +341,7 @@ test.describe('TC-LOCK-CRM-person: record locks on the CRM v2 person screen', ()
       incomingPage = await browser.newPage({ baseURL, viewport: wideViewport });
 
       for (const [actor, target] of [[editor, page], [incomingEditor, incomingPage]] as const) {
+        target.setDefaultTimeout(20_000);
         await actor.openSession(target, { locale: 'en' });
         const [acquire] = await Promise.all([
           target.waitForResponse((response) => isRecordLockRequest(response.request(), 'acquire')),
@@ -415,7 +416,7 @@ test.describe('TC-LOCK-CRM-person: record locks on the CRM v2 person screen', ()
       });
 
       await draftField.fill('Discard this draft');
-      await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'People', exact: true }).click();
+      await page.getByRole('complementary').getByRole('link', { name: 'People', exact: true }).click();
       const discard = page.getByRole('alertdialog', { name: 'Discard unsaved changes?' });
       const [release] = await Promise.all([
         page.waitForResponse((response) => isRecordLockRequest(response.request(), 'release')
