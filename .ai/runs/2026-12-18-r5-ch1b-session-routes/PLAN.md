@@ -26,7 +26,8 @@
 | 2 | 2.3 | Real-PostgreSQL expiry suite and test:pg-integration regex | inline | done | e35a1bdb31 |
 | 2 | 2.4 | Schedules for every tenant: ensureCheckoutSessionSchedules, setup.ts, checkout.register-schedules upgrade action | inline | done | 610a5699d6 |
 | 2 | 2.5 | Integration specs TC-CHKT-053…056, upgrade-notes fragment, spec changelog | inline | done | d0402d69fe |
-| 2 | 2.6-gate-fix | Final gate: the buyer command context names its tenant (core auth-null guard) | inline | done | pending |
+| 2 | 2.6-gate-fix | Final gate: the buyer command context names its tenant (core auth-null guard) | inline | done | 93795615ad |
+| 2 | 2.7-gate-fix | Final gate: TC-CHKT-054 links its buyer to a company so the cart read identifies the guest cart | inline | done | pending |
 
 ## Goal
 

@@ -2,7 +2,9 @@ import { expect, test } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
+  createCustomerCompanyFixture,
   createCustomerUserFixture,
+  deleteCustomerCompanyFixture,
   deleteCustomerUserFixture,
   portalCookieHeaders,
   portalLogin,
@@ -49,6 +51,7 @@ test.describe('TC-CHKT-054: current checkout session read', () => {
   let adminToken = ''
   let superadminToken = ''
   let store: CartStorefrontFixture | null = null
+  let ownerCompanyId: string | null = null
   let owner: Buyer | null = null
   let otherBuyer: Buyer | null = null
   let tenantB: SecondTenantCartActor | null = null
@@ -61,7 +64,11 @@ test.describe('TC-CHKT-054: current checkout session read', () => {
     const { tenantId } = getTokenContext(adminToken)
     store = await createCartStorefrontFixture(request, adminToken, {})
     const stamp = uniqueStamp()
-    const ownerUser = await createCustomerUserFixture(request, adminToken, { displayName: `QA Session Read Owner ${stamp}` })
+    ownerCompanyId = await createCustomerCompanyFixture(request, adminToken, `QA Session Read Company ${stamp}`)
+    const ownerUser = await createCustomerUserFixture(request, adminToken, {
+      displayName: `QA Session Read Owner ${stamp}`,
+      customerEntityId: ownerCompanyId,
+    })
     owner = { user: ownerUser, session: await portalLogin(request, { email: ownerUser.email, password: ownerUser.password, tenantId }) }
     const otherUser = await createCustomerUserFixture(request, adminToken, { displayName: `QA Session Read Other ${stamp}` })
     otherBuyer = { user: otherUser, session: await portalLogin(request, { email: otherUser.email, password: otherUser.password, tenantId }) }
@@ -74,6 +81,7 @@ test.describe('TC-CHKT-054: current checkout session read', () => {
     } finally {
       await deleteCustomerUserFixture(request, adminToken, otherBuyer?.user.id ?? null)
       await deleteCustomerUserFixture(request, adminToken, owner?.user.id ?? null)
+      await deleteCustomerCompanyFixture(request, adminToken, ownerCompanyId)
       await cleanupCartStorefrontFixture(request, tenantB?.token ?? null, storeB)
       if (superadminToken) await cleanupSecondTenantCartActor(request, superadminToken, tenantB)
       await cleanupCartStorefrontFixture(request, adminToken, store)
