@@ -7,9 +7,13 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { createOrganizationFixture, deleteOrganizationIfExists, createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createDealFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { isolatedAppInstanceUnavailableReason } from '@open-mercato/core/helpers/integration/appInstance'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 
 export const integrationMeta = { dependsOnModules: ['record_locks', 'customers'] }
+
+const unavailableReason = isolatedAppInstanceUnavailableReason()
+test.skip(Boolean(unavailableReason), unavailableReason ?? '')
 
 test('recipient ACL/scope/target SQL remains bounded for one and eight real recipients', async ({ request: sharedRequest }, testInfo) => {
   const adminToken = await getAuthToken(sharedRequest, 'admin')
@@ -48,12 +52,13 @@ test('recipient ACL/scope/target SQL remains bounded for one and eight real reci
       await client.query(`insert into customer_interactions (id, entity_id, tenant_id, organization_id, interaction_type, visibility, author_user_id, created_at, updated_at)
         values ($1,$2,$3,$4,'email','private',$5,now(),now())`, [interactionId, personIds[501], tenantId, organizationId, adminId])
     })
+    const appRoot = resolveAppRoot()
     const probe = path.resolve('packages/enterprise/src/modules/record_locks/__integration__/helpers/recipientReadProbe.ts')
     const stdout = execFileSync(process.execPath, ['--import', 'tsx', probe], {
       cwd: process.cwd(), timeout: 90_000, encoding: 'utf8',
       env: { ...process.env, AUTO_SPAWN_WORKERS: 'false', OM_AUTO_SPAWN_WORKERS: 'false',
         OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE: '1',
-        OM_LOCK_RECIPIENT_PROBE: JSON.stringify({ appRoot: resolveAppRoot(), tenantId, organizationId, resourceKind: 'customers.deal', resourceId: dealId, hiddenResourceId: hiddenId, interactionId, userIds: users }) },
+        OM_LOCK_RECIPIENT_PROBE: JSON.stringify({ appRoot, tenantId, organizationId, resourceKind: 'customers.deal', resourceId: dealId, hiddenResourceId: hiddenId, interactionId, userIds: users }) },
     })
     await testInfo.attach('recipient-statement-counts', { body: stdout, contentType: 'text/plain' })
     const line = stdout.split('\n').find((entry) => entry.startsWith('LOCK_PROBE='))
@@ -88,7 +93,12 @@ test('recipient ACL/scope/target SQL remains bounded for one and eight real reci
     expect(result.interaction.afterRevocation.allowed).toBe(0)
     expect(result.interaction.multiple.byTable.customer_interactions).toBe(1)
     expect(result.interaction.multiple.shareQueries).toBe(1)
-    expect(result.sources.every((source) => source.startsWith(process.cwd() + path.sep))).toBe(true)
+    const resolvedAppRoot = path.resolve(appRoot)
+    const resolvedCwd = path.resolve(process.cwd())
+    const expectedRoot = resolvedAppRoot === resolvedCwd || resolvedAppRoot.startsWith(resolvedCwd + path.sep)
+      ? resolvedCwd
+      : resolvedAppRoot
+    expect(result.sources.every((source) => path.resolve(source).startsWith(expectedRoot + path.sep))).toBe(true)
     const denial = await apiRequest(request, 'POST', '/api/record_locks/validate', {
       token: adminToken, data: { resourceKind: 'unregistered.target', resourceId: dealId },
     })

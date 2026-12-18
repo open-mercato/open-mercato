@@ -1176,13 +1176,17 @@ export class RbacService {
     requiredFeatures: readonly string[],
   ): Promise<string[]> {
     if (scope.organizationId === null) {
+      if (userIds.length === 0) return []
+      // Use a fresh identity map so this authorization batch reads persisted ACLs independently of the caller.
       const acls = await this.loadAclsForUsersWithEntityManager(this.em.fork(), userIds, scope)
       return userIds.filter((userId) => {
         const acl = acls.get(userId)
-        return acl !== undefined && authorizeFeatures(requiredFeatures, {
-          grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin,
-          scopeAllowed: aclAllowsOrganizationScope(acl, null),
-        })
+        return acl !== undefined
+          && aclAllowsOrganizationScope(acl, null)
+          && authorizeFeatures(requiredFeatures, {
+            grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin,
+            scopeAllowed: true,
+          })
       })
     }
     return this.filterUsersByScopedAcl(userIds, { ...scope, organizationId: scope.organizationId }, requiredFeatures)

@@ -1483,6 +1483,26 @@ describe('RecordLockService.forceRelease', () => {
     jest.clearAllMocks()
   })
 
+  test('returns record_not_found without reading locks when target is unreadable', async () => {
+    const { service, canReadTarget, moduleConfigService } = createService(DEFAULT_SETTINGS)
+    const serviceAny = service as any
+    canReadTarget.mockResolvedValue(false)
+    serviceAny.findActiveLocks = jest.fn()
+
+    const result = await service.forceRelease({
+      tenantId: '60000000-0000-4000-8000-000000000001',
+      organizationId: '70000000-0000-4000-8000-000000000001',
+      userId: '40000000-0000-4000-8000-000000000001',
+      resourceKind: 'sales.quote',
+      resourceId: '20000000-0000-4000-8000-000000000001',
+      reason: 'manual',
+    })
+
+    expect(result).toEqual({ ok: true, released: false, lock: null, code: 'record_not_found' })
+    expect(moduleConfigService.getValue).not.toHaveBeenCalled()
+    expect(serviceAny.findActiveLocks).not.toHaveBeenCalled()
+  })
+
   test('returns unreleased when user does not have force release feature', async () => {
     const { service, rbacService } = createService(DEFAULT_SETTINGS)
     const serviceAny = service as any

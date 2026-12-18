@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
   recordLockErrorSchema,
   recordLockForceReleaseResponseSchema,
   recordLockForceReleaseSchema,
 } from '../../data/validators'
-import { resolveRecordLocksApiContext } from '../utils'
+import {
+  recordLockNotFoundResponse,
+  redactLockPersonalData,
+  resolveRecordLocksApiContext,
+  type RedactableLockPayload,
+} from '../utils'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['record_locks.force_release'] },
@@ -20,6 +26,7 @@ export async function POST(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid force-release payload', details: parsed.error.issues }, { status: 400 })
   }
+  if (ctxOrResponse.hasReadScope === false) return recordLockNotFoundResponse()
 
   const result = await ctxOrResponse.recordLockService.forceRelease({
     resourceKind: parsed.data.resourceKind,
@@ -31,6 +38,7 @@ export async function POST(req: Request) {
   })
 
   if (!result.released) {
+    if (result.code === 'record_not_found') return recordLockNotFoundResponse()
     return NextResponse.json(
       {
         error: 'Force release unavailable',
@@ -40,7 +48,13 @@ export async function POST(req: Request) {
     )
   }
 
-  return NextResponse.json(result)
+  // Isolate user lookup from any request-scoped EM state when redacting queue metadata.
+  const em = ctxOrResponse.container.resolve<EntityManager>('em').fork()
+  const lock = await redactLockPersonalData(em, result.lock as RedactableLockPayload | null, {
+    tenantId: ctxOrResponse.auth.tenantId,
+    organizationId: ctxOrResponse.organizationId ?? null,
+  })
+  return NextResponse.json({ ok: true, released: true, lock })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -60,6 +74,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload', schema: recordLockErrorSchema },
         { status: 401, description: 'Unauthorized', schema: recordLockErrorSchema },
         { status: 403, description: 'Missing permission or organization scope denied', schema: recordLockErrorSchema },
+        { status: 404, description: 'Target record not found or not readable', schema: recordLockErrorSchema },
         { status: 409, description: 'No releasable lock', schema: recordLockErrorSchema },
       ],
     },

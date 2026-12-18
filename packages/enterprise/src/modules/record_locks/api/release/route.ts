@@ -14,6 +14,9 @@ export const metadata = {
 export async function POST(req: Request) {
   const ctxOrResponse = await resolveRecordLocksApiContext(req)
   if (ctxOrResponse instanceof Response) return ctxOrResponse
+  if (ctxOrResponse.hasReadScope === false) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const body = await req.json().catch(() => ({}))
   const parsed = recordLockReleaseSchema.safeParse(body)

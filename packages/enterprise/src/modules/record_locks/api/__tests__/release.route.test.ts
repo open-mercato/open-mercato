@@ -18,6 +18,31 @@ describe('record_locks release route', () => {
     jest.clearAllMocks()
   })
 
+  test('returns 403 when hasReadScope is false without calling service', async () => {
+    const release = jest.fn()
+    ;(resolveRecordLocksApiContext as jest.Mock).mockResolvedValue({
+      auth: {
+        sub: '10000000-0000-4000-8000-000000000001',
+        tenantId: '20000000-0000-4000-8000-000000000001',
+      },
+      organizationId: '30000000-0000-4000-8000-000000000001',
+      hasReadScope: false,
+      recordLockService: { release },
+    })
+
+    const response = await POST(
+      makeRequest({
+        resourceKind: 'sales.quote',
+        resourceId: '40000000-0000-4000-8000-000000000001',
+        token: '50000000-0000-4000-8000-000000000001',
+        reason: 'unmount',
+      }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(release).not.toHaveBeenCalled()
+  })
+
   test('returns 400 when reason=conflict_resolved but conflict payload is missing', async () => {
     ;(resolveRecordLocksApiContext as jest.Mock).mockResolvedValue({
       auth: {

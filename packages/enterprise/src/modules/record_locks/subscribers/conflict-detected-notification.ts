@@ -84,9 +84,32 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
         }, payload.incomingActionLogId)
       : null
     const changesJson = incomingLog?.changesJson
-    const changedFields = changesJson
-      ? Object.keys(changesJson).slice(0, 12).map(formatChangedFieldLabel).join(', ')
-      : ''
+    let changedFields = ''
+    if (changesJson) {
+      const rawKeys = Object.keys(changesJson).slice(0, 12)
+      if (rawKeys.length > 0) {
+        const changeRows = rawKeys.map((rawKey) => ({
+          field: formatChangedFieldLabel(rawKey),
+          fieldKey: rawKey,
+          current: '',
+          incoming: '',
+        }))
+        const projected = await recordLockService.projectTargetNotificationChanges(
+          {
+            resourceKind: payload.resourceKind,
+            resourceId: payload.resourceId,
+            tenantId: payload.tenantId,
+            organizationId,
+          },
+          [payload.conflictActorUserId],
+          {
+            changedFields: changeRows.map((row) => row.field).join(', '),
+            changedRowsJson: JSON.stringify(changeRows),
+          },
+        )
+        changedFields = projected.get(payload.conflictActorUserId)?.changedFields ?? '-'
+      }
+    }
 
     const notificationService = resolveNotificationService(ctx)
     const typeDef = resolveRecordLockNotificationType('record_locks.conflict.detected')

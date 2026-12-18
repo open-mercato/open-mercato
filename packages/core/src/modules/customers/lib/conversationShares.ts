@@ -139,17 +139,30 @@ export async function loadConversationVisibilityForViewers(
       parameters,
     )
     if (Array.isArray(rows)) {
+      const rowsByViewer = new Map<string, Array<{ viewer_id: string; person_entity_id: string; owner_user_id: string }>>()
+      for (const row of rows) {
+        if (!row?.viewer_id) continue
+        const bucket = rowsByViewer.get(row.viewer_id)
+        if (bucket) bucket.push(row)
+        else rowsByViewer.set(row.viewer_id, [row])
+      }
+      let affectedViewers = 0
+      let maxDropped = 0
       for (const viewer of viewers) {
-        const grants = rows.filter((row) => row?.viewer_id === viewer)
+        const grants = rowsByViewer.get(viewer) ?? []
         if (grants.length > SHARE_ARM_MAX) {
-          logger.warn('[internal] email conversation share grants truncated for read predicate', {
-            tenantId: scope.tenantId, organizationId: scope.organizationId,
-            limit: SHARE_ARM_MAX, dropped: grants.length - SHARE_ARM_MAX,
-          })
+          affectedViewers += 1
+          maxDropped = Math.max(maxDropped, grants.length - SHARE_ARM_MAX)
         }
         result.get(viewer)!.sharedConversations = toGrants(grants.slice(0, SHARE_ARM_MAX).map((row) => ({
           ownerUserId: row.owner_user_id, personEntity: { id: row.person_entity_id },
         })) as ShareRow[])
+      }
+      if (affectedViewers > 0) {
+        logger.warn('[internal] email conversation share grants truncated for read predicate', {
+          tenantId: scope.tenantId, organizationId: scope.organizationId,
+          limit: SHARE_ARM_MAX, affectedViewers, dropped: maxDropped,
+        })
       }
     }
   } catch (error) {

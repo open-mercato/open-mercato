@@ -107,6 +107,29 @@ test('nullable batch decisions reject nulled features before wildcard and supera
   }
 })
 
+test('nullable feature filtering with empty requiredFeatures rejects deny-all and role-less users', async () => {
+  const { service, users, rows, tenantId } = fixture()
+  const roleless = { id: 'user-roleless', tenantId, organizationId: 'org-a', deletedAt: null }
+  rows.get(User)!.push(roleless)
+  const ids = [...users.map((user) => user.id), roleless.id]
+
+  const allowed = await service.filterUsersByOrganizationFeatures(ids, { tenantId, organizationId: null }, [])
+
+  expect(allowed).toContain('user-0')
+  expect(allowed).toContain('user-5')
+  expect(allowed).not.toContain('user-2')
+  expect(allowed).not.toContain('user-6')
+  expect(allowed).not.toContain('user-roleless')
+})
+
+test('nullable feature filtering short-circuits on empty userIds without forking em', async () => {
+  const { em, service, tenantId } = fixture()
+  const fork = jest.spyOn(em, 'fork')
+
+  await expect(service.filterUsersByOrganizationFeatures([], { tenantId, organizationId: null }, [])).resolves.toEqual([])
+  expect(fork).not.toHaveBeenCalled()
+})
+
 test('unsupported non-user subjects produce no batch query or grants', async () => {
   const { em, service, find, tenantId } = fixture()
   expect(await service.loadAclsForUsersWithEntityManager(em, ['api_key:example', 'portal:user'],

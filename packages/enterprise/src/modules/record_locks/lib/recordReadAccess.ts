@@ -32,6 +32,7 @@ type ReadPolicy = {
   feature: string
   filters?: Record<string, unknown>
   tenantOnly?: boolean
+  superAdminOnly?: boolean
   inheritedOrganizations?: boolean
   ownerFeatures?: string[]
 }
@@ -65,6 +66,7 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'checkout.template': { entity: 'CheckoutLinkTemplate', feature: 'checkout.view' },
   'checkout.link_template': { entity: 'CheckoutLinkTemplate', feature: 'checkout.view' },
   'currencies.currency': { entity: 'Currency', feature: 'currencies.view' },
+  'currencies.exchange_rate': { entity: 'ExchangeRate', feature: 'currencies.rates.view' },
   'customers.activity': { entity: 'CustomerActivity', feature: 'customers.activities.view' },
   'customers.comment': { entity: 'CustomerComment', feature: 'customers.activities.view' },
   'customers.company': { entity: 'CustomerEntity', feature: 'customers.companies.view', filters: { kind: 'company' } },
@@ -78,10 +80,13 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'customers.tag': { entity: 'CustomerTag', feature: 'customers.activities.view' },
   'data_sync.schedule': { entity: 'SyncSchedule', feature: 'data_sync.configure' },
   'dictionaries.dictionary': { entity: 'Dictionary', feature: 'dictionaries.view', inheritedOrganizations: true },
+  'dictionaries.dictionary_entry': { entity: 'DictionaryEntry', feature: 'dictionaries.view' },
   'dictionaries.entry': { entity: 'DictionaryEntry', feature: 'dictionaries.view' },
   'directory.organization': { entity: 'Organization', feature: 'directory.organizations.view' },
+  'directory.tenant': { entity: 'Tenant', feature: 'directory.tenants.view', tenantOnly: true, superAdminOnly: true },
   'entities.record': { entity: 'CustomEntityStorage', feature: 'entities.records.view' },
   'feature_toggles.feature_toggle_override': { entity: 'FeatureToggleOverride', feature: 'feature_toggles.view', tenantOnly: true },
+  'resources.resource.type': { entity: 'ResourcesResourceType', feature: 'resources.view' },
   'resources.resourceType': { entity: 'ResourcesResourceType', feature: 'resources.view' },
   'resources.resource_type': { entity: 'ResourcesResourceType', feature: 'resources.view' },
   'resources.resource': { entity: 'ResourcesResource', feature: 'resources.view' },
@@ -102,6 +107,7 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
 }))
 
 function targetReadScope(policy: ReadPolicy, input: Omit<ReadTarget, 'userId'>) {
+  if (policy.entity === 'Tenant') return { tenantId: input.tenantId, organizationId: null }
   return { tenantId: input.tenantId, organizationId: policy.entity === 'Organization' ? input.resourceId : input.organizationId ?? null }
 }
 
@@ -220,7 +226,8 @@ async function filterTargetReaders(
   resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
 ): Promise<string[]> {
   const ids = [...new Set(userIds)].filter((id) => uuid.safeParse(id).success)
-  if (!rbac || !ids.length || !policies.has(input.resourceKind)) return []
+  const policy = policies.get(input.resourceKind)
+  if (!rbac || !ids.length || !policy) return []
   if (![input.tenantId, input.resourceId].every((id) => uuid.safeParse(id).success)) return []
   const organizationId = input.organizationId ?? null
   if (organizationId !== null && !uuid.safeParse(organizationId).success) return []
@@ -229,10 +236,7 @@ async function filterTargetReaders(
     const principals = await findWithDecryption(readEm, User, {
       id: { $in: ids }, tenantId: input.tenantId, deletedAt: null, isConfirmed: true,
     }, { fields: ['id', 'organizationId'] }, { tenantId: input.tenantId, organizationId })
-    const acls = await rbac.loadAclsForUsersWithEntityManager(readEm, principals.map((principal) => principal.id), {
-      tenantId: input.tenantId,
-      organizationId: input.resourceKind === 'directory.organization' ? input.resourceId : organizationId,
-    })
+    const acls = await rbac.loadAclsForUsersWithEntityManager(readEm, principals.map((principal) => principal.id), targetReadScope(policy, input))
     const candidateOrganizationIds = [...new Set([
       organizationId, input.resourceKind === 'directory.organization' ? input.resourceId : null,
       ...principals.map((principal) => principal.organizationId),
@@ -326,6 +330,7 @@ async function canReadTarget(
     const targetScope = targetReadScope(policy, input)
     const acl = batch ? batch.acls.get(userId) : await rbac.loadAclWithEntityManager(readEm, userId, targetScope)
     if (!acl) return false
+    if (policy.superAdminOnly && !acl.isSuperAdmin) return false
     const grants = { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin }
     if (!authorizeFeatures(['record_locks.view'], grants)) return false
     const canManage = authorizeFeatures([policy.feature], grants)
@@ -381,7 +386,7 @@ async function canReadTarget(
 
     const where: Record<string, unknown> = {
       id: resourceId,
-      [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: tenantId,
+      ...(policy.entity === 'Tenant' ? {} : { [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: tenantId }),
       ...policy.filters,
     }
     if (!policy.tenantOnly && policy.entity !== 'Organization') where.organizationId = organizationId
@@ -547,7 +552,7 @@ async function projectNotificationChanges(
     if (!metadata) return result
     const context = await findOneWithDecryption(readEm, metadata.class as EntityName<Record<string, unknown>>, {
       [policy.entity === 'CustomEntityStorage' ? 'entityId' : 'id']: input.resourceId,
-      [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: input.tenantId,
+      ...(policy.entity === 'Tenant' ? {} : { [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: input.tenantId }),
       ...(!policy.tenantOnly && policy.entity !== 'Organization' ? { organizationId: input.organizationId ?? null } : {}),
       ...('deletedAt' in metadata.properties ? { deletedAt: null } : {}),
       ...policy.filters,
