@@ -94,7 +94,7 @@ Definition → startWorkflow() → Instance → executeWorkflow() loop
 
 | Activity type | When to use |
 |---------------|-------------|
-| `SEND_EMAIL` | Send templated email via mail service. The handler passes `signal?: AbortSignal` on the send payload; honouring it is optional for implementations. Adapter authors serializing the payload for a queue must strip the field before enqueuing. |
+| `SEND_EMAIL` | Send an email through the DI `emailService` when one is registered, else through the system email transport (`sendEmail`, which sends `body` as text unless `bodyFormat: 'html'` and cannot render `template`). When neither can deliver, the output is `{ sent: false, simulated: true, reason }`. The system transport delivers synchronously (`delivery: 'sync'`) and cannot be cancelled: a timeout during that send rejects with `ActivityOutcomeUnknownError`, which neither `executeActivity` nor the worker retries. The handler passes `signal?: AbortSignal` on the send payload; honouring it is optional for implementations. Adapter authors serializing the payload for a queue must strip the field before enqueuing. |
 | `CALL_API` | Call an internal API endpoint |
 | `CALL_WEBHOOK` | Call an external HTTP endpoint (SSRF-guarded via `@open-mercato/shared/lib/url-safety`; `redirect: 'manual'`, 3xx rejected) |
 | `UPDATE_ENTITY` | Mutate an entity via the command bus. `CommandBus.execute` does not declare a signal; a write that has already begun cannot be cancelled on timeout. |

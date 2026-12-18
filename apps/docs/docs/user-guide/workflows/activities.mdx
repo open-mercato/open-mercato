@@ -66,11 +66,22 @@ Send email notifications with dynamic content from workflow context.
 **Parameters:**
 - `to`: Recipient email address (required, supports variables)
 - `subject`: Email subject line (required)
-- `body`: Email body (plain text or HTML)
-- `template`: Optional email template name
+- `body`: Email body, sent as plain text unless `bodyFormat` is `html`
+- `bodyFormat`: `text` (default) or `html`. Values inserted with `{{...}}` are not HTML-escaped, so use `html` only with values you trust
+- `template`: Optional email template name, used only by a custom `emailService`
 - `templateData`: Optional data passed to the template
 
 Only these fields are forwarded to the email service — `cc` / `bcc` are not supported.
+
+**How the email is sent:**
+
+1. Through the `emailService` registered in the DI container, if your app has one.
+2. Otherwise through the system email transport, the same one that delivers notification emails (`SYSTEM_EMAIL_PROVIDER` and a sender address such as `EMAIL_FROM`). It sends `body`; it cannot render `template`.
+3. If neither can deliver, nothing is sent. The activity still succeeds and its output says so: `{ "sent": false, "simulated": true, "reason": "no-email-service" }`, or `"no-email-body"` when the system transport is available but the activity has only a template.
+
+When the transport rejects the email, or `to` does not resolve to an email address, the activity fails and follows its retry policy.
+
+The system transport sends the email before the activity completes, also when `OM_SYSTEM_EMAIL_DELIVERY=queued`, so a delivery failure reaches the retry policy. If the activity's timeout passes while the email is being sent, the activity fails without a retry: the email may still be delivered, and a retry could send it twice.
 
 ### CALL_API
 
