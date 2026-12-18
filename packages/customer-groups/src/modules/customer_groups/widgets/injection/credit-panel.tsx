@@ -2,21 +2,28 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { CreditCard, History, Lock } from 'lucide-react'
+import { CreditCard, History, Lock, Pencil, Plus, SlidersHorizontal } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
+import { AdjustCreditDialog, CreateCreditAccountDialog, EditCreditAccountDialog } from './credit-panel/CreditAccountDialogs'
 import { CreditLedgerTable } from './credit-panel/CreditLedgerTable'
 import {
   CREDIT_ACCOUNTS_API_PATH,
   CREDIT_ACCOUNTS_PAGE_SIZE,
+  CREDIT_ADJUST_FEATURE,
+  CREDIT_MANAGE_FEATURE,
+  canCreateAccountFor,
   holdsPrepaidCredit,
   isAvailableBelowZero,
   mapCreditAccountRows,
@@ -37,7 +44,16 @@ function formatMoney(money: CreditMoney | null, locale: string | undefined): str
   return formatCurrency(money.amount, money.currencyCode, locale) ?? money.amount
 }
 
-function CreditAccountCard({ row, ledgerVersion }: { row: CreditAccountRow; ledgerVersion: number }) {
+type CreditAccountCardProps = {
+  row: CreditAccountRow
+  ledgerVersion: number
+  canManage: boolean
+  canAdjust: boolean
+  onEdit: (row: CreditAccountRow) => void
+  onAdjust: (row: CreditAccountRow) => void
+}
+
+function CreditAccountCard({ row, ledgerVersion, canManage, canAdjust, onEdit, onAdjust }: CreditAccountCardProps) {
   const t = useT()
   const locale = useLocale()
   const [ledgerOpen, setLedgerOpen] = React.useState(false)
@@ -82,6 +98,28 @@ function CreditAccountCard({ row, ledgerVersion }: { row: CreditAccountRow; ledg
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {canManage ? (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={t('customer_groups.groups.creditTab.editDialog.title', 'Edit credit account')}
+              onClick={() => onEdit(row)}
+            >
+              <Pencil className="size-4" aria-hidden />
+            </IconButton>
+          ) : null}
+          {canAdjust ? (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label={t('customer_groups.groups.creditTab.adjustDialog.title', 'Post credit adjustment')}
+              onClick={() => onAdjust(row)}
+            >
+              <SlidersHorizontal className="size-4" aria-hidden />
+            </IconButton>
+          ) : null}
           <IconButton
             type="button"
             variant="ghost"
@@ -181,7 +219,13 @@ export function CreditPanelWidget({ context }: InjectionWidgetComponentProps<unk
   const owner = React.useMemo(() => resolveCreditPanelOwner(context), [context])
   const customerId = owner?.customerId ?? null
   const [state, setState] = React.useState<AccountsState>({ status: 'loading' })
-  const [ledgerVersion] = React.useState(0)
+  const [ledgerVersion, setLedgerVersion] = React.useState(0)
+  const [createOpen, setCreateOpen] = React.useState(false)
+  const [editingAccount, setEditingAccount] = React.useState<CreditAccountRow | null>(null)
+  const [adjustingAccount, setAdjustingAccount] = React.useState<CreditAccountRow | null>(null)
+  const { payload: chromePayload, isReady: chromeReady } = useBackendChrome()
+  const canManage = chromeReady && hasFeature(chromePayload?.grantedFeatures, CREDIT_MANAGE_FEATURE)
+  const canAdjust = chromeReady && hasFeature(chromePayload?.grantedFeatures, CREDIT_ADJUST_FEATURE)
 
   const loadAccounts = React.useCallback(async () => {
     if (!customerId) return
@@ -208,13 +252,33 @@ export function CreditPanelWidget({ context }: InjectionWidgetComponentProps<unk
     void loadAccounts()
   }, [loadAccounts])
 
+  const closeCreate = React.useCallback(() => setCreateOpen(false), [])
+  const closeEdit = React.useCallback(() => setEditingAccount(null), [])
+  const closeAdjust = React.useCallback(() => setAdjustingAccount(null), [])
+  const reloadAccounts = React.useCallback(() => {
+    void loadAccounts()
+  }, [loadAccounts])
+  const reloadAfterAdjust = React.useCallback(() => {
+    setLedgerVersion((current) => current + 1)
+    void loadAccounts()
+  }, [loadAccounts])
+
   if (!owner) return null
 
   const accounts = state.status === 'ready' ? state.accounts : []
   const hidesEmptyState = owner.kind === 'personWithCompany'
+  const showsCreate = canManage && state.status === 'ready' && canCreateAccountFor(owner)
 
   return (
     <div className="space-y-3">
+      {showsCreate ? (
+        <div className="flex justify-end">
+          <Button type="button" variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+            <Plus className="size-4" aria-hidden />
+            {t('customer_groups.groups.creditTab.create', 'Create credit account')}
+          </Button>
+        </div>
+      ) : null}
       {state.status === 'forbidden' ? null : <OwnerNotice owner={owner} hasAccounts={accounts.length > 0} />}
       {state.status === 'loading' ? (
         <LoadingMessage label={t('customer_groups.groups.creditTab.loading', 'Loading credit accounts…')} />
@@ -245,7 +309,15 @@ export function CreditPanelWidget({ context }: InjectionWidgetComponentProps<unk
       ) : (
         <ul className="space-y-2" aria-label={t('customer_groups.groups.creditTab.listLabel', 'Credit accounts')}>
           {accounts.map((row) => (
-            <CreditAccountCard key={row.id} row={row} ledgerVersion={ledgerVersion} />
+            <CreditAccountCard
+              key={row.id}
+              row={row}
+              ledgerVersion={ledgerVersion}
+              canManage={canManage}
+              canAdjust={canAdjust}
+              onEdit={setEditingAccount}
+              onAdjust={setAdjustingAccount}
+            />
           ))}
         </ul>
       )}
@@ -259,6 +331,13 @@ export function CreditPanelWidget({ context }: InjectionWidgetComponentProps<unk
           </AlertDescription>
         </Alert>
       )}
+      {canManage ? (
+        <>
+          <CreateCreditAccountDialog open={createOpen} customerId={owner.customerId} onClose={closeCreate} onSaved={reloadAccounts} />
+          <EditCreditAccountDialog account={editingAccount} onClose={closeEdit} onSaved={reloadAccounts} />
+        </>
+      ) : null}
+      {canAdjust ? <AdjustCreditDialog account={adjustingAccount} onClose={closeAdjust} onPosted={reloadAfterAdjust} /> : null}
     </div>
   )
 }

@@ -1,5 +1,12 @@
 import { z } from 'zod'
-import { compareDecimals, isDecimalInput, isNegativeDecimal } from '@open-mercato/shared/lib/decimal'
+import {
+  compareDecimals,
+  countDecimalPlaces,
+  decimalToString,
+  isDecimalInput,
+  isNegativeDecimal,
+  isZeroDecimal,
+} from '@open-mercato/shared/lib/decimal'
 
 export const CREDIT_ACCOUNTS_API_PATH = '/api/customer_groups/customer-groups/credit-accounts'
 export const CREDIT_LEDGER_PAGE_SIZE = 20
@@ -137,4 +144,45 @@ export function holdsPrepaidCredit(row: CreditAccountRow): boolean {
   if (!row.available || !row.creditLimit) return false
   if (row.available.currencyCode !== row.creditLimit.currencyCode) return false
   return compareDecimals(row.available.amount, row.creditLimit.amount) > 0
+}
+
+export const CREDIT_ACCOUNTS_CRUD_PATH = 'customer_groups/customer-groups/credit-accounts'
+export const CREDIT_AMOUNT_MAX_DECIMAL_PLACES = 2
+
+const CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/
+
+function toCanonicalAmount(value: unknown): string | null {
+  if (typeof value !== 'string' || !isDecimalInput(value)) return null
+  const canonical = decimalToString(value)
+  return countDecimalPlaces(canonical) > CREDIT_AMOUNT_MAX_DECIMAL_PLACES ? null : canonical
+}
+
+export function parseCreditLimitInput(value: unknown): string | null {
+  const amount = toCanonicalAmount(value)
+  return amount === null || isNegativeDecimal(amount) ? null : amount
+}
+
+export function parseAdjustAmountInput(value: unknown): string | null {
+  const amount = toCanonicalAmount(value)
+  return amount === null || isZeroDecimal(amount) ? null : amount
+}
+
+export function parseCurrencyCodeInput(value: unknown): string | null {
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : ''
+  return CURRENCY_CODE_PATTERN.test(code) ? code : null
+}
+
+const serverErrorSchema = z.object({
+  message: z.string().optional(),
+  code: z.string().optional(),
+  status: z.number().optional(),
+})
+
+export type CreditServerError = { message: string | null; code: string | null; status: number | null }
+
+export function readCreditServerError(error: unknown): CreditServerError {
+  const parsed = serverErrorSchema.safeParse(error)
+  if (!parsed.success) return { message: null, code: null, status: null }
+  const message = parsed.data.message?.trim()
+  return { message: message ? message : null, code: parsed.data.code ?? null, status: parsed.data.status ?? null }
 }

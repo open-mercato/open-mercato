@@ -4,7 +4,8 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { CreditPanelWidget } from '../credit-panel'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -12,7 +13,44 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
   apiCallOrThrow: jest.fn(),
 }))
+jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/crud'),
+  createCrud: jest.fn(),
+  updateCrud: jest.fn(),
+}))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
+jest.mock('remark-gfm', () => ({ __esModule: true, default: {} }))
+jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: jest.fn(), ConfirmDialogElement: null }),
+}))
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  __esModule: true,
+  InjectionSpot: () => null,
+  useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
+  useInjectionSpotEvents: () => ({ triggerEvent: jest.fn() }),
+}))
+jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
+  __esModule: true,
+  useInjectionDataWidgets: () => ({ widgets: [], isLoading: false, error: null }),
+}))
+jest.mock('@open-mercato/ui/primitives/dialog', () => {
+  const React = require('react')
+  return {
+    Dialog: ({ children, open }: { children: React.ReactNode; open: boolean }) => (open ? <div>{children}</div> : null),
+    DialogContent: React.forwardRef(function DialogContent(
+      { children, onKeyDown }: { children: React.ReactNode; onKeyDown?: (event: React.KeyboardEvent) => void },
+      ref: React.Ref<HTMLDivElement>,
+    ) {
+      return (
+        <div ref={ref} role="dialog" onKeyDown={onKeyDown}>
+          {children}
+        </div>
+      )
+    }),
+    DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    DialogTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  }
+})
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
   usePathname: () => '/',
@@ -68,6 +106,9 @@ jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
 }))
 
 const apiCallMock = jest.mocked(apiCall)
+const apiCallOrThrowMock = jest.mocked(apiCallOrThrow)
+const createCrudMock = jest.mocked(createCrud)
+const updateCrudMock = jest.mocked(updateCrud)
 
 const ACCOUNT_ID = '11111111-1111-4111-8111-111111111111'
 const COMPANY_ID = '22222222-2222-4222-8222-222222222222'
@@ -134,8 +175,11 @@ function mockApi(options: {
   })
 }
 
-function renderPanel(context: Record<string, unknown> = { resourceKind: 'customers.company', resourceId: COMPANY_ID }) {
-  return renderWithProviders(<CreditPanelWidget context={context} />)
+function renderPanel(
+  context: Record<string, unknown> = { resourceKind: 'customers.company', resourceId: COMPANY_ID },
+  locale = 'en',
+) {
+  return renderWithProviders(<CreditPanelWidget context={context} />, { locale })
 }
 
 beforeEach(() => {
@@ -335,5 +379,285 @@ describe('CreditPanelWidget ledger', () => {
       `/api/customer_groups/customer-groups/credit-accounts/${ACCOUNT_ID}/ledger?page=1&pageSize=20`,
       `/api/customer_groups/customer-groups/credit-accounts/${ACCOUNT_ID}/ledger?page=2&pageSize=20`,
     ])
+  })
+})
+
+const MANAGE = 'customer_groups.credit.manage'
+const ADJUST = 'customer_groups.credit.adjust'
+
+function serverError(message: string, extras: Record<string, unknown>) {
+  return Object.assign(new Error(message), extras)
+}
+
+function dialogTextboxes() {
+  return within(screen.getByRole('dialog')).getAllByRole('textbox')
+}
+
+describe('CreditPanelWidget gating', () => {
+  it('shows no write actions with credit.view only', async () => {
+    mockApi({})
+    renderPanel()
+    await screen.findByTestId(`credit-account-${ACCOUNT_ID}`)
+    expect(screen.queryByRole('button', { name: 'Create credit account' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit credit account' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Post credit adjustment' })).toBeNull()
+  })
+
+  it('offers create and edit with credit.manage, and adjust only with credit.adjust', async () => {
+    grantedFeatures.current = ['customer_groups.credit.view', MANAGE]
+    mockApi({})
+    renderPanel()
+    await screen.findByTestId(`credit-account-${ACCOUNT_ID}`)
+    expect(screen.getByRole('button', { name: 'Create credit account' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit credit account' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Post credit adjustment' })).toBeNull()
+  })
+
+  it('offers adjust without create or edit with credit.adjust alone', async () => {
+    grantedFeatures.current = ['customer_groups.credit.view', ADJUST]
+    mockApi({})
+    renderPanel()
+    await screen.findByTestId(`credit-account-${ACCOUNT_ID}`)
+    expect(screen.getByRole('button', { name: 'Post credit adjustment' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create credit account' })).toBeNull()
+  })
+
+  it('offers no create on a person with a company or when the host cannot tell', async () => {
+    grantedFeatures.current = ['customer_groups.credit.view', MANAGE]
+    mockApi({ accounts: { ok: true, status: 200, result: { items: [] } } })
+    const withCompany = renderPanel({
+      resourceKind: 'customers.person',
+      resourceId: PERSON_ID,
+      data: { canViewCompanies: true, company: { id: COMPANY_ID, displayName: 'Acme' } },
+    })
+    await screen.findByText('Credit for Acme is managed on the company page.')
+    await waitFor(() => expect(screen.queryByText('Loading credit accounts…')).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Create credit account' })).toBeNull()
+    withCompany.unmount()
+
+    renderPanel({ resourceKind: 'customers.person', resourceId: PERSON_ID, data: { canViewCompanies: false, company: null } })
+    await screen.findByText('Credit accounts of a person who belongs to a company are created on the company page.')
+    await waitFor(() => expect(screen.queryByText('Loading credit accounts…')).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Create credit account' })).toBeNull()
+  })
+
+  it('offers create on a person without a company', async () => {
+    grantedFeatures.current = ['customer_groups.credit.view', MANAGE]
+    mockApi({ accounts: { ok: true, status: 200, result: { items: [] } } })
+    renderPanel({ resourceKind: 'customers.person', resourceId: PERSON_ID, data: { canViewCompanies: true, company: null } })
+    expect(await screen.findByRole('button', { name: 'Create credit account' })).toBeInTheDocument()
+  })
+
+  it('offers no create in the no-access state', async () => {
+    grantedFeatures.current = ['customer_groups.credit.view', MANAGE]
+    mockApi({ accounts: { ok: false, status: 403, result: { error: 'Forbidden' } } })
+    renderPanel()
+    await screen.findByText('No access to credit accounts')
+    expect(screen.queryByRole('button', { name: 'Create credit account' })).toBeNull()
+  })
+})
+
+describe('CreditPanelWidget create dialog', () => {
+  beforeEach(() => {
+    grantedFeatures.current = ['customer_groups.credit.view', MANAGE]
+    mockApi({ accounts: { ok: true, status: 200, result: { items: [] } } })
+  })
+
+  async function openCreate() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Create credit account' }))
+    return screen.findByRole('button', { name: 'Create' })
+  }
+
+  it('creates an account with the limit as MoneyInput in the typed currency', async () => {
+    createCrudMock.mockResolvedValue({ ok: true, status: 201, result: { id: ACCOUNT_ID }, response: {} as Response } as never)
+    renderPanel()
+    const submit = await openCreate()
+    const [currency, limit] = dialogTextboxes()
+    fireEvent.change(currency, { target: { value: ' eur ' } })
+    fireEvent.change(limit, { target: { value: '1000' } })
+    fireEvent.click(submit)
+    await waitFor(() => expect(createCrudMock).toHaveBeenCalledTimes(1))
+    expect(createCrudMock).toHaveBeenCalledWith(
+      'customer_groups/customer-groups/credit-accounts',
+      { customerId: COMPANY_ID, creditLimit: { amount: '1000', currencyCode: 'EUR' } },
+      expect.anything(),
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('refuses an invalid currency code without a request', async () => {
+    renderPanel()
+    const submit = await openCreate()
+    const [currency, limit] = dialogTextboxes()
+    fireEvent.change(currency, { target: { value: 'EURO' } })
+    fireEvent.change(limit, { target: { value: '10' } })
+    fireEvent.click(submit)
+    expect((await screen.findAllByText('Enter a three-letter currency code, for example EUR.')).length).toBeGreaterThan(0)
+    expect(createCrudMock).not.toHaveBeenCalled()
+  })
+
+  it('shows credit_account_exists on the currency field', async () => {
+    createCrudMock.mockRejectedValue(
+      serverError('A credit account already exists for this customer and currency.', { code: 'credit_account_exists', status: 409 }),
+    )
+    renderPanel()
+    const submit = await openCreate()
+    const [currency, limit] = dialogTextboxes()
+    fireEvent.change(currency, { target: { value: 'EUR' } })
+    fireEvent.change(limit, { target: { value: '10' } })
+    fireEvent.click(submit)
+    expect(
+      (await screen.findAllByText('A credit account already exists for this customer and currency.')).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+})
+
+describe('CreditPanelWidget edit dialog', () => {
+  beforeEach(() => {
+    grantedFeatures.current = ['customer_groups.credit.view', MANAGE]
+    mockApi({})
+  })
+
+  async function openEdit() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit credit account' }))
+    return screen.findByRole('button', { name: 'Save' })
+  }
+
+  it.each(['', 'abc', '-5', '10.505'])('refuses the limit %p without calling updateCrud', async (value) => {
+    renderPanel()
+    const save = await openEdit()
+    fireEvent.change(dialogTextboxes()[0], { target: { value } })
+    fireEvent.click(save)
+    await waitFor(() => expect(within(screen.getByRole('dialog')).queryAllByText(/limit|required/i).length).toBeGreaterThan(0))
+    expect(updateCrudMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument()
+  })
+
+  it('submits a zero limit as MoneyInput in the account currency with the optimistic-lock header', async () => {
+    const seenHeaders: Array<Readonly<Record<string, string>>> = []
+    updateCrudMock.mockImplementation(async () => {
+      seenHeaders.push(readScopedApiRequestHeaders())
+      return { ok: true, status: 200, result: { ok: true }, response: {} as Response } as never
+    })
+    renderPanel()
+    const save = await openEdit()
+    expect(dialogTextboxes()[0]).toHaveValue('1000')
+    fireEvent.change(dialogTextboxes()[0], { target: { value: '0' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(updateCrudMock).toHaveBeenCalledTimes(1))
+    expect(updateCrudMock).toHaveBeenCalledWith(
+      'customer_groups/customer-groups/credit-accounts',
+      { id: ACCOUNT_ID, creditLimit: { amount: '0', currencyCode: 'EUR' }, isOnHold: false, holdReason: null },
+      expect.anything(),
+    )
+    const lockHeader = Object.entries(seenHeaders[0] ?? {}).find(([name]) => name.toLowerCase().includes('optimistic-lock'))
+    expect(lockHeader?.[1]).toBe('2026-12-01T10:00:00.000Z')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+})
+
+describe('CreditPanelWidget adjust dialog', () => {
+  let uuidCounter = 0
+
+  beforeEach(() => {
+    grantedFeatures.current = ['customer_groups.credit.view', ADJUST]
+    mockApi({})
+    uuidCounter = 0
+    jest
+      .spyOn(globalThis.crypto, 'randomUUID')
+      .mockImplementation(() => `00000000-0000-4000-8000-${String(++uuidCounter).padStart(12, '0')}` as `${string}-${string}-${string}-${string}-${string}`)
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  async function openAdjust(locale = 'en') {
+    renderPanel(undefined, locale)
+    fireEvent.click(await screen.findByRole('button', { name: 'Post credit adjustment' }))
+    return screen.findByRole('button', { name: 'Post adjustment' })
+  }
+
+  function fillAdjust(amount: string, note: string) {
+    const [amountInput, noteInput] = dialogTextboxes()
+    fireEvent.change(amountInput, { target: { value: amount } })
+    fireEvent.change(noteInput, { target: { value: note } })
+  }
+
+  function postedBodies() {
+    return apiCallOrThrowMock.mock.calls.map(([, init]) => JSON.parse(String((init as RequestInit).body)))
+  }
+
+  it.each([
+    ['12,50', '12.5'],
+    ['-12,50', '-12.5'],
+  ])('sends %p typed under pl as an exact MoneyInput', async (typed, expected) => {
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 200, result: { entry: {} }, response: {} as Response } as never)
+    const post = await openAdjust('pl')
+    fillAdjust(typed, 'Payment received')
+    fireEvent.click(post)
+    await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1))
+    expect(apiCallOrThrowMock.mock.calls[0][0]).toBe(`/api/customer_groups/customer-groups/credit-accounts/${ACCOUNT_ID}/adjust`)
+    expect(postedBodies()[0]).toEqual({
+      amount: { amount: expected, currencyCode: 'EUR' },
+      note: 'Payment received',
+      idempotencyKey: expect.any(String),
+    })
+  })
+
+  it.each(['0', '12,505'])('refuses %p without a request', async (typed) => {
+    const post = await openAdjust('pl')
+    fillAdjust(typed, 'Note')
+    fireEvent.click(post)
+    expect(
+      (await screen.findAllByText('Enter an amount other than zero, with up to two decimal places.')).length,
+    ).toBeGreaterThan(0)
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
+  it('reuses the idempotency key for an identical resubmit and mints a new one after a change', async () => {
+    apiCallOrThrowMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    const post = await openAdjust()
+    fillAdjust('150', 'Goodwill')
+    fireEvent.click(post)
+    await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Post adjustment' })).not.toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Post adjustment' }))
+    await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Post adjustment' })).not.toBeDisabled())
+    fillAdjust('150', 'Goodwill credit')
+    fireEvent.click(screen.getByRole('button', { name: 'Post adjustment' }))
+    await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalledTimes(3))
+    const keys = postedBodies().map((body) => body.idempotencyKey)
+    expect(keys[0]).toBe(keys[1])
+    expect(keys[2]).not.toBe(keys[0])
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('maps a 400 invalid_amount body to the amount field', async () => {
+    apiCallOrThrowMock.mockRejectedValue(serverError('The amount is not valid for this account.', { code: 'invalid_amount', status: 400 }))
+    const post = await openAdjust()
+    fillAdjust('150', 'Goodwill')
+    fireEvent.click(post)
+    expect((await screen.findAllByText('The amount is not valid for this account.')).length).toBeGreaterThan(0)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('closes, refetches the accounts and reloads an open ledger after a post', async () => {
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 200, result: { entry: {} }, response: {} as Response } as never)
+    renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show ledger' }))
+    await screen.findByTestId('ledger-table')
+    const countCalls = (part: string) => apiCallMock.mock.calls.filter(([url]) => String(url).includes(part)).length
+    const ledgerBefore = countCalls('/ledger')
+    const accountsBefore = countCalls('/credit-accounts?')
+    fireEvent.click(screen.getByRole('button', { name: 'Post credit adjustment' }))
+    await screen.findByRole('button', { name: 'Post adjustment' })
+    fillAdjust('-20', 'Payment received')
+    fireEvent.click(screen.getByRole('button', { name: 'Post adjustment' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(countCalls('/credit-accounts?')).toBeGreaterThan(accountsBefore))
+    await waitFor(() => expect(countCalls('/ledger')).toBeGreaterThan(ledgerBefore))
   })
 })
