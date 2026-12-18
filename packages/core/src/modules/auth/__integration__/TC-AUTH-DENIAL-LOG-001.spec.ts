@@ -9,6 +9,8 @@ import {
   type IsolatedAppInstance,
 } from '@open-mercato/core/helpers/integration/appInstance'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 function denialRecords(output: string, userId: string): Record<string, unknown>[] {
   return output.split('\n').flatMap((line) => {
     try {
