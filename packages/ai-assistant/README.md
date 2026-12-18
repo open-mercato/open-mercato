@@ -144,6 +144,7 @@ curl http://localhost:4096/mcp
 | `LITELLM_BASE_URL` | If using LiteLLM | `http://localhost:4000/v1` | LiteLLM proxy URL |
 | `OLLAMA_API_KEY` | If using Ollama | `ollama` | Ollama API key (usually `ollama`) |
 | `OLLAMA_BASE_URL` | If using Ollama | `http://localhost:11434/v1` | Ollama local URL |
+| `CHEAPER_INFERENCE_API_KEY` | If using Cheaper Inference | - | Cheaper Inference API key (OpenAI-compatible preset) |
 | `OPENCODE_PROVIDER` | Yes | - | LLM provider id (any registered provider, see below) |
 | `OPENCODE_MODEL` | No | See table below | Override the model for selected provider |
 | `MCP_SERVER_API_KEY` | For production | - | Open Mercato API key (`omk_...`) for MCP server auth |
@@ -153,7 +154,7 @@ curl http://localhost:4096/mcp
 
 ### Built-in Providers
 
-The registry ships 14 built-in providers via the ports & adapters
+The registry ships 15 built-in providers via the ports & adapters
 architecture (see [`.ai/specs/implemented/2026-04-14-llm-provider-ports-and-adapters.md`](../../.ai/specs/implemented/2026-04-14-llm-provider-ports-and-adapters.md)).
 
 Native protocol adapters:
@@ -180,6 +181,7 @@ OpenAI-compatible presets (all share one protocol adapter with different
 | `openrouter` | `openrouter.ai/api/v1` | `meta-llama/llama-3.3-70b-instruct` | 131K |
 | `requesty` | `router.requesty.ai/v1` | `openai/gpt-4o-mini` | 128K |
 | `lm-studio` | `$LM_STUDIO_BASE_URL` | (auto-detected) | - |
+| `cheaperinference` | `api.cheaperinference.com/v1` | `gpt-5.4-mini` | 400K |
 
 DeepInfra preset ships a curated model catalog including `GLM-5.1`,
 `GLM-4.7-Flash`, `Qwen3-235B-A22B-Instruct-2507`,

@@ -5,8 +5,9 @@ import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
 import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
 
-test('TC-CHANNEL-SYSEMAIL-002: historical cleanup is tenant-scoped, terminal-only and idempotent', async () => withNextRuntime(async () => {
-  test.setTimeout(120_000)
+test('TC-CHANNEL-SYSEMAIL-002: historical cleanup is tenant-scoped, terminal-only and idempotent', async () => {
+  test.setTimeout(90_000)
+  return withNextRuntime(async () => {
   const [{ bootstrapFromAppRoot }, { createRequestContainer }, { default: action }] = await Promise.all([
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>('@open-mercato/shared/lib/bootstrap/dynamicLoader'),
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/di/container')>('@open-mercato/shared/lib/di/container'),
@@ -59,4 +60,5 @@ test('TC-CHANNEL-SYSEMAIL-002: historical cleanup is tenant-scoped, terminal-onl
   } finally {
     await container.dispose()
   }
-}))
+  })
+})
