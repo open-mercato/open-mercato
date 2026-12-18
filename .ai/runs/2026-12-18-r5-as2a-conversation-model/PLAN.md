@@ -23,7 +23,7 @@
 | 3 | 3.2 | Open-thread command and request validators | inline | done | a359712278 |
 | 3 | 3.3 | GET and POST /api/assisted_selling/threads with i18n | inline | done | 6eef302bed |
 | 4 | 4.1 | Playwright TC-ASSIST-002 staff threads API | inline | done | 880467b858 |
-| 4 | 4.2 | Playwright TC-ASSIST-003 encryption-map backfill | inline | todo | — |
+| 4 | 4.2 | Playwright TC-ASSIST-003 encryption-map backfill | inline | done | 66e8faa3b8 |
 | 4 | 4.3 | Upgrade note fragment assisted-selling-conversations | inline | todo | — |
 
 ## Goal
