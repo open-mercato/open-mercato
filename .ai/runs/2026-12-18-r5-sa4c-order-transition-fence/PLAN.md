@@ -22,7 +22,7 @@
 | 1 | 1.6 | Typecheck fix: type the enqueue-only emit options with the event bus EmitOptions | inline | done | 89b638e2de |
 | 2 | 2.1 | suppressStaffNotification on create, transition state on create and undo restore | inline | done | b6cc71c037 |
 | 2 | 2.2 | Transition state on the payment and shipment status writes | inline | done | 50b8ce11cc |
-| 2 | 2.3 | OpenAPI: the new inputs and the 409/503 answers on the order routes | inline | todo | — |
+| 2 | 2.3 | OpenAPI: the new inputs and the 409/503 answers on the order routes | inline | done | 04cafba0eb |
 | 2 | 2.4 | Real-Postgres proofs: fence races, replay, 503, scope, migration | inline | todo | — |
 | 2 | 2.5 | Playwright API spec TC-SALES-R5-SA4c | inline | todo | — |
 | 2 | 2.6 | Upgrade note fragment and spec changelog entry | inline | todo | — |
