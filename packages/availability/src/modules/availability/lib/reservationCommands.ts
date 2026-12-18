@@ -1,6 +1,6 @@
 /**
- * The reservation lifecycle of `availability` (§4.1, §4.1b): `availability.reserve` and
- * `availability.release`. `availability.commit` and the expiry sweep are later steps.
+ * The reservation lifecycle of `availability` (§4.1, §4.1b): `availability.reserve`,
+ * `availability.release` and `availability.commit`. The expiry sweep is a later step.
  *
  * `availability` never imports `wms`. The `wms` service is soft-resolved and typed by the
  * duck types below, which name only the methods and fields this file uses.
@@ -29,12 +29,14 @@ import {
 } from '../data/entities'
 import {
   AVAILABILITY_QUANTITY_DECIMAL_PLACES,
+  availabilityCommitInputSchema,
   availabilityReleaseInputSchema,
   availabilityReserveInputSchema,
   type AvailabilityShortfallLine,
 } from '../data/validators'
 import { emitAvailabilityEvent, type AvailabilityEventId } from '../events'
 import type { PolicyResolutionService, ResolvedAvailabilityPolicy } from './policyResolution'
+import { notifyStockLostAfterPayment } from './stockLostNotification'
 
 export type { AvailabilityShortfallLine } from '../data/validators'
 
@@ -70,6 +72,30 @@ export type ReleaseAvailabilityResult = {
   released: boolean
 }
 
+export type CommitAvailabilityResult = {
+  reservationId: string
+  status: 'committed' | 'recovered' | 'stock_lost'
+  shortfall: AvailabilityShortfallLine[]
+}
+
+type WmsReservationRowLike = {
+  id: string
+  status: string
+  sourceType: string
+  sourceId: string
+  catalogVariantId: string
+  warehouse?: { id: string } | null
+}
+
+type WmsConvertResultLike = {
+  reservationId: string
+  reservationEntity: WmsReservationRowLike | null
+  outcome: 'converted' | 'already_converted' | 'covered_released' | 'not_convertible'
+  reason?: string
+  touchedBalances: unknown[]
+  releasedQuantity?: string
+}
+
 type WmsSideEffectsLike = {
   reservations?: Array<{ entity: unknown; action: 'created' | 'updated' }>
   balances?: Array<{ entity: unknown; action: 'updated' }>
@@ -86,6 +112,7 @@ type GateLineInput = {
 
 type GateLineResult = { key: string; sellable: number; heldQuantity: number; reservationIds: string[] }
 type GateShortfallLine = { key: string; requested: number; sellable: number }
+type GateResult = { ok: true; lines: GateLineResult[]; sideEffects: WmsSideEffectsLike } | { ok: false; lines: GateShortfallLine[] }
 
 type WmsReservationServiceLike = {
   reserveLinesForCheckout(
@@ -94,13 +121,13 @@ type WmsReservationServiceLike = {
     input: {
       scope: ReservationScope
       lines: GateLineInput[]
-      sourceType: 'checkout'
+      sourceType: 'checkout' | 'order'
       sourceId: string
       holdId: string
       expiresAt: Date | null
       warehouseIds?: string[] | null
     },
-  ): Promise<{ ok: true; lines: GateLineResult[]; sideEffects: WmsSideEffectsLike } | { ok: false; lines: GateShortfallLine[] }>
+  ): Promise<GateResult>
   releaseInTransaction(
     trx: EntityManager,
     ctx: CommandRuntimeContext,
@@ -114,6 +141,32 @@ type WmsReservationServiceLike = {
     touchedBalances: unknown[]
     alreadyReleased?: boolean
   }>
+  convertInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: ReservationScope & {
+      reservationId: string
+      sourceType: 'order'
+      sourceId: string
+      expectedSourceId?: string
+      holdId?: string
+    },
+  ): Promise<WmsConvertResultLike>
+  findReservationsByIds(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: ReservationScope & { ids: string[] },
+  ): Promise<WmsReservationRowLike[]>
+  lockOrderDemandInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: {
+      scope: ReservationScope
+      orderId: string
+      lines: Array<{ catalogProductId: string; catalogVariantId: string }>
+      warehouseIds?: string[] | null
+    },
+  ): Promise<Map<string, number>>
   emitSideEffects(ctx: CommandRuntimeContext, sideEffects: WmsSideEffectsLike): Promise<void>
 }
 
@@ -300,7 +353,10 @@ function replayOrThrowMismatch(existing: AvailabilityReservation, sourceId: stri
  * transaction, so every release locks balances in the gate's variant order and no two releases
  * lock the same variants in opposite orders.
  */
-function orderedWmsReservationIds(gateLines: ClassifiedLine[], results: GateLineResult[]): string[] {
+function orderedWmsReservationIds(
+  gateLines: Array<{ key: string; catalogVariantId: string | null }>,
+  results: GateLineResult[],
+): string[] {
   const variantByKey = new Map(gateLines.map((line) => [line.key, line.catalogVariantId ?? '']))
   return [...results]
     .sort((left, right) => {
@@ -624,4 +680,394 @@ export async function releaseAvailability(
   }
 
   return { reservationId: hold.id, status: transition.status, released: transition.released }
+}
+
+const COMMIT_RECOVERY_RELEASE_REASON = 'commit_recovery'
+const STOCK_LOST_STATUS_REASON = 'stock_lost_after_payment'
+const MAX_COMMIT_ATTEMPTS = 3
+
+/** Thrown inside the conversion transaction when a `wms` row cannot be converted, so every conversion rolls back before recovery. */
+class HoldNotConvertibleSignal extends Error {
+  constructor(readonly wmsReservationId: string, readonly reason: string | undefined) {
+    super('[internal] availability.commit: a wms row is not convertible, rolling back to recovery')
+  }
+}
+
+/** Thrown inside the recovery transaction on a re-gate shortfall, so the releases it made roll back with it. */
+class CommitRecoveryRollback extends Error {
+  constructor(readonly shortfall: AvailabilityShortfallLine[]) {
+    super('[internal] availability.commit: recovery shortfall, rolling back')
+  }
+}
+
+type CollectedSideEffects = Required<WmsSideEffectsLike>
+
+type StockManagedLine = { key: string; catalogProductId: string; catalogVariantId: string; heldQuantity: number }
+
+type CommitContext = {
+  container: Resolver
+  em: EntityManager
+  callerTrx: EntityManager | null
+  scope: ReservationScope
+  wmsService: WmsReservationServiceLike | null
+  serviceCtx: CommandRuntimeContext
+  orderId: string
+}
+
+function emptySideEffects(): CollectedSideEffects {
+  return { reservations: [], balances: [], released: [] }
+}
+
+function hasSideEffects(sideEffects: CollectedSideEffects): boolean {
+  return sideEffects.reservations.length > 0 || sideEffects.balances.length > 0 || sideEffects.released.length > 0
+}
+
+function mergeSideEffects(target: CollectedSideEffects, source: WmsSideEffectsLike): void {
+  target.reservations.push(...(source.reservations ?? []))
+  target.balances.push(...(source.balances ?? []))
+  target.released.push(...(source.released ?? []))
+}
+
+function addConvertSideEffects(target: CollectedSideEffects, result: WmsConvertResultLike): void {
+  if (result.outcome !== 'converted' && result.outcome !== 'covered_released') return
+  const row = result.reservationEntity
+  if (row) target.reservations.push({ entity: row, action: 'updated' })
+  for (const balance of result.touchedBalances) target.balances.push({ entity: balance, action: 'updated' })
+  if (row && result.releasedQuantity !== undefined) {
+    target.released.push({
+      reservationId: result.reservationId,
+      warehouseId: row.warehouse?.id ?? '',
+      catalogVariantId: row.catalogVariantId,
+      quantity: result.releasedQuantity,
+    })
+  }
+}
+
+function stockManagedLines(hold: AvailabilityReservation): StockManagedLine[] {
+  return hold.items.flatMap((item) => {
+    if (item.outcome !== 'held' && item.outcome !== 'backorder') return []
+    if (!item.catalogVariantId || item.heldQuantity <= 0) return []
+    return [{
+      key: availabilityItemKey(item),
+      catalogProductId: item.catalogProductId,
+      catalogVariantId: item.catalogVariantId,
+      heldQuantity: item.heldQuantity,
+    }]
+  })
+}
+
+function lockLines(lines: StockManagedLine[]): Array<{ catalogProductId: string; catalogVariantId: string }> {
+  return lines.map((line) => ({ catalogProductId: line.catalogProductId, catalogVariantId: line.catalogVariantId }))
+}
+
+/** What the order still needs per line: the hold's `heldQuantity` minus what the order already holds (D-R5-AV4). */
+function nettedGateLines(lines: StockManagedLine[], heldByVariant: Map<string, number>): GateLineInput[] {
+  return lines.flatMap((line) => {
+    const need = roundQuantity(line.heldQuantity - (heldByVariant.get(line.catalogVariantId) ?? 0))
+    if (need <= 0) return []
+    return [{
+      key: line.key,
+      catalogProductId: line.catalogProductId,
+      catalogVariantId: line.catalogVariantId,
+      quantity: need,
+      mode: 'exact' as const,
+    }]
+  })
+}
+
+function toShortfall(gateLines: GateLineInput[], shortfall: GateShortfallLine[]): AvailabilityShortfallLine[] {
+  const gateLineByKey = new Map(gateLines.map((line) => [line.key, line]))
+  return shortfall.map((line) => {
+    const source = gateLineByKey.get(line.key)
+    return {
+      catalogProductId: source?.catalogProductId ?? '',
+      catalogVariantId: source?.catalogVariantId ?? null,
+      requested: line.requested,
+      available: roundQuantity(line.sellable),
+    }
+  })
+}
+
+function rereadHold(em: EntityManager, scope: ReservationScope, holdId: string): Promise<AvailabilityReservation | null> {
+  return findOneWithDecryption(
+    em,
+    AvailabilityReservation,
+    { id: holdId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { refresh: true },
+    scope,
+  )
+}
+
+/** A `committed` or `stock_lost` hold answers from its stored state (D-R5-AV3); another order's key is a mismatch. */
+function terminalResult(hold: AvailabilityReservation, orderId: string): CommitAvailabilityResult | null {
+  if (hold.status !== 'committed' && hold.status !== 'stock_lost') return null
+  if (hold.orderId !== orderId) throw new CrudHttpError(409, { error: 'idempotency_key_mismatch' })
+  if (hold.status === 'committed') return { reservationId: hold.id, status: 'committed', shortfall: [] }
+  return { reservationId: hold.id, status: 'stock_lost', shortfall: hold.shortfall ?? [] }
+}
+
+function committedPayload(commit: CommitContext, hold: AvailabilityReservation, recovered: boolean): Record<string, unknown> {
+  return {
+    tenantId: commit.scope.tenantId,
+    organizationId: commit.scope.organizationId,
+    reservationId: hold.id,
+    sourceType: 'checkout',
+    sourceId: hold.sourceId,
+    orderId: commit.orderId,
+    lines: heldLinesPayload(hold.items),
+    ...(recovered ? { recovered: true } : {}),
+  }
+}
+
+type ConversionOutcome = { kind: 'committed' } | { kind: 'cas_missed' } | { kind: 'not_convertible' }
+
+/**
+ * The `active` path of `commit` (§4.1 "Commit"): one transaction takes the order's warehouse rows
+ * and demand locks, moves the hold to `committed` by CAS and converts every `wms` row in its stored
+ * order. A row that is not convertible rolls the whole transaction back.
+ */
+async function convertActiveHold(commit: CommitContext, hold: AvailabilityReservation): Promise<ConversionOutcome> {
+  const { scope, wmsService, serviceCtx, orderId } = commit
+  const lines = stockManagedLines(hold)
+  const sideEffects = emptySideEffects()
+  let won: boolean
+  try {
+    won = await commit.em.transactional(async (trx) => {
+      if (wmsService && lines.length > 0) {
+        await wmsService.lockOrderDemandInTransaction(trx, serviceCtx, {
+          scope,
+          orderId,
+          lines: lockLines(lines),
+          warehouseIds: hold.warehouseIds ?? null,
+        })
+      }
+      const affected = await trx.nativeUpdate(
+        AvailabilityReservation,
+        { id: hold.id, tenantId: scope.tenantId, organizationId: scope.organizationId, status: 'active' },
+        { status: 'committed', orderId, updatedAt: new Date() },
+      )
+      if (affected === 0) return false
+      if (!wmsService) return true
+      for (const reservationId of hold.wmsReservationIds) {
+        const result = await wmsService.convertInTransaction(trx, serviceCtx, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId,
+          sourceType: 'order',
+          sourceId: orderId,
+          expectedSourceId: hold.sourceId,
+          holdId: hold.id,
+        })
+        if (result.outcome === 'not_convertible') throw new HoldNotConvertibleSignal(reservationId, result.reason)
+        addConvertSideEffects(sideEffects, result)
+      }
+      return true
+    })
+  } catch (err) {
+    if (err instanceof HoldNotConvertibleSignal) {
+      logger.info('commit falls back to recovery', { holdId: hold.id, wmsReservationId: err.wmsReservationId, reason: err.reason })
+      return { kind: 'not_convertible' }
+    }
+    throw err
+  }
+  if (!won) return { kind: 'cas_missed' }
+
+  await runAfterCommit(commit.callerTrx, async () => {
+    if (wmsService && hasSideEffects(sideEffects)) await wmsService.emitSideEffects(serviceCtx, sideEffects)
+    await emitSafely('availability.reservation.committed', committedPayload(commit, hold, false), scope)
+  })
+  return { kind: 'committed' }
+}
+
+/**
+ * The `stock_lost` transition (§4.1 "Commit recovery", D-R5-AV3): a short transaction (a savepoint
+ * under a caller's transaction) moves the hold by CAS on the status recovery read. Only the call
+ * whose CAS matched emits the shortfall and notifies ops; a loser returns the stored result.
+ */
+async function markStockLost(
+  commit: CommitContext,
+  hold: AvailabilityReservation,
+  readStatus: AvailabilityReservationStatus,
+  shortfall: AvailabilityShortfallLine[],
+): Promise<CommitAvailabilityResult> {
+  const { scope, orderId } = commit
+  const won = await commit.em.transactional(async (trx) => {
+    const affected = await trx.nativeUpdate(
+      AvailabilityReservation,
+      { id: hold.id, tenantId: scope.tenantId, organizationId: scope.organizationId, status: readStatus },
+      { status: 'stock_lost', orderId, statusReason: STOCK_LOST_STATUS_REASON, shortfall, updatedAt: new Date() },
+    )
+    return affected > 0
+  })
+  if (!won) {
+    const current = await rereadHold(commit.em, scope, hold.id)
+    const terminal = current ? terminalResult(current, orderId) : null
+    if (terminal) return terminal
+    throw new CrudHttpError(409, { error: 'commit_conflict' })
+  }
+
+  await runAfterCommit(commit.callerTrx, async () => {
+    await emitSafely(
+      'availability.shortfall.detected',
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        sourceType: 'checkout',
+        sourceId: hold.sourceId,
+        reason: STOCK_LOST_STATUS_REASON,
+        orderId,
+        lines: shortfall,
+      },
+      scope,
+    )
+    await notifyStockLostAfterPayment(commit.container, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      holdId: hold.id,
+      orderId,
+      lostLineCount: shortfall.length,
+    })
+  })
+  return { reservationId: hold.id, status: 'stock_lost', shortfall }
+}
+
+/**
+ * Commit recovery (§4.1): one transaction, for a hold the sweep or a compensation moved on, or one
+ * with a row that was not convertible. It takes the order's warehouse rows and demand locks first,
+ * moves the hold to `committed` by CAS on the status it read before it touches any `wms` row (the
+ * lock order of `release` and the sweep: hold, then rows), releases the hold's leftover `'checkout'`
+ * rows, re-gates what the order still needs in `exact` mode as `order` rows within the hold's
+ * warehouses, and rewrites `wms_reservation_ids` to the new rows. A shortfall rolls all of it back
+ * and the hold becomes `stock_lost`.
+ */
+async function recoverHold(commit: CommitContext, hold: AvailabilityReservation): Promise<CommitAvailabilityResult> {
+  const { scope, wmsService, serviceCtx, orderId } = commit
+  const readStatus = hold.status
+  const lines = wmsService ? stockManagedLines(hold) : []
+  const sideEffects = emptySideEffects()
+  try {
+    await commit.em.transactional(async (trx) => {
+      const heldByVariant = wmsService && lines.length > 0
+        ? await wmsService.lockOrderDemandInTransaction(trx, serviceCtx, {
+            scope,
+            orderId,
+            lines: lockLines(lines),
+            warehouseIds: hold.warehouseIds ?? null,
+          })
+        : new Map<string, number>()
+
+      const claimed = await trx.nativeUpdate(
+        AvailabilityReservation,
+        { id: hold.id, tenantId: scope.tenantId, organizationId: scope.organizationId, status: readStatus },
+        { status: 'committed', orderId, updatedAt: new Date() },
+      )
+      if (claimed === 0) throw new CrudHttpError(409, { error: 'commit_conflict' })
+
+      if (wmsService && hold.wmsReservationIds.length > 0) {
+        const owned = await wmsService.findReservationsByIds(trx, serviceCtx, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          ids: hold.wmsReservationIds,
+        })
+        for (const row of owned) {
+          if (row.status !== 'active' || row.sourceType !== 'checkout' || row.sourceId !== hold.sourceId) continue
+          const released = await wmsService.releaseInTransaction(trx, serviceCtx, {
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            reservationId: row.id,
+            reason: COMMIT_RECOVERY_RELEASE_REASON,
+          })
+          if (released.alreadyReleased) continue
+          sideEffects.reservations.push({ entity: released.reservationEntity, action: 'updated' })
+          for (const balance of released.touchedBalances) sideEffects.balances.push({ entity: balance, action: 'updated' })
+          sideEffects.released.push({
+            reservationId: released.reservationId,
+            warehouseId: released.warehouseId,
+            catalogVariantId: released.catalogVariantId,
+            quantity: released.quantity,
+          })
+        }
+      }
+
+      const gateLines = nettedGateLines(lines, heldByVariant)
+      if (!wmsService) return
+      let wmsReservationIds: string[] = []
+      if (gateLines.length > 0) {
+        const gate = await wmsService.reserveLinesForCheckout(trx, serviceCtx, {
+          scope,
+          lines: gateLines,
+          sourceType: 'order',
+          sourceId: orderId,
+          holdId: hold.id,
+          expiresAt: null,
+          warehouseIds: hold.warehouseIds ?? null,
+        })
+        if (!gate.ok) throw new CommitRecoveryRollback(toShortfall(gateLines, gate.lines))
+        mergeSideEffects(sideEffects, gate.sideEffects)
+        wmsReservationIds = orderedWmsReservationIds(gateLines, gate.lines)
+      }
+
+      await trx.nativeUpdate(
+        AvailabilityReservation,
+        { id: hold.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        { wmsReservationIds },
+      )
+    })
+  } catch (err) {
+    if (err instanceof CommitRecoveryRollback) return markStockLost(commit, hold, readStatus, err.shortfall)
+    throw err
+  }
+
+  await runAfterCommit(commit.callerTrx, async () => {
+    if (wmsService && hasSideEffects(sideEffects)) await wmsService.emitSideEffects(serviceCtx, sideEffects)
+    await emitSafely('availability.reservation.committed', committedPayload(commit, hold, true), scope)
+  })
+  return { reservationId: hold.id, status: 'recovered', shortfall: [] }
+}
+
+/**
+ * `availability.commit` (§4.1, D-R5-8). Converts a checkout hold into order reservations in place:
+ * the stock is never unheld. A hold the sweep or a compensation moved on, or one whose rows are not
+ * convertible, is recovered once through the gate; a recovery shortfall makes it `stock_lost`,
+ * surfaced by an event and an ops notification. Idempotent per `(idempotencyKey, orderId)`.
+ *
+ * A tenant without a resolvable `wmsReservationService` still moves the hold by CAS; AV3's drift
+ * check (c) repairs a committed hold whose rows stayed `'checkout'`.
+ */
+export async function commitAvailability(
+  container: Resolver,
+  rawInput: unknown,
+  callerCtx?: CommandRuntimeContext,
+): Promise<CommitAvailabilityResult> {
+  const input = availabilityCommitInputSchema.parse(rawInput)
+  if (callerCtx) {
+    ensureTenantScope(callerCtx, input.tenantId)
+    ensureOrganizationScope(callerCtx, input.organizationId)
+  }
+  const callerTrx = resolveCallerTransaction(callerCtx, 'availability.commit')
+  const scope: ReservationScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+  const em = callerTrx ?? (container.resolve('em') as EntityManager).fork()
+  const commit: CommitContext = {
+    container,
+    em,
+    callerTrx,
+    scope,
+    wmsService: tryResolve<WmsReservationServiceLike>(container, 'wmsReservationService') ?? null,
+    serviceCtx: buildServiceCtx(container, scope, 'availability.commit'),
+    orderId: input.orderId,
+  }
+
+  let hold = await findHold(em, scope, input.idempotencyKey)
+  let recover = false
+  for (let attempt = 0; attempt < MAX_COMMIT_ATTEMPTS; attempt += 1) {
+    if (!hold) throw new CrudHttpError(404, { error: 'reservation_not_found' })
+    const terminal = terminalResult(hold, input.orderId)
+    if (terminal) return terminal
+    if (hold.status !== 'active' || recover) return recoverHold(commit, hold)
+    const outcome = await convertActiveHold(commit, hold)
+    if (outcome.kind === 'committed') return { reservationId: hold.id, status: 'committed', shortfall: [] }
+    recover = outcome.kind === 'not_convertible'
+    hold = await rereadHold(em, scope, hold.id)
+  }
+  throw new CrudHttpError(409, { error: 'commit_conflict' })
 }

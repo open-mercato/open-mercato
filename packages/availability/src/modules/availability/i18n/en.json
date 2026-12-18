@@ -1,6 +1,7 @@
 {
   "availability.audit.create": "Create availability policy",
   "availability.audit.delete": "Delete availability policy",
+  "availability.audit.reservations.commit": "Commit checkout stock hold",
   "availability.audit.reservations.release": "Release checkout stock hold",
   "availability.audit.reservations.reserve": "Reserve checkout stock",
   "availability.audit.update": "Update availability policy",
@@ -34,6 +35,10 @@
   "availability.errors.unauthorized": "Unauthorized",
   "availability.errors.variantNotFound": "No such variant",
   "availability.nav.group": "Availability",
+  "availability.notifications.stockLostAfterPayment.body": "An order lost its reserved stock before it could be held: {sellableCount} line(s) are no longer available. Open the order to decide how to fulfil it.",
+  "availability.notifications.stockLostAfterPayment.title": "Order stock could not be held",
+  "availability.optionalRequires.notifications": "Alerts when an order loses its reserved stock before commit",
+  "availability.optionalRequires.sales": "Links from stock-lost alerts to the affected order",
   "availability.policies.create.title": "Create Availability Policy",
   "availability.policies.edit.notFound": "Availability policy not found",
   "availability.policies.edit.readOnly": "This policy is view-only. You do not have permission to change it.",
@@ -99,5 +104,6 @@
   "availability.states.low_stock": "Low stock",
   "availability.states.not_tracked": "Not tracked",
   "availability.states.out_of_stock": "Out of stock",
-  "availability.states.preorder": "Preorder"
+  "availability.states.preorder": "Preorder",
+  "notifications.categories.availability": "Availability"
 }

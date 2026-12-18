@@ -345,7 +345,7 @@ export class SalesTaxRate {
 @Unique({ name: 'sales_orders_number_unique', properties: ['organizationId', 'tenantId', 'orderNumber'] })
 export class SalesOrder {
   // Optional so existing `em.create(SalesOrder, ...)` callers keep compiling.
-  [OptionalProps]?: 'totalsMode'
+  [OptionalProps]?: 'totalsMode' | 'staffNotificationDeferred'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -491,6 +491,14 @@ export class SalesOrder {
 
   @Property({ name: 'line_item_count', type: 'integer', default: 0 })
   lineItemCount: number = 0
+
+  /** Identity of the latest cancellation, carried as `transitionId` by `sales.order.cancelled` and its replays. */
+  @Property({ name: 'cancellation_transition_id', type: 'uuid', nullable: true })
+  cancellationTransitionId?: string | null
+
+  /** Set by a create with `suppressStaffNotification`; the first confirmation clears it and sends the notification. */
+  @Property({ name: 'staff_notification_deferred', type: 'boolean', default: false })
+  staffNotificationDeferred: boolean = false
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
   metadata?: Record<string, unknown> | null

@@ -111,7 +111,7 @@ type VaultReadOutcome =
   | { status: 'not_found' }
   | { status: 'failed'; error: VaultKmsError }
 
-type VaultWriteOutcome = 'ok' | 'conflict' | 'error'
+type VaultWriteOutcome = 'ok' | 'conflict' | 'create_denied' | 'error'
 
 type VaultNotFoundKind = 'absent' | 'bad_route' | 'soft_deleted' | 'destroyed'
 
@@ -500,6 +500,7 @@ export class VaultKmsClient {
         this.logger.warn('Vault write CAS conflict (concurrent DEK create)', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
         return 'conflict'
       }
+      if (opts?.cas === 0 && res.status === 403) return 'create_denied'
       this.markTransientFailure()
       this.logger.warn('Vault write failed', this.logContext({ path, status: res.status }, 'VAULT_REQUEST_FAILED'))
       return 'error'
@@ -544,6 +545,19 @@ export class VaultKmsClient {
     const key = this.storedKey(outcome)
     if (!key) throw new VaultKmsError('invalid_response', 'Vault returned a key slot without a key.')
     return key
+  }
+
+  private async readCreateWinner(path: string, write: VaultWriteOutcome): Promise<VaultReadOutcome> {
+    const winner = await this.readVault(path)
+    if (write !== 'create_denied') return winner
+
+    const key = this.storedKey(winner)
+    if (key && Buffer.from(key, 'base64').byteLength === 32) return winner
+
+    this.markTransientFailure()
+    this.logger.warn('Vault write failed', this.logContext({ path, status: 403 }, 'VAULT_REQUEST_FAILED'))
+    if (winner.status !== 'ok') return winner
+    return { status: 'failed', error: new VaultKmsError('invalid_response', 'Vault returned a key slot without a usable key.') }
   }
 
   /**
@@ -611,8 +625,8 @@ export class VaultKmsClient {
         this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
         return this.remember(this.newDek(tenantId, key))
       }
-      if (outcome === 'conflict' || this.strict) {
-        const winner = await this.readVault(path)
+      if (outcome === 'conflict' || outcome === 'create_denied' || this.strict) {
+        const winner = await this.readCreateWinner(path, outcome)
         if (!isCurrent()) {
           if (this.strict) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
           return null
@@ -672,9 +686,10 @@ export class VaultKmsClient {
         this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
         return this.remember(this.newDek(tenantId, key))
       }
-      if (outcome === 'conflict') {
-        const winner = this.strictKey(await this.readVault(path))
+      if (outcome === 'conflict' || outcome === 'create_denied') {
+        const winnerRead = await this.readCreateWinner(path, outcome)
         if (!isCurrent()) throw new VaultKmsError('unavailable', 'The Vault key lookup was invalidated.')
+        const winner = this.strictKey(winnerRead)
         if (winner) {
           this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
           return this.remember(this.newDek(tenantId, winner))

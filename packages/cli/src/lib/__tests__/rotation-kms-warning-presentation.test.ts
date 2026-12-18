@@ -56,7 +56,6 @@ test.each([['entities', 'rotate-encryption-key', true], ['entities', 'list', fal
         export const reportTelemetryError = () => {}
       `,
       '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook': 'export const installNextSubpathResolveHook = () => {}',
-      './lib/cli-bootstrap-mode.js': "export const resolveCliBootstrapMode = () => 'full'; export const requiresDatabaseRuntimeForMigration = () => false",
       './lib/flush-before-exit.js': 'export const flushBeforeExit = async () => {}',
       './lib/resolver.js': 'export const createResolver = () => ({getAppDir: () => "/fixture-app"})',
       './lib/load-env.js': warningImport + 'export const loadAppEnv = async () => { process.env.OM_ROTATION_PROGRESS="json"; writeKmsWarning(["environment custody warning"]) }',
@@ -68,6 +67,7 @@ test.each([['entities', 'rotate-encryption-key', true], ['entities', 'list', fal
       name: 'fixture-bootstrap', setup(builder) {
         builder.onResolve({ filter: /.*/ }, args => {
           if (args.path in fixtures) return { path: args.path, namespace: 'fixture' }
+          if (args.path === '@open-mercato/shared/lib/boolean') return { path: path.resolve(__dirname, '../../../../shared/src/lib/boolean.ts') }
           if (args.path === '@open-mercato/shared/lib/encryption/kms-warning-presentation') return { path: path.resolve(__dirname, '../../../../shared/src/lib/encryption/kms-warning-presentation.ts') }
           return undefined
         })

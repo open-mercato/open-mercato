@@ -94,7 +94,8 @@ async function resolveContext(
     if (!authorized) {
       throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
     }
-  } else if (auth?.sub && Array.isArray(organizationIds) && organizationIds.length > 1) {
+  }
+  if (auth?.sub && Array.isArray(organizationIds) && organizationIds.length > 0) {
     const rbac = container.resolve<RbacService>('rbacService')
     const checks = await Promise.all(
       organizationIds.map(async (orgId) => (
