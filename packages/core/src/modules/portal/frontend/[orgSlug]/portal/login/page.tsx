@@ -84,7 +84,7 @@ export default function PortalLoginPage({ params }: Props) {
     return <div className="flex items-center justify-center py-20"><Spinner /></div>
   }
 
-  if (tenant.error) {
+  if (tenant.error || !tenant.tenantId || !tenant.organizationId) {
     return (
       <div className="mx-auto w-full max-w-md py-12">
         <EmptyState
