@@ -128,6 +128,17 @@ describeWithPostgres('inbox_ops execution claim against disposable real PostgreS
     return rows[0]
   }
 
+  async function waitForLockWaiter() {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const rows = await fork().execute<Array<{ waiting: number | string }>>(
+        "select count(*) as waiting from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+      )
+      if (Number(rows[0]?.waiting ?? 0) > 0) return
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw new Error('[internal] the claim never waited for the row lock')
+  }
+
   function makeContext(scope: { tenantId: string; organizationId: string }) {
     return {
       em: fork(),
@@ -206,6 +217,44 @@ describeWithPostgres('inbox_ops execution claim against disposable real PostgreS
       execution_error: null,
       created_entity_id: companyId,
     })
+  })
+
+  it('checks the payload an edit committed while the claim waited for the row lock', async () => {
+    const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
+    grantFeatures(PEOPLE_FEATURE)
+
+    let finishEdit!: () => void
+    const editMayCommit = new Promise<void>((resolve) => { finishEdit = resolve })
+    let markRowLocked!: () => void
+    const rowLocked = new Promise<void>((resolve) => { markRowLocked = resolve })
+
+    const edit = fork().transactional(async (transaction) => {
+      await transaction.execute('select id from inbox_proposal_actions where id = ? for update', [seeded.actionId])
+      await transaction.execute(
+        'update inbox_proposal_actions set payload = ?::jsonb where id = ?',
+        [JSON.stringify({ type: 'company', name: 'Acme Wholesale', source: 'inbox_ops' }), seeded.actionId],
+      )
+      markRowLocked()
+      await editMayCommit
+    })
+    await rowLocked
+
+    const execution = executeAction(seeded.staleAction, makeContext(seeded))
+    await waitForLockWaiter()
+    finishEdit()
+    await edit
+
+    await expect(execution).resolves.toEqual({
+      success: false,
+      error: `Insufficient permissions: ${COMPANIES_FEATURE} required`,
+      statusCode: 403,
+    })
+    await expect(readStoredAction(seeded.actionId)).resolves.toEqual({
+      status: 'pending',
+      execution_error: null,
+      created_entity_id: null,
+    })
+    expect(commandBusExecute).not.toHaveBeenCalled()
   })
 
   it('leaves the action pending when the permission check of the claimed action fails to run', async () => {
