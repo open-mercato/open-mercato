@@ -1,3 +1,6 @@
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { test, expect, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test'
 import {
   openWorkflowDetailsDrawer,
@@ -17,8 +20,7 @@ import {
   expectNoConflictBanner,
 } from '@open-mercato/core/modules/core/__integration__/helpers/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/modules/core/__integration__/helpers/ui'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 /**
@@ -243,6 +245,7 @@ test.describe('TC-LOCK-OSS-044: workflows definition + custom-entity optimistic-
    */
   test('ENT-01 stale custom-entity record update is refused with a 409 conflict', async ({ page }) => {
     const token = await getAuthToken(page.request, 'admin')
+    const fixtureScope = getTokenContext(token)
     const stamp = Date.now()
     const entityId = `qa_lock_044:rec_${stamp}`
     const fieldKey = 'qa_value'
@@ -321,14 +324,21 @@ test.describe('TC-LOCK-OSS-044: workflows definition + custom-entity optimistic-
       if (entityCreated) {
         await apiRequest(page.request, 'DELETE', '/api/entities/entities', { token, data: { entityId } }).catch(() => {})
       }
-      if (recordId) {
-        const { tenantId, organizationId } = getTokenContext(token)
+      if (parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
+        if (!process.env.DATABASE_URL) throw new Error('[internal] Managed fixture cleanup requires DATABASE_URL')
         await withClient(async (client) => {
-          const removed = await client.query(
-            'DELETE FROM custom_entities_storage WHERE tenant_id = $1 AND organization_id = $2 AND entity_type = $3 AND entity_id = $4',
-            [tenantId, organizationId, entityId, recordId],
-          )
-          expect(removed.rowCount, 'Remove the soft-deleted document before the full tenant GDPR export').toBe(1)
+          const scope = [entityId, fixtureScope.tenantId, fixtureScope.organizationId]
+          if (recordId) {
+            await client.query('delete from custom_field_values where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3 and record_id=$4', [...scope, recordId])
+            await client.query('delete from custom_entities_storage where entity_type=$1 and tenant_id=$2 and organization_id is not distinct from $3 and entity_id=$4', [...scope, recordId])
+          }
+          if (entityCreated) {
+            await client.query('delete from custom_field_defs where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3 and key=$4', [...scope, fieldKey])
+            await client.query('delete from custom_field_entity_configs where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3', scope)
+            await client.query('delete from custom_entities where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3', scope)
+          }
+          const remaining = await client.query<{ count: string }>('select count(*)::text as count from custom_entities_storage where entity_type=$1 and tenant_id=$2 and organization_id is not distinct from $3', scope)
+          expect(remaining.rows[0]?.count, 'Exact ENT-01 fixture storage must not contaminate later privacy cases').toBe('0')
         })
       }
     }
