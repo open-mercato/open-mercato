@@ -38,8 +38,8 @@ No contract surface changes: denied descendant reads violate the existing featur
 
 ### Phase 1: Qualify and correct
 
-- [ ] 1.1 Commit plan and open early draft
-- [ ] 1.2 Regress and correct both widget handlers
+- [x] 1.1 Commit plan and open early draft — 461e45ee49; PR #13119
+- [x] 1.2 Regress and correct both widget handlers — 09935f5bbf; red 6 failures / green 36 passes
 
 ### Phase 2: Prove and publish
 
