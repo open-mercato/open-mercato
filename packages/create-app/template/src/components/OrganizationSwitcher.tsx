@@ -248,6 +248,7 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
           setCookieState(liveOrgCookie)
           setTenantCookieState(liveTenantCookie)
           if (attempt === 0) continue
+          setState({ status: 'error' })
           return
         }
         if (
