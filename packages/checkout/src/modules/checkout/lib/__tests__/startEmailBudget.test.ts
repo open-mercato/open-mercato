@@ -53,6 +53,87 @@ describe('checkout start email budgets', () => {
     expect(await consumeStartEmailBudget(containerFor(new RateLimiterService(config)), scope)).toBe(true)
   })
 
+  it('requires shared enforcement for an explicitly selected shared rate-limit provider even when legacy strategy is memory', async () => {
+    const config = {
+      enabled: true,
+      strategy: 'memory' as const,
+      providerId: 'postgres',
+      keyPrefix: 'test',
+      trustProxyDepth: 0,
+    }
+    jest.spyOn(rateLimitConfig, 'readRateLimitConfig').mockReturnValue(config)
+    const failingStore = {
+      consume: jest.fn().mockRejectedValue(new Error('provider offline')),
+      get: jest.fn().mockResolvedValue(null),
+      delete: jest.fn().mockResolvedValue(undefined),
+      penalty: jest.fn().mockRejectedValue(new Error('provider offline')),
+      reward: jest.fn().mockRejectedValue(new Error('provider offline')),
+      block: jest.fn().mockRejectedValue(new Error('provider offline')),
+      healthcheck: jest.fn().mockResolvedValue({ ok: false }),
+      close: jest.fn().mockResolvedValue(undefined),
+    }
+    const service = new RateLimiterService(config, {
+      store: failingStore,
+      providerId: 'postgres',
+      placement: 'shared',
+    })
+    const memoryConsume = jest.spyOn(RateLimiterMemory.prototype, 'consume')
+    try {
+      await expect(consumeStartEmailBudget(containerFor(service), scope)).rejects.toThrow('budget is unavailable')
+      expect(failingStore.consume).toHaveBeenCalledTimes(1)
+      expect(memoryConsume).not.toHaveBeenCalled()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('honors an explicitly selected local rate-limit provider even when legacy strategy is Redis', async () => {
+    const config = {
+      enabled: true,
+      strategy: 'redis' as const,
+      providerId: 'custom-memory',
+      keyPrefix: 'test',
+      trustProxyDepth: 0,
+    }
+    jest.spyOn(rateLimitConfig, 'readRateLimitConfig').mockReturnValue(config)
+    const localStore = {
+      consume: jest.fn().mockResolvedValue({
+        allowed: true,
+        remainingPoints: 2,
+        msBeforeNext: 3600_000,
+        consumedPoints: 1,
+      }),
+      get: jest.fn().mockResolvedValue(null),
+      delete: jest.fn().mockResolvedValue(undefined),
+      penalty: jest.fn().mockResolvedValue({
+        allowed: true,
+        remainingPoints: 2,
+        msBeforeNext: 3600_000,
+        consumedPoints: 1,
+      }),
+      reward: jest.fn().mockResolvedValue({
+        allowed: true,
+        remainingPoints: 3,
+        msBeforeNext: 3600_000,
+        consumedPoints: 0,
+      }),
+      block: jest.fn().mockResolvedValue(undefined),
+      healthcheck: jest.fn().mockResolvedValue({ ok: true }),
+      close: jest.fn().mockResolvedValue(undefined),
+    }
+    const service = new RateLimiterService(config, {
+      store: localStore,
+      providerId: 'custom-memory',
+      placement: 'local',
+    })
+    try {
+      expect(await consumeStartEmailBudget(containerFor(service), scope)).toBe(true)
+      expect(localStore.consume).toHaveBeenCalledTimes(2)
+    } finally {
+      await service.destroy()
+    }
+  })
+
   it('limits a normalized recipient across links and isolates tenant and organization budgets', async () => {
     const container = containerFor(createLimiter())
     for (let attempt = 0; attempt < 3; attempt += 1) {

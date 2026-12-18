@@ -19,9 +19,14 @@ describe('checkout validators', () => {
     expect(publicSubmitSchema.safeParse({ customerData: { email } }).success).toBe(false)
   })
 
-  test.each(['firstName', 'lastName'])('bounds submitted %s at 100 characters', (key) => {
+  test.each(['firstName', 'lastName'])('bounds submitted %s at 100 characters and localizes non-string types', (key) => {
     expect(publicSubmitSchema.safeParse({ customerData: { [key]: 'a'.repeat(101) } }).success).toBe(false)
     expect(publicSubmitSchema.safeParse({ customerData: { [key]: 'a'.repeat(100) } }).success).toBe(true)
+    const nonStringResult = publicSubmitSchema.safeParse({ customerData: { [key]: 123 } })
+    expect(nonStringResult.success).toBe(false)
+    if (!nonStringResult.success) {
+      expect(nonStringResult.error.issues[0]?.message).toBe('checkout.payPage.validation.invalidName')
+    }
   })
 
   test('normalizes payer details while retaining custom fields for the link-specific allowlist', () => {

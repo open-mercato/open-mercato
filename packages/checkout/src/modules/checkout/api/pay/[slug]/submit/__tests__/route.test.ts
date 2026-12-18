@@ -331,6 +331,28 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
     expect(mockCreatePaymentSession).not.toHaveBeenCalled()
   })
 
+  it('returns localized invalidName errors for non-string declared names', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'firstName' }, { key: 'lastName' },
+      ],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'invalid-name-type-1234', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { firstName: 123, lastName: { nested: true } }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: {
+        'customerData.firstName': 'checkout.payPage.validation.invalidName',
+        'customerData.lastName': 'checkout.payPage.validation.invalidName',
+      },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
   it.each([
     { email: { toString: null }, phone: 'invalid' },
     { email: 'invalid', phone: { toString: null } },

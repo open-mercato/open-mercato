@@ -310,8 +310,8 @@ export const publicSubmitEnvelopeSchema = z.object({
 
 export const publicSubmitSchema = publicSubmitEnvelopeSchema.extend({
   customerData: z.object({
-    firstName: z.string().trim().max(100, 'checkout.payPage.validation.nameTooLong').nullish(),
-    lastName: z.string().trim().max(100, 'checkout.payPage.validation.nameTooLong').nullish(),
+    firstName: z.string('checkout.payPage.validation.invalidName').trim().max(100, 'checkout.payPage.validation.nameTooLong').nullish(),
+    lastName: z.string('checkout.payPage.validation.invalidName').trim().max(100, 'checkout.payPage.validation.nameTooLong').nullish(),
     email: z.preprocess(
       normalizeBlankString,
       z.email('checkout.payPage.validation.invalidEmail').optional().nullable(),

@@ -21,8 +21,11 @@ export async function consumeStartEmailBudget(
   const rateLimiter = container.resolve<RateLimiterService>('rateLimiterService')
   const recipientHash = createHash('sha256').update(scope.email.trim().toLowerCase()).digest('hex')
   const scopeKey = `${scope.tenantId}:${scope.organizationId}`
-  const globalConfig = readRateLimitConfig()
-  const requireShared = globalConfig.enabled && globalConfig.strategy === 'redis'
+  let requireShared = rateLimiter.sharedEnabled === true
+  if (!requireShared) {
+    const globalConfig = readRateLimitConfig()
+    requireShared = !globalConfig.providerId && globalConfig.enabled && globalConfig.strategy === 'redis'
+  }
   for (const [key, config] of [
     [`${scopeKey}:${recipientHash}`, recipientBudget],
     [`${scopeKey}:${scope.linkId}`, linkBudget],
