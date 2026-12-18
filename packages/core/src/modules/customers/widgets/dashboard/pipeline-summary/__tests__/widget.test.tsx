@@ -36,9 +36,11 @@ beforeEach(() => {
   mockVocabularyState = { ...mockVocabularyState, isLoading: false, isError: false }
 })
 
-it('uses the scoped vocabulary in its actual analytics request', async () => {
-  render(<PipelineSummaryWidget {...props} />)
+it('combines the scoped vocabulary with the dashboard date range', async () => {
+  const dateRange = { preset: 'today', from: '2026-12-18', to: '2026-12-18', compare: 'none' } as const
+  render(<PipelineSummaryWidget {...props} context={{ ...props.context, dateRange }} />)
   await waitFor(() => expect(mockFetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
+    dateRange: { field: 'createdAt', from: dateRange.from, to: dateRange.to },
     filters: expect.arrayContaining([
       { field: 'status', operator: 'neq', value: 'archived' },
       { field: 'status', operator: 'neq', value: 'signed' },

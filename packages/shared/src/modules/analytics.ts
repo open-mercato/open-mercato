@@ -26,6 +26,13 @@ export type AnalyticsEntityTypeConfig = {
 export type AnalyticsFieldMapping = {
   dbColumn: string
   type: AnalyticsFieldType
+  /**
+   * True when the column is encrypted at rest. Encrypted columns must never be
+   * offered as a group-by dimension: grouping happens on the raw ciphertext,
+   * which is opaque (and random-IV, so every row is its own group). Resolve the
+   * decrypted value through a `labelResolvers` entry on the owning id instead.
+   */
+  encrypted?: boolean
 }
 
 export type AnalyticsLabelResolverConfig = {
@@ -41,6 +48,13 @@ export type AnalyticsEntityConfig = {
    * Record access providers are consulted with this id; when omitted it is derived from `tableName`.
    */
   recordEntityId?: string
+  /**
+   * ACL features the caller must ALL hold (wildcard-aware) to read this entity's
+   * analytics. An EMPTY array makes the entity world-readable to every
+   * authenticated dashboard user: the catalog lists it and the widget-data /
+   * insights routes aggregate it for anyone. Always list the gating feature(s)
+   * (e.g. the owning module's `*.view`) unless the data is deliberately public.
+   */
   requiredFeatures: string[]
   /** @deprecated Scoped alternatives for existing grants. Migrate to requiredFeatures. earliest-removal=0.13.0 */
   legacyRequiredFeatures?: string[][]

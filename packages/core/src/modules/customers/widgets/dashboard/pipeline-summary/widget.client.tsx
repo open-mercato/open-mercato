@@ -27,8 +27,17 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'pipeline-summary' })
 
-async function fetchPipelineData(settings: PipelineSummarySettings, fetchWidgetData: WidgetDataFetcher, vocabulary: DealStatusVocabulary): Promise<WidgetDataResponse> {
-  return fetchWidgetData<WidgetDataResponse>(buildPipelineDataRequest(settings, vocabulary))
+async function fetchPipelineData(
+  settings: PipelineSummarySettings,
+  context: DashboardWidgetComponentProps<PipelineSummarySettings>['context'],
+  fetchWidgetData: WidgetDataFetcher,
+  vocabulary: DealStatusVocabulary,
+): Promise<WidgetDataResponse> {
+  const request = buildPipelineDataRequest(settings, vocabulary)
+  if (settings.dateRangeMode === 'global' && context.dateRange) {
+    request.dateRange = { field: 'createdAt', from: context.dateRange.from, to: context.dateRange.to }
+  }
+  return fetchWidgetData<WidgetDataResponse>(request)
 }
 
 function formatStageLabel(stage: unknown, t: (key: string, fallback: string) => string): string {
@@ -45,6 +54,7 @@ function formatStageLabel(stage: unknown, t: (key: string, fallback: string) => 
 const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSummarySettings>> = ({
   mode,
   settings = DEFAULT_SETTINGS,
+  context,
   onSettingsChange,
   refreshToken,
   onRefreshStateChange,
@@ -60,13 +70,14 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
   const money = React.useMemo(() => createCurrencyFormatters(currency, '--', locale), [currency, locale])
 
   const fetchWidgetData = useWidgetData()
+  const showDateRangeControls = hydrated.dateRangeMode === 'custom' || !context.dateRange
   const refresh = React.useCallback(async () => {
     if (vocabularyLoading || vocabularyError) return
     onRefreshStateChange?.(true)
     setLoading(true)
     setError(null)
     try {
-      const result = await fetchPipelineData(hydrated, fetchWidgetData, vocabulary)
+      const result = await fetchPipelineData(hydrated, context, fetchWidgetData, vocabulary)
       const chartData = result.data
         .filter((item) => item.groupKey != null && item.groupKey !== '' && String(item.groupKey) !== '0')
         .map((item) => ({
@@ -82,7 +93,7 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
       setLoading(false)
       onRefreshStateChange?.(false)
     }
-  }, [hydrated, fetchWidgetData, onRefreshStateChange, t, vocabulary, vocabularyLoading, vocabularyError])
+  }, [context, hydrated, fetchWidgetData, onRefreshStateChange, t, vocabulary, vocabularyLoading, vocabularyError])
 
   React.useEffect(() => {
     refresh().catch(() => {})
@@ -91,12 +102,31 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <DateRangeSelect
-          id="pipeline-summary-date-range"
-          label={t('dashboards.analytics.settings.dateRange', 'Date Range')}
-          value={hydrated.dateRange}
-          onChange={(dateRange: DateRangePreset) => onSettingsChange({ ...hydrated, dateRange })}
-        />
+        <div className="space-y-1.5">
+          <label htmlFor="pipeline-summary-date-range-mode" className="text-xs font-semibold uppercase text-muted-foreground">
+            {t('dashboards.widgets.dateRange.mode.label', 'Date range source')}
+          </label>
+          <Select
+            value={hydrated.dateRangeMode}
+            onValueChange={(dateRangeMode) => onSettingsChange({ ...hydrated, dateRangeMode: dateRangeMode as 'global' | 'custom' })}
+          >
+            <SelectTrigger id="pipeline-summary-date-range-mode" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="global">{t('dashboards.widgets.dateRange.mode.global', 'Dashboard range')}</SelectItem>
+              <SelectItem value="custom">{t('dashboards.widgets.dateRange.mode.custom', 'Custom range')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {showDateRangeControls && (
+          <DateRangeSelect
+            id="pipeline-summary-date-range"
+            label={t('dashboards.analytics.settings.dateRange', 'Date Range')}
+            value={hydrated.dateRange}
+            onChange={(dateRange: DateRangePreset) => onSettingsChange({ ...hydrated, dateRange })}
+          />
+        )}
         <div className="space-y-1.5">
           <label
             htmlFor="pipeline-summary-status-scope"
@@ -127,12 +157,14 @@ const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSumm
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex justify-end mb-2">
-        <InlineDateRangeSelect
-          value={hydrated.dateRange}
-          onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
-        />
-      </div>
+      {showDateRangeControls && (
+        <div className="flex justify-end mb-2">
+          <InlineDateRangeSelect
+            value={hydrated.dateRange}
+            onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
+          />
+        </div>
+      )}
       <div className="flex-1 min-h-0">
         <BarChart
           data={data}

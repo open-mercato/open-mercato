@@ -3477,7 +3477,7 @@ export function buildModuleFactsJsonObject(
 }
 
 export function renderModuleFactsJson(factsByModule: Record<string, ModuleFacts>): string {
-  return `${JSON.stringify(buildModuleFactsJsonObject(factsByModule), null, 2)}\n`
+  return `${JSON.stringify(buildModuleFactsJsonObject(factsByModule), null, 1)}\n`
 }
 
 /**

@@ -183,6 +183,36 @@
       ],
       "default": "./dist/modules/customers/widgets/dashboard/pipeline-summary/*.js"
     },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/ai-insights/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/ai-insights/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/ai-insights/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/ai-insights/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/custom-metric/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/custom-metric/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/custom-metric/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/custom-metric/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
     "./modules/dashboards/widgets/dashboard/*.ts": {
       "types": "./src/modules/sales/widgets/dashboard/*.ts",
       "default": "./dist/modules/sales/widgets/dashboard/*.js"

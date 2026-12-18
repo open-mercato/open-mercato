@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test as base, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import {
@@ -134,6 +134,52 @@ async function findStoreIdByCode(request: APIRequestContext, token: string, code
   if (response.status() !== 200) return null;
   const items = (await readJsonSafe<{ items?: Array<{ id: string; code: string }> }>(response))?.items ?? [];
   return items.find((item) => item.code === code)?.id ?? null;
+}
+
+type DomainStore = {
+  token: string;
+  storeId: string;
+  activeHost: string;
+  activeMappingId: string;
+  verifiedHost: string;
+  verifiedMappingId: string;
+};
+
+const test = base.extend<{ domainStore: DomainStore }>({
+  domainStore: async ({ request }, use) => {
+    const token = await getAuthToken(request, 'admin');
+    const stamp = uniqueStamp();
+    const { organizationId } = getTokenContext(token);
+    const activeHost = storefrontHostname(stamp, 'live');
+    const verifiedHost = storefrontHostname(stamp, 'next');
+    let storeId: string | null = null;
+    let activeMappingId: string | null = null;
+    let verifiedMappingId: string | null = null;
+    try {
+      storeId = await createStoreFixture(request, token, { stamp, status: 'draft' });
+      activeMappingId = await createDomainMappingFixture(request, token, { hostname: activeHost, organizationId });
+      verifiedMappingId = await createDomainMappingFixture(request, token, {
+        hostname: verifiedHost,
+        organizationId,
+        status: 'verified',
+      });
+      await use({ token, storeId, activeHost, activeMappingId, verifiedHost, verifiedMappingId });
+    } finally {
+      await deleteStoreIfExists(request, token, storeId);
+      await deleteDomainMappingIfExists(request, token, verifiedMappingId);
+      await deleteDomainMappingIfExists(request, token, activeMappingId);
+    }
+  },
+});
+
+async function selectDomain(page: Page, dialog: Locator, mappingId: string, hostname: string): Promise<void> {
+  const field = crudField(dialog, 'domainMappingId');
+  const label = new RegExp(`^${escapeRegExp(hostname)}`);
+  await expect(field.locator(`select option[value="${mappingId}"]`)).toHaveCount(1, { timeout: UI_TIMEOUT });
+  await field.getByRole('combobox', { name: /^Domain\b/ }).click();
+  const option = page.getByRole('listbox').getByRole('option', { name: label });
+  await expect(option).toBeVisible({ timeout: UI_TIMEOUT });
+  await option.click();
 }
 
 test.describe('TC-ECOM-006: store admin UI', () => {
@@ -305,66 +351,47 @@ test.describe('TC-ECOM-006: store admin UI', () => {
   test('the Domains tab binds an active and a verified-only domain and warns about the one that does not serve', async ({
     page,
     request,
+    domainStore,
   }) => {
-    const token = await getAuthToken(request, 'admin');
-    const stamp = uniqueStamp();
-    const { organizationId } = getTokenContext(token);
-    const activeHost = storefrontHostname(stamp, 'live');
-    const verifiedHost = storefrontHostname(stamp, 'next');
-    let storeId: string | null = null;
-    let activeMappingId: string | null = null;
-    let verifiedMappingId: string | null = null;
-    try {
-      storeId = await createStoreFixture(request, token, { stamp, status: 'draft' });
-      activeMappingId = await createDomainMappingFixture(request, token, { hostname: activeHost, organizationId });
-      verifiedMappingId = await createDomainMappingFixture(request, token, {
-        hostname: verifiedHost,
-        organizationId,
-        status: 'verified',
-      });
-      await login(page, 'admin');
-      await page.goto(storeEditUrl(storeId, 'domains'));
+    const { token, storeId, activeHost, activeMappingId, verifiedHost, verifiedMappingId } = domainStore;
+    await login(page, 'admin');
+    await page.goto(storeEditUrl(storeId, 'domains'));
 
-      await page.getByRole('button', { name: 'Add domain binding' }).first().click();
-      let dialog = page.getByRole('dialog');
-      await expect(dialog).toBeVisible({ timeout: UI_TIMEOUT });
-      await selectRadixOption(page, crudField(dialog, 'domainMappingId').getByRole('combobox'), new RegExp(`^${escapeRegExp(activeHost)}`));
-      await expect(dialog.getByText(/Only an active domain serves, so the store does not answer/)).toHaveCount(0);
-      await dialog.getByRole('button', { name: 'Add binding' }).click();
-      await expect(page.getByText('Domain binding added').first()).toBeVisible({ timeout: UI_TIMEOUT });
-      await expect(dialog).toBeHidden({ timeout: UI_TIMEOUT });
+    await page.getByRole('button', { name: 'Add domain binding' }).first().click();
+    let dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible({ timeout: UI_TIMEOUT });
+    await selectDomain(page, dialog, activeMappingId, activeHost);
+    await expect(dialog.getByText(/Only an active domain serves, so the store does not answer/)).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Add binding' }).click();
+    await expect(page.getByText('Domain binding added').first()).toBeVisible({ timeout: UI_TIMEOUT });
+    await expect(dialog).toBeHidden({ timeout: UI_TIMEOUT });
 
-      await page.getByRole('button', { name: 'Add domain binding' }).first().click();
-      dialog = page.getByRole('dialog');
-      await expect(dialog).toBeVisible({ timeout: UI_TIMEOUT });
-      await selectRadixOption(page, crudField(dialog, 'domainMappingId').getByRole('combobox'), new RegExp(`^${escapeRegExp(verifiedHost)}`));
-      await expect(
-        dialog.getByText(`Only an active domain serves, so the store does not answer at ${verifiedHost} yet.`, { exact: false }),
-      ).toBeVisible({ timeout: UI_TIMEOUT });
-      await attachScreenshot(page, 'domain-binding-verified-warning');
-      await fillControlledInput(crudInput(dialog, 'pathPrefix'), '/de');
-      await dialog.getByRole('button', { name: 'Add binding' }).click();
-      await expect(dialog).toBeHidden({ timeout: UI_TIMEOUT });
+    await page.getByRole('button', { name: 'Add domain binding' }).first().click();
+    dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible({ timeout: UI_TIMEOUT });
+    await selectDomain(page, dialog, verifiedMappingId, verifiedHost);
+    await expect(
+      dialog.getByText(`Only an active domain serves, so the store does not answer at ${verifiedHost} yet.`, { exact: false }),
+    ).toBeVisible({ timeout: UI_TIMEOUT });
+    await attachScreenshot(page, 'domain-binding-verified-warning');
+    await fillControlledInput(crudInput(dialog, 'pathPrefix'), '/de');
+    await dialog.getByRole('button', { name: 'Add binding' }).click();
+    await expect(dialog).toBeHidden({ timeout: UI_TIMEOUT });
 
-      await expect(page.getByRole('row', { name: new RegExp(escapeRegExp(activeHost)) })).toBeVisible({
-        timeout: UI_TIMEOUT,
-      });
-      const verifiedRow = page.getByRole('row', { name: new RegExp(escapeRegExp(verifiedHost)) });
-      await expect(verifiedRow).toBeVisible({ timeout: UI_TIMEOUT });
-      await expect(verifiedRow.getByText(/Only an active domain serves/)).toBeVisible();
-      await attachScreenshot(page, 'domain-bindings-table');
+    await expect(page.getByRole('row', { name: new RegExp(escapeRegExp(activeHost)) })).toBeVisible({
+      timeout: UI_TIMEOUT,
+    });
+    const verifiedRow = page.getByRole('row', { name: new RegExp(escapeRegExp(verifiedHost)) });
+    await expect(verifiedRow).toBeVisible({ timeout: UI_TIMEOUT });
+    await expect(verifiedRow.getByText(/Only an active domain serves/)).toBeVisible();
+    await attachScreenshot(page, 'domain-bindings-table');
 
-      const bindings = await apiRequest(request, 'GET', `${DOMAIN_BINDINGS_PATH}?storeId=${storeId}&pageSize=100`, { token });
-      const items =
-        (await readJsonSafe<{ items?: Array<{ domainMappingId: string; pathPrefix: string | null }> }>(bindings))?.items ?? [];
-      const byMapping = new Map(items.map((item) => [item.domainMappingId, item.pathPrefix]));
-      expect(byMapping.get(activeMappingId)).toBeNull();
-      expect(byMapping.get(verifiedMappingId)).toBe('/de');
-    } finally {
-      await deleteStoreIfExists(request, token, storeId);
-      await deleteDomainMappingIfExists(request, token, verifiedMappingId);
-      await deleteDomainMappingIfExists(request, token, activeMappingId);
-    }
+    const bindings = await apiRequest(request, 'GET', `${DOMAIN_BINDINGS_PATH}?storeId=${storeId}&pageSize=100`, { token });
+    const items =
+      (await readJsonSafe<{ items?: Array<{ domainMappingId: string; pathPrefix: string | null }> }>(bindings))?.items ?? [];
+    const byMapping = new Map(items.map((item) => [item.domainMappingId, item.pathPrefix]));
+    expect(byMapping.get(activeMappingId)).toBeNull();
+    expect(byMapping.get(verifiedMappingId)).toBe('/de');
   });
 
   test('the Channels tab counts unsaved include/exclude changes live and saves require_authentication', async ({

@@ -1,3 +1,4 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { z } from 'zod'
 import { MAX_WIDGET_GROUPS } from '../../../lib/aggregations'
 
@@ -18,6 +19,35 @@ export const dateRangePresetSchema = z.enum([
   'last_30_days',
   'last_90_days',
 ])
+
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+const isoDateSchema = z.string().regex(ISO_DATE_PATTERN).refine((value) => isoDateToUtcMs(value) !== null)
+
+const presetDateRangeSchema = z.object({
+  field: z.string().min(1),
+  preset: dateRangePresetSchema,
+})
+
+const customDateRangeSchema = z
+  .object({
+    field: z.string().min(1),
+    from: isoDateSchema,
+    to: isoDateSchema,
+  })
+  .superRefine((range, ctx) => {
+    const from = isoDateToUtcMs(range.from)
+    const to = isoDateToUtcMs(range.to)
+    if (from === null || to === null) return
+    if (from > to) {
+      ctx.addIssue({ code: 'custom', path: ['from'], message: 'Date range start must be before end' })
+      return
+    }
+    const daysInclusive = dashboardRangeDays(from, to)
+    if (daysInclusive > MAX_DASHBOARD_DATE_RANGE_DAYS) {
+      ctx.addIssue({ code: 'custom', path: ['to'], message: 'Date range must not exceed 366 days' })
+    }
+  })
 
 const comparisonFilterOperators = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'] as const
 const setFilterOperators = ['in', 'not_in'] as const
@@ -83,12 +113,7 @@ export const widgetDataRequestSchema = z.object({
     })
     .optional(),
   filters: z.array(widgetDataFilterSchema).optional(),
-  dateRange: z
-    .object({
-      field: z.string().min(1),
-      preset: dateRangePresetSchema,
-    })
-    .optional(),
+  dateRange: z.union([presetDateRangeSchema, customDateRangeSchema]).optional(),
   comparison: z
     .object({
       type: z.enum(['previous_period', 'previous_year']),
