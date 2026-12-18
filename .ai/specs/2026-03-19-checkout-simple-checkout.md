@@ -232,10 +232,12 @@ Standard scoped columns (`id`, `tenant_id`, `organization_id`, `created_at`); no
 | Column | Type | Notes |
 |---|---|---|
 | `session_id` | uuid | |
-| `kind` | text | `step_entered \| field_updated \| rate_quoted \| promotions_evaluated \| cart_locked \| stock_reserved \| credit_reserved \| document_created \| stock_committed \| promotions_registered \| payment_initiated \| payment_result \| approval_state \| recovery \| compensation \| failure` |
+| `kind` | text | `step_entered \| field_updated \| rate_quoted \| promotions_evaluated \| cart_locked \| stock_reserved \| credit_reserved \| document_created \| stock_committed \| promotions_registered \| payment_initiated \| payment_result \| approval_state \| recovery \| compensation \| failure \| session_created \| session_canceled \| session_expired` |
 | `payload` | jsonb | Redacted at write time (§13): ids, codes, amounts and statuses only — never card data, addresses, e-mail, phone or gateway secrets |
 | `actor` | text | `buyer \| system \| merchant \| agent` |
 | `created_at` | timestamptz | |
+
+`session_created` (actor `buyer`) and `session_canceled` (payload `reason`, `fromStatus`) come with CH1a; `session_expired` (actor `system`, payload `fromStatus`) is written by `expire-checkout-sessions`.
 
 This exists because a failed checkout is a support conversation, and "what happened" must be answerable without reading application logs. It is the audit trail SPEC-029 §19.2 wanted from workflows, obtained without putting the engine in the hot path.
 
@@ -388,6 +390,8 @@ contact ──► addresses ──► delivery ──► payment ──► revie
 Steps are skippable by configuration: a known logged-in buyer with one address skips `contact` and `addresses` (the session is prefilled from that address); `on_account` and `request_quote` skip gateway selection in `payment` but not the step (the PO number is captured there, §8.4). **`delivery` is never skipped in Release 5 (D-R5-CH4):** every cart is treated as physical, and submit requires a selected shipping method and a shipping address (`422 steps_incomplete`, `details.steps: ['delivery']`).
 
 > **Later (not Release 5): digital-only carts.** Skipping `delivery` needs a cart-level "requires shipping" fact derived from the lines, no shipping method, no shipping address and no shipping adjustment. It is deferred; Release 5 must not infer it.
+
+> **Not built in Release 5 B.1 (2026-12-18, D-CH1b-2).** Skipping `contact` and `addresses` for a known buyer with one saved address, and the prefill from it, are not implemented; every session requires all five steps (`requiredSteps`). A later step adds the prefill through the buyer's address service as a soft peer, additively.
 
 `POST /sessions/current/step` validates the step being left: `contact` needs `email`; `addresses` needs a shipping address (and a billing address unless `billing_same_as_shipping`); `delivery` needs `shipping_method`; `payment` needs `payment_method_code` and, when required, the PO number. Moving backward never validates. A forward move over an incomplete step answers `422 steps_incomplete` with `details.steps`.
 
@@ -997,7 +1001,7 @@ Base `/api/checkout`. All bodies validated with zod in `data/validators.ts`; §9
 | GET | `/sessions/current/result` | Post-submit outcome: `outcome_kind`, document ids and numbers, per-line stock outcomes, payment hand-off | B.4 (CH5a) — new work |
 | POST | `/sessions/current/request-approval` | Delegates to `cart.approval.request` (§8.2) | B.5 (CH6b) |
 
-Admin (staff auth): `GET /api/checkout/sessions` and `GET /api/checkout/sessions/:id` under `checkout.sessions.view` ship in B.1 (CH1b) as read-only routes. They return `CheckoutSessionView` (§9.3) and the event trail. `GET /sessions/:id` also returns `transactions[]`, the session's payments (§4.4), each without a `linkId`. PII fields only for a caller holding `checkout.viewPii`. The admin-forced actions (force-expire, force re-price) under `checkout.sessions.manage` and the viewer pages are B.6. The `current` segment is routed before `:id`.
+Admin (staff auth): `GET /api/checkout/sessions` and `GET /api/checkout/sessions/:id` under `checkout.sessions.view` ship in B.1 (CH1b) as read-only routes. They return `CheckoutSessionView` (§9.3) and the event trail. `GET /sessions/:id` also returns `events[]`, the session's redacted audit trail (§4.2). `transactions[]`, the session's payments (§4.4), each without a `linkId`, is added by the step that links transactions to sessions (CH4/CH5a); CH1b does not return the key. PII fields only for a caller holding `checkout.viewPii`. The admin-forced actions (force-expire, force re-price) under `checkout.sessions.manage` and the viewer pages are B.6. The `current` segment is routed before `:id`.
 
 ### 9.1 ACL (C25, D-R5-34)
 
@@ -1024,6 +1028,8 @@ Grants in `setup.ts` `defaultRoleFeatures`: `superadmin` is covered by `checkout
 ### 9.2 Error codes
 
 Every refusal body is `{ error: <code>, message, details? }`, with a translated `message`. The client branches on `error`.
+
+A `404` from `POST /sessions` or any `/current/*` route is always `{ error: 'not_found', message }`, whatever the cause (unknown cart or session token, binding mismatch, a cart that no longer resolves in the session's scope, another tenant). A body that fails its schema answers `400 { error: 'invalid_request', message, details: { issues } }`. The optimistic-lock `409`, a mutation-guard refusal, `429` and the limiter's `503` keep their platform bodies.
 
 | Code | HTTP | Raised by | Meaning / next action |
 |---|---|---|---|
@@ -1112,6 +1118,8 @@ type PaymentHandoff = {
 ```
 
 `CheckoutSessionView` never contains `token_hash`, the reservation or idempotency keys, `payment_intent_ref` or `failure_detail`.
+
+`invalidation` is `null` until the delivery step exists (CH2b), which stores the reason. `requiredSteps` is all five steps in Release 5 (§5.2). `completedSteps` lists the steps whose §5.2 requirement is met; `availableTransitions` lists every earlier step and each later step whose preceding steps are complete.
 
 | Route | Request | Response |
 |---|---|---|
@@ -1256,7 +1264,7 @@ All via the `queue` worker contract. Every worker reads checkout rows with `find
 
 `repair-order-compensation` replaces v2.3's `retry-failed-compensations`: only an order cancellation and an intent reversal can be left half done, because every earlier compensation is a keyed release retried in-process.
 
-**Schedules for every tenant (G5, #8822).** One helper, `ensureCheckoutSessionSchedules(ctx)`, registers the five schedules through `schedulerService` (skipped when it is not registered), next to Phase A's `ensureTransactionExpirySchedule`. Three callers use it: `setup.ts` `seedDefaults`, `onOrganizationCreated`, and a `configs` upgrade action `checkout.register-schedules` that an existing tenant runs once. `checkout` registers that action through the DI key `checkoutScheduleUpgradeRegistrar`, because `configs` lives in `@open-mercato/core` and must not import `checkout` (§14a row 21). The action runs at upgrade when `UPGRADE_ACTIONS_ENABLED` is set; UPGRADE_NOTES says so.
+**Schedules for every tenant (G5, #8822).** One helper, `ensureCheckoutSessionSchedules(container, scope, { em, afterCommit })` in `checkout/lib/scheduling.ts`, registers the session schedules through `schedulerService` (skipped when it is not registered), next to Phase A's `ensureTransactionExpirySchedule`. Three callers use it: `setup.ts` `seedDefaults`, `onOrganizationCreated`, and module-owned upgrade actions in `checkout/upgrades.ts` (#10475), which an existing organization runs once (automatically when `UPGRADE_ACTIONS_ENABLED` is set; otherwise from the upgrade-actions UI or CLI). CH1b ships `checkout.register-schedules` (version 0.12.0) with `expire-checkout-sessions`. CH5b adds the other four schedules to the helper and, because a completed action never runs again for an organization, its own action `checkout.register-recovery-schedules` at the version it ships in. No DI registrar is needed.
 
 ### 12.1 Recovery decision table (C24)
 
@@ -1385,7 +1393,7 @@ Checkout's session surface is new or additive. Phase A changes in four rows (14�
 | 18 | DB schema (8), Phase A tables | `checkout_links` and `checkout_link_templates` gain nullable `sales_channel_id` and `flat_rate_shipping_*` columns (§4.3) | Additive | this spec |
 | 19 | Signatures / events (3, 5) | `promotionsService.revertCodeUse?` **optional**; `UseCodeInput.orderId`; promotions subscriber on `sales.order.cancelled`; delivery promotions authorable; `registerUsage` and `useCode` composable on a caller transaction (§7.5) | Additive (C5, D-R5-17); checkout never depends on `revertCodeUse` | SPEC-055 |
 | 20 | Notification type ids (11) | `checkout.session.attentionRequired` (§10.1) | Additive | this spec |
-| 21 | DI keys (9) | `checkoutScheduleUpgradeRegistrar` and the `configs` upgrade action `checkout.register-schedules` (§12) | Additive | this spec |
+| 21 | DI keys (9) | the module-owned upgrade actions `checkout.register-schedules` (CH1b) and `checkout.register-recovery-schedules` (CH5b) (§12) | Additive | this spec |
 | 22 | Signatures / DI (3, 9) | `customerCreditService.linkCreditReservationToOrder`; terms `allow_quote_requests`, `requires_po_number`, `terms_currency_code`, `approval_policy` | Additive (C6, D-R5-20, D-R5-28, D-R5-4, D-R5-1) | customer-groups spec |
 | 23 | Signatures / types (3, 2) | `storeContextService.resolveForBuyer` with optional store; the store context exposes its default sales channel id; `EcommerceStoreSettings.shipping` is an **optional** key holding `flatRate` and `taxRate` | Additive (D-R5-22, D-R5-35) | SPEC-029 |
 | 24 | DI keys (9) | `wmsWarehouseLookupService.getPrimaryWarehouseAddress` | Additive | wms |
@@ -1402,7 +1410,7 @@ No row removes or renames a contract; no deprecation protocol applies.
 **Upgrade steps.**
 1. `yarn db:migrate`: new tables, nullable columns, the two `sales` `external_reference` indexes, `sales_payments.operation_key` with its unique index, the `sales_payment_operation_keys` ledger, the `sales_document_creation_keys` ledger, the `checkout_transactions` per-order unique index, the nullable `sales_orders.cancellation_transition_id`, and the `checkout:checkout_session` encryption-map backfill (a data migration).
 2. `yarn mercato auth sync-role-acls` for the new grants.
-3. Run the `checkout.register-schedules` upgrade action (automatic when `UPGRADE_ACTIONS_ENABLED` is set), so existing tenants get the five schedules.
+3. Run the `checkout.register-schedules` and `checkout.register-recovery-schedules` upgrade actions (automatic when `UPGRADE_ACTIONS_ENABLED` is set), so existing tenants get the five schedules.
 4. Register a rate limiter (`RATE_LIMIT_*`) before upgrading: fail-closed routes answer `503` without one.
 5. Configure the checkout origin (`APP_URL`, `NEXT_PUBLIC_APP_URL` or `CHECKOUT_ALLOWED_ORIGINS`) for session return URLs.
 
@@ -1477,7 +1485,7 @@ Integration tests are self-contained: each creates its tenant, store, products, 
 - `POST /api/checkout/sessions/current/submit` — the submit cases below; missing or short `Idempotency-Key` → `400`; an absolute or `//` return URL → `422 invalid_return_url`; a relative one is resolved against the configured origin, never the request `Host`; a body with `paymentMethodCode` is rejected (strict schema); a gateway submit returns a `paymentHandoff` with `redirectUrl` or `clientSecret`; binding 404.
 - `GET /api/checkout/sessions/current/result` — order and quote outcomes, per-line stock outcomes, the hand-off while `awaiting_payment`, `completed` after the webhook; binding 404.
 - `POST /api/checkout/sessions/current/request-approval` — session parks in `awaiting_approval`, `Cart.approvalId` set, no session approval id; below threshold → `409 approval_not_required`; binding 404.
-- Admin `GET /api/checkout/sessions` and `/sessions/:id` — `checkout.sessions.view` required; PII only with `checkout.viewPii`; another tenant's session is `404`; `/sessions/:id` lists the session's transactions.
+- Admin `GET /api/checkout/sessions` and `/sessions/:id` — `checkout.sessions.view` required; PII only with `checkout.viewPii`; another tenant's session is `404`; `/sessions/:id` lists the session's events (its transactions come with CH4/CH5a, §9.0).
 - Existing `GET /api/checkout/transactions`, `/transactions/:id` and `/transactions/by-gateway/:gatewayTransactionId` with a session-backed transaction present: the list returns only link-backed rows, each with a string `linkId`, and the response schema is unchanged; both detail routes answer `404` for the session row; the backend transactions page renders unchanged (§4.4, §14a row 15).
 - Admin ACL: `checkout.sessions.view` granted to `employee` and `admin`; `checkout.sessions.manage` to `admin` only (asserted on the role grants).
 - Every buyer `POST`/`PATCH` runs the registered mutation guards: a test guard that refuses blocks the write (R-2).
@@ -1635,7 +1643,7 @@ Integration tests are self-contained: each creates its tenant, store, products, 
 - Cross-tenant session/cart/link/store/approval combinations rejected on every public route (C21).
 - `checkout:checkout_session` fields encrypted at rest; event payloads redacted (C14). The backfill migration's unit test asserts its SQL; a tenant created before the migration encrypts session PII after it runs (R-1).
 - A fail-closed route answers `503` with no rate limiter registered; a fail-open route proceeds (§3.2 item 1).
-- Schedules: a tenant upgraded with `checkout.register-schedules` has all five session schedules (G5).
+- Schedules: an organization upgraded with `checkout.register-schedules` has the expiry schedule (CH1b), and with `checkout.register-recovery-schedules` all five (CH5b) (G5).
 - Rate limits on `POST /sessions`, `/current` mutations, submit and `delivery-options` enforced (C14).
 
 **Cross-module requirements.** Checkout's steps depend on these changes in other modules. Each belongs to the owning spec, which is edited separately; the step that needs it is named.
