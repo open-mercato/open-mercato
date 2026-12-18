@@ -47,15 +47,9 @@ const BASE_PROFILE = {
   updatedAt: new Date('2026-04-15T00:00:00.000Z'),
 }
 
-const VARIANT_PROFILE_INPUT = {
-  tenantId: TENANT,
-  organizationId: ORG,
-  catalogProductId: PRODUCT_ID,
-  catalogVariantId: VARIANT_ID,
-  defaultUom: 'pcs',
-  defaultStrategy: 'fifo',
-  trackLot: false,
-}
+const PRODUCT_LEVEL = { id: PRODUCT_PROFILE_ID, catalogVariantId: null }
+
+const VARIANT_PROFILE_INPUT = { tenantId: TENANT, organizationId: ORG, catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, defaultUom: 'pcs', defaultStrategy: 'fifo', trackLot: false }
 
 const BASE_BALANCE = {
   id: '88888888-8888-4888-8888-888888888888',
@@ -131,6 +125,9 @@ const handler = (id: string) => commandRegistry.get(id) as unknown as ProfileHan
 const run = (id: string, input: Record<string, unknown>, store: Store) =>
   handler(id).execute(input, store.ctx).catch((error: unknown) => error)
 
+const runUndo = (id: string, undo: Record<string, unknown>, store: Store) =>
+  handler(id).undo({ logEntry: { commandPayload: { undo } }, ctx: store.ctx }).catch((error: unknown) => error)
+
 function expectTrackedStockConflict(failure: unknown) {
   expect(failure).toBeInstanceOf(CrudHttpError)
   expect((failure as CrudHttpError).status).toBe(409)
@@ -192,14 +189,14 @@ describe('wms inventory profile tracked-stock guard', () => {
 
   it('deletes a variant profile when the product-level profile keeps tracking lots', async () => {
     const profile = buildProfile()
-    const productProfile = buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null })
+    const productProfile = buildProfile(PRODUCT_LEVEL)
     const store = createStore([profile, productProfile], [buildBalance()])
 
     expect(await run('wms.inventoryProfiles.delete', { id: PROFILE_ID }, store)).toEqual({ profileId: PROFILE_ID })
   })
 
   it('guards a product-level profile against lot stock of variants it covers', async () => {
-    const productProfile = buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null })
+    const productProfile = buildProfile(PRODUCT_LEVEL)
     const store = createStore([productProfile], [buildBalance()], [OTHER_VARIANT_ID, VARIANT_ID])
 
     expectTrackedStockConflict(await run('wms.inventoryProfiles.delete', { id: PRODUCT_PROFILE_ID }, store))
@@ -208,7 +205,7 @@ describe('wms inventory profile tracked-stock guard', () => {
   })
 
   it('ignores lot stock of variants that have their own profile when deleting a product-level profile', async () => {
-    const productProfile = buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null })
+    const productProfile = buildProfile(PRODUCT_LEVEL)
     const variantProfile = buildProfile()
     const store = createStore([productProfile, variantProfile], [buildBalance()])
 
@@ -216,7 +213,7 @@ describe('wms inventory profile tracked-stock guard', () => {
   })
 
   it('refuses to create a variant profile without lot tracking over a lot-tracking product-level profile while the variant holds stock in a lot', async () => {
-    const productProfile = buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null })
+    const productProfile = buildProfile(PRODUCT_LEVEL)
     const store = createStore([productProfile], [buildBalance()])
 
     expectTrackedStockConflict(await run('wms.inventoryProfiles.create', VARIANT_PROFILE_INPUT, store))
@@ -224,8 +221,8 @@ describe('wms inventory profile tracked-stock guard', () => {
   })
 
   it.each([
-    ['the variant holds only untracked stock', buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null }), buildBalance({ lot: null })],
-    ['the product-level profile does not track lots', buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null, trackLot: false }), buildBalance()],
+    ['the variant holds only untracked stock', buildProfile(PRODUCT_LEVEL), buildBalance({ lot: null })],
+    ['the product-level profile does not track lots', buildProfile({ ...PRODUCT_LEVEL, trackLot: false }), buildBalance()],
   ])('creates a variant profile without lot tracking when %s', async (_label, productProfile, balance) => {
     const store = createStore([productProfile], [balance])
 
@@ -233,51 +230,29 @@ describe('wms inventory profile tracked-stock guard', () => {
     expect(store.em.flush).toHaveBeenCalled()
   })
 
-  it('refuses to undo deleting a variant profile without lot tracking over a lot-tracking product-level profile while the variant holds stock in a lot', async () => {
-    const productProfile = buildProfile({ id: PRODUCT_PROFILE_ID, catalogVariantId: null })
-    const deletedProfile = buildProfile({ trackLot: false, deletedAt: new Date('2026-04-16T00:00:00.000Z') })
-    const store = createStore([productProfile, deletedProfile], [buildBalance()])
-
-    const failure = await handler('wms.inventoryProfiles.delete')
-      .undo({ logEntry: { commandPayload: { undo: { before: { ...deletedProfile, deletedAt: null } } } }, ctx: store.ctx })
-      .catch((error: unknown) => error)
-
-    expectTrackedStockConflict(failure)
-    expect(deletedProfile.deletedAt).toBeInstanceOf(Date)
-  })
-
   it.each([
     ['wms.inventoryProfiles.create', { after: { ...BASE_PROFILE } }],
     ['wms.inventoryProfiles.update', { before: { ...BASE_PROFILE, trackLot: false } }],
   ])('still undoes %s while the variant holds only untracked stock', async (id, undo) => {
-    const profile = buildProfile()
-    const store = createStore([profile], [buildBalance({ lot: null })])
+    const store = createStore([buildProfile()], [buildBalance({ lot: null })])
 
-    await handler(id).undo({ logEntry: { commandPayload: { undo } }, ctx: store.ctx })
+    await runUndo(id, undo, store)
     expect(store.em.flush).toHaveBeenCalled()
   })
 
-  it('refuses to undo a profile creation while its variant holds stock in a lot', async () => {
-    const profile = buildProfile()
-    const store = createStore([profile], [buildBalance()])
+  it.each([
+    ['a profile creation', 'wms.inventoryProfiles.create', [buildProfile()], { after: { ...BASE_PROFILE } }],
+    ['turning lot tracking on', 'wms.inventoryProfiles.update', [buildProfile()], { before: { ...BASE_PROFILE, trackLot: false } }],
+    [
+      'deleting a variant profile without lot tracking over a lot-tracking product-level profile',
+      'wms.inventoryProfiles.delete',
+      [buildProfile(PRODUCT_LEVEL), buildProfile({ trackLot: false, deletedAt: new Date('2026-04-16T00:00:00.000Z') })],
+      { before: { ...BASE_PROFILE, trackLot: false } },
+    ],
+  ])('refuses to undo %s while its variant holds stock in a lot', async (_label, id, profiles, undo) => {
+    const store = createStore(profiles, [buildBalance()])
 
-    const failure = await handler('wms.inventoryProfiles.create')
-      .undo({ logEntry: { commandPayload: { undo: { after: { ...profile } } } }, ctx: store.ctx })
-      .catch((error: unknown) => error)
-
-    expectTrackedStockConflict(failure)
-    expect(profile.deletedAt).toBeNull()
-  })
-
-  it('refuses to undo turning lot tracking on while its variant holds stock in a lot', async () => {
-    const profile = buildProfile()
-    const store = createStore([profile], [buildBalance()])
-
-    const failure = await handler('wms.inventoryProfiles.update')
-      .undo({ logEntry: { commandPayload: { undo: { before: { ...profile, trackLot: false } } } }, ctx: store.ctx })
-      .catch((error: unknown) => error)
-
-    expectTrackedStockConflict(failure)
-    expect(profile.trackLot).toBe(true)
+    expectTrackedStockConflict(await runUndo(id, undo, store))
+    expect(store.em.flush).not.toHaveBeenCalled()
   })
 })

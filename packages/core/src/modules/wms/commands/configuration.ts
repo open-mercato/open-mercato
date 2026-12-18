@@ -734,10 +734,7 @@ async function assertLotHasNoStock(em: EntityManager, lot: Pick<InventoryLot, 'i
   })
 }
 
-type TrackingProfile = Pick<
-  ProductInventoryProfile,
-  'tenantId' | 'organizationId' | 'catalogProductId' | 'catalogVariantId' | 'trackLot' | 'trackSerial'
->
+type TrackingProfile = Pick<ProductInventoryProfile, 'tenantId' | 'organizationId' | 'catalogProductId' | 'catalogVariantId' | 'trackLot' | 'trackSerial'>
 
 async function findProductLevelProfile(em: EntityManager, profile: TrackingProfile) {
   const scope = { tenantId: profile.tenantId, organizationId: profile.organizationId }
@@ -2252,12 +2249,8 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
     await ensureVariantBelongsToProduct(em, parsed)
     await ensureProfileUniqueness(em, parsed)
-    await assertVariantProfileKeepsTrackedStock(em, {
-      ...parsed,
-      catalogVariantId: parsed.catalogVariantId ?? null,
-      trackLot: parsed.trackLot ?? false,
-      trackSerial: parsed.trackSerial ?? false,
-    })
+    const tracking = { trackLot: parsed.trackLot ?? false, trackSerial: parsed.trackSerial ?? false }
+    await assertVariantProfileKeepsTrackedStock(em, { ...parsed, ...tracking, catalogVariantId: parsed.catalogVariantId ?? null })
     const profile = em.create(ProductInventoryProfile, {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,

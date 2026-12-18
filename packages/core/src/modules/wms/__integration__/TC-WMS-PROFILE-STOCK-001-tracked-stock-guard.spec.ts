@@ -40,14 +40,8 @@ test.describe('TC-WMS-PROFILE-STOCK-001: an inventory profile keeps its lot trac
       variantId = await createVariantFixture(request, token, { productId, name: `TC-WMS-PROFILE-STOCK-001 Variant ${suffix}`, sku: `TCWPS-V-${suffix}` })
       warehouseId = await createCrudFixture(request, token, '/api/wms/warehouses', { ...scopeIds, name: `TC-WMS-PROFILE-STOCK-001 ${suffix}`, code: `TCWPS${suffix}`, isActive: true })
       locationId = await createCrudFixture(request, token, '/api/wms/locations', { ...scopeIds, warehouseId, code: `TCWPS-B-${suffix}`, type: 'bin', isActive: true })
-      profileId = await createCrudFixture(request, token, '/api/wms/inventory-profiles', {
-        ...scopeIds,
-        catalogProductId: productId,
-        catalogVariantId: variantId,
-        defaultUom: 'pcs',
-        defaultStrategy: 'fifo',
-        trackLot: true,
-      })
+      const profileBody = { ...scopeIds, catalogProductId: productId, catalogVariantId: variantId, defaultUom: 'pcs', defaultStrategy: 'fifo', trackLot: true }
+      profileId = await createCrudFixture(request, token, '/api/wms/inventory-profiles', profileBody)
       lotId = await createCrudFixture(request, token, '/api/wms/lots', { ...scopeIds, catalogVariantId: variantId, sku: `TCWPS-V-${suffix}`, lotNumber: `LOT-${suffix}` })
       const adjustBody = { ...scopeIds, warehouseId, locationId, catalogVariantId: variantId, lotId, performedBy: scope.userId, reason: 'TC-WMS-PROFILE-STOCK-001', referenceType: 'manual' }
       await postAction(request, token, '/api/wms/inventory/adjust', { ...adjustBody, delta: 5, referenceId: randomUUID() })

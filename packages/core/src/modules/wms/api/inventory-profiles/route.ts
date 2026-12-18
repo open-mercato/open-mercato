@@ -177,7 +177,7 @@ const inventoryProfileValidationError = {
 
 const inventoryProfileTrackedStockError = {
   status: 409,
-  description: 'The profile would be deleted, or its lot or serial tracking turned off, while the covered variants still hold lot- or serial-tracked stock (code `inventory_profile_has_tracked_stock`).',
+  description: 'The change would drop lot or serial tracking (delete, tracking turned off, or a variant profile tracking less than the product-level one) while covered variants still hold lot- or serial-tracked stock (code `inventory_profile_has_tracked_stock`).',
   schema: z.object({ error: z.string(), code: z.literal('inventory_profile_has_tracked_stock') }),
 }
 
@@ -189,7 +189,7 @@ export const openApi = createWmsCrudOpenApi({
   create: {
     schema: productInventoryProfileCreateSchema,
     description: 'Creates a product inventory profile.',
-    errors: [inventoryProfileValidationError],
+    errors: [inventoryProfileValidationError, inventoryProfileTrackedStockError],
   },
   update: {
     schema: productInventoryProfileUpdateSchema,
