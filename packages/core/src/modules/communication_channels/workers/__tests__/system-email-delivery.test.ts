@@ -169,6 +169,40 @@ describe('system-email-delivery worker', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
+  it('emits the sent event with the provider message id so the caller can link delivery statuses', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(makeRow())
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend', externalMessageId: 'em_1' })
+
+    await handler(makeJob(), makeCtx())
+
+    expect(emitMock).toHaveBeenCalledWith(
+      'communication_channels.system_email.sent',
+      {
+        deliveryId: DELIVERY_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        providerKey: 'resend',
+        externalMessageId: 'em_1',
+        attempts: 1,
+      },
+      { persistent: true },
+    )
+  })
+
+  it('keeps the row sent and reports it when the sent event cannot be emitted', async () => {
+    const row = makeRow()
+    findOneWithDecryptionMock.mockResolvedValue(row)
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend' })
+    emitMock.mockRejectedValueOnce(new Error('bus down'))
+
+    await expect(handler(makeJob(), makeCtx())).resolves.toBeUndefined()
+
+    expect(row.status).toBe('sent')
+    expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'communication_channels.system_email_sent_event_failed',
+    }))
+  })
+
   it('re-enqueues a transient failure with backoff and keeps the content', async () => {
     const row = makeRow()
     findOneWithDecryptionMock.mockResolvedValue(row)

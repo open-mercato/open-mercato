@@ -17,6 +17,26 @@ export type EmailAttachment = {
 
 export type EmailDeliveryMode = 'sync' | 'queued'
 
+/**
+ * What became of one `sendEmailWithResult()` call, so a caller can link later provider delivery events
+ * (delivered, bounced, complained) back to what it sent.
+ *
+ * - `sent`: the provider accepted the message now. `externalMessageId` is the provider's id when the
+ *   transport reports one; delivery-status events carry the same id.
+ * - `queued`: the message was persisted for queued delivery. `deliveryId` identifies the queued row; the
+ *   provider id arrives later with the `communication_channels.system_email.sent` event.
+ * - `skipped`: email delivery is disabled for this instance (`OM_DISABLE_EMAIL_DELIVERY`, test mode).
+ *   Nothing left the instance; callers recording a delivery should not record it as sent.
+ *
+ * Every field but `status` is optional: a transport that predates this result reports nothing else.
+ */
+export type SendEmailResult = {
+  status: 'sent' | 'queued' | 'skipped'
+  providerKey?: string
+  externalMessageId?: string
+  deliveryId?: string
+}
+
 export type SendEmailOptions = {
   to: string
   subject: string
@@ -140,9 +160,21 @@ async function captureEmailForTests(options: SendEmailOptions): Promise<void> {
   await appendFile(capturePath, `${JSON.stringify(record)}\n`, 'utf8')
 }
 
+/**
+ * Send a system email. Unchanged contract: resolves when the transport has sent or queued the message.
+ * Use `sendEmailWithResult` when the caller needs the provider message id or the queued delivery id.
+ */
 export async function sendEmail(options: SendEmailOptions): Promise<void> {
+  await sendEmailWithResult(options)
+}
+
+/**
+ * Same as `sendEmail`, and reports what became of the message (see `SendEmailResult`) so the caller can
+ * link later `communication_channels.message.delivery_status` events to it.
+ */
+export async function sendEmailWithResult(options: SendEmailOptions): Promise<SendEmailResult> {
   await captureEmailForTests(options)
-  if (isEmailDeliveryDisabled()) return
+  if (isEmailDeliveryDisabled()) return { status: 'skipped' }
 
   const fromAddr = options.from || resolveDefaultEmailFromAddress()
   if (!fromAddr) {
@@ -154,7 +186,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
     throw new Error('EMAIL_TRANSPORT_NOT_CONFIGURED: enable an outbound email provider module')
   }
 
-  await transport.send({
+  const result = await transport.send({
     to: options.to,
     subject: options.subject,
     react: options.react,
@@ -169,4 +201,5 @@ export async function sendEmail(options: SendEmailOptions): Promise<void> {
     organizationId: options.organizationId,
     delivery: options.delivery,
   })
+  return result ? { ...result, status: result.status ?? 'sent' } : { status: 'sent' }
 }

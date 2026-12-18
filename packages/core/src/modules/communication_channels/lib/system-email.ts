@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import type { ResolvedEmailPayload } from '@open-mercato/shared/lib/email/send'
+import type { ResolvedEmailPayload, SendEmailResult } from '@open-mercato/shared/lib/email/send'
 import { normalizeEnvString } from '@open-mercato/shared/lib/email/config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -283,7 +283,7 @@ export async function deliverSystemEmail(
   container: AppContainer,
   payload: ResolvedEmailPayload,
   preparedBody?: SystemEmailBody,
-): Promise<{ providerKey: string }> {
+): Promise<{ providerKey: string; externalMessageId?: string }> {
   const em = (container.resolve('em') as EntityManager).fork()
   const { channel, hasTenantChannel } = await resolveSystemEmailChannel(em, payload)
   const registry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
@@ -331,17 +331,26 @@ export async function deliverSystemEmail(
   if (sendResult.status === 'failed') {
     throw new Error(sendResult.error ?? `SYSTEM_EMAIL_SEND_FAILED: ${channel.providerKey}`)
   }
-  return { providerKey: channel.providerKey }
+  const externalMessageId = sendResult.externalMessageId?.trim()
+  return externalMessageId
+    ? { providerKey: channel.providerKey, externalMessageId }
+    : { providerKey: channel.providerKey }
 }
 
+/**
+ * Send (or queue) one system email and report what happened, so the caller can link later
+ * delivery-status events (`communication_channels.message.delivery_status`) to it: a synchronous send
+ * returns the provider's message id, a queued one returns the `SystemEmailDelivery` row id.
+ */
 export async function sendSystemEmail(
   container: AppContainer,
   payload: ResolvedEmailPayload,
-): Promise<void> {
+): Promise<SendEmailResult> {
   if (resolveSystemEmailDeliveryMode(payload) === 'queued') {
     const body = await prepareSystemEmailBody(payload)
-    await enqueueSystemEmailDelivery(container, payload, body)
-    return
+    const deliveryId = await enqueueSystemEmailDelivery(container, payload, body)
+    return { status: 'queued', deliveryId }
   }
-  await deliverSystemEmail(container, payload)
+  const delivered = await deliverSystemEmail(container, payload)
+  return { status: 'sent', ...delivered }
 }

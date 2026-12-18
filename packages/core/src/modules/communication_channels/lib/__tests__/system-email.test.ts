@@ -95,13 +95,14 @@ describe('sendSystemEmail', () => {
       },
     }
 
-    await sendSystemEmail(container as never, {
+    const result = await sendSystemEmail(container as never, {
       to: 'user@example.com',
       subject: 'Hello',
       from: 'from@example.com',
       react: React.createElement('div', null, 'Hello'),
     })
 
+    expect(result).toEqual({ status: 'sent', providerKey: 'test-email', externalMessageId: 'email-1' })
     expect(convertOutbound).toHaveBeenCalledWith(expect.objectContaining({
       bodyFormat: 'html',
       channelMetadata: expect.objectContaining({
@@ -520,7 +521,9 @@ describe('sendSystemEmail', () => {
       const sendMessage = jest.fn()
       const container = buildContainer({ fork: {}, sendMessage, credentials: null })
 
-      await sendSystemEmail(container as never, {
+      enqueueSystemEmailDeliveryMock.mockResolvedValueOnce('delivery-1')
+
+      const result = await sendSystemEmail(container as never, {
         to: 'user@example.com',
         subject: 'Hello',
         from: 'from@example.com',
@@ -529,6 +532,7 @@ describe('sendSystemEmail', () => {
         organizationId: 'org-1',
       })
 
+      expect(result).toEqual({ status: 'queued', deliveryId: 'delivery-1' })
       expect(sendMessage).not.toHaveBeenCalled()
       expect(enqueueSystemEmailDeliveryMock).toHaveBeenCalledWith(
         container,

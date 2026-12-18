@@ -3,5 +3,8 @@
   "channel_resend.credentials.apiKey.label": "Klucz API",
   "channel_resend.credentials.fromAddress.helpText": "Adres nadawcy lub domena zweryfikowana w Resend.",
   "channel_resend.credentials.fromAddress.label": "Adres nadawcy",
-  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com"
+  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_resend.credentials.webhookSecret.helpText": "Opcjonalny. Sekret podpisu webhooka Resend skierowanego na /api/communication_channels/webhook/resend, dzięki któremu wracają informacje o doręczonych, odbitych i zgłoszonych jako spam wiadomościach.",
+  "channel_resend.credentials.webhookSecret.label": "Sekret podpisu webhooka",
+  "channel_resend.credentials.webhookSecret.placeholder": "whsec_..."
 }

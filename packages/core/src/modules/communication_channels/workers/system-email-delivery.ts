@@ -88,7 +88,7 @@ export default async function handle(
   const attempt = delivery.attempts + 1
   delivery.providerKey = delivery.providerKey ?? resolveSystemEmailProvider()
   const containerProxy = { resolve: ctx.resolve.bind(ctx) }
-  let delivered: { providerKey: string }
+  let delivered: { providerKey: string; externalMessageId?: string }
   try {
     delivered = await deliverSystemEmail(containerProxy as never, toPayload(delivery), toBody(delivery))
   } catch (error) {
@@ -103,6 +103,30 @@ export default async function handle(
   delivery.lastError = null
   purgeSystemEmailDeliveryContent(delivery)
   await em.flush()
+  // Lets the caller that received `{ status: 'queued', deliveryId }` from `sendEmailWithResult()` learn the
+  // provider's message id, which later `communication_channels.message.delivery_status` events carry.
+  // The row is already closed as `sent`, so a failed emit is reported, not thrown: a queue retry would
+  // find the row no longer pending and could not emit it either.
+  try {
+    await emitCommunicationChannelsEvent(
+      'communication_channels.system_email.sent',
+      {
+        deliveryId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        providerKey: delivered.providerKey,
+        externalMessageId: delivered.externalMessageId ?? null,
+        attempts: attempt,
+      },
+      { persistent: true },
+    )
+  } catch (error) {
+    logger.error('could not emit system email sent event', { deliveryId, err: error })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'communication_channels',
+      code: 'communication_channels.system_email_sent_event_failed',
+    })
+  }
 }
 
 async function recordFailedAttempt(
