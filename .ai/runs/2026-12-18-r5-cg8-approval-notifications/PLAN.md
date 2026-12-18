@@ -20,7 +20,7 @@
 | 1 | 1.2 | Delivery ledger entity, migration and snapshot | inline | done | pending |
 | 1 | 1.3 | Ledger privacy class and data exit | inline | done | pending |
 | 1 | 1.4 | Approval e-mail recipients with organization scope and decryption guard | inline | done | pending |
-| 1 | 1.5 | Approval e-mails, template, switch, locale key and ledger writes | inline | todo | — |
+| 1 | 1.5 | Approval e-mails, template, switch, locale key and ledger writes | inline | done | pending |
 | 2 | 2.1 | In-app approval.requested notification with the company link | inline | todo | — |
 | 2 | 2.2 | Approval notification subscribers with the pending re-check | inline | todo | — |
 | 2 | 2.3 | Real-Postgres approval e-mail ledger suite | inline | todo | — |
