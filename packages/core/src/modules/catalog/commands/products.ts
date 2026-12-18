@@ -1735,6 +1735,17 @@ type VariantCleanupSnapshot = {
   custom: Record<string, unknown> | null;
 };
 
+function loadLockedProductVariants(em: EntityManager, product: CatalogProduct) {
+  const scope = { tenantId: product.tenantId, organizationId: product.organizationId };
+  return findWithDecryption(
+    em,
+    CatalogProductVariant,
+    { product, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: "asc" } },
+    scope,
+  );
+}
+
 async function collectProductVariantCleanup(
   em: EntityManager,
   product: CatalogProduct,
@@ -1742,13 +1753,7 @@ async function collectProductVariantCleanup(
   variants: CatalogProductVariant[];
   cleanupEntries: VariantCleanupSnapshot[];
 }> {
-  const variants = await findWithDecryption(
-    em,
-    CatalogProductVariant,
-    { product, tenantId: product.tenantId, organizationId: product.organizationId },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: "asc" } },
-    { tenantId: product.tenantId, organizationId: product.organizationId },
-  );
+  const variants = await loadLockedProductVariants(em, product);
   if (!variants.length) return { variants: [], cleanupEntries: [] };
   const cleanupEntries: VariantCleanupSnapshot[] = await Promise.all(
     variants.map(async (variant) => {
@@ -2396,12 +2401,27 @@ const createProductCommand: CommandHandler<
     const after = payload?.after;
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const record = await findOneWithDecryption(em, CatalogProduct, { id: after.id });
+    const record = await findOneWithDecryption(em, CatalogProduct, { id: after.id, ...commandScopeWhere(ctx) });
     if (!record) return;
     ensureTenantScope(ctx, record.tenantId);
     ensureOrganizationScope(ctx, record.organizationId);
-    em.remove(record);
-    await em.flush();
+    const scope = { tenantId: record.tenantId, organizationId: record.organizationId };
+    let removed = false;
+    await withAtomicFlush(em, [async () => {
+      const locked = await findOneWithDecryption(
+        em,
+        CatalogProduct,
+        { id: record.id, ...scope },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        scope,
+      );
+      if (!locked) return;
+      const variants = await loadLockedProductVariants(em, locked);
+      await assertCatalogDeletionStockSafe(ctx, em, "product", scope, variants.map((variant) => variant.id));
+      em.remove(locked);
+      removed = true;
+    }], { transaction: true, label: "catalog.products.create.undo" });
+    if (!removed) return;
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     const resetValues = buildCustomFieldResetMap(
       undefined,
