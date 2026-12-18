@@ -302,7 +302,9 @@ describe.each<Kind>(['person', 'company'])('customers %s create undo (#7614)', (
     expect(manager.findOne).toHaveBeenCalledWith(
       CustomerEntity,
       expect.objectContaining({ id: ENTITY_ID, ...scope }),
-      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      kind === 'company'
+        ? { fields: ['*'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }
+        : { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
     )
     for (const child of [CustomerAddress, CustomerComment, CustomerInteraction]) {
       expect(manager.nativeDelete).toHaveBeenCalledWith(child, { entity, ...scope })
@@ -395,10 +397,13 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     }
 
     await handler.execute(input, context)
-    expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, expect.objectContaining({ id: ENTITY_ID, deletedAt: null, ...scope }), {
-      lockMode: LockMode.PESSIMISTIC_WRITE,
-      refresh: true,
-    })
+    expect(manager.findOne).toHaveBeenCalledWith(
+      CustomerEntity,
+      { id: ENTITY_ID, deletedAt: null, ...scope, kind },
+      kind === 'company'
+        ? { fields: ['*'], lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }
+        : { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
   })
 
   it('omits addresses from update snapshots and decodes their custom values for delete undo', async () => {

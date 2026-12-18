@@ -2,6 +2,7 @@ export {}
 
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { LockMode } from '@mikro-orm/core'
 
 const registerCommand = jest.fn()
@@ -279,6 +280,26 @@ beforeEach(() => {
 })
 
 describe('catalog.variants.delete records omnibus price history', () => {
+  it('rolls back before deleting prices or the variant when the transactional stock check refuses', async () => {
+    const harness = buildHarness({ variantExists: true })
+    const guard = jest.fn().mockRejectedValue(new CrudHttpError(409, { error: 'variant_has_stock' }))
+    const resolve = (name: string) => name === 'catalogDeleteStockGuard' ? guard : harness.ctx.container.resolve(name)
+
+    await expect(deleteCommand.execute(
+      { id: VARIANT_ID },
+      { ...harness.ctx, container: { resolve } },
+    )).rejects.toMatchObject({ status: 409 })
+
+    expect(guard).toHaveBeenCalledWith(harness.em, 'variant', {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }, [VARIANT_ID])
+    expect(guard.mock.invocationCallOrder[0]).toBeGreaterThan(harness.em.begin.mock.invocationCallOrder[0])
+    expect(harness.em.rollback).toHaveBeenCalledTimes(1)
+    expect(harness.em.nativeDelete).not.toHaveBeenCalled()
+    expect(harness.em.remove).not.toHaveBeenCalled()
+  })
+
   it('records a delete entry for every cascaded variant price after the delete flushes', async () => {
     const harness = buildHarness({ variantExists: true })
     await expect(deleteCommand.execute({ id: VARIANT_ID }, harness.ctx)).resolves.toEqual({ variantId: VARIANT_ID })

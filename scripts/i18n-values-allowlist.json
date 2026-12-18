@@ -9,6 +9,7 @@
     "auth.users.consents.documentVersion": "v{version}",
     "channel_apns.credentials.bundleId.placeholder": "com.example.app",
     "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
+    "channel_google_calendar.suiteLabel": "Google Workspace",
     "channel_imap.credentials.fromAddress.placeholder": "name@example.com",
     "channel_imap.credentials.imapHost.placeholder": "imap.fastmail.com",
     "channel_imap.credentials.smtpHost.placeholder": "smtp.fastmail.com",

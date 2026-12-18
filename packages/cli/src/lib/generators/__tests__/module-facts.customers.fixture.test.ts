@@ -18,10 +18,15 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    expect(facts.entities).toHaveLength(28)
+    expect(facts.entities).toHaveLength(29)
     expect(facts.entities.map((entity) => entity.class)).toEqual(expect.arrayContaining([
       'CustomerCompanyRelationshipType', 'CustomerContactPoint',
     ]))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_company_identifier',
+      class: 'CustomerCompanyIdentifier',
+      table: 'customer_company_identifiers',
+    }))
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -31,17 +36,12 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    // 50 since #5114 added `customers.person.company_assignment.detached` — the profile-only
-    // sibling of the person_company_link CRUD events. Bump deliberately: this guard exists to
-    // make an event-surface change visible, not to be silenced.
-    //
-    // 51 since the email conversation-share feature added
-    // `customers.email.conversation_visibility_changed` (audit trail for the
-    // owner-controlled share/un-share act), and 22 ACL features since it added
-    // `customers.email.share_conversation` (owner-scoped: it only ever lets you
-    // share your OWN conversation, so the existing `customers.*` admin wildcard
-    // grants no escalation).
-    expect(facts.events).toHaveLength(54)
+    expect(facts.events).toHaveLength(57)
+    expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
+      'customers.company_identifier.created',
+      'customers.company_identifier.updated',
+      'customers.company_identifier.deleted',
+    ]))
     expect(facts.aclFeatures).toHaveLength(23)
     expect(facts.aclFeatures).toContain('sales.reopen')
     // `customers:customer_entity` and `customers:customer_interaction` are policy-only
@@ -53,6 +53,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_deal',
       'customers:customer_activity',
       'customers:customer_todo_link',
+      'customers:customer_company_identifier',
       'customers:customer_entity',
       'customers:customer_interaction',
     ])

@@ -13,7 +13,7 @@ function computeDeviceTokenMac(deviceId: string): string {
   return hashAuthToken(`om_device_id:${TOKEN_VERSION}:${deviceId}`)
 }
 
-function readCookieHeaderValues(req: Request, cookieName: string): string[] {
+function readCookieHeaderValues(req: Pick<Request, 'headers'>, cookieName: string): string[] {
   const rawHeader = req.headers.get('cookie')
   if (!rawHeader) return []
   const values: string[] = []
@@ -36,7 +36,7 @@ function readCookieHeaderValues(req: Request, cookieName: string): string[] {
 export function buildAuthDeviceCookieOptions() {
   return {
     httpOnly: true,
-    path: '/api/auth',
+    path: '/api',
     sameSite: 'lax' as const,
     secure: process.env.NODE_ENV === 'production',
     maxAge: AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,
@@ -69,7 +69,7 @@ export function createAuthDeviceToken(
  * Verify the `om_device_id` cookie using a constant-time HMAC check.
  * Returns the 32-hex deviceId when valid, or `null` if absent, malformed, or tampered.
  */
-export function resolveVerifiedDeviceId(req: Request): string | null {
+export function resolveVerifiedDeviceId(req: Pick<Request, 'headers'>): string | null {
   const candidates = readCookieHeaderValues(req, AUTH_DEVICE_COOKIE)
   if (candidates.length === 0) return null
   for (const token of candidates) {
@@ -108,8 +108,9 @@ export function resolveVerifiedDeviceId(req: Request): string | null {
  */
 export function resolveOrCreateLoginDevice(
   req: Request,
+  carriedDeviceId?: string,
 ): { deviceId: string; cookieValue: string; isNew: boolean } | null {
-  const existingId = resolveVerifiedDeviceId(req)
+  const existingId = resolveVerifiedDeviceId(req) ?? carriedDeviceId
   if (existingId) {
     const refreshed = createAuthDeviceToken(existingId)
     if (!refreshed) return null
@@ -118,4 +119,12 @@ export function resolveOrCreateLoginDevice(
   const minted = createAuthDeviceToken()
   if (!minted) return null
   return { deviceId: minted.deviceId, cookieValue: minted.token, isNew: true }
+}
+
+export function expireLegacyAuthDeviceCookie(response: Response): void {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
+  response.headers.append(
+    'Set-Cookie',
+    `${AUTH_DEVICE_COOKIE}=; Path=/api/auth; Max-Age=0; HttpOnly; SameSite=Lax${secure}`,
+  )
 }

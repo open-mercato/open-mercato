@@ -821,6 +821,11 @@ function assertBuyerIdentityChangeAllowed(cart: Cart, input: CartRepriceInput): 
   }
 }
 
+/**
+ * `admin_reprice` (§10.2) writes only the identity fields the stored-buyer refresh returned, so a
+ * partial or absent refresh never clears a stored field. It never writes `customerUserId` (§8.4:
+ * an identified basket is never re-identified), `taxMode` or `currencyCode`.
+ */
 function applyCartRepriceTriggerFields(cart: Cart, input: CartRepriceInput): void {
   if (input.trigger === 'buyer_context_changed') {
     if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
@@ -829,6 +834,12 @@ function applyCartRepriceTriggerFields(cart: Cart, input: CartRepriceInput): voi
     cart.customerUserId = input.customerUserId ?? null
     cart.customerGroupIds = input.customerGroupIds ?? []
     cart.priceKindId = input.priceKindId ?? null
+  } else if (input.trigger === 'admin_reprice') {
+    if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
+    if (input.customerId !== undefined) cart.customerId = input.customerId
+    if (input.customerIds !== undefined) cart.customerIds = input.customerIds
+    if (input.customerGroupIds !== undefined) cart.customerGroupIds = input.customerGroupIds
+    if (input.priceKindId !== undefined) cart.priceKindId = input.priceKindId
   } else if (input.trigger === 'currency_changed' && input.currencyCode) {
     cart.currencyCode = input.currencyCode
   } else if (input.trigger === 'locale_changed' && input.locale) {
@@ -914,7 +925,10 @@ export function prepareCartReprice(args: {
   // `trigger: 'lock'` specifically so this SAME pass runs with a freshly-resolved buyer
   // context (§9, D-R4-22) before `cart.lock` ever checks for a still-flagged line.
   const runWholeCartRevisibilityPass =
-    (input.trigger === 'buyer_context_changed' || input.trigger === 'merge' || input.trigger === 'lock') &&
+    (input.trigger === 'buyer_context_changed' ||
+      input.trigger === 'merge' ||
+      input.trigger === 'lock' ||
+      input.trigger === 'admin_reprice') &&
     assortmentScope !== undefined
   const wholeCartRevisibilityPhases: Array<() => Promise<void>> = runWholeCartRevisibilityPass
     ? [
@@ -1136,8 +1150,11 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
     // already only reprices an active, unlocked cart by convention — this enforces that
     // invariant here too, so a stale token cannot reprice a converted/merged/expired/locked
     // cart directly and drift its stored totals away from the order it became.
+    // `admin_reprice` (§10.2) alone also re-prices an `abandoned` basket; this command never
+    // writes `status`, `resolvedAt` or `lastActivityAt`, so the basket stays abandoned.
+    const allowAbandoned = input.trigger === 'admin_reprice'
     assertCartNotLocked(cart)
-    if (cart.status !== 'active') {
+    if (cart.status !== 'active' && !(allowAbandoned && cart.status === 'abandoned')) {
       throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
     }
 
@@ -1155,7 +1172,7 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
         async () => {
           await em.refresh(cart)
           assertBuyerIdentityChangeAllowed(cart, input)
-          assertCartActiveUnderLock(cart)
+          assertCartActiveUnderLock(cart, { allowAbandoned })
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
           locked.plan = plan

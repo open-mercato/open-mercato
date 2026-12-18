@@ -538,6 +538,8 @@ export function createCustomersPrivacyHandler(
             timezone: p.timezone ?? null,
             linkedInUrl: p.linkedInUrl ?? null,
             twitterUrl: p.twitterUrl ?? null,
+            doNotContact: p.doNotContact === true,
+            doNotEmail: p.doNotEmail === true,
             createdAt: toIso(p.createdAt),
             updatedAt: toIso(p.updatedAt),
           })),
@@ -1110,10 +1112,18 @@ export function createCustomersPrivacyHandler(
       if (cache && rootRef && !result.blockers?.length) {
         await invalidateCrudCache(
           { resolve: () => cache } as never,
-          'customers.people',
+          'customers.person',
           { id: rootRef.recordId, organizationId: rootRef.organizationId, tenantId: request.scope.tenantId },
           request.scope.tenantId,
           'privacy_erase',
+          [
+            'customers.people',
+            'customers.address',
+            'customers.comment',
+            'customers.activity',
+            'customers.interaction',
+            'customers.deal',
+          ],
         ).catch((error: unknown) => {
           getTelemetryRuntime()?.reportError(error, {
             module: 'customers',

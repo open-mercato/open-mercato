@@ -213,17 +213,21 @@ it('creates primary email and phone with private replay data and value-free even
   expect(store.rows).toHaveLength(3)
 })
 
-it('classifies under a refreshed row lock after the hierarchy lock and skips the row lock for unrelated writes', async () => {
+it('classifies under a refreshed row lock after the hierarchy lock and shares the company lock for unrelated writes', async () => {
   const { store, create, update, ctx } = fixture()
   await create({ primaryEmail: original })
   store.findOne.mockClear()
+  store.find.mockClear()
   await update({ legalName: 'Company Ltd' })
-  expect(store.findOne.mock.calls.some(([, , options]) => options?.lockMode)).toBe(false)
+  expect(store.findOne.mock.calls.filter(([model, , options]) =>
+    model === CustomerEntity && options?.lockMode === LockMode.PESSIMISTIC_WRITE && options.refresh)).toHaveLength(1)
+  expect(store.find.mock.calls.some(([model]) => model === CustomerContactPoint)).toBe(false)
+  store.findOne.mockClear()
   store.lockedRead = () => {
     store.entity!.primaryEmail = changed
     Object.assign(store.rows[0], { value: changed, normalizedValue: changed.toLowerCase() })
   }
-  ctx.request = new Request('https://example.test', { headers: { 'x-om-ext-optimistic-lock-expected-updated-at': clock.toISOString() } })
+  ctx.request = new Request('https://example.test', { headers: { 'x-om-ext-optimistic-lock-expected-updated-at': store.entity!.updatedAt.toISOString() } })
   const saved = await update({ parentCompanyId: randomUUID(), primaryEmail: original })
   const rowLock = store.findOne.mock.calls.findIndex(([model, , options]) =>
     model === CustomerEntity && options?.lockMode === LockMode.PESSIMISTIC_WRITE && options.refresh)
@@ -435,11 +439,12 @@ it('update undo rolls back the projection, contact rows and events when resettin
   expect(setCustomFields).toHaveBeenLastCalledWith(expect.objectContaining({ values: { priority: 'high' }, transactionalEm: expect.anything() }))
 })
 
-it('recreates both the company and its profile when a delete commits between the profile read and the row lock on update undo', async () => {
+it('recreates both the legacy company and its profile when a delete commits between the profile read and the row lock on update undo', async () => {
   const { create, store, update, undo } = fixture()
   await create()
   const profileId = store.profile!.id
   const { logEntry } = await update({ displayName: 'Renamed' })
+  delete (logEntry.commandPayload as { undo: { taxChange?: unknown } }).undo.taxChange
   store.lockedRead = () => {
     store.entity = null
     store.profile = null
@@ -502,6 +507,7 @@ it('refuses update undo onto a deleted company when the edit logged contact rows
   expect(store.profile).toBeNull()
   expect(contactEvents).not.toHaveBeenCalled()
   delete (logEntry.commandPayload as { undo: { contactPoints?: unknown } }).undo.contactPoints
+  delete (logEntry.commandPayload as { undo: { taxChange?: unknown } }).undo.taxChange
   await undo('update', logEntry)
   expect(store.entity).toMatchObject({ primaryEmail: original })
   expect(store.profile).not.toBeNull()

@@ -46,6 +46,7 @@ const entityManager = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'moduleConfigService') return undefined
     if (name === 'em') return entityManager
     if (name === 'queryEngine') return { query: queryMock }
     if (name === 'cache') return cache
@@ -155,7 +156,7 @@ beforeEach(() => {
   resolveOrganizationScopeForRequestMock.mockResolvedValue(makeScope())
   resolveDealsOrganizationIdsMock.mockResolvedValue([organizationId])
   resolveOptionalBaseCurrencyCodeMock.mockResolvedValue('USD')
-  executeMock.mockResolvedValue(aggregateRows)
+  executeMock.mockImplementation(async (sql: string) => sql.includes('SELECT DISTINCT status FROM customer_deals') ? [] : aggregateRows)
   getRatesMock.mockResolvedValue(new Map())
   cache.get.mockResolvedValue(null)
   cache.set.mockResolvedValue(undefined)
@@ -571,6 +572,7 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       code: 'deal_aggregate_filter_too_broad',
     }))
     expect(queryMock).toHaveBeenCalledTimes(21)
-    expect(executeMock).not.toHaveBeenCalled()
+    expect(executeMock).toHaveBeenCalledTimes(1)
+    expect(executeMock).toHaveBeenCalledWith(expect.stringContaining('SELECT DISTINCT status FROM customer_deals'), expect.any(Array))
   })
 })

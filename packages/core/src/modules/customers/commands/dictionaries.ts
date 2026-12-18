@@ -195,9 +195,9 @@ function buildDictionaryChanges(
 async function loadSnapshot(
   em: EntityManager,
   id: string,
-  scope: { tenantId: string | null; organizationId: string | null },
+  scope: { tenantId: string; organizationId: string },
 ): Promise<CustomerDictionaryEntrySnapshot | null> {
-  const entry = await findOneWithDecryption(em, CustomerDictionaryEntry, { id }, {}, scope)
+  const entry = await findOneWithDecryption(em, CustomerDictionaryEntry, { id, ...scope }, {}, scope)
   return entry ? toSnapshot(entry) : null
 }
 
@@ -312,6 +312,28 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       const createdDefault = defaults.find((entry) => entry.normalizedValue === value.normalized)
       const existing = createdDefault ?? await findOneWithDecryption(em, CustomerDictionaryEntry, entryFilter, dictionaryReadOptions(parsed.kind), scope)
 
+      if (parsed.expectedOperation === 'create' && existing && !createdDefault && !parsed.createOnly) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate(
+            'customers.errors.dictionary_guard_target_changed',
+            'Dictionary target changed while validating mutation guards; retry the request.',
+          ),
+        })
+      }
+      if (
+        parsed.expectedOperation === 'update' &&
+        (!existing || createdDefault || (parsed.expectedEntryId !== undefined && existing.id !== parsed.expectedEntryId))
+      ) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate(
+            'customers.errors.dictionary_guard_target_changed',
+            'Dictionary target changed while validating mutation guards; retry the request.',
+          ),
+        })
+      }
+
       if (existing) {
         if (parsed.createOnly) throw activityTypeCreateConflict(existing)
         if (!createdDefault) {
@@ -376,9 +398,19 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       try {
         await em.flush()
       } catch (error) {
-        if (parsed.createOnly && isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
-          const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
-          if (winner) throw activityTypeCreateConflict(winner)
+        if (isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
+          if (parsed.createOnly) {
+            const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
+            if (winner) throw activityTypeCreateConflict(winner)
+          } else if (parsed.expectedOperation === 'create') {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'customers.errors.dictionary_guard_target_changed',
+                'Dictionary target changed while validating mutation guards; retry the request.',
+              ),
+            })
+          }
         }
         throw error
       }
