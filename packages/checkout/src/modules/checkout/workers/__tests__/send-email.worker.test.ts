@@ -141,6 +141,15 @@ describe('checkout send-email worker', () => {
     }))
   })
 
+  it('keeps variables inside quoted link attributes and unknown variables literal', async () => {
+    await runEmail('start', {
+      body: '{{firstName}} {{toString}} [Details](https://merchant.example/`details`/{{firstName}})',
+    })
+    const bodyHtml = sendEmail.mock.calls[0][0].react.bodyHtml
+    expect(bodyHtml).toContain('Buyer {{toString}}')
+    expect(bodyHtml).toContain('/{{firstName}}">Details</a>')
+  })
+
   it('suppresses start emails when their send budget is exhausted', async () => {
     consume.mockResolvedValueOnce({ allowed: false })
     await runEmail('start')

@@ -30,7 +30,9 @@ type HandlerContext = JobContext & {
 }
 
 function interpolateVariables(template: string, variables: Record<string, string>): string {
-  return template.replace(/\{\{(\w+)\}\}/g, (match, key: string) => variables[key] ?? match)
+  return template.replace(/\{\{(\w+)\}\}/g, (match, key: string) => (
+    Object.hasOwn(variables, key) ? variables[key] : match
+  ))
 }
 
 function normalizeVariable(value: string): string {
@@ -179,7 +181,7 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
     )
     const bodyHtml = bodyField
       ? renderMarkdownBody(bodyField)
-        .split(/(<[^>]*>)/g)
+        .split(/(<(?:"[^"]*"|[^">])*>)/g)
         .map((part) => part.startsWith('<') ? part : interpolateVariables(part, escapedVariables))
         .join('')
       : null
