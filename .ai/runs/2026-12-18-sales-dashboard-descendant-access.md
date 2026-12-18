@@ -1,6 +1,6 @@
 # Sales dashboard descendant access correction
 
-Status: in-progress
+Status: complete
 
 ## Goal
 
@@ -36,6 +36,8 @@ No contract surface changes: denied descendant reads violate the existing featur
 
 ## Progress
 
+PR: #13119
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Qualify and correct
@@ -46,5 +48,5 @@ No contract surface changes: denied descendant reads violate the existing featur
 ### Phase 2: Prove and publish
 
 - [x] 2.1 Run three actual native API rounds — 40156b6231; three consecutive 5/5, zero retries/skips/flakes; 16.010s / 15.622s / 15.702s; compiled 62s, TypeScript 115s, app build 184s. Earlier failed fixtures and zero-test freshness refusal remain separately attributed.
-- [ ] 2.2 Review new fix and publish current evidence
-- [ ] 2.3 Clean resources and release own claim
+- [x] 2.2 Review new fix and publish current evidence — independent source review at 297951f374; automated COMMENT review6410736711 and verification comment7840918618. Hosted full CI remains a merge gate owned by the parent follow-up.
+- [x] 2.3 Clean resources and release own claim — owned processes, PG containers/volumes and Redis verified absent. The claim is retained during final publication and released as the last tracker transaction; claim comment7839661112 and the exact-SHA lock readback are the authoritative terminal record.
