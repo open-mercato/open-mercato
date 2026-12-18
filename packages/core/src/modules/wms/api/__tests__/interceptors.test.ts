@@ -120,6 +120,7 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
   ])('keeps the committed $target write successful when the profile sync fails afterwards', async ({ interceptor, entityId, target }) => {
     const failure = new Error('numeric field overflow')
     syncCatalogInventoryProfileMock.mockRejectedValueOnce(failure)
+    syncCatalogInventoryProfileMock.mockClear()
     mockReportError.mockClear()
     mockLoggerError.mockClear()
     const { context } = contextWithFeatures(true)
@@ -140,7 +141,11 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
     )
     expect(mockReportError).toHaveBeenCalledWith(
       failure,
-      expect.objectContaining({ module: 'wms', code: 'wms.catalog_inventory_profile_sync_failed' }),
+      expect.objectContaining({
+        module: 'wms',
+        code: 'wms.catalog_inventory_profile_sync_failed',
+        attributes: { target },
+      }),
     )
   })
 
@@ -149,6 +154,7 @@ describe('wms catalog inventory-profile interceptors (#7434)', () => {
     { interceptor: variantInterceptor, entityId: E.catalog.catalog_product_variant, target: 'variant' },
   ])('reports nothing when the $target profile sync succeeds', async ({ interceptor, entityId, target }) => {
     syncCatalogInventoryProfileMock.mockResolvedValueOnce(undefined)
+    syncCatalogInventoryProfileMock.mockClear()
     mockReportError.mockClear()
     mockLoggerError.mockClear()
     const { context } = contextWithFeatures(true)

@@ -64,7 +64,11 @@ async function syncCatalogInventoryProfileAfterWrite(
       tenantId: input.tenantId,
       err,
     })
-    getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.catalog_inventory_profile_sync_failed' })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'wms',
+      code: 'wms.catalog_inventory_profile_sync_failed',
+      attributes: { target: input.target },
+    })
   }
 }
 
