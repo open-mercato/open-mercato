@@ -22,8 +22,8 @@
 | 1 | 1.3 | lib/quoteApprovalRequirement.ts and lib/quoteApprovalLookup.ts with unit tests | inline | done | aec67dc7e4 |
 | 1 | 1.4 | sales.quotes.create binds the requirement; update strips the claim; snapshot, restore, redo and duplicate | inline | done | 5508a1fc44 |
 | 2 | 2.1 | The gate in POST /api/sales/quotes/accept: 409 quote_requires_approval, OpenAPI, i18n | inline | done | 1c97f62d87 |
-| 2 | 2.2 | Public quote page shows the server's refusal message | inline | done | pending |
-| 2 | 2.3 | Playwright spec TC-SALES-R5-SA3 | inline | todo | — |
+| 2 | 2.2 | Public quote page shows the server's refusal message | inline | done | 87d67e4967 |
+| 2 | 2.3 | Playwright spec TC-SALES-R5-SA3 | inline | done | pending |
 | 2 | 2.4 | Upgrade-note fragment | inline | todo | — |
 
 ## Goal
