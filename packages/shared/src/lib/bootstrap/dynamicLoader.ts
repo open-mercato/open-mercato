@@ -917,6 +917,9 @@ const API_ROUTES_WORKER_DIR = 'api-routes-worker'
  * full API route manifest without eagerly evaluating app-local route modules
  * (`next/server`, `@open-mercato/ui`, etc.) at process boot, and without letting a
  * broken app-local route break the shared bootstrap chunk graph.
+ *
+ * Intentionally keeps `splitting: true` even when `OM_DYNAMIC_LOADER_SHARED_CHUNKS=0`
+ * so app-local route modules remain lazy until a route's `load()` is invoked.
  */
 async function loadApiRoutesManifestWithActiveEsbuild(
   appDir: string,
@@ -931,24 +934,20 @@ async function loadApiRoutesManifestWithActiveEsbuild(
   }
 
   const appTsconfig = path.join(appDir, 'tsconfig.json')
-  if (!fs.existsSync(appTsconfig)) {
-    logger.error('Failed to load generated registry', {
-      file: path.basename(tsPath),
-      filePath: tsPath,
-      err: new Error(`App TypeScript config not found: ${appTsconfig}`),
-    })
-    return { apiRoutes: [] }
-  }
-
   const outdir = path.join(generatedDir, API_ROUTES_WORKER_DIR)
   const outFile = path.join(outdir, 'api-routes.generated.mjs')
   const metadataPath = cacheMetadataPath(outFile)
 
   try {
-    ensureMikroOrmV7GeneratedCacheCompatibility(appDir)
+    if (!fs.existsSync(appTsconfig)) {
+      throw new Error(`App TypeScript config not found: ${appTsconfig}`)
+    }
+    // `ensureMikroOrmV7GeneratedCacheCompatibility` already ran once in
+    // `loadBootstrapDataWithActiveEsbuild` before this runs in `Promise.all`;
+    // re-running it here would scan and potentially delete sibling `.mjs` files concurrently.
     const tsconfigPaths = collectTsconfigPaths(appTsconfig)
     const inputHash = cacheInputHash(tsPath, appDir, tsconfigPaths)
-    const isCached = cacheIsValid(appDir, outFile, metadataPath, inputHash, { requireShared: true })
+    const isCached = cacheIsValid(appDir, outFile, metadataPath, inputHash)
     if (isCached) {
       touchChunks(outdir, readCacheMetadata(metadataPath)?.chunks ?? [])
     } else {

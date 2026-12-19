@@ -1,4 +1,5 @@
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ApiRouteManifestEntry } from '@open-mercato/shared/modules/registry'
 import {
   collectOpenMercatoEndpointOptionsFromDocument,
@@ -6,6 +7,7 @@ import {
   findCurrentOpenMercatoEndpointOption,
   findOpenMercatoEndpointOption,
   getCurrentOpenMercatoEndpointOptions,
+  validateOpenMercatoCallActions,
 } from '../openmercato-call-options'
 import type { OpenMercatoEndpointOption } from '../openmercato-call-options-types'
 
@@ -106,6 +108,77 @@ describe('OpenMercato call options', () => {
     loadApiBundleRouteRegistry().registerApiRouteManifests([])
 
     await expect(findCurrentOpenMercatoEndpointOption('/api/customers/people', 'GET')).resolves.toBeNull()
+  })
+
+  test('findCurrentOpenMercatoEndpointOption fails closed and reports telemetry when route.load() throws', async () => {
+    registerModules([{ id: 'customers' }])
+    const loadError = new Error('broken route import')
+    const reportError = jest.fn()
+    const unregisterTelemetry = registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => undefined,
+      reportError,
+      shutdown: async () => undefined,
+    })
+    loadApiBundleRouteRegistry().registerApiRouteManifests([
+      {
+        moduleId: 'customers',
+        kind: 'route-file',
+        path: '/customers/deprecated-broken',
+        methods: ['GET'],
+        load: async () => {
+          throw loadError
+        },
+      },
+    ])
+
+    try {
+      await expect(findCurrentOpenMercatoEndpointOption('/api/customers/deprecated-broken', 'GET')).resolves.toBeNull()
+      expect(reportError).toHaveBeenCalledWith(loadError, {
+        module: 'business_rules',
+        code: 'business_rules.openmercato_route_load_failed',
+      })
+    } finally {
+      unregisterTelemetry()
+    }
+  })
+
+  test('validateOpenMercatoCallActions loads only referenced manifest entries when endpointOptions is omitted', async () => {
+    registerModules([{ id: 'customers' }])
+    const apiKeyId = '00000000-0000-4000-8000-000000000001'
+    const loadPeopleRoute = jest.fn(async () => ({
+      openApi: { methods: { GET: { summary: 'List people' } } },
+    }))
+    const loadUnrelatedRoute = jest.fn(async () => ({
+      openApi: { methods: { GET: { summary: 'Orders' } } },
+    }))
+    loadApiBundleRouteRegistry().registerApiRouteManifests([
+      { moduleId: 'customers', kind: 'route-file', path: '/customers/people', methods: ['GET'], load: loadPeopleRoute },
+      { moduleId: 'sales', kind: 'route-file', path: '/sales/orders', methods: ['GET'], load: loadUnrelatedRoute },
+    ])
+    const em = {
+      findOne: jest.fn(async () => ({
+        id: apiKeyId,
+        name: 'Profile Key',
+        rolesJson: ['role-1'],
+        expiresAt: null,
+      })),
+    } as any
+
+    const errors = await validateOpenMercatoCallActions(
+      em,
+      [
+        { type: 'CALL_OPEN_MERCATO', config: { endpoint: '/api/customers/people', method: 'GET', apiKeyId } },
+        { type: 'CALL_OPEN_MERCATO', config: { endpoint: '/api/customers/people', method: 'get', apiKeyId } },
+      ],
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+
+    expect(errors).toEqual([])
+    expect(loadPeopleRoute).toHaveBeenCalledTimes(1)
+    expect(loadUnrelatedRoute).not.toHaveBeenCalled()
   })
 
   test('deduplicates endpoint options by method and path id', () => {

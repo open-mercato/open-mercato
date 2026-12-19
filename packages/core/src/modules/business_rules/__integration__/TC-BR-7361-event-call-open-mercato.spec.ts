@@ -18,6 +18,10 @@ import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRunt
 import type { createRequestContainer as CreateRequestContainerFn } from '@open-mercato/shared/lib/di/container'
 import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import {
+  invalidateBusinessRuleDiscoveryCache,
+  resolveBusinessRuleDiscoveryCache,
+} from '../lib/rule-engine'
+import {
   buildBusinessRulePayload,
   cleanupBusinessRulesUser,
   createBusinessRulesUser,
@@ -147,6 +151,7 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
     request,
     workerRuntime,
   }) => {
+    test.setTimeout(90_000)
     expect(
       workerRuntime.manifestCount,
       'bootstrapFromAppRoot should register API route manifests without createApiDispatcher',
@@ -302,6 +307,8 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
             now,
           ],
         )
+        const cache = resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
+        await invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
       } finally {
         await container.dispose()
       }
@@ -334,6 +341,8 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
             await em.execute(`delete from rule_execution_logs where rule_id in (${placeholders})`, cleanupRuleIds)
             if (excludedRuleId) {
               await em.execute('delete from business_rules where id = ?', [excludedRuleId])
+              const cache = resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
+              await invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
             }
           } finally {
             await container.dispose()

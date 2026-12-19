@@ -209,4 +209,40 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
 
     expect(data.apiRoutes).toEqual([])
   })
+
+  it('reuses the cached code-split bundle on a subsequent unchanged load', async () => {
+    const appRoot = createAppFixture(true)
+    tempRoots.push(appRoot)
+
+    mockBuild.mockImplementation(async ({ outdir, entryPoints }: {
+      outdir?: string
+      entryPoints?: Array<{ in: string; out: string }>
+    }) => {
+      const outputs: Record<string, object> = {}
+      const isApiRoutesBuild = (entryPoints ?? []).length === 1 && entryPoints![0].out === 'api-routes.generated'
+      if (isApiRoutesBuild) {
+        const entryOutfile = path.join(outdir!, 'api-routes.generated.mjs')
+        fs.writeFileSync(
+          entryOutfile,
+          'exports.apiRoutes = [{ moduleId: "customers", kind: "route-file", path: "/customers/people", methods: ["GET"], load: async () => ({}) }]\n',
+        )
+        outputs[entryOutfile] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
+      for (const entry of entryPoints ?? []) {
+        const entryOutfile = path.join(outdir!, `${entry.out}.mjs`)
+        fs.writeFileSync(entryOutfile, baseGeneratedExports[path.basename(entryOutfile)] ?? '')
+        outputs[entryOutfile] = {}
+      }
+      return { metafile: { inputs: {}, outputs } }
+    })
+
+    const first = await loadBootstrapData(appRoot)
+    expect(first.apiRoutes).toHaveLength(1)
+    mockBuild.mockClear()
+
+    const second = await loadBootstrapData(appRoot)
+    expect(second.apiRoutes).toHaveLength(1)
+    expect(mockBuild).not.toHaveBeenCalled()
+  })
 })
