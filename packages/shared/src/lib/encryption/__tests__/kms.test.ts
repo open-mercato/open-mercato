@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { TenantEncryptionKeyMissingError } from '../keyRequirement'
 import { buildDerivedKeyFallbackBannerLines, createKmsService, HashicorpVaultKmsService } from '../kms'
 
 jest.mock('../../logger', () => {
@@ -80,6 +81,11 @@ describe('kms timeout handling', () => {
     delete process.env.VAULT_ADDR
     delete process.env.VAULT_TOKEN
 
+    delete process.env.NEXT_PHASE
+    delete process.env.OM_DEV_SERVER_CHILD
+    expect(() => createKmsService()).toThrow(TenantEncryptionKeyMissingError)
+
+    process.env.NODE_ENV = 'test'
     const service = createKmsService()
     const dek = await service.createTenantDek('tenant-auth-only')
 
