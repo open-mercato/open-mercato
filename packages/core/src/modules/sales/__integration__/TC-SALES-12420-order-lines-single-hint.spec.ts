@@ -37,4 +37,16 @@ test('TC-SALES-12420: highlights the single missing-lines hint in place without 
 
   const groupCard = linesField.locator('xpath=ancestor::div[contains(@class, "rounded-lg") and contains(@class, "bg-card")][1]')
   await expect(groupCard).toHaveClass(/border-status-error-border/)
+
+  // Recovery: adding a line item clears both the alert and the card error border
+  await linesField.getByRole('button', { name: 'Add item', exact: true }).first().click()
+  const dialog = page.getByRole('dialog', { name: 'Add line' })
+  await dialog.getByRole('button', { name: 'Custom line' }).click()
+  await dialog.getByRole('textbox', { name: /^Name/ }).fill('Recovery item')
+  await dialog.getByPlaceholder('0.00').fill('15.00')
+  await dialog.getByRole('button', { name: 'Add item', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  await expect(linesField.getByRole('alert')).toHaveCount(0)
+  await expect(groupCard).not.toHaveClass(/border-status-error-border/)
 })

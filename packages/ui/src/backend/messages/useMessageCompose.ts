@@ -806,7 +806,9 @@ export function useMessageCompose({
     return true
   }, [
     attachmentIds,
+    attachmentPolicyPending,
     attachmentRecordId,
+    attachmentViewDenied,
     composeDraftOperation,
     composeSendOperation,
     expectedUpdatedAt,
