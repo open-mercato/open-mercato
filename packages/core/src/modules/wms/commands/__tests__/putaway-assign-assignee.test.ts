@@ -152,7 +152,7 @@ describe('wms.putaway-tasks.assign — assignee must be a user of the task tenan
       expect.anything(),
       User,
       { id: TENANT_USER_ID, tenantId: TENANT, deletedAt: null },
-      undefined,
+      { fields: ['id'] },
       { tenantId: TENANT },
     )
   })
@@ -161,12 +161,57 @@ describe('wms.putaway-tasks.assign — assignee must be a user of the task tenan
     const { task, run } = await assign(ACTOR_USER_ID.toUpperCase())
     await expect(run).resolves.toEqual({ taskId: TASK_ID })
     expect(task.assignedTo).toBe(ACTOR_USER_ID.toUpperCase())
-    expect(findOneWithDecryption).not.toHaveBeenCalledWith(
-      expect.anything(),
-      User,
-      expect.anything(),
-      expect.anything(),
-      expect.anything(),
+    expect(findOneWithDecryption.mock.calls.some(([, entity]) => entity === User)).toBe(false)
+  })
+})
+
+describe('wms putaway create commands — assignee must be a user of the tenant', () => {
+  const CREATE_COMMANDS = ['wms.putaway-tasks.create', 'wms.putaway-tasks.create-from-balance']
+  const REACHED_TRANSACTION = new Error('[internal] transaction reached')
+
+  beforeAll(async () => {
+    await import('../putaway')
+  })
+
+  beforeEach(() => {
+    findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
+  })
+
+  function create(commandId: string, assignedTo: string) {
+    const em = createEm()
+    em.transactional.mockRejectedValue(REACHED_TRANSACTION)
+    mockLookups(openTask())
+    const handler = commandRegistry.get(commandId)
+    const run = handler!.execute(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        warehouseId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        sourceLocationId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        targetLocationId: 'abababab-abab-4bab-8bab-abababababab',
+        catalogVariantId: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
+        quantity: 1,
+        assignedTo,
+      },
+      createCtx(em) as never,
     )
+    return { em, run }
+  }
+
+  it.each(CREATE_COMMANDS)('%s rejects an assignee that is not a user of the tenant', async (commandId) => {
+    for (const assignedTo of [UNKNOWN_USER_ID, FOREIGN_USER_ID]) {
+      const { em, run } = create(commandId, assignedTo)
+      await expect(run).rejects.toMatchObject({
+        status: 400,
+        body: { error: 'putaway_assignee_not_found' },
+      })
+      expect(em.transactional).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(CREATE_COMMANDS)('%s lets a user of the tenant through to the create', async (commandId) => {
+    const { run } = create(commandId, TENANT_USER_ID)
+    await expect(run).rejects.toBe(REACHED_TRANSACTION)
   })
 })

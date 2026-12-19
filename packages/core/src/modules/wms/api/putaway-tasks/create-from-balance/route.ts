@@ -40,7 +40,7 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: putawayTaskCreateFromBalanceSchema },
       responses: [{ status: 200, description: 'Putaway task created', schema: successSchema }],
       errors: [
-        { status: 400, description: 'Validation failed', schema: errorSchema },
+        { status: 400, description: 'Validation failed, or the assignee is not a user of this tenant (putaway_assignee_not_found)', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 422, description: 'Invalid location', schema: errorSchema },

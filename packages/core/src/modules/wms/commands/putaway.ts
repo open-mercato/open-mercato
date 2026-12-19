@@ -242,7 +242,7 @@ async function assertPutawayAssigneeExists(
     em,
     User,
     { id: assignedTo, tenantId, deletedAt: null },
-    undefined,
+    { fields: ['id'] },
     { tenantId },
   )
   if (!user) throw new CrudHttpError(400, { error: 'putaway_assignee_not_found' })
@@ -585,6 +585,7 @@ const createPutawayTaskCommand: CommandHandler<PutawayTaskCreateInput, { taskId:
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
+    if (input.assignedTo) await assertPutawayAssigneeExists(em, ctx, input.assignedTo, scope.tenantId)
     // Same staging availability floor as create-from-balance: lock balance and
     // subtract open/in_progress putaway commitments before inserting.
     const task = await em.transactional(async (trx) => {
@@ -852,6 +853,7 @@ const createPutawayTaskFromBalanceCommand: CommandHandler<
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
+    if (input.assignedTo) await assertPutawayAssigneeExists(em, ctx, input.assignedTo, scope.tenantId)
     // One TX: lock balance row, re-check available minus open putaway commitments,
     // then create — closes the TOCTOU oversubscribe window.
     const task = await em.transactional(async (trx) => {

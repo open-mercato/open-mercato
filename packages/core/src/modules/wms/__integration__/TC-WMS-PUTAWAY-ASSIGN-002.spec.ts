@@ -24,7 +24,7 @@ type PutawayTaskListResponse = {
 }
 
 test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the tenant', () => {
-  test('rejects an unknown assignee, keeps the task unassigned, and accepts tenant users', async ({ request }) => {
+  test('rejects an unknown assignee on create and assign, keeps the task unassigned, and accepts tenant users', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -36,11 +36,14 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
       'wms.manage_locations',
       'wms.manage_putaway',
       'wms.receive_inventory',
+      'wms.adjust_inventory',
     ])
 
     let productId: string | null = null
     let warehouseId: string | null = null
     let stagingId: string | null = null
+    let catalogVariantId: string | null = null
+    let stocked = false
     let taskId: string | null = null
 
     const readAssignee = async () => {
@@ -60,7 +63,7 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
         title: `WMS Assign ${suffix}`,
         sku: `WASG-${suffix}`,
       })
-      const catalogVariantId = await createVariantFixture(request, adminToken, {
+      catalogVariantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `WMS Assign Variant ${suffix}`,
         sku: `WASGV-${suffix}`,
@@ -91,6 +94,24 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
         referenceId: randomUUID(),
         performedBy: scope.userId,
       })
+      stocked = true
+      for (const createPath of ['/api/wms/putaway-tasks', '/api/wms/putaway-tasks/create-from-balance']) {
+        const refused = await apiRequest(request, 'POST', createPath, {
+          token: adminToken,
+          data: {
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+            warehouseId,
+            sourceLocationId: stagingId,
+            targetLocationId: stagingId,
+            catalogVariantId,
+            quantity: 1,
+            assignedTo: randomUUID(),
+          },
+        })
+        expect(refused.status(), createPath).toBe(400)
+        expect(await readJsonSafe<{ error?: string }>(refused)).toMatchObject({ error: 'putaway_assignee_not_found' })
+      }
       taskId = await createCrudFixture(request, adminToken, '/api/wms/putaway-tasks', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
@@ -124,6 +145,23 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
           data: { organizationId: scope.organizationId, tenantId: scope.tenantId },
         }).catch(() => undefined)
         await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/putaway-tasks', taskId)
+      }
+      if (stocked && warehouseId && stagingId && catalogVariantId) {
+        await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
+          token: adminToken,
+          data: {
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+            warehouseId,
+            locationId: stagingId,
+            catalogVariantId,
+            delta: -1,
+            reason: 'Test cleanup',
+            referenceType: 'manual',
+            referenceId: randomUUID(),
+            performedBy: scope.userId,
+          },
+        }).catch(() => undefined)
       }
       if (stagingId) await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', stagingId)
       if (warehouseId) await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
