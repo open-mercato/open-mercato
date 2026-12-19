@@ -158,7 +158,11 @@ describe('bulk replay agrees that partial_failure is not retryable', () => {
     expect(canApplyBulkReplay('retry', 'FAILED', 'failure')).toBe(true)
     expect(canApplyBulkReplay('retry', 'FAILED', null)).toBe(true)
     expect(canApplyBulkReplay('retry', 'FAILED')).toBe(true)
-    expect(canApplyBulkReplay('retry', 'PAUSED', null)).toBe(true)
+  })
+
+  test('a paused run requires an attention marker for retry without a verdict', () => {
+    expect(canApplyBulkReplay('retry', 'PAUSED', null)).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: { reason: 'ERROR_DIRECTIVE', at: '2026-01-01T00:00:00Z' } })).toBe(true)
   })
 
   test('cancel eligibility is unchanged and ignores the verdict', () => {

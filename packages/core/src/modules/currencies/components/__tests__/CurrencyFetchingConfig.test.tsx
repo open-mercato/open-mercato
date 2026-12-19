@@ -158,7 +158,7 @@ describe('CurrencyFetchingConfig', () => {
         result: { configs: [enabledNbp, disabledRaiffeisen] },
       })
 
-      const { container } = renderWithProviders(<CurrencyFetchingConfig />)
+      renderWithProviders(<CurrencyFetchingConfig />)
       await waitFor(() => expect(screen.getAllByRole('switch').length).toBeGreaterThan(0))
 
       // toggle (PUT)
@@ -166,9 +166,8 @@ describe('CurrencyFetchingConfig', () => {
       await waitFor(() => expect(runMutationMock).toHaveBeenCalled())
       expect(runMutationMock.mock.calls.at(-1)?.[0]?.context?.resourceKind).toBe('currencies.fetch_config')
 
-      // sync-time (PUT) — the DS TimeInput renders hour/minute number inputs, not a raw input[type=time].
       runMutationMock.mockClear()
-      const hourInput = container.querySelectorAll('input[type="number"]')[0] as HTMLInputElement
+      const hourInput = screen.getAllByRole('spinbutton', { name: 'Hour' })[0]
       expect(hourInput).toBeTruthy()
       fireEvent.change(hourInput, { target: { value: '10' } })
       await waitFor(() => expect(runMutationMock).toHaveBeenCalled())
