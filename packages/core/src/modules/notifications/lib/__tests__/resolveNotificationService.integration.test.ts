@@ -30,6 +30,12 @@ describe('resolveNotificationService', () => {
     expect(() => resolveNotificationService(container)).toThrow(failure)
   })
 
+  it('uses the fallback with a lightweight resolver that returns undefined for missing bindings', () => {
+    const bindings = new Map<string, unknown>([['em', {}], ['eventBus', {}]])
+    const service = resolveNotificationService({ resolve: (name) => bindings.get(name) })
+    expect(service.create).toEqual(expect.any(Function))
+  })
+
   it.each([true, false])('falls back without a command bus (registered module: %s)', (registered) => {
     const container = createContainer()
     if (registered) register(container)
