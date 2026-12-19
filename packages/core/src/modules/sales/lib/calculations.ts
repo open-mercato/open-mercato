@@ -223,21 +223,25 @@ function buildExternalLineResult(line: SalesLineSnapshot, decimalPlaces: number)
   return result
 }
 
-function buildBaseLineResult(line: SalesLineSnapshot, decimalPlaces: number): SalesLineCalculationResult {
-  if (isExternalAmountsMode(line.amountsMode)) return buildExternalLineResult(line, decimalPlaces)
-  const round = createRounder(decimalPlaces)
+function computeLineNetAndDiscount(line: SalesLineSnapshot, unitNet: DecimalValue) {
   const quantity = maxOf(toDecimal(toNumber(line.quantity, 0)), ZERO)
-  const taxRate = percentToFraction(toNumber(line.taxRate, 0))
-  const unitGross = exactAmount(line.unitPriceGrossExact, line.unitPriceGross)
-  const unitNet =
-    exactAmount(line.unitPriceNetExact, line.unitPriceNet) ??
-    (unitGross !== null ? divideDecimals(unitGross, ONE.plus(taxRate), FX_DECIMAL_PLACES) : ZERO)
   const netSubtotalBeforeDiscount = unitNet.times(quantity)
   const discountTotal = minOf(
     maxOf(resolveLineDiscountTotal(line, netSubtotalBeforeDiscount, quantity), ZERO),
     netSubtotalBeforeDiscount,
   )
-  const netSubtotal = maxOf(netSubtotalBeforeDiscount.minus(discountTotal), ZERO)
+  return { netSubtotal: maxOf(netSubtotalBeforeDiscount.minus(discountTotal), ZERO), discountTotal }
+}
+
+function buildBaseLineResult(line: SalesLineSnapshot, decimalPlaces: number): SalesLineCalculationResult {
+  if (isExternalAmountsMode(line.amountsMode)) return buildExternalLineResult(line, decimalPlaces)
+  const round = createRounder(decimalPlaces)
+  const taxRate = percentToFraction(toNumber(line.taxRate, 0))
+  const unitGross = exactAmount(line.unitPriceGrossExact, line.unitPriceGross)
+  const unitNet =
+    exactAmount(line.unitPriceNetExact, line.unitPriceNet) ??
+    (unitGross !== null ? divideDecimals(unitGross, ONE.plus(taxRate), FX_DECIMAL_PLACES) : ZERO)
+  const { netSubtotal, discountTotal } = computeLineNetAndDiscount(line, unitNet)
   // Unlike totalGrossAmount below, a supplied totalNetAmount is never honoured
   // verbatim — net always comes from unitPriceNet/discount so it stays
   // internally consistent with them. A caller-supplied value is still
@@ -309,16 +313,18 @@ function lineAmount(line: SalesLineCalculationResult, field: (typeof SALES_LINE_
 
 export function deriveGrossUnitPriceForDiscountedLine(netUnitPrice: string, result: SalesLineCalculationResult): string | null {
   if (lineAmount(result, 'discountAmount').lte(0)) return null
-  const rate = maxOf(percentToFraction(result.line.taxRate ?? 0), ZERO)
+  const rate = maxOf(percentToFraction(toNumber(result.line.taxRate, 0)), ZERO)
   const precision = resolveDecimalPlaces(result.amountDecimalPlaces)
-  const tolerance = rate.eq(0) ? ZERO : amountComparisonTolerance(precision)
-  const net = lineAmount(result, 'netAmount')
-  const expectedTax = net.times(rate)
-  if (lineAmount(result, 'taxAmount').minus(expectedTax).abs().gt(tolerance)) return null
-  if (lineAmount(result, 'grossAmount').minus(net.plus(expectedTax)).abs().gt(tolerance)) return null
+  const round = createRounder(precision)
+  const unitNet = toDecimal(netUnitPrice)
+  const { netSubtotal } = computeLineNetAndDiscount(result.line, unitNet)
+  const expectedTax = round(netSubtotal.times(rate))
+  if (!lineAmount(result, 'netAmount').eq(round(netSubtotal))) return null
+  if (!lineAmount(result, 'taxAmount').eq(expectedTax)) return null
+  if (!lineAmount(result, 'grossAmount').eq(round(netSubtotal.plus(expectedTax)))) return null
 
   const unitPrecision = Math.max(precision, countDecimalPlaces(netUnitPrice))
-  return decimalToString(roundDecimal(toDecimal(netUnitPrice).times(ONE.plus(rate)), unitPrecision))
+  return decimalToString(roundDecimal(unitNet.times(ONE.plus(rate)), unitPrecision))
 }
 
 function adjustmentNet(adj: SalesAdjustmentDraft): DecimalValue {

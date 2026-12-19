@@ -363,6 +363,30 @@ describe.each([
     })
   })
 
+  it('uses the unrounded discounted net when checking calculated tax', async () => {
+    const { createdLines, ctx } = buildHarness()
+    const handler = commandRegistry.get<unknown, unknown>(commandId)
+    await handler!.execute(buildInput({
+      lines: [{
+        kind: 'product',
+        name: 'Fractional taxable subtotal',
+        currencyCode: 'USD',
+        quantity: 1,
+        unitPriceNet: '0.014451',
+        taxRate: 50,
+        discountAmount: '0.01',
+      }],
+    }), ctx)
+
+    expect(createdLines).toHaveLength(1)
+    expect(createdLines[0]).toMatchObject({
+      unitPriceGross: '0.021677',
+      totalNetAmount: '0.0045',
+      taxAmount: '0.0022',
+      totalGrossAmount: '0.0067',
+    })
+  })
+
   it.each([
     ['explicit tax', { taxAmount: 23 }, '123', '23'],
     ['tax implied by the supplied gross total', { totalGrossAmount: 123 }, '123', '23'],
@@ -370,6 +394,9 @@ describe.each([
     ['a rate overridden by explicit tax', { taxRate: 23, taxAmount: 7 }, '107', '7'],
     ['a discounted line with tax overriding its rate', { taxRate: 23, taxAmount: 7, discountAmount: 10 }, '97', '7'],
     ['a discounted line with an overriding gross total', { taxRate: 23, totalGrossAmount: 100, discountAmount: 10 }, '100', '20.7'],
+    ['a low-value discounted line with explicit zero tax', { unitPriceNet: '0.02', taxRate: 23, taxAmount: 0, discountAmount: '0.01' }, '0.01', '0'],
+    ['a low-value discounted line with a small tax override', { unitPriceNet: '0.02', taxRate: 23, taxAmount: '0.0022', discountAmount: '0.01' }, '0.0122', '0.0022'],
+    ['a low-value discounted line with a small gross override', { unitPriceNet: '0.02', taxRate: 23, totalGrossAmount: '0.0122', discountAmount: '0.01' }, '0.0122', '0.0023'],
   ])('retains the existing unit gross for %s', async (_label, pricing, grossAmount, taxAmount) => {
     const { createdLines, ctx } = buildHarness()
     const handler = commandRegistry.get<unknown, unknown>(commandId)

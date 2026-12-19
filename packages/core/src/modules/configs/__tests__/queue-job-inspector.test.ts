@@ -1,4 +1,5 @@
-import { inspectRecentJobs, redactJobPayload } from '../lib/queue-job-inspector'
+import { randomUUID } from 'node:crypto'
+import { inspectRecentJobs, redactJobPayload, type InspectorAuditWriter } from '../lib/queue-job-inspector'
 import * as registry from '../lib/queue-status-registry'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
@@ -7,7 +8,10 @@ jest.mock('../lib/queue-status-registry')
 const mockResolveStatusQueue = registry.resolveStatusQueue as jest.Mock
 
 function makeAudit() {
-  return { log: jest.fn(async () => undefined) }
+  return {
+    log: jest.fn<Promise<unknown>, Parameters<InspectorAuditWriter['log']>>(async () => ({ id: 'audit' })),
+    logMany: jest.fn(async (rows: Parameters<NonNullable<InspectorAuditWriter['logMany']>>[0]) => rows.length),
+  }
 }
 
 beforeEach(() => {
@@ -334,6 +338,54 @@ describe('inspectRecentJobs — producer envelopes, redaction and audit scope (#
     }))
   })
 
+  it('separates a selected operator’s audit from each returned job owner’s view (#7972)', async () => {
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const siblingOrg = randomUUID()
+    const foreignTenant = randomUUID()
+    const foreignOrg = randomUUID()
+    const cases = [
+      { id: 'actor-job', tenantId, organizationId },
+      { id: 'sibling-job', tenantId, organizationId: siblingOrg },
+      { id: 'foreign-job', tenantId: foreignTenant, organizationId: foreignOrg },
+      { id: 'foreign-job-2', tenantId: foreignTenant, organizationId: foreignOrg },
+      { id: 'outside-limit', tenantId: foreignTenant, organizationId: foreignOrg },
+    ]
+    const audit = makeAudit()
+    const actorUserId = randomUUID()
+    mockResolveStatusQueue.mockReturnValue(queueWith(cases.map(({ id, ...scope }) => ({
+      id, queue: 'q', data: { ...scope, note: 'payload' },
+    }))))
+
+    await inspectRecentJobs({
+      queue: 'q', limit: 4, type: 'requested-type',
+      actor: { actorUserId, tenantId, organizationId, isSuperAdmin: true }, audit,
+    })
+
+    expect(audit.log).not.toHaveBeenCalled()
+    expect(audit.logMany).toHaveBeenCalledTimes(1)
+    const [summary, sibling, foreign] = audit.logMany.mock.calls[0][0]
+    expect(summary).toMatchObject({
+      tenantId, organizationId, actorUserId,
+      context: { returnedCount: 4, returnedJobs: [cases[0]] },
+    })
+    expect(sibling).toMatchObject({ tenantId, organizationId: siblingOrg, actorUserId: null })
+    expect(sibling.context).toEqual({ returnedJobs: [cases[1]] })
+    expect(foreign).toMatchObject({ tenantId: foreignTenant, organizationId: foreignOrg, actorUserId: null })
+    expect(foreign.context).toEqual({ returnedJobs: [cases[2], cases[3]] })
+  })
+
+  it('omits a foreign direct id from the actor summary', async () => {
+    const audit = makeAudit()
+    const foreignTenant = randomUUID()
+    mockResolveStatusQueue.mockReturnValue(queueWith([{ id: 'foreign', queue: 'q', data: { tenantId: foreignTenant } }]))
+    await inspectRecentJobs({ queue: 'q', limit: 1, id: 'foreign', actor: { ...tenantAdmin, isSuperAdmin: true }, audit })
+
+    const [summary, owner] = audit.logMany.mock.calls[0][0]
+    expect(summary.context).toMatchObject({ id: null, returnedJobs: [] })
+    expect(owner.context).toEqual({ returnedJobs: [{ id: 'foreign', tenantId: foreignTenant, organizationId: null }] })
+  })
+
   it('uses verified events queue options to read an own-tenant event with nested payload scope', async () => {
     const scopedEvent = {
       id: 'event-1', queue: 'events', data: {
@@ -376,5 +428,25 @@ describe('inspectRecentJobs — producer envelopes, redaction and audit scope (#
     await expect(
       inspectRecentJobs({ queue: 'q', limit: 20, actor: tenantAdmin, audit }),
     ).rejects.toThrow('db down')
+  })
+
+  it('fails closed if the summary write is dropped by the access log', async () => {
+    mockResolveStatusQueue.mockReturnValue(queueWith([inboundJob]))
+    const audit = makeAudit()
+    audit.log.mockResolvedValueOnce(null)
+
+    await expect(inspectRecentJobs({ queue: 'q', limit: 20, actor: tenantAdmin, audit }))
+      .rejects.toThrow('Queue job inspection audit was not recorded')
+  })
+
+  it('fails closed if the batch does not confirm both the summary and the owner record', async () => {
+    const job = { ...inboundJob, data: { scope: { tenantId: randomUUID(), organizationId: randomUUID() } } }
+    mockResolveStatusQueue.mockReturnValue(queueWith([job]))
+    const audit = makeAudit()
+    audit.logMany.mockResolvedValueOnce(1)
+
+    await expect(inspectRecentJobs({
+      queue: 'q', limit: 20, actor: { actorUserId: 'root', tenantId: null, isSuperAdmin: true }, audit,
+    })).rejects.toThrow('Queue job inspection audit was not recorded')
   })
 })

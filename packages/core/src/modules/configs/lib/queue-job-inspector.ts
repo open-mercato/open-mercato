@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { redactDevRuntimeText } from '@open-mercato/shared/lib/dev-runtime/redaction'
 import { eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { resolveStatusQueue } from './queue-status-registry'
@@ -18,16 +19,19 @@ export type InspectorActorScope = {
   isSuperAdmin: boolean
 }
 
+type InspectorAuditEntry = {
+  tenantId: string | null
+  organizationId: string | null
+  actorUserId: string | null
+  resourceKind: string
+  resourceId: string
+  accessType: string
+  context?: Record<string, unknown>
+}
+
 export type InspectorAuditWriter = {
-  log: (input: {
-    tenantId: string | null
-    organizationId: string | null
-    actorUserId: string | null
-    resourceKind: string
-    resourceId: string
-    accessType: string
-    context?: Record<string, unknown>
-  }) => Promise<unknown>
+  log: (input: InspectorAuditEntry) => Promise<unknown>
+  logMany?: (inputs: InspectorAuditEntry[]) => Promise<number>
 }
 
 export type InspectRecentJobsOptions = {
@@ -157,6 +161,61 @@ function toInspectedJob(job: RecentJob, tenantId: string | null, organizationId:
   }
 }
 
+const auditScopeId = z.uuid()
+type AuditedJobIdentity = { id: string; tenantId: string | null; organizationId: string | null }
+
+function buildAuditRows(opts: InspectRecentJobsOptions, jobs: InspectedJobDto[], requestedLimit: number): InspectorAuditEntry[] {
+  const { actor } = opts
+  const resource = {
+    resourceKind: 'queue.job',
+    resourceId: opts.queue,
+    accessType: 'configs.queues_status.inspect_payloads',
+  }
+  const selectedOrganizationId = actor.organizationId ?? null
+  const isGlobalOperator = actor.isSuperAdmin && actor.tenantId === null
+  const returnedJobs: AuditedJobIdentity[] = []
+  const ownerJobs = new Map<string, { tenantId: string | null; organizationId: string | null; ids: string[] }>()
+
+  for (const { id, tenantId, organizationId = null } of jobs) {
+    const matchesActorScope = tenantId !== null && tenantId === actor.tenantId
+      && (selectedOrganizationId === null || organizationId === selectedOrganizationId)
+    if (isGlobalOperator || matchesActorScope) returnedJobs.push({ id, tenantId, organizationId })
+    const ownerTenant = auditScopeId.safeParse(tenantId).data ?? null
+    if (matchesActorScope || (isGlobalOperator && ownerTenant === null)) continue
+
+    const ownerOrganization = ownerTenant ? auditScopeId.safeParse(organizationId).data ?? null : null
+    const ownerKey = JSON.stringify([ownerTenant, ownerOrganization])
+    const group = ownerJobs.get(ownerKey) ?? { tenantId: ownerTenant, organizationId: ownerOrganization, ids: [] }
+    group.ids.push(id)
+    ownerJobs.set(ownerKey, group)
+  }
+
+  return [
+    {
+      ...resource,
+      tenantId: actor.tenantId,
+      organizationId: selectedOrganizationId,
+      actorUserId: actor.actorUserId,
+      context: {
+        state: opts.state ?? null,
+        type: opts.type ?? null,
+        id: isGlobalOperator || returnedJobs.some((job) => job.id === opts.id) ? opts.id ?? null : null,
+        requestedLimit,
+        returnedCount: jobs.length,
+        returnedJobs,
+        crossTenant: actor.isSuperAdmin,
+      },
+    },
+    ...Array.from(ownerJobs.values(), ({ tenantId, organizationId, ids }) => ({
+      ...resource,
+      tenantId,
+      organizationId,
+      actorUserId: null,
+      context: { returnedJobs: ids.map((id) => ({ id, tenantId, organizationId })) },
+    })),
+  ]
+}
+
 /**
  * Tier 2 Job Inspector (#3105). Enforces tenant isolation SERVER-SIDE before
  * anything leaves this function — this is the hard invariant the spec calls
@@ -201,25 +260,12 @@ export async function inspectRecentJobs(opts: InspectRecentJobsOptions): Promise
   const jobs = bounded.map(({ job, scope }) => toInspectedJob(job, scope.tenantId, scope.organizationId))
   const crossTenant = opts.actor.isSuperAdmin
 
-  // Audited before returning, per call, regardless of outcome (#3105 R5).
   try {
-    await opts.audit.log({
-      tenantId: opts.actor.tenantId,
-      organizationId: opts.actor.organizationId ?? null,
-      actorUserId: opts.actor.actorUserId,
-      resourceKind: 'queue.job',
-      resourceId: opts.queue,
-      accessType: 'configs.queues_status.inspect_payloads',
-      context: {
-        state: opts.state ?? null,
-        type: opts.type ?? null,
-        id: opts.id ?? null,
-        requestedLimit,
-        returnedCount: jobs.length,
-        returnedJobs: bounded.map(({ job, scope }) => ({ id: job.id, ...scope })),
-        crossTenant,
-      },
-    })
+    const rows = buildAuditRows(opts, jobs, requestedLimit)
+    const allWritten = rows.length === 1
+      ? Boolean(await opts.audit.log(rows[0]))
+      : await opts.audit.logMany?.(rows) === rows.length
+    if (!allWritten) throw new Error('[internal] Queue job inspection audit was not recorded')
   } catch (auditError) {
     // Fail closed: payloads never leave without their access-log row. Reported, then rethrown.
     reportQueueStatusError(auditError, QUEUE_STATUS_ERROR_CODES.auditFailed, { queue: opts.queue })

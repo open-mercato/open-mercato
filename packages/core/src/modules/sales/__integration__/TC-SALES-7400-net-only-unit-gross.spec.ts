@@ -60,6 +60,13 @@ const cases = [
     lineGross: 107,
     discount: 0,
   },
+  {
+    name: 'Discounted low-value line with zero tax',
+    pricing: { unitPriceNet: 0.02, quantity: 1, taxRate: 23, taxAmount: 0, discountAmount: 0.01 },
+    unitGross: 0.01,
+    lineGross: 0.01,
+    discount: 0.01,
+  },
 ]
 
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
