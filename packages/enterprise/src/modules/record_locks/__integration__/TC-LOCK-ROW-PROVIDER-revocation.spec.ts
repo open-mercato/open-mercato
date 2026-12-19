@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { startIsolatedAppInstance, type IsolatedAppInstance } from '@open-mercato/core/helpers/integration/appInstance'
+import { isolatedAppInstanceUnavailableReason, startIsolatedAppInstance, type IsolatedAppInstance } from '@open-mercato/core/helpers/integration/appInstance'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { randomUUID } from 'node:crypto'
@@ -16,6 +16,9 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getRecordLockSettings, saveRecordLockSettings } from './helpers/recordLocks'
 
 export const integrationMeta = { dependsOnModules: ['record_locks', 'customers', 'notifications'] }
+
+const unavailableReason = isolatedAppInstanceUnavailableReason()
+test.skip(Boolean(unavailableReason), unavailableReason ?? '')
 
 let instance: IsolatedAppInstance
 let queueDir: string

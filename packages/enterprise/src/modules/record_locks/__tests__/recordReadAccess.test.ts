@@ -564,3 +564,36 @@ test.each([null, organizationId])('directory organization row and field decision
   expect(decide).toHaveBeenCalledWith('directory:organization', expect.objectContaining({ effectiveOrganizationId: resourceId }))
   expect(fieldSubjects).toEqual([resourceId])
 })
+
+test.each([
+  ['currencies.exchange_rate', 'ExchangeRate', 'currencies.rates.view'],
+  ['dictionaries.dictionary_entry', 'DictionaryEntry', 'dictionaries.view'],
+  ['resources.resource.type', 'ResourcesResourceType', 'resources.view'],
+] as const)('maps published host/alias %s to %s with %s', async (resourceKind, entityName, feature) => {
+  const { em, rbac, findMetadata } = fixture(['record_locks.view', feature])
+  findMetadata.mockImplementation((name: string) => name === entityName ? { class: name, properties: { deletedAt: {} } } : undefined)
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? { id: userId, organizationId } : { id: resourceId }
+  ) as never)
+
+  expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).toBe(true)
+})
+
+test('directory.tenant requires superadmin and queries Tenant without tenantId', async () => {
+  const { em, rbac, findMetadata } = fixture(['record_locks.view', 'directory.tenants.view'])
+  findMetadata.mockImplementation((name: string) => name === 'Tenant' ? { class: 'Tenant', properties: { deletedAt: {} } } : undefined)
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => (
+    entity === User ? { id: userId, organizationId } : { id: resourceId }
+  ) as never)
+
+  expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'directory.tenant' })).toBe(false)
+
+  rbac.loadAclWithEntityManager.mockResolvedValue({
+    features: ['*'],
+    organizations: null,
+    isSuperAdmin: true,
+  })
+  expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'directory.tenant' })).toBe(true)
+  const tenantCall = jest.mocked(findOneWithDecryption).mock.calls.find(([, entity]) => entity === 'Tenant')
+  expect(tenantCall?.[2]).toEqual({ id: resourceId, deletedAt: null })
+})

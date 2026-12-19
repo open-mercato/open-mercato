@@ -280,6 +280,33 @@ describe('batched conversation visibility', () => {
     expect(parameters).toEqual([JSON.stringify(['a', 'b']), SCOPE.tenantId, SCOPE.organizationId, SHARE_ARM_MAX + 1])
   })
 
+  it('groups rows by viewer and warns once per batch when multiple viewers hit SHARE_ARM_MAX', async () => {
+    const execute = jest.fn(async () => [
+      ...Array.from({ length: SHARE_ARM_MAX + 1 }, (_, index) => ({ viewer_id: 'a', person_entity_id: `a-${index}`, owner_user_id: 'other' })),
+      ...Array.from({ length: SHARE_ARM_MAX + 1 }, (_, index) => ({ viewer_id: 'b', person_entity_id: `b-${index}`, owner_user_id: 'other' })),
+      null,
+      { viewer_id: '', person_entity_id: 'ignored', owner_user_id: 'other' },
+    ])
+    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockReturnValue(true)
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockReturnValue(true)
+    try {
+      const result = await loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find: jest.fn(async () => []) }), SCOPE, ['a', 'b', 'c'])
+      expect(result.get('a')!.sharedConversations).toHaveLength(SHARE_ARM_MAX)
+      expect(result.get('b')!.sharedConversations).toHaveLength(SHARE_ARM_MAX)
+      expect(result.get('c')!.sharedConversations).toEqual([])
+      const loggedLines = [
+        ...stdoutSpy.mock.calls.map(([chunk]) => String(chunk)),
+        ...stderrSpy.mock.calls.map(([chunk]) => String(chunk)),
+      ].filter((line) => line.includes('email conversation share grants truncated'))
+      expect(loggedLines).toHaveLength(1)
+      expect(loggedLines[0]).toContain('affectedViewers=2')
+      expect(loggedLines[0]).toContain('dropped=1')
+    } finally {
+      stdoutSpy.mockRestore()
+      stderrSpy.mockRestore()
+    }
+  })
+
   it('propagates required grant failures to the canonical fail-closed boundary and retains empty organization scoping', async () => {
     const execute = jest.fn().mockRejectedValue(new Error('offline'))
     const find = jest.fn().mockRejectedValue(new Error('offline'))
