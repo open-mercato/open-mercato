@@ -58,6 +58,7 @@ function createEm() {
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
+    execute: jest.fn(async () => []),
     fork: jest.fn(),
     transactional: jest.fn(),
   }

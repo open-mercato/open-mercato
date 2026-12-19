@@ -70,7 +70,8 @@ export const attachmentAccessResolvers: AttachmentAccessResolver[] = [{
     }
     const requireEvery = input.action !== 'read' && input.action !== 'render'
     let visible = false
-    const documentIds = [...new Set(targets.map((target) => target.recordId.toLowerCase()))].sort()
+    const documentIds = [...new Set(targets.map((target) => target.recordId.toLowerCase()))]
+      .sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
     for (const documentId of documentIds) {
       const capabilities = await capabilitiesForDocument(input, documentId)
       const allowed = input.action === 'delete' || input.action === 'reassign'
