@@ -380,6 +380,17 @@ export function AddStageDialog({
     [context, labelRequiredMessage, onClose, onCreated, retryLastMutation, runMutation, t],
   )
 
+  const handleDialogKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.repeat || event.altKey || event.shiftKey || event.nativeEvent.isComposing) return
+    if (!((event.metaKey || event.ctrlKey) && event.key === 'Enter')) return
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest('[data-dialog-close]')) return
+    const form = event.currentTarget.querySelector('form')
+    if (!form) return
+    event.preventDefault()
+    form.requestSubmit()
+  }, [])
+
   if (!context) return null
 
   return (
@@ -389,7 +400,7 @@ export function AddStageDialog({
         if (!next) onClose()
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" onKeyDown={handleDialogKeyDown}>
         <DialogHeader>
           <DialogTitle>
             {translateWithFallback(t, 'customers.deals.kanban.addStage.title', 'New stage')}
