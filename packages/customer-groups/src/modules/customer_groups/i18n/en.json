@@ -357,5 +357,6 @@
   "customer_groups.widgets.groupPicker.placeholder": "Search customer groups…",
   "customer_groups.widgets.groupPicker.priority": "Priority {priority}",
   "customer_groups.widgets.groupPicker.unknownGroup": "Unknown group ({id})",
+  "customer_groups.widgets.groupPicker.unknownGroupLabel": "Deleted or unknown group",
   "notifications.categories.customer_groups": "Customer Groups"
 }
