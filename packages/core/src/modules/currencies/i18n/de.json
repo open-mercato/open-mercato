@@ -1,5 +1,4 @@
 {
-  "currencies.errors.codeChangeHasRates": "Der Code dieser Währung kann nicht geändert werden, solange aktive Wechselkurse ihn verwenden. Löschen oder deaktivieren Sie diese Wechselkurse zuerst.",
   "audit_logs.resource_kind.currencies.exchange_rate": "Wechselkurs",
   "currencies.audit.create": "Währung erstellen",
   "currencies.audit.delete": "Währung löschen",
@@ -7,6 +6,7 @@
   "currencies.create.title": "Währung erstellen",
   "currencies.currencies.update": "Währung aktualisieren",
   "currencies.edit.title": "Währung bearbeiten",
+  "currencies.errors.codeChangeHasRates": "Der Code dieser Währung kann nicht geändert werden, solange aktive Wechselkurse ihn verwenden. Löschen oder deaktivieren Sie diese Wechselkurse zuerst.",
   "currencies.exchange_rates.update": "Wechselkurs aktualisieren",
   "currencies.fetch.description": "Verwalten Sie den automatischen Abruf von Währungskursen von externen Anbietern",
   "currencies.fetch.disabled": "Deaktiviert",

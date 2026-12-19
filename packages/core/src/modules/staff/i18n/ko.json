@@ -1,5 +1,4 @@
 {
-  "staff.timesheets.errors.segmentEndBeforeStart": "구간은 시작하기 전에 끝날 수 없습니다.",
   "audit_logs.resource_kind.staff.leave_request": "휴가 신청",
   "audit_logs.resource_kind.staff.teamMemberTagAssignment": "태그",
   "audit_logs.resource_kind.staff.team_member_activity": "활동",
@@ -1806,6 +1805,7 @@
   "staff.timesheets.errors.projectRequired": "근무 시간 프로젝트 ID가 필요합니다.",
   "staff.timesheets.errors.projectsKpis": "프로젝트 KPI를 불러오지 못했습니다.",
   "staff.timesheets.errors.segmentCreate": "근무 시간 항목 구간을 생성하지 못했습니다.",
+  "staff.timesheets.errors.segmentEndBeforeStart": "구간은 시작하기 전에 끝날 수 없습니다.",
   "staff.timesheets.errors.staffMemberNotFound": "팀원을 찾을 수 없거나 접근할 수 없습니다.",
   "staff.timesheets.errors.taskNotFound": "작업을 찾을 수 없거나 접근할 수 없습니다.",
   "staff.timesheets.errors.timerAlreadyRunning": "다른 타이머가 이미 실행 중입니다. 새 타이머를 시작하기 전에 먼저 중지해 주세요.",

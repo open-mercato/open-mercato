@@ -1,5 +1,4 @@
 {
-  "forms.runner.title": "Formulario",
   "backend.nav.operations": "Operaciones",
   "forms.actions.cancel": "Cancelar",
   "forms.actions.save": "Guardar",
@@ -353,6 +352,7 @@
   "forms.runner.signature.typed_placeholder": "Escriba su nombre completo",
   "forms.runner.start.cta": "Iniciar un nuevo envío",
   "forms.runner.submit.error": "No se pudo enviar el formulario. Inténtelo de nuevo.",
+  "forms.runner.title": "Formulario",
   "forms.runner.validation.address.required": "Complete los campos de dirección obligatorios.",
   "forms.runner.validation.email.default": "Introduzca una dirección de correo electrónico válida.",
   "forms.runner.validation.matrix.rowRequired": "Responda cada fila obligatoria.",

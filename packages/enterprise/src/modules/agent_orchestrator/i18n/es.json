@@ -1,5 +1,4 @@
 {
-  "agent_orchestrator.facts.deal": "Oportunidad",
   "agent_orchestrator.agentDetail.actions.codeOnly": "Este agente se define mediante su archivo de definición en el repositorio: su prompt, herramientas, modelo y esquema de resultado provienen de ese archivo, que es la única fuente de verdad. Configurar o pausar un agente desde la interfaz está planificado para la próxima versión de Agent Orchestrator; por ahora, edita la definición en el código y vuelve a desplegar.",
   "agent_orchestrator.agentDetail.actions.configure": "Configurar",
   "agent_orchestrator.agentDetail.actions.pause": "Pausar",
@@ -664,6 +663,7 @@
   "agent_orchestrator.evalRuns.verdict.failed": "Fail",
   "agent_orchestrator.evalRuns.verdict.passed": "Pass",
   "agent_orchestrator.evalRuns.verdict.skipped": "Omitida",
+  "agent_orchestrator.facts.deal": "Oportunidad",
   "agent_orchestrator.files.contextEstimate": "Estimación de contexto",
   "agent_orchestrator.files.copied": "Archivo copiado al portapapeles.",
   "agent_orchestrator.files.copy": "Copiar",

@@ -1,5 +1,4 @@
 {
-  "staff.timesheets.errors.segmentEndBeforeStart": "A segment cannot end before it starts.",
   "audit_logs.resource_kind.staff.leave_request": "Leave Request",
   "audit_logs.resource_kind.staff.teamMemberTagAssignment": "Tag",
   "audit_logs.resource_kind.staff.team_member_activity": "Activity",
@@ -1806,6 +1805,7 @@
   "staff.timesheets.errors.projectRequired": "Time project id is required.",
   "staff.timesheets.errors.projectsKpis": "Failed to load project KPIs.",
   "staff.timesheets.errors.segmentCreate": "Failed to create time entry segment.",
+  "staff.timesheets.errors.segmentEndBeforeStart": "A segment cannot end before it starts.",
   "staff.timesheets.errors.staffMemberNotFound": "Staff member not found or not accessible.",
   "staff.timesheets.errors.taskNotFound": "Task not found or not accessible.",
   "staff.timesheets.errors.timerAlreadyRunning": "Another timer is already running. Stop it before starting a new one.",

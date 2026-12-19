@@ -1,5 +1,4 @@
 {
-  "agent_orchestrator.facts.deal": "거래",
   "agent_orchestrator.agentDetail.actions.codeOnly": "이 에이전트는 리포지토리의 정의 파일로 정의됩니다 — 프롬프트, 도구, 모델, 결과 스키마가 모두 단일 진실 공급원인 그 파일에서 나옵니다. UI에서 에이전트를 설정하거나 일시 중지하는 기능은 Agent Orchestrator 다음 버전에 계획되어 있습니다. 지금은 코드에서 정의를 편집한 뒤 다시 배포하세요.",
   "agent_orchestrator.agentDetail.actions.configure": "설정",
   "agent_orchestrator.agentDetail.actions.pause": "일시 중지",
@@ -664,6 +663,7 @@
   "agent_orchestrator.evalRuns.verdict.failed": "Fail",
   "agent_orchestrator.evalRuns.verdict.passed": "Pass",
   "agent_orchestrator.evalRuns.verdict.skipped": "건너뜀",
+  "agent_orchestrator.facts.deal": "거래",
   "agent_orchestrator.files.contextEstimate": "컨텍스트 추정치",
   "agent_orchestrator.files.copied": "파일을 클립보드에 복사했습니다.",
   "agent_orchestrator.files.copy": "Copy",

@@ -1,5 +1,4 @@
 {
-  "agent_orchestrator.facts.deal": "Deal",
   "agent_orchestrator.agentDetail.actions.codeOnly": "This agent is defined by its definition file in the repository — its prompt, tools, model and outcome schema all come from that file, which is the single source of truth. Configuring or pausing an agent from the UI is planned for the next version of Agent Orchestrator; for now, edit the definition in code and redeploy.",
   "agent_orchestrator.agentDetail.actions.configure": "Configure",
   "agent_orchestrator.agentDetail.actions.pause": "Pause",
@@ -664,6 +663,7 @@
   "agent_orchestrator.evalRuns.verdict.failed": "Fail",
   "agent_orchestrator.evalRuns.verdict.passed": "Pass",
   "agent_orchestrator.evalRuns.verdict.skipped": "Skipped",
+  "agent_orchestrator.facts.deal": "Deal",
   "agent_orchestrator.files.contextEstimate": "Context estimate",
   "agent_orchestrator.files.copied": "File copied to clipboard.",
   "agent_orchestrator.files.copy": "Copy",
