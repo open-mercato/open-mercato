@@ -181,6 +181,65 @@ describe('OpenMercato call options', () => {
     expect(loadUnrelatedRoute).not.toHaveBeenCalled()
   })
 
+  test('getCurrentOpenMercatoEndpointOptions also fails closed when route.load() throws', async () => {
+    registerModules([{ id: 'customers' }])
+    const loadBroken = jest.fn(async () => {
+      throw new Error('cannot import route')
+    })
+    const loadHealthy = jest.fn(async () => ({
+      openApi: { methods: { GET: { summary: 'List people' } } },
+    }))
+    loadApiBundleRouteRegistry().registerApiRouteManifests([
+      { moduleId: 'customers', kind: 'route-file', path: '/customers/broken', methods: ['GET'], load: loadBroken },
+      { moduleId: 'customers', kind: 'route-file', path: '/customers/people', methods: ['GET'], load: loadHealthy },
+    ])
+
+    const options = await getCurrentOpenMercatoEndpointOptions()
+
+    expect(options.map((option) => option.id)).toEqual(['GET /api/customers/people'])
+    expect(loadBroken).toHaveBeenCalledTimes(1)
+    expect(loadHealthy).toHaveBeenCalledTimes(1)
+  })
+
+  test('validateOpenMercatoCallActions memoizes unavailable lookups and skips them for grantCeilingOnly', async () => {
+    registerModules([{ id: 'customers' }])
+    const apiKeyId = '00000000-0000-4000-8000-000000000001'
+    const loadDeprecated = jest.fn(async () => ({
+      openApi: { methods: { GET: { deprecated: true } } },
+    }))
+    loadApiBundleRouteRegistry().registerApiRouteManifests([
+      { moduleId: 'customers', kind: 'route-file', path: '/customers/old', methods: ['GET'], load: loadDeprecated },
+    ])
+    const em = {
+      findOne: jest.fn(async () => ({
+        id: apiKeyId,
+        name: 'Profile Key',
+        rolesJson: ['role-1'],
+        expiresAt: null,
+      })),
+    } as any
+
+    const errors = await validateOpenMercatoCallActions(
+      em,
+      [
+        { type: 'CALL_OPEN_MERCATO', config: { endpoint: '/api/customers/old', method: 'GET', apiKeyId } },
+        { type: 'CALL_OPEN_MERCATO', config: { endpoint: '/api/customers/old', method: 'get', apiKeyId } },
+      ],
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(errors).toHaveLength(2)
+    expect(loadDeprecated).toHaveBeenCalledTimes(1)
+
+    await validateOpenMercatoCallActions(
+      em,
+      [{ type: 'CALL_OPEN_MERCATO', config: { endpoint: '/api/customers/old', method: 'GET', apiKeyId } }],
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      undefined,
+      { grantCeilingOnly: true },
+    )
+    expect(loadDeprecated).toHaveBeenCalledTimes(1)
+  })
+
   test('deduplicates endpoint options by method and path id', () => {
     const options: OpenMercatoEndpointOption[] = [
       {

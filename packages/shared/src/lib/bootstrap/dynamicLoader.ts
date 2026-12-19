@@ -101,6 +101,7 @@ import { pathToFileURL } from 'node:url'
 
 let activeBootstrapLoads = 0
 const sharedBootstrapBuilds = new Map<string, Promise<Set<string> | null>>()
+const apiRoutesBuilds = new Map<string, Promise<Record<string, unknown>>>()
 let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
@@ -122,7 +123,10 @@ async function withEsbuildLifecycle<T>(load: () => Promise<T>): Promise<T> {
     return await load()
   } finally {
     activeBootstrapLoads -= 1
-    if (activeBootstrapLoads === 0) sharedBootstrapBuilds.clear()
+    if (activeBootstrapLoads === 0) {
+      sharedBootstrapBuilds.clear()
+      apiRoutesBuilds.clear()
+    }
     if (activeBootstrapLoads === 0 && esbuildRuntime) {
       // esbuild keeps a helper process alive after build(). Bootstrap compilation
       // is a bounded phase, so release it once every concurrent loader is done.
@@ -925,6 +929,19 @@ async function loadApiRoutesManifestWithActiveEsbuild(
   appDir: string,
   generatedDir: string,
 ): Promise<Record<string, unknown>> {
+  const key = path.resolve(appDir)
+  let pending = apiRoutesBuilds.get(key)
+  if (!pending) {
+    pending = buildAndImportApiRoutesManifest(appDir, generatedDir)
+    apiRoutesBuilds.set(key, pending)
+  }
+  return pending
+}
+
+async function buildAndImportApiRoutesManifest(
+  appDir: string,
+  generatedDir: string,
+): Promise<Record<string, unknown>> {
   const tsPath = path.join(generatedDir, 'api-routes.generated.ts')
   if (!fs.existsSync(tsPath)) {
     logger.debug('Optional generated registry not present, using empty fallback', {
@@ -948,8 +965,11 @@ async function loadApiRoutesManifestWithActiveEsbuild(
     const tsconfigPaths = collectTsconfigPaths(appTsconfig)
     const inputHash = cacheInputHash(tsPath, appDir, tsconfigPaths)
     const isCached = cacheIsValid(appDir, outFile, metadataPath, inputHash)
+    let outputHash: string
     if (isCached) {
-      touchChunks(outdir, readCacheMetadata(metadataPath)?.chunks ?? [])
+      const cachedMetadata = readCacheMetadata(metadataPath)
+      touchChunks(outdir, cachedMetadata?.chunks ?? [])
+      outputHash = cachedMetadata?.outputHash ?? contentHash(fs.readFileSync(outFile))
     } else {
       fs.mkdirSync(outdir, { recursive: true })
       const esbuild = await getEsbuildRuntime()
@@ -977,10 +997,11 @@ async function loadApiRoutesManifestWithActiveEsbuild(
       const chunkPaths = Object.keys(result.metafile.outputs)
         .map((outputPath) => path.resolve(appDir, outputPath))
         .filter((outputPath) => outputPath !== entryOutput)
+      outputHash = contentHash(fs.readFileSync(outFile))
       const metadata: DynamicLoaderCacheMetadata = {
         version: DYNAMIC_LOADER_CACHE_VERSION,
         inputHash,
-        outputHash: contentHash(fs.readFileSync(outFile)),
+        outputHash,
         dependencies: {
           ...collectDependencyHashes(appDir, result.metafile.inputs),
           ...hashFilesRelativeTo(appDir, tsconfigPaths),
@@ -994,7 +1015,6 @@ async function loadApiRoutesManifestWithActiveEsbuild(
       pruneStaleChunks(outdir, new Set(chunkPaths))
     }
 
-    const outputHash = contentHash(fs.readFileSync(outFile))
     return await import(`${pathToFileURL(outFile).href}?cache=${outputHash}`)
   } catch (error) {
     logger.error('Failed to load generated registry', {
@@ -1002,7 +1022,7 @@ async function loadApiRoutesManifestWithActiveEsbuild(
       filePath: tsPath,
       err: error,
     })
-    getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_routes_load_failed' })
+    reportTelemetryError(error, { module: 'shared', code: 'shared.api_routes_load_failed' })
     return { apiRoutes: [] }
   }
 }

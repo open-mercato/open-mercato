@@ -18,10 +18,6 @@ import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRunt
 import type { createRequestContainer as CreateRequestContainerFn } from '@open-mercato/shared/lib/di/container'
 import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import {
-  invalidateBusinessRuleDiscoveryCache,
-  resolveBusinessRuleDiscoveryCache,
-} from '../lib/rule-engine'
-import {
   buildBusinessRulePayload,
   cleanupBusinessRulesUser,
   createBusinessRulesUser,
@@ -52,11 +48,14 @@ const CONFIGURATOR_FEATURES = [
 ]
 
 type EventsWorkerHandler = typeof import('@open-mercato/events/modules/events/workers/events.worker').default
+type RuleEngineModule = typeof import('@open-mercato/core/modules/business_rules/lib/rule-engine')
 
 type WorkerRuntime = {
   createContainer: typeof CreateRequestContainerFn
   eventsWorkerHandle: EventsWorkerHandler
-  manifestCount: number
+  invalidateBusinessRuleDiscoveryCache: RuleEngineModule['invalidateBusinessRuleDiscoveryCache']
+  resolveBusinessRuleDiscoveryCache: RuleEngineModule['resolveBusinessRuleDiscoveryCache']
+  manifestPaths: string[]
 }
 
 const test = base.extend<object, { workerRuntime: WorkerRuntime }>({
@@ -67,6 +66,7 @@ const test = base.extend<object, { workerRuntime: WorkerRuntime }>({
         { getApiRouteManifests },
         { createRequestContainer },
         eventsWorkerModule,
+        ruleEngineModule,
       ] = await Promise.all([
         importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>(
           '@open-mercato/shared/lib/bootstrap/dynamicLoader',
@@ -80,14 +80,21 @@ const test = base.extend<object, { workerRuntime: WorkerRuntime }>({
         importFromAppRuntime<typeof import('@open-mercato/events/modules/events/workers/events.worker')>(
           '@open-mercato/events/modules/events/workers/events.worker',
         ),
+        importFromAppRuntime<RuleEngineModule>(
+          '@open-mercato/core/modules/business_rules/lib/rule-engine',
+        ),
       ])
       await withNextRuntime(async () => {
         await bootstrapFromAppRoot(runtimeAppRoot)
-        const manifestCount = getApiRouteManifests().length
+        const manifestPaths = getApiRouteManifests().map((route) => (
+          route.path.startsWith('/api/') ? route.path : `/api${route.path.startsWith('/') ? route.path : `/${route.path}`}`
+        ).replace(/\/+$/, ''))
         await use({
           createContainer: createRequestContainer,
           eventsWorkerHandle: eventsWorkerModule.default,
-          manifestCount,
+          invalidateBusinessRuleDiscoveryCache: ruleEngineModule.invalidateBusinessRuleDiscoveryCache,
+          resolveBusinessRuleDiscoveryCache: ruleEngineModule.resolveBusinessRuleDiscoveryCache,
+          manifestPaths,
         })
       })
     },
@@ -153,9 +160,13 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
   }) => {
     test.setTimeout(90_000)
     expect(
-      workerRuntime.manifestCount,
+      workerRuntime.manifestPaths.length,
       'bootstrapFromAppRoot should register API route manifests without createApiDispatcher',
     ).toBeGreaterThan(0)
+    expect(
+      workerRuntime.manifestPaths,
+      'excluded route must exist in the manifest so rejection proves #11105 enforcement rather than absence',
+    ).toContain('/api/business_rules/execute')
 
     const adminToken = await getAuthToken(request, 'admin')
     const { organizationId, tenantId, userId: adminUserId } = getTokenScope(adminToken)
@@ -307,8 +318,8 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
             now,
           ],
         )
-        const cache = resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
-        await invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
+        const cache = workerRuntime.resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
+        await workerRuntime.invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
       } finally {
         await container.dispose()
       }
@@ -341,9 +352,11 @@ test.describe('TC-BR-7361: CALL_OPEN_MERCATO fired by entity event in standalone
             await em.execute(`delete from rule_execution_logs where rule_id in (${placeholders})`, cleanupRuleIds)
             if (excludedRuleId) {
               await em.execute('delete from business_rules where id = ?', [excludedRuleId])
-              const cache = resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
-              await invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
+              const cache = workerRuntime.resolveBusinessRuleDiscoveryCache(container.resolve.bind(container))
+              await workerRuntime.invalidateBusinessRuleDiscoveryCache(cache, tenantId as string, organizationId as string)
             }
+          } catch {
+            // Keep executing remaining API teardown if direct DB cleanup fails.
           } finally {
             await container.dispose()
           }

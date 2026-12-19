@@ -226,7 +226,9 @@ export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercat
 
   const apiRoutes = getApiRouteManifests()
   if (apiRoutes.length === 0) return []
-  return collectOpenMercatoEndpointOptionsFromApiRouteManifests(apiRoutes)
+  return collectOpenMercatoEndpointOptionsFromApiRouteManifests(apiRoutes, {
+    failClosedOnLoadError: true,
+  })
 }
 
 /**
@@ -451,7 +453,7 @@ export async function validateOpenMercatoCallActions(
       if (endpointOptions) {
         endpointUnavailable = !findOpenMercatoEndpointOption(endpoint, method, endpointOptions)
       } else {
-        const lookupKey = `${method.trim().toUpperCase()} ${endpoint}`
+        const lookupKey = JSON.stringify([method.trim().toUpperCase(), endpoint])
         let available = endpointAvailabilityCache.get(lookupKey)
         if (available === undefined) {
           available = Boolean(await findCurrentOpenMercatoEndpointOption(endpoint, method))

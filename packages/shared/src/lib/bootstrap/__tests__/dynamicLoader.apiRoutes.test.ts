@@ -245,4 +245,91 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
     expect(second.apiRoutes).toHaveLength(1)
     expect(mockBuild).not.toHaveBeenCalled()
   })
+
+  it('deduplicates concurrent api-routes.generated builds and records chunk metadata', async () => {
+    const appRoot = createAppFixture(true)
+    tempRoots.push(appRoot)
+    let apiBuilds = 0
+    let staleChunkPath = ''
+
+    mockBuild.mockImplementation(async ({ outdir, entryPoints }: {
+      outdir?: string
+      entryPoints?: Array<{ in: string; out: string }>
+    }) => {
+      const outputs: Record<string, object> = {}
+      const isApiRoutesBuild = (entryPoints ?? []).length === 1 && entryPoints![0].out === 'api-routes.generated'
+      if (isApiRoutesBuild) {
+        apiBuilds += 1
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        const entryOutfile = path.join(outdir!, 'api-routes.generated.mjs')
+        const chunkDir = path.join(outdir!, 'chunks')
+        fs.mkdirSync(chunkDir, { recursive: true })
+        const chunkOutfile = path.join(chunkDir, 'chunk-HELPER.mjs')
+        staleChunkPath = path.join(chunkDir, 'chunk-STALE.mjs')
+        fs.writeFileSync(chunkOutfile, 'export const helper = true\n')
+        fs.writeFileSync(staleChunkPath, 'export const stale = true\n')
+        const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+        fs.utimesSync(staleChunkPath, eightDaysAgo, eightDaysAgo)
+        fs.writeFileSync(
+          entryOutfile,
+          'exports.apiRoutes = [{ moduleId: "customers", kind: "route-file", path: "/customers/people", methods: ["GET"], load: async () => ({}) }]\n',
+        )
+        outputs[path.relative(appRoot, entryOutfile)] = {}
+        outputs[path.relative(appRoot, chunkOutfile)] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
+      for (const entry of entryPoints ?? []) {
+        const entryOutfile = path.join(outdir!, `${entry.out}.mjs`)
+        fs.writeFileSync(entryOutfile, baseGeneratedExports[path.basename(entryOutfile)] ?? '')
+        outputs[entryOutfile] = {}
+      }
+      return { metafile: { inputs: {}, outputs } }
+    })
+
+    const [first, second] = await Promise.all([
+      loadBootstrapData(appRoot),
+      loadBootstrapData(appRoot),
+    ])
+
+    expect(apiBuilds).toBe(1)
+    expect(first.apiRoutes).toHaveLength(1)
+    expect(second.apiRoutes).toHaveLength(1)
+    const meta = JSON.parse(
+      fs.readFileSync(path.join(appRoot, '.mercato', 'generated', 'api-routes-worker', 'api-routes.generated.mjs.cache.json'), 'utf8'),
+    )
+    expect(meta.chunks).toEqual(['chunks/chunk-HELPER.mjs'])
+    expect(fs.existsSync(staleChunkPath)).toBe(false)
+  })
+
+  it('keeps splitting enabled for api-routes.generated when OM_DYNAMIC_LOADER_SHARED_CHUNKS=0', async () => {
+    const appRoot = createAppFixture(true)
+    tempRoots.push(appRoot)
+    const previous = process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS
+    process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS = '0'
+
+    mockBuild.mockImplementation(async ({ outfile, outdir, entryPoints, splitting }: {
+      outfile?: string
+      outdir?: string
+      entryPoints?: Array<{ in: string; out: string }>
+      splitting?: boolean
+    }) => {
+      if (outfile) {
+        fs.writeFileSync(outfile, baseGeneratedExports[path.basename(outfile)] ?? '')
+        return { metafile: { inputs: {}, outputs: {} } }
+      }
+      expect(entryPoints?.map((entry) => entry.out)).toEqual(['api-routes.generated'])
+      expect(splitting).toBe(true)
+      const entryOutfile = path.join(outdir!, 'api-routes.generated.mjs')
+      fs.writeFileSync(entryOutfile, 'exports.apiRoutes = []\n')
+      return { metafile: { inputs: {}, outputs: { [path.relative(appRoot, entryOutfile)]: {} } } }
+    })
+
+    try {
+      const data = await loadBootstrapData(appRoot)
+      expect(data.apiRoutes).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS
+      else process.env.OM_DYNAMIC_LOADER_SHARED_CHUNKS = previous
+    }
+  })
 })
