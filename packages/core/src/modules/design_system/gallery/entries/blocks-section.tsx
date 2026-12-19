@@ -148,8 +148,11 @@ const SAVED_NOTIFICATIONS: NotificationDraft = { sender: 'Harbour Line orders', 
 function SettingsSplitExample() {
   const localize = useLocalizeBlockExample()
   const fieldId = React.useId()
-  const [saved, setSaved] = React.useState(SAVED_NOTIFICATIONS)
-  const [draft, setDraft] = React.useState(SAVED_NOTIFICATIONS)
+  const [saved, setSaved] = React.useState(() => ({
+    ...SAVED_NOTIFICATIONS,
+    sender: localize(SAVED_NOTIFICATIONS.sender),
+  }))
+  const [draft, setDraft] = React.useState(saved)
   const dirty = draft.sender !== saved.sender || draft.reminders !== saved.reminders || draft.notifyOwner !== saved.notifyOwner
   return localize(
     <Section

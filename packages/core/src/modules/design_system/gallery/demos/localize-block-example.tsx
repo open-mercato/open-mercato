@@ -3,13 +3,14 @@ import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 
 const structuralProperties = new Set([
   'className', 'format', 'href', 'htmlFor', 'icon', 'id', 'key', 'ref',
-  'role', 'size', 'status', 'style', 'tone', 'type', 'variant',
+  'role', 'size', 'style', 'tone', 'type', 'variant',
 ])
 
 function localizeRecord(record: Record<string, unknown>, translate: TranslateFn, elementProps = false) {
   return Object.fromEntries(Object.entries(record).map(([key, value]) => [
     key,
     structuralProperties.has(key) || key.endsWith('Id') || key.endsWith('Ids') ||
+      (key === 'status' && typeof value === 'string') ||
       key.startsWith('data-') || (elementProps && (key === 'value' || key === 'defaultValue'))
       ? value
       : localizeExample(value, translate),
