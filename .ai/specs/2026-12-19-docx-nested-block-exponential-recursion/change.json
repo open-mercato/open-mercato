@@ -1,0 +1,34 @@
+{
+  "id": "2026-12-19-docx-nested-block-exponential-recursion",
+  "title": "DOCX export converter recurses exponentially on nested lists and tables",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/docx-nested-block-exponential-recursion",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T02:09:58.576Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/documents && npx jest src/modules/documents/__tests__/docxRenderer.test.ts -t AC-",
+    "red": {
+      "state": "d9bb4ec7f822",
+      "code": 1,
+      "at": "2026-12-19T02:09:24.506Z"
+    },
+    "green": {
+      "state": "c1830b6f6030",
+      "at": "2026-12-19T02:09:39.057Z"
+    }
+  }
+}
