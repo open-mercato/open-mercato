@@ -38,6 +38,7 @@ import type {
   FilterFieldDef,
   FilterFieldType,
   FilterOperator,
+  FilterOption,
 } from '@open-mercato/shared/lib/query/advanced-filter'
 import {
   OPERATORS_BY_FIELD_TYPE,
@@ -578,6 +579,34 @@ function RuleRow({
   )
 }
 
+function useSelectFieldOptions(fieldDef: FilterFieldDef | undefined, enabled: boolean): FilterOption[] | undefined {
+  const staticOptions = fieldDef?.options
+  const loadOptions = enabled ? fieldDef?.loadOptions : undefined
+  const [loadedOptions, setLoadedOptions] = React.useState<FilterOption[] | null>(null)
+  React.useEffect(() => {
+    setLoadedOptions(null)
+    if (!loadOptions) return
+    let cancelled = false
+    loadOptions()
+      .then((options) => {
+        if (!cancelled) setLoadedOptions(Array.isArray(options) ? options : [])
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedOptions([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [loadOptions])
+  return React.useMemo(() => {
+    if (!loadOptions) return staticOptions
+    const base = staticOptions ?? []
+    if (!loadedOptions?.length) return base
+    const seen = new Set(base.map((option) => option.value))
+    return [...base, ...loadedOptions.filter((option) => !seen.has(option.value))]
+  }, [loadOptions, staticOptions, loadedOptions])
+}
+
 function ValueInput({
   rule, fields, fieldType, dispatch, hasError, t,
 }: {
@@ -589,12 +618,13 @@ function ValueInput({
   t: Translator
 }) {
   const fieldDef = fields.find((f) => f.key === rule.field)
+  const selectOptions = useSelectFieldOptions(fieldDef, fieldType === 'select')
   const value = rule.value
   const errorClass = hasError
     ? 'border-status-error-border ring-1 ring-status-error-border focus-visible:border-status-error-border focus-within:border-status-error-border'
     : ''
 
-  if (fieldType === 'select' && fieldDef?.options) {
+  if (fieldType === 'select' && selectOptions) {
     // Multi-value operators (`is_any_of`, `is_none_of`, `has_any_of`, etc.)
     // need an array value with multiple selectable options. Radix `Select` is
     // single-select only, so the previous code silently overwrote each
@@ -604,7 +634,7 @@ function ValueInput({
       return (
         <MultiValuePicker
           rule={rule}
-          options={fieldDef.options}
+          options={selectOptions}
           dispatch={dispatch}
           errorClass={errorClass}
           t={t}
@@ -626,7 +656,7 @@ function ValueInput({
           <SelectValue placeholder={t('ui.advancedFilter.selectValuePlaceholder', 'Select...')} />
         </SelectTrigger>
         <SelectContent data-advanced-filter-portal="">
-          {fieldDef.options.map((opt) => (
+          {selectOptions.map((opt) => (
             <SelectItem key={opt.value} value={opt.value}>
               {opt.tone ? (
                 <span className="inline-flex items-center gap-2">
