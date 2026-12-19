@@ -39,3 +39,9 @@ within the actor's ceiling and uses a separately created tenant to confirm that
 a denied cross-tenant update and delete leave the target record intact.
 
 The command replay authorization suite covers the ceiling on sensitive user undo.
+
+`TC-AUTH-DELETE-TARGET-001.spec.ts` exercises both DELETE routes over HTTP
+with query-only, body-only and matching identifiers. Missing delete permissions
+and foreign-tenant targets are denied while the records remain unchanged.
+Non-superadmin actors select a non-home organization. Conflicting query/body
+identifiers are rejected before either target changes.
