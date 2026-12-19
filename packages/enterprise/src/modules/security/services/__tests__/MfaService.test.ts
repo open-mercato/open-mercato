@@ -867,6 +867,36 @@ describe('MfaService', () => {
     })
   })
 
+  test.each([
+    { name: 'overlapping allowlists', organizationEnforced: true, organizationMethods: ['passkey', 'otp_email'], expected: ['passkey'] },
+    { name: 'an unrestricted organization policy', organizationEnforced: true, organizationMethods: null, expected: ['totp', 'passkey'] },
+    { name: 'a disabled organization policy', organizationEnforced: false, organizationMethods: ['passkey'], expected: ['totp', 'passkey'] },
+  ])('getAvailableProviders combines backoffice policies with $name', async ({
+    organizationEnforced,
+    organizationMethods,
+    expected,
+  }) => {
+    const { service, registry, enforcementPolicies } = createServiceContext()
+    registry.register(createProvider({ type: 'passkey' }))
+    registry.register(createProvider({ type: 'otp_email' }))
+    enforcementPolicies.push(
+      { scope: 'platform', isEnforced: true, allowedMethods: ['totp', 'passkey', 'otp_email'], deletedAt: null },
+      { scope: 'tenant', tenantId: 'tenant-1', isEnforced: true, allowedMethods: ['totp', 'passkey'], deletedAt: null },
+      {
+        scope: 'organisation',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        isEnforced: organizationEnforced,
+        allowedMethods: organizationMethods,
+        deletedAt: null,
+      },
+    )
+
+    const providers = await service.getAvailableProviders('tenant-1', 'org-1')
+
+    expect(providers.map((provider) => provider.type)).toEqual(expected)
+  })
+
   test('getAvailableProviders ignores portal policies for the backoffice audience and vice versa', async () => {
     const { service, registry, enforcementPolicies } = createServiceContext()
     registry.register(createProvider({ type: 'passkey' }))
