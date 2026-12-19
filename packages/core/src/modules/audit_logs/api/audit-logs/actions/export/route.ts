@@ -1,3 +1,5 @@
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -196,10 +198,12 @@ export async function GET(req: Request) {
     organizationIds: entries.map((entry: any) => entry.organizationId).filter((value: any): value is string => Boolean(value)),
   })
 
+  const { locale, dict } = await resolveTranslations()
+  const localizeActionLabel = await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
   const rows = entries.flatMap((entry: any) => {
     const actionType = deriveActionLogActionType(entry)
     const actionLabel = actionType === 'system'
-      ? entry.actionLabel ?? 'System'
+      ? localizeActionLabel(entry) ?? 'System'
       : actionType.charAt(0).toUpperCase() + actionType.slice(1)
     const baseRow = {
       when: entry.createdAt?.toISOString?.() ?? '',

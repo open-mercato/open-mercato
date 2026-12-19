@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
@@ -705,6 +706,21 @@ export class ActionLogService {
     if (scope.organizationId) where.organizationId = scope.organizationId
 
     return this.findLatestReplayEntry(actorUserId, where, 'createdAt')
+  }
+
+  async updateTransactionalContext(
+    input: { id: string; tenantId: string; organizationId: string | null; context: Record<string, unknown> },
+    em: EntityManager,
+  ): Promise<boolean> {
+    if (!em.isInTransaction()) return false
+    const { id, tenantId, organizationId, context } = input
+    const entry = await findOneWithDecryption(em, ActionLog, { id, tenantId, organizationId }, undefined, {
+      tenantId, organizationId, encryptionService: this.tenantEncryptionService,
+    })
+    if (!entry) return false
+    entry.contextJson = context
+    await em.flush()
+    return true
   }
 
   async claimForUndo(id: string, transactionalEm?: EntityManager): Promise<boolean> {

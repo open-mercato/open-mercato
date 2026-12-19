@@ -80,6 +80,7 @@ export function TaxRatesSettings() {
       edit: t('sales.config.taxRates.actions.edit', 'Edit'),
       delete: t('sales.config.taxRates.actions.delete', 'Delete'),
       deleteConfirm: t('sales.config.taxRates.actions.deleteConfirm', 'Delete tax rate "{{name}}"?'),
+      deleteDefaultWarning: t('sales.config.taxRates.actions.deleteDefaultWarning', 'New quote and order lines will have no default tax rate until you select another one.'),
       refresh: t('sales.config.taxRates.actions.refresh', 'Refresh'),
     },
     table: {
@@ -236,6 +237,7 @@ export function TaxRatesSettings() {
     const message = translations.actions.deleteConfirm.replace('{{name}}', entry.name || entry.code || entry.id)
     const confirmed = await confirm({
       title: message,
+      description: entry.isDefault ? translations.actions.deleteDefaultWarning : undefined,
       variant: 'destructive',
     })
     if (!confirmed) return
@@ -257,7 +259,7 @@ export function TaxRatesSettings() {
       logger.error('sales.tax-rates.delete failed', { err })
       flash(translations.errors.delete, 'error')
     }
-  }, [confirm, translations.actions.deleteConfirm, translations.errors.delete, translations.messages.deleted, loadEntries])
+  }, [confirm, translations.actions.deleteConfirm, translations.actions.deleteDefaultWarning, translations.errors.delete, translations.messages.deleted, loadEntries, t])
 
   const columns = React.useMemo<ColumnDef<TaxRateRow>[]>(() => [
     {

@@ -1,3 +1,5 @@
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -247,10 +249,12 @@ export async function GET(req: Request) {
     organizationIds: list.items.map((entry: any) => entry.organizationId).filter((value: any): value is string => !!value),
   })
 
+  const { locale, dict } = await resolveTranslations()
+  const localizeActionLabel = await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
   const items = list.items.map((entry: any) => ({
     id: entry.id,
     commandId: entry.commandId,
-    actionLabel: entry.actionLabel,
+    actionLabel: localizeActionLabel(entry),
     executionState: entry.executionState,
     actorUserId: entry.actorUserId,
     actorUserName: entry.actorUserId ? displayMaps.users[entry.actorUserId] ?? null : null,

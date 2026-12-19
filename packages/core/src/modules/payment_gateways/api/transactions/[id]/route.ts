@@ -1,10 +1,12 @@
+import { IsolationLevel } from '@mikro-orm/core'
+import { readTransactionMoney } from '../../../lib/transaction-money'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { IntegrationLogService } from '../../../../integrations/lib/log-service'
-import { GatewayTransaction } from '../../../data/entities'
+import { GatewayTransaction, GatewayPaymentOperation } from '../../../data/entities'
 import { readGatewayMetadata, readWebhookLog } from '../../../lib/transaction-fields'
 import { paymentGatewaysTag } from '../../openapi'
 
@@ -41,35 +43,53 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const scope = { organizationId: auth.orgId as string, tenantId: auth.tenantId }
   const em = resolve('em') as EntityManager
   const integrationLogService = resolve('integrationLogService') as IntegrationLogService
-  const transaction = await findOneWithDecryption(
-    em,
-    GatewayTransaction,
-    {
-      id: transactionId,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
+  const payment = await em.transactional(async (readEm) => {
+    const transaction = await findOneWithDecryption(
+      readEm, GatewayTransaction, { id: transactionId, ...scope, deletedAt: null }, undefined, scope,
+    )
+    if (!transaction) return null
+    const operationScope = { transactionId: transaction.id, ...scope }
+    const operationRows = await findWithDecryption(
+      readEm, GatewayPaymentOperation, { ...operationScope, status: 'succeeded' },
+      { orderBy: { updatedAt: 'desc', id: 'desc' }, limit: 100 }, scope,
+    )
+    const outstandingCapture = await findOneWithDecryption(readEm, GatewayPaymentOperation, {
+      ...operationScope,
+      operationType: 'capture',
+      reservedAmount: { $ne: null },
+      status: { $ne: 'succeeded' },
+    }, undefined, scope)
+    const outstandingRefund = await findOneWithDecryption(readEm, GatewayPaymentOperation, {
+      ...operationScope,
+      operationType: 'refund',
+      status: { $ne: 'succeeded' },
+    }, undefined, scope)
+    return { transaction, operationRows, hasOutstandingCapture: outstandingCapture != null, hasOutstandingRefund: outstandingRefund != null }
+  }, { clear: true, isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
 
-  if (!transaction) {
+  if (!payment) {
     return NextResponse.json({ error: 'Transaction not found' }, { status: 404 })
   }
 
+  const { transaction, operationRows, hasOutstandingCapture, hasOutstandingRefund } = payment
   const integrationId = `gateway_${transaction.providerKey}`
-  const { items: logRows } = await integrationLogService.query(
-    {
-      integrationId,
-      entityType: 'payment_transaction',
-      entityId: transactionId,
-      page: 1,
-      pageSize: 100,
-    },
-    scope,
-  )
-
+  const [{ items: logRows }, paymentMoney] = await Promise.all([
+    integrationLogService.query(
+      {
+        integrationId,
+        entityType: 'payment_transaction',
+        entityId: transactionId,
+        page: 1,
+        pageSize: 100,
+      },
+      scope,
+    ),
+    readTransactionMoney(transaction, operationRows, {
+      hasOutstandingCapture,
+      hasOutstandingRefund,
+      operationHistoryIsComplete: operationRows.length < 100,
+    }),
+  ])
   return NextResponse.json({
     transaction: {
       id: transaction.id,
@@ -83,6 +103,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       redirectUrl: transaction.redirectUrl ?? null,
       amount: transaction.amount,
       currencyCode: transaction.currencyCode,
+      ...paymentMoney,
       gatewayMetadata: transaction.gatewayMetadata == null ? null : readGatewayMetadata(transaction.gatewayMetadata),
       webhookLog: readWebhookLog(transaction.webhookLog),
       lastWebhookAt: toIsoString(transaction.lastWebhookAt),
@@ -114,7 +135,7 @@ export const openApi = {
       summary: 'Get payment transaction details',
       tags: [paymentGatewaysTag],
       responses: [
-        { status: 200, description: 'Payment transaction details' },
+        { status: 200, description: 'Payment transaction details, including captured and refundable money when the amounts can be determined from the recorded settlement' },
         { status: 404, description: 'Transaction not found' },
       ],
     },

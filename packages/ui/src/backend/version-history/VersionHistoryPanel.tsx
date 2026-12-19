@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { ChevronLeft, Clock, Loader2, RotateCcw, Undo2, X } from 'lucide-react'
-import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '../../primitives/button'
 import type { VersionHistoryEntry } from './types'
 import { VersionHistoryDetail } from './VersionHistoryDetail'
@@ -44,6 +44,7 @@ export function VersionHistoryPanel({
   canUndoRedo,
   autoCheckAcl = true,
 }: VersionHistoryPanelProps) {
+  const locale = useOptionalLocale()
   const shouldAutoCheck = canUndoRedo === undefined && autoCheckAcl
   const permissions = useAuditPermissions(shouldAutoCheck && open)
 
@@ -262,7 +263,7 @@ export function VersionHistoryPanel({
                             <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                               <span>{entry.actorUserName || entry.actorUserId || t('audit_logs.common.none')}</span>
                               <span>•</span>
-                              <span>{formatDate(entry.createdAt)}</span>
+                              <span>{formatDate(entry.createdAt, locale)}</span>
                               <span>•</span>
                               <span>{statusLabel}</span>
                             </div>
