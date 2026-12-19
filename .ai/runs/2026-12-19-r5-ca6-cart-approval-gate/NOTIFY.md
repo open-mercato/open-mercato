@@ -10,3 +10,8 @@
 ## 2026-12-19T18:21:35Z — checkpoint 1
 - Steps 1.1–1.5 done (spec rev 10.18, approvalGate.ts, totals-phase recompute, lock gate, optionalRequires). Cart unit suite green, typecheck green.
 - Decision: hand-built unit containers in merge/lines/cart/promotions/lock/reprice/perf tests return `undefined` for `customerGroupsService` (one line each), since `tryResolve` propagates plain errors by contract.
+
+## 2026-12-19T21:10:00Z — CA8 merged, final gate
+- Coordinator: CA8 #13312 merged; merged origin/main into the branch (merge commit, no history rewrite). Conflicts in the spec changelog (kept rev 10.18 above 10.17; added the missing 10.17 Revised entry), cart AGENTS.md (CA8 sentence + CA6 sentence), race-harness header and imports.
+- Step 2.6-merge-fix: CA8's `proposal.test.ts` fake container answers `customerGroupsService` with `undefined`.
+- Final gate recorded in final-gate-checks.md; failures are the pre-existing locale/sandbox/CPU-cap ones. Playwright deferred to CI (no app, shared DB only).
