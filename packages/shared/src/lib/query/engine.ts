@@ -2078,7 +2078,7 @@ export class BasicQueryEngine implements QueryEngine {
             },
             createDecryptor: (tenantId, organizationId) => activeDecryptTrx
               ? createFieldDecryptor(entity, tenantId, organizationId, { em: this.em, trx: activeDecryptTrx })
-              : createFieldDecryptor(entity, tenantId, organizationId, { em: this.em }),
+              : createFieldDecryptor(entity, tenantId, organizationId),
             slowDecrypt: decryptRow,
             isFatal: isEncryptionUnavailableError,
             onError: (err) => logger.error('Error decrypting entity payload', { err }),
