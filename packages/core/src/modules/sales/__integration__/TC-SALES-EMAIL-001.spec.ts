@@ -40,6 +40,53 @@ function appBaseUrl(): string {
 }
 
 test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
+  test('a Polish quote email keeps the precision of the localized total', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const seedingAvailable = await isChannelSeedingAvailable(request, token)
+    test.skip(!seedingAvailable, 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+
+    await seedSystemEmailChannel(request, token)
+    const customerEmail = `qa-sales-8420-${crypto.randomUUID()}@example.test`
+    let quoteId: string | null = null
+    try {
+      const create = await apiRequest(request, 'POST', '/api/sales/quotes', {
+        token,
+        data: {
+          currencyCode: 'EUR',
+          metadata: { customerEmail },
+          lines: [{
+            name: 'QA quote line',
+            currencyCode: 'EUR',
+            quantity: 1,
+            unitPriceGross: '64.9994',
+            priceMode: 'gross',
+            taxRate: 0,
+          }],
+        },
+      })
+      expect(create.status()).toBe(201)
+      quoteId = (await readJsonSafe<{ id: string }>(create))?.id ?? null
+      expect(quoteId).toBeTruthy()
+
+      const send = await apiRequest(request, 'POST', '/api/sales/quotes/send', {
+        token,
+        data: { quoteId, validForDays: 14 },
+        headers: { Cookie: 'locale=pl', 'Accept-Language': 'pl-PL' },
+      })
+      expect(send.status()).toBe(200)
+
+      const email = await waitForCapturedSystemEmail(
+        request, token, (message) => message.metadata?.to === customerEmail,
+        { description: 'Polish sales quote email' },
+      )
+      expect(email.metadata?.subject).toMatch(/^Oferta /)
+      expect(email.content.bodyFormat).toBe('html')
+      expect(email.content.text ?? email.content.html).toContain('Suma: 64,9994 EUR')
+    } finally {
+      await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
+    }
+  })
+
   test('quote send and quote accept admin notification dispatch through Communications Hub', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const scope = getTokenScope(token)
