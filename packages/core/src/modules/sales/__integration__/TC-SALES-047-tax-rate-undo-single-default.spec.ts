@@ -5,6 +5,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   expectOperation,
+  listUndoable,
   redoOk,
   skipIfUndoTestsDisabled,
   undoByToken,
@@ -269,10 +270,9 @@ test.describe('TC-SALES-047: tax-rate undo keeps a single default', () => {
       created.push(rateB)
       await updateTaxRate(request, token, { id: rateB, isDefault: true })
 
-      const query = new URLSearchParams({ resourceKind: 'sales.tax-rate', resourceId: rateA, includeRelated: 'false' })
-      const audit = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?${query}`, { token })
-      expect(audit.ok()).toBe(true)
-      const result = await readJsonSafe<{ items: Array<Record<string, unknown>> }>(audit)
+      const result = await listUndoable(request, token, {
+        resourceKind: 'sales.tax-rate', resourceId: rateA, includeRelated: 'false', undoableOnly: 'false',
+      }) as { items: Array<Record<string, unknown>> } | null
       expect(result?.items).toContainEqual(expect.objectContaining({
         commandId: 'sales.tax-rates.default.update',
         resourceId: rateA,
