@@ -1765,8 +1765,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     setCloseDateFilter({ from: null, to: null })
     setCurrencyFilter(null)
     setSearch('')
-    void queryClient.invalidateQueries({ queryKey: ['customers', 'deals', 'kanban-aggregate'] }).catch(() => {})
-  }, [queryClient])
+  }, [])
 
   // "Reset to default" must clear every filter chip the operator may have set, otherwise
   // the menu copy ("Clear filters and restore columns") is a lie. Previously only the
