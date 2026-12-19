@@ -111,6 +111,7 @@ export function createMockEntityManager(config: MockEntityManagerConfig = {}) {
       flushed.push(true)
     }),
     
+    execute: jest.fn(),
     transactional: jest.fn(async (callback: (em: any) => Promise<any>) => {
       if (config.shouldFailTransaction) {
         throw new Error('Transaction failed')

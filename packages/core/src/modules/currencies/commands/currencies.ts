@@ -18,7 +18,7 @@ import {
 } from '../data/validators'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
+import { buildCurrencyCommandWhere, ensureCurrencyCommandScope, lockCurrencyWriteScope } from './scope'
 
 const currencyCrudEvents: CrudEventsConfig = {
   module: 'currencies',
@@ -189,12 +189,19 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, { currencyId: s
     const payload = extractUndoPayload<CurrencyUndoPayload>(logEntry)
     const after = payload?.after ?? null
     if (!after) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(Currency, { id: after.id })
-    if (!record) return
-    record.deletedAt = new Date()
-    record.isActive = false
-    await em.flush()
+    const manager = (ctx.container.resolve('em') as EntityManager).fork()
+    await manager.transactional(async (em) => {
+      const record = await em.findOne(Currency, buildCurrencyCommandWhere<Currency>(ctx, { id: after.id }))
+      if (!record) return
+      ensureCurrencyCommandScope(ctx, record)
+      await lockCurrencyWriteScope(em, record)
+      if (!await em.refresh(record)) return
+      ensureCurrencyCommandScope(ctx, record)
+      await ensureCodeCanChange(em, record)
+      record.deletedAt = new Date()
+      record.isActive = false
+      await em.flush()
+    })
   },
   redo: makeCreateRedo<Currency, CurrencySnapshot, CurrencyCreateInput, { currencyId: string }>({
     entityClass: Currency,
@@ -235,71 +242,79 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, { currencyId: s
     const parsed = currencyUpdateSchema.parse(input)
     requireId(parsed.id, 'Currency ID is required')
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(
-      Currency,
-      buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
-    )
-    if (!record) {
-      throw new CrudHttpError(404, { error: 'Currency not found' })
-    }
-    ensureCurrencyCommandScope(ctx, record)
-
-    // Check code uniqueness if changing code
-    if (parsed.code && parsed.code !== record.code) {
-      await ensureCodeCanChange(em, record)
-      const existing = await em.findOne(Currency, {
-        code: parsed.code,
-        organizationId: record.organizationId,
-        tenantId: record.tenantId,
-        id: { $ne: record.id },
-        deletedAt: null,
-      })
-      if (existing) {
-        throw conflict('Currency code already exists for this organization.')
+    const manager = (ctx.container.resolve('em') as EntityManager).fork()
+    const record = await manager.transactional(async (em) => {
+      const record = await em.findOne(
+        Currency,
+        buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
+      )
+      if (!record) {
+        throw new CrudHttpError(404, { error: 'Currency not found' })
       }
-    }
+      ensureCurrencyCommandScope(ctx, record)
+      await lockCurrencyWriteScope(em, record)
+      if (!await em.refresh(record)) {
+        throw new CrudHttpError(404, { error: 'Currency not found' })
+      }
+      ensureCurrencyCommandScope(ctx, record)
 
-    const allChanges = buildChanges(record as unknown as Record<string, unknown>, parsed, [
-      'code',
-      'name',
-      'symbol',
-      'decimalPlaces',
-      'thousandsSeparator',
-      'decimalSeparator',
-      'isBase',
-      'isActive',
-    ])
-    const changes = Object.fromEntries(
-      Object.entries(allChanges).filter(([, c]) => c.to !== undefined),
-    ) as Record<string, { from: unknown; to: unknown }>
+      // Check code uniqueness if changing code
+      if (parsed.code && parsed.code !== record.code) {
+        await ensureCodeCanChange(em, record)
+        const existing = await em.findOne(Currency, {
+          code: parsed.code,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+          id: { $ne: record.id },
+          deletedAt: null,
+        })
+        if (existing) {
+          throw conflict('Currency code already exists for this organization.')
+        }
+      }
 
-    if (Object.keys(changes).length === 0) {
-      return { currencyId: record.id }
-    }
+      const allChanges = buildChanges(record as unknown as Record<string, unknown>, parsed, [
+        'code',
+        'name',
+        'symbol',
+        'decimalPlaces',
+        'thousandsSeparator',
+        'decimalSeparator',
+        'isBase',
+        'isActive',
+      ])
+      const changes = Object.fromEntries(
+        Object.entries(allChanges).filter(([, c]) => c.to !== undefined),
+      ) as Record<string, { from: unknown; to: unknown }>
 
-    // Demote any existing base currency and persist the scalar changes in one
-    // transaction; a partial commit would leave zero or two base currencies.
-    // The scalar mutations live in the first phase so the per-phase flush issues
-    // the pending changeset on the managed `record` before `enforceBaseCurrency`
-    // runs its interleaved `nativeUpdate` (which would otherwise drop the pending
-    // UPDATE under v7).
-    await withAtomicFlush(
-      em,
-      [
-        () => {
-          for (const [key, change] of Object.entries(changes)) {
-            ;(record as any)[key] = change.to
-          }
-          record.updatedAt = new Date()
-        },
-        () =>
-          parsed.isBase === true && record.isBase
-            ? enforceBaseCurrency(em, record.id, record.organizationId, record.tenantId)
-            : undefined,
-      ],
-      { transaction: true },
-    )
+      if (Object.keys(changes).length === 0) {
+        return null
+      }
+
+      // Demote any existing base currency and persist the scalar changes in one
+      // transaction; a partial commit would leave zero or two base currencies.
+      // The scalar mutations live in the first phase so the per-phase flush issues
+      // the pending changeset on the managed `record` before `enforceBaseCurrency`
+      // runs its interleaved `nativeUpdate` (which would otherwise drop the pending
+      // UPDATE under v7).
+      await withAtomicFlush(
+        em,
+        [
+          () => {
+            for (const [key, change] of Object.entries(changes)) {
+              ;(record as any)[key] = change.to
+            }
+            record.updatedAt = new Date()
+          },
+          () =>
+            parsed.isBase === true && record.isBase
+              ? enforceBaseCurrency(em, record.id, record.organizationId, record.tenantId)
+              : undefined,
+        ],
+      )
+      return record
+    })
+    if (!record) return { currencyId: parsed.id }
 
     const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -340,23 +355,28 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, { currencyId: s
     const payload = extractUndoPayload<CurrencyUndoPayload>(logEntry)
     const before = payload?.before ?? null
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(Currency, buildCurrencyCommandWhere<Currency>(ctx, { id: before.id }))
-    if (!record) return
-    ensureCurrencyCommandScope(ctx, record)
-    if (before.code !== record.code) await ensureCodeCanChange(em, record)
-    Object.assign(record, {
-      code: before.code,
-      name: before.name,
-      symbol: before.symbol,
-      decimalPlaces: before.decimalPlaces,
-      thousandsSeparator: before.thousandsSeparator,
-      decimalSeparator: before.decimalSeparator,
-      isBase: before.isBase,
-      isActive: before.isActive,
-      updatedAt: new Date(),
+    const manager = (ctx.container.resolve('em') as EntityManager).fork()
+    await manager.transactional(async (em) => {
+      const record = await em.findOne(Currency, buildCurrencyCommandWhere<Currency>(ctx, { id: before.id }))
+      if (!record) return
+      ensureCurrencyCommandScope(ctx, record)
+      await lockCurrencyWriteScope(em, record)
+      if (!await em.refresh(record)) return
+      ensureCurrencyCommandScope(ctx, record)
+      if (before.code !== record.code) await ensureCodeCanChange(em, record)
+      Object.assign(record, {
+        code: before.code,
+        name: before.name,
+        symbol: before.symbol,
+        decimalPlaces: before.decimalPlaces,
+        thousandsSeparator: before.thousandsSeparator,
+        decimalSeparator: before.decimalSeparator,
+        isBase: before.isBase,
+        isActive: before.isActive,
+        updatedAt: new Date(),
+      })
+      await em.flush()
     })
-    await em.flush()
   },
 }
 
@@ -372,42 +392,50 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
     const parsed = currencyDeleteSchema.parse(input)
     requireId(parsed.id, 'Currency ID is required')
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(
-      Currency,
-      buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
-    )
-    if (!record) {
-      throw new CrudHttpError(404, { error: 'Currency not found' })
-    }
-    ensureCurrencyCommandScope(ctx, record)
+    const manager = (ctx.container.resolve('em') as EntityManager).fork()
+    const record = await manager.transactional(async (em) => {
+      const record = await em.findOne(
+        Currency,
+        buildCurrencyCommandWhere<Currency>(ctx, { id: parsed.id }),
+      )
+      if (!record) {
+        throw new CrudHttpError(404, { error: 'Currency not found' })
+      }
+      ensureCurrencyCommandScope(ctx, record)
+      await lockCurrencyWriteScope(em, record)
+      if (!await em.refresh(record)) {
+        throw new CrudHttpError(404, { error: 'Currency not found' })
+      }
+      ensureCurrencyCommandScope(ctx, record)
 
-    // Prevent deleting base currency
-    if (record.isBase) {
-      throw new CrudHttpError(400, { error: 'Cannot delete the base currency' })
-    }
+      // Prevent deleting base currency
+      if (record.isBase) {
+        throw new CrudHttpError(400, { error: 'Cannot delete the base currency' })
+      }
 
-    // Prevent deleting currency with active exchange rates
-    const activeRatesCount = await em.count(ExchangeRate, {
-      $or: [
-        { fromCurrencyCode: record.code },
-        { toCurrencyCode: record.code },
-      ],
-      organizationId: record.organizationId,
-      tenantId: record.tenantId,
-      deletedAt: null,
-      isActive: true,
-    })
-    
-    if (activeRatesCount > 0) {
-      throw new CrudHttpError(400, { 
-        error: `Cannot delete currency ${record.code} because it has ${activeRatesCount} active exchange rate(s). Please delete or deactivate the exchange rates first.` 
+      // Prevent deleting currency with active exchange rates
+      const activeRatesCount = await em.count(ExchangeRate, {
+        $or: [
+          { fromCurrencyCode: record.code },
+          { toCurrencyCode: record.code },
+        ],
+        organizationId: record.organizationId,
+        tenantId: record.tenantId,
+        deletedAt: null,
+        isActive: true,
       })
-    }
 
-    record.deletedAt = new Date()
-    record.isActive = false
-    await em.flush()
+      if (activeRatesCount > 0) {
+        throw new CrudHttpError(400, {
+          error: `Cannot delete currency ${record.code} because it has ${activeRatesCount} active exchange rate(s). Please delete or deactivate the exchange rates first.`
+        })
+      }
+
+      record.deletedAt = new Date()
+      record.isActive = false
+      await em.flush()
+      return record
+    })
 
     const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({

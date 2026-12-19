@@ -19,6 +19,7 @@ const FOREIGN_TENANT = '44444444-4444-4444-8444-444444444444'
 const RECORD_ID = '55555555-5555-4555-8555-555555555555'
 
 type RegisteredCommand = {
+  redo: (args: unknown) => Promise<unknown>
   undo: (args: unknown) => Promise<unknown>
   execute: (input: Record<string, unknown>, ctx: ReturnType<typeof buildCtx>['ctx']) => Promise<unknown>
   prepare?: (input: Record<string, unknown>, ctx: ReturnType<typeof buildCtx>['ctx']) => Promise<unknown>
@@ -62,6 +63,9 @@ function buildEm(record: Record<string, unknown> | null = null) {
       id: RECORD_ID,
       ...payload,
     })),
+    execute: jest.fn(),
+    refresh: jest.fn(async () => record),
+    transactional: jest.fn(async (run: (manager: typeof em) => Promise<unknown>) => run(em)),
     persist: jest.fn(),
     nativeUpdate: jest.fn().mockResolvedValue(1),
     count: jest.fn().mockResolvedValue(0),
@@ -440,6 +444,34 @@ describe('currency codes referenced by active rates', () => {
       ...scope, isActive: true, deletedAt: null, $or: [{ fromCurrencyCode: 'USD' }, { toCurrencyCode: 'USD' }],
     })
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('decides against the current code after a concurrent rename releases the lock', async () => {
+    const record = { ...scope, id: RECORD_ID, code: 'USD' }
+    const em = buildEm(record)
+    em.refresh.mockImplementationOnce(async () => Object.assign(record, { code: 'JPY' }))
+    em.count.mockResolvedValue(1)
+    const { ctx } = buildCtx(em)
+    const command = loadCommand('currencies', 'currencies.currencies.update')
+    await expect(command.execute({ id: RECORD_ID, code: 'CAD' }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(em.execute).toHaveBeenCalledWith('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+      `currencies:base:${ACTOR_TENANT}:${ACTOR_ORG}`,
+    ])
+    expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(em.refresh.mock.invocationCallOrder[0])
+    expect(em.count).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      $or: [{ fromCurrencyCode: 'JPY' }, { toCurrencyCode: 'JPY' }],
+    }))
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('revalidates the stored pair before restoring a soft-deleted rate on create redo', async () => {
+    const em = buildEm({ ...rate, fromCurrencyCode: 'JPY', deletedAt: new Date() })
+    const { ctx } = buildCtx(em)
+    const command = loadCommand('exchange-rates', 'currencies.exchange_rates.create')
+    await expect(command.redo({ ctx, logEntry: { snapshotAfter: { ...rate, isActive: true } } })).rejects.toMatchObject({ status: 400 })
+    expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(em.findOne.mock.invocationCallOrder[0])
+    expect(em.findOne).toHaveBeenLastCalledWith(expect.anything(), { ...scope, code: 'JPY', deletedAt: null })
+    expect(em.rollback).toHaveBeenCalled()
   })
 
   it('checks both codes when only isActive is patched', async () => {
