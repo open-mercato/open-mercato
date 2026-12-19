@@ -1,6 +1,7 @@
 import { AsyncResource } from 'node:async_hooks'
 import { sql, type OperationNodeSource, type QueryExecutorProvider } from 'kysely'
 import { currentDatabaseReadVisibilityKey, isDatabaseRuntimeEnabled } from '../db/runtime'
+import { reportTelemetryError } from '../telemetry/runtime'
 
 export type ScopedIdRead = (
   executor: QueryExecutorProvider,
@@ -24,24 +25,36 @@ type IdReadGroup = {
 const MAX_PROJECTIONS = 16
 const MAX_PARAMETERS = 60_000
 
+function settleDirectRead(read: PendingIdRead): Promise<void> {
+  return Promise.resolve().then(read.readDirectly).then(read.resolve, read.reject)
+}
+
 async function executeIdReadGroup(executor: QueryExecutorProvider, reads: PendingIdRead[]): Promise<void> {
   let chunk: PendingIdRead[] = []
   let parameterCount = 0
   const flush = async (group: PendingIdRead[]) => {
+    if (group.length === 1) {
+      await settleDirectRead(group[0])
+      return
+    }
     try {
-      if (group.length === 1) {
-        group[0].resolve(await group[0].readDirectly())
-        return
-      }
       const columns = group.map((read, index) => sql`${read.projection} as ${sql.ref(`ids_${index}`)}`)
       const { rows } = await sql<Record<string, string[]>>`select ${sql.join(columns)}`.execute(executor)
       group.forEach((read, index) => read.resolve(rows[0][`ids_${index}`]))
     } catch (error) {
-      group.forEach((read) => read.reject(error))
+      reportTelemetryError(error, { module: 'query_engine', code: 'query_engine.scoped_id_batch_failed' })
+      await Promise.all(group.map(settleDirectRead))
     }
   }
   for (const read of reads) {
-    const count = read.projection.compile(executor).parameters.length
+    let count: number
+    try {
+      count = read.projection.compile(executor).parameters.length
+    } catch (error) {
+      reportTelemetryError(error, { module: 'query_engine', code: 'query_engine.scoped_id_batch_prepare_failed' })
+      await settleDirectRead(read)
+      continue
+    }
     if (chunk.length >= MAX_PROJECTIONS || (chunk.length > 0 && parameterCount + count > MAX_PARAMETERS)) {
       await flush(chunk)
       chunk = []
@@ -85,7 +98,9 @@ async function runReadGroup<T>(tasks: readonly IdReadTask<T>[]): Promise<T[]> {
     try {
       return await task((executor, statement, column, readDirectly) => {
         const visibility = isDatabaseRuntimeEnabled() ? currentDatabaseReadVisibilityKey(executor) : ''
-        if (visibility === undefined || tasks.length < 2) return readDirectly()
+        if (visibility === undefined || tasks.length < 2 || ('isTransaction' in executor && executor.isTransaction === true)) {
+          return readDirectly()
+        }
         return new Promise((resolve, reject) => {
           const byVisibility = groups.get(executor) ?? new Map<string, IdReadGroup>()
           groups.set(executor, byVisibility)

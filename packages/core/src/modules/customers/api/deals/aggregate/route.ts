@@ -42,7 +42,7 @@ import {
   resolveDealBoardBeforeInterceptors,
 } from '../../../lib/dealBoardInterceptors'
 import { DEAL_TYPE_FILTER_MAX_VALUES, DEAL_TYPE_MAX_LENGTH, parseDealTypeFilterValues } from '../../../lib/dealTypeConstants'
-import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
+import { createRequestSearchTokenLookup, findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -242,6 +242,7 @@ async function resolveListFilterClause(args: {
   effectiveQuery: ParsedEffectiveQuery & { ok: true }
   useSyntheticRequest: boolean
   readScopedIds?: ScopedIdRead
+  searchDeals?: typeof findMatchingEntityIdsBySearchTokensAcrossSources
 }): Promise<{ ok: true; sql: string; values: Array<string | number | boolean | null> } | { ok: false; response: NextResponse }> {
   const rawListQuery = args.effectiveQuery.rawQuery
   const exactOrgParsed = exactScopeParamSchema.safeParse(rawListQuery.exactOrganizationId)
@@ -284,7 +285,7 @@ async function resolveListFilterClause(args: {
   try {
     ctx.listFieldPolicy = await prepareDealListFieldPolicy(query, ctx, args.em)
     const filters = {
-      ...await buildDealListFilters(query, ctx, undefined, args.readScopedIds),
+      ...await buildDealListFilters(query, ctx, undefined, args.readScopedIds, args.searchDeals),
       ...(exactOrgParsed.data ? { organization_id: { $eq: exactOrgParsed.data } } : {}),
       ...(exactTenantParsed.data ? { tenant_id: { $eq: exactTenantParsed.data } } : {}),
     }
@@ -323,6 +324,7 @@ async function buildLegacyFilterClauses(args: {
   where: string[]
   values: Array<string | number | boolean | null>
   readScopedIds?: ScopedIdRead
+  searchDeals?: typeof findMatchingEntityIdsBySearchTokensAcrossSources
 }): Promise<void> {
   const { query, dealTypeTokens, vocabulary, where, values } = args
   if (query.pipelineId) {
@@ -339,7 +341,7 @@ async function buildLegacyFilterClauses(args: {
       organizationIds: args.orgFilterIds,
       request: args.request,
     }
-    const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
+    const matchingIds = await (args.searchDeals ?? findMatchingEntityIdsBySearchTokensAcrossSources)({
       ctx: searchCtx,
       query: search,
       ...(args.readScopedIds ? { readScopedIds: args.readScopedIds } : {}),
@@ -734,6 +736,7 @@ export async function GET(req: Request) {
   }
 
   if (isPerStage) {
+    const searchDeals = createRequestSearchTokenLookup()
     const branches = await runScopedIdReadBatch(interceptorResolution.stages.map((stage) => async (readScopedIds) => {
       const parsedStage = parseEffectiveAggregateQuery(stage.query)
       if (!parsedStage.ok) {
@@ -768,6 +771,7 @@ export async function GET(req: Request) {
           effectiveQuery: parsedStage,
           useSyntheticRequest: true,
           readScopedIds,
+          searchDeals,
         })
         if (!listResult.ok) return { response: listResult.response }
         stageWhere.push(listResult.sql)
@@ -785,6 +789,7 @@ export async function GET(req: Request) {
           where: stageWhere,
           values: stageValues,
           readScopedIds,
+          searchDeals,
         })
       }
       return { clause: `(${stageWhere.join(' AND ')})`, values: stageValues }

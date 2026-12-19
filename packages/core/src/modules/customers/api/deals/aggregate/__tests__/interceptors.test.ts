@@ -390,6 +390,68 @@ describe('GET /api/customers/deals/aggregate — deals list before interceptors 
     }
   })
 
+  it('shares search definitions across stages before issuing a single scoped token statement', async () => {
+    const { GET } = await loadRoute()
+    const tokenLookup = await import('@open-mercato/shared/lib/search/tokenLookup')
+    const search = jest.spyOn(tokenLookup, 'findEntityIdsBySearchTokensAcrossSources').mockImplementation(async (input) => {
+      expect(input.scope).toMatchObject({ tenantId, organizationIds: [organizationId] })
+      expect(input.sources[0].fields).toContain('cf:qualification')
+      const selectedId = input.query === 'first stage' ? dealOneId : dealTwoId
+      const statement = sql`select ${selectedId}::uuid as entity_id`
+      const ids = await input.readScopedIds?.(input.db, statement, 'entity_id', async () => [selectedId])
+      return { matched: true, ids: ids ?? [] }
+    })
+    const driver = new DummyDriver()
+    const connection = await driver.acquireConnection()
+    const executeSearch = jest.spyOn(connection, 'executeQuery').mockImplementation(async (statement) => ({
+      rows: statement.sql.includes('"custom_field_defs"')
+        ? [{ entity_id: 'customers:customer_deal', key: 'qualification', kind: 'text' }] as never[]
+        : [Object.fromEntries(statement.parameters.map((id, index) => [`ids_${index}`, [id]]))] as never[],
+    }))
+    jest.spyOn(driver, 'acquireConnection').mockResolvedValue(connection)
+    const batchDb = new Kysely<Record<string, Record<string, unknown>>>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => driver,
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    const getDb = jest.spyOn(em, 'getKysely').mockReturnValue(batchDb)
+    registerDealInterceptors([{
+      id: 'app.stage-search',
+      targetRoute: 'customers/deals',
+      methods: ['GET'],
+      before: async (request) => ({
+        ok: true,
+        query: {
+          ...request.query,
+          search: request.query?.pipelineStageId === stageOneId ? 'first stage' : 'second stage',
+        },
+      }),
+    }])
+    executeMock.mockImplementation(async (statement: string) => {
+      if (statement.includes('SELECT DISTINCT pipeline_stage_id')) return stageQueryRows([stageOneId, stageTwoId])
+      return []
+    })
+
+    try {
+      expect((await GET(new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}`))).status).toBe(200)
+      expect(search).toHaveBeenCalledTimes(2)
+      const statements = executeSearch.mock.calls.map(([statement]) => statement.sql)
+      expect(statements.filter((statement) => statement.includes('"custom_field_defs"'))).toHaveLength(1)
+      expect(statements.filter((statement) => statement.includes('array(select'))).toHaveLength(1)
+      expect(executeMock).toHaveBeenCalledTimes(2)
+      expect(executeMock.mock.calls[1][1].slice(2)).toEqual([
+        stageOneId, pipelineId, dealOneId, stageTwoId, pipelineId, dealTwoId,
+      ])
+    } finally {
+      getDb.mockRestore()
+      search.mockRestore()
+      await batchDb.destroy()
+    }
+  })
+
   it('routes interceptor-added list-only filters and ids through the deal query engine with a synthetic request', async () => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
     const { GET } = await loadRoute()

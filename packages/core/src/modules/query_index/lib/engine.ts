@@ -818,7 +818,7 @@ export class HybridQueryEngine implements QueryEngine {
         if (!hasIndexRows) {
           if (debugEnabled) this.debug('query:fallback:no-index', { entity })
           if (rowsOnly) {
-            const result = await queryExportContinuation<T>(this.resolveFallback(entity), entity, opts, { readIds })
+            const result = await queryExportContinuation<T>(this.resolveFallback(entity), entity, opts, { allowPageOne: Boolean(readIds), readIds })
             finishProfile({ result: 'fallback', reason: 'no_index_rows' })
             return result
           }
@@ -851,8 +851,10 @@ export class HybridQueryEngine implements QueryEngine {
                 logger.warn('Partial index coverage detected; falling back to basic engine', { entity })
                 if (debugEnabled) this.debug('query:fallback:partial-coverage', { entity })
               }
-              const fallbackResult = await this.queryFallback<T>(entity, opts)
-              const resultWithWarning: QueryResult<T> = {
+              const fallbackResult = rowsOnly && readIds
+                ? await queryExportContinuation<T>(this.resolveFallback(entity), entity, opts, { allowPageOne: true, readIds })
+                : await this.queryFallback<T>(entity, opts)
+              const resultWithWarning = {
                 ...fallbackResult,
                 meta: {
                   ...(fallbackResult.meta ?? {}),
@@ -872,7 +874,9 @@ export class HybridQueryEngine implements QueryEngine {
                 baseCount: gap.stats?.baseCount ?? null,
                 indexedCount: gap.stats?.indexedCount ?? null,
               })
-              return await applyAfterExtensions(resultWithWarning)
+              return 'total' in resultWithWarning
+                ? await applyAfterExtensions(resultWithWarning as QueryResult<T>)
+                : resultWithWarning
             }
             if (gap.stats) {
               logger.warn('Partial index coverage detected; forcing query index usage due to FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES', { entity, baseCount: gap.stats.baseCount, indexedCount: gap.stats.indexedCount, scope: gap.scope })

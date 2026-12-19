@@ -126,4 +126,23 @@ maybe('empty filter expressions against PostgreSQL', () => {
     expect(reads).toHaveLength(1)
     expect(reads[0].match(/array\(select/g)).toHaveLength(3)
   })
+
+  test('a failed mixed statement lets the original readers recover independently', async () => {
+    const invalid = sql<{ entity_id: string }>`select cast('invalid' as uuid) as entity_id`
+    const candidate = sql<{ id: string }>`select ${ID_A}::uuid as id`
+    const candidateDirect = jest.fn(async () => (await candidate.execute(db)).rows.map(({ id }) => id))
+    const searchDirect = jest.fn(async () => (await invalid.execute(db)).rows.map(({ entity_id }) => entity_id))
+
+    const reads = await runScopedIdReadBatch([
+      (readIds) => readIds(db, candidate, 'id', candidateDirect),
+      async (readIds) => {
+        await expect(readIds(db, invalid, 'entity_id', searchDirect)).rejects.toMatchObject({ code: '22P02' })
+        return [ID_B]
+      },
+    ])
+
+    expect(reads).toEqual([[ID_A], [ID_B]])
+    expect(candidateDirect).toHaveBeenCalledTimes(1)
+    expect(searchDirect).toHaveBeenCalledTimes(1)
+  })
 })

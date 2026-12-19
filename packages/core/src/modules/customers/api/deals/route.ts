@@ -318,6 +318,7 @@ export async function buildDealListFilters(
   ctx?: CrudCtx,
   expandedVocabulary?: DealStatusVocabulary,
   readScopedIds?: ScopedIdRead,
+  searchDeals = findMatchingEntityIdsBySearchTokensAcrossSources,
 ) {
   const filters: Record<string, unknown> = {}
   let remainingDealTypeRules = Object.entries(query).filter(([key, value]) =>
@@ -409,7 +410,7 @@ export async function buildDealListFilters(
 
   if (query.search) {
     const matchingIds = ctx
-      ? await findMatchingEntityIdsBySearchTokensAcrossSources({
+      ? await searchDeals({
           ctx,
           query: query.search,
           ...(readScopedIds ? { readScopedIds } : {}),
