@@ -58,6 +58,7 @@
       "customers.audit.resources.deal.fields.status": "Status",
       "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
       "customers.audit.resources.person.fields.twitter_url": "Twitter",
+      "customers.emailSummary.sentiment.neutral": "Neutral",
       "data_exit.list.columns.status": "Status",
       "design_system.foundations.spacing.sample.name": "Name",
       "design_system.foundations.typeset.status": "Status",

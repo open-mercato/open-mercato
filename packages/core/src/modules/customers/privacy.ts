@@ -34,6 +34,21 @@ export const privacy: PrivacyModuleDeclaration = {
       capabilities: ['export', 'erase'],
       identifierKinds: ['email', 'phone', 'person_id', 'tax_id'],
     },
+    {
+      id: 'customers.email_thread_summaries',
+      retentionPolicy: {
+        mode: 'derived_cleanup',
+        reason: 'AI summaries are a cache derived from email; purged on any erasure and regenerated on demand.',
+      },
+      subjectKinds: [],
+      tables: ['customer_email_thread_summaries'],
+      handler: 'customersEmailThreadSummaryPrivacyHandler',
+      eraseMode: 'delete',
+      erasePhase: 'post_erase',
+      supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['post_erase'],
+      derivedStores: ['customer_email_thread_summaries'],
+    },
   ],
   exemptTables: {
     customer_companies: { reason: 'Company entities; not a natural person' },
@@ -49,6 +64,7 @@ export const privacy: PrivacyModuleDeclaration = {
     customer_settings: { reason: 'Module settings; no personal data' },
     customer_tags: { reason: 'Tag catalog; no personal data' },
     customer_labels: { reason: 'Label catalog; no personal data' },
+    customer_email_thread_summary_epochs: { reason: 'Per-tenant erasure counter for the AI email summary cache; no personal data' },
   },
 }
 
