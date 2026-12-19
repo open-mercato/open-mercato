@@ -496,9 +496,14 @@ const reconcileRuleTreeCommand: CommandHandler<RuleTreeReconcileInput, { promoti
 // ---------------------------------------------------------------------------
 
 export type PromotionReorderConflict = { id: string; currentUpdatedAt: string }
-export type PromotionReorderResult = { updated: string[]; conflicts: PromotionReorderConflict[] }
+export type PromotionReorderResult = {
+  updated: string[]
+  conflicts: PromotionReorderConflict[]
+  updatedAtById: Record<string, string>
+}
 
 const promotionReorderOutputSchema = z.object({
+  updatedAtById: z.record(z.string().uuid(), z.string()),
   updated: z.array(z.string().uuid()),
   conflicts: z.array(z.object({ id: z.string().uuid(), currentUpdatedAt: z.string() })),
 })
@@ -508,9 +513,7 @@ const promotionReorderOutputSchema = z.object({
 // command deliberately does NOT wrap the loop in one transaction — each item's write is
 // flushed immediately after its own mutation (never leaving a pending scalar change across
 // a later item's query on the same `EntityManager`), so one item's conflict can never roll
-// back an already-committed sibling. The response shape (`{ updated, conflicts }`) is not
-// specified by the spec text for this multi-item case — this is this command's own
-// resolved choice, named to read naturally from the admin drag-sort UI.
+// back an already-committed sibling.
 const reorderPromotionsCommand: CommandHandler<PromotionOrderBatchInput, PromotionReorderResult> = {
   id: PROMOTION_REORDER_COMMAND_ID,
   outputSchema: promotionReorderOutputSchema,
@@ -525,6 +528,7 @@ const reorderPromotionsCommand: CommandHandler<PromotionOrderBatchInput, Promoti
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     const updated: string[] = []
+    const updatedAtById: Record<string, string> = {}
     const conflicts: PromotionReorderConflict[] = []
 
     for (const item of parsed.items) {
@@ -574,6 +578,7 @@ const reorderPromotionsCommand: CommandHandler<PromotionOrderBatchInput, Promoti
       promotion.order = item.order
       await em.flush()
       updated.push(promotion.id)
+      updatedAtById[promotion.id] = promotion.updatedAt.toISOString()
 
       await emitCrudSideEffects({
         dataEngine,
@@ -585,7 +590,7 @@ const reorderPromotionsCommand: CommandHandler<PromotionOrderBatchInput, Promoti
       })
     }
 
-    return { updated, conflicts }
+    return { updated, conflicts, updatedAtById }
   },
   buildLog: async ({ result }) => {
     const { translate } = await resolveTranslations()
