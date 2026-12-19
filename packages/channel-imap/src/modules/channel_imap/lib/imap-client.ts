@@ -78,6 +78,49 @@ export interface ImapFetchedMessage {
   flags?: string[]
 }
 
+/**
+ * Result of `fetchUidRange`. `skippedUids` are messages whose RFC822.SIZE is over
+ * `OM_CHANNEL_IMAP_MAX_MIME_BYTES`: never downloaded, and not offered again.
+ * `deferredUids` are messages left for the next call because the raw bytes of
+ * this call reached `OM_CHANNEL_IMAP_MAX_PAGE_BYTES`. Both lists are optional so
+ * a client that returns a plain array keeps satisfying the contract.
+ */
+export type ImapFetchResult = ImapFetchedMessage[] & { skippedUids?: number[]; deferredUids?: number[] }
+
+export interface ImapFetchUidRangeOptions {
+  limit?: number
+  mailbox?: string
+  expectedUidValidity?: number
+  /**
+   * Raw bytes the caller already holds in the current sync call. The page budget
+   * applies to the call as a whole, and a fetch that starts with bytes already
+   * held does not force its first message through.
+   */
+  heldBytes?: number
+}
+
+const IMAP_DEFAULT_MAX_MIME_BYTES = 50 * 1024 * 1024
+const IMAP_DEFAULT_MAX_PAGE_BYTES = 100 * 1024 * 1024
+
+/** `OM_CHANNEL_IMAP_MAX_MIME_BYTES` — cap for one raw message download. */
+export function resolveImapMaxMimeBytes(): number {
+  const raw = Number(process.env.OM_CHANNEL_IMAP_MAX_MIME_BYTES)
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw)
+  return IMAP_DEFAULT_MAX_MIME_BYTES
+}
+
+/** `OM_CHANNEL_IMAP_MAX_PAGE_BYTES` — raw message bytes one sync call may hold in memory. */
+export function resolveImapMaxPageBytes(): number {
+  const raw = Number(process.env.OM_CHANNEL_IMAP_MAX_PAGE_BYTES)
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw)
+  return IMAP_DEFAULT_MAX_PAGE_BYTES
+}
+
+/** Raw bytes held by a fetched batch, for callers that carry the page budget across fetches. */
+export function fetchedRawBytes(messages: ImapFetchedMessage[]): number {
+  return messages.reduce((sum, message) => sum + message.rawBody.byteLength, 0)
+}
+
 export interface ImapClient {
   connectAndValidate(options: ImapConnectionOptions): Promise<{ capabilities: string[] }>
   selectInbox(
@@ -86,8 +129,8 @@ export interface ImapClient {
   fetchUidRange(
     options: ImapConnectionOptions,
     range: string,
-    opts?: { limit?: number; mailbox?: string; expectedUidValidity?: number },
-  ): Promise<ImapFetchedMessage[]>
+    opts?: ImapFetchUidRangeOptions,
+  ): Promise<ImapFetchResult>
   /**
    * Run an IMAP `SEARCH` (with `UID` flag) and return matching UIDs.
    * Supports `OR FROM` chaining (server-side sender filter) and `SINCE` date
@@ -153,6 +196,12 @@ class ImapflowClient implements ImapClient {
       // providers (Gmail occasionally takes 5-10s), so allow 15s there too.
       connectionTimeout: options.connectTimeoutMs ?? 15_000,
       greetingTimeout: options.connectTimeoutMs ?? 15_000,
+      // Backstop for a server whose RFC822.SIZE understates the body it sends:
+      // imapflow refuses a literal over this size instead of buffering it. The
+      // response cap keeps room for large SEARCH / LIST answers when an operator
+      // lowers the per-message cap.
+      maxLiteralSize: resolveImapMaxMimeBytes(),
+      maxResponseSize: Math.max(resolveImapMaxMimeBytes(), IMAP_DEFAULT_MAX_MIME_BYTES) + IMAP_RESPONSE_FRAMING_BYTES,
     } as Record<string, unknown>)
     // Attach a defensive 'error' listener so tcp-level errors emitted on the
     // EventEmitter (e.g. socket reset during an idle lock) don't crash the
@@ -217,14 +266,15 @@ class ImapflowClient implements ImapClient {
   async fetchUidRange(
     options: ImapConnectionOptions,
     range: string,
-    opts: { limit?: number; mailbox?: string; expectedUidValidity?: number } = {},
-  ): Promise<ImapFetchedMessage[]> {
+    opts: ImapFetchUidRangeOptions = {},
+  ): Promise<ImapFetchResult> {
     const client = await this.openConnection(options)
-    const out: ImapFetchedMessage[] = []
+    const out: ImapFetchResult = []
     try {
-      const lock = await client.getMailboxLock(opts.mailbox ?? 'INBOX')
+      const mailbox = opts.mailbox ?? 'INBOX'
+      const lock = await client.getMailboxLock(mailbox)
       try {
-        assertSelectedUidValidity(client, opts.mailbox ?? 'INBOX', opts.expectedUidValidity)
+        assertSelectedUidValidity(client, mailbox, opts.expectedUidValidity)
         // `{ uid: true }` as the THIRD arg (FetchOptions) makes imapflow treat
         // `range` as a UID range. Without it the range is read as message-sequence
         // numbers, and a sequence range like "200:*" collapses to the single newest
@@ -232,20 +282,38 @@ class ImapflowClient implements ImapClient {
         // skip every other message that arrived in the same gap. The `uid: true` in
         // the SECOND arg (FetchQueryObject) is unrelated: it only asks to include the
         // UID field in each response row.
+        //
+        // Sizes are read first so a body is only downloaded when it fits the
+        // per-message cap and the call's byte budget.
+        const plan = await planSourceFetch(client, range, opts, mailbox)
+        if (plan.skippedUids.length > 0) out.skippedUids = plan.skippedUids
+        if (plan.deferredUids.length > 0) out.deferredUids = plan.deferredUids
+        if (plan.selectedUids.length === 0) return out
         const iterator = client.fetch(
-          range,
+          plan.selectedUids.join(','),
           { uid: true, source: true, internalDate: true, flags: true },
           { uid: true },
         )
+        const maxPageBytes = resolveImapMaxPageBytes()
+        let heldBytes = Math.max(0, opts.heldBytes ?? 0)
+        const received = new Set<number>()
         for await (const message of iterator) {
           if (!message.source) continue
+          const rawBody = Buffer.isBuffer(message.source) ? message.source : Buffer.from(message.source)
+          const uid = Number(message.uid)
           out.push({
-            uid: Number(message.uid),
-            rawBody: Buffer.isBuffer(message.source) ? message.source : Buffer.from(message.source),
+            uid,
+            rawBody,
             internalDate: message.internalDate ? new Date(message.internalDate) : undefined,
             flags: message.flags ? Array.from(message.flags as Iterable<string>) : undefined,
           })
-          if (opts.limit && out.length >= opts.limit) break
+          received.add(uid)
+          heldBytes += rawBody.byteLength
+          if (heldBytes >= maxPageBytes && received.size < plan.selectedUids.length) {
+            const pending = plan.selectedUids.filter((candidate) => !received.has(candidate))
+            out.deferredUids = [...pending, ...(out.deferredUids ?? [])]
+            break
+          }
         }
       } finally {
         lock.release()
@@ -441,6 +509,42 @@ export function classifyMailboxError(error: unknown): { code: 'not_found' | 'una
   return { code: notFound ? 'not_found' : 'unavailable', message: (text || 'Mailbox could not be read').slice(0, 200) }
 }
 
+const IMAP_RESPONSE_FRAMING_BYTES = 64 * 1024
+
+async function planSourceFetch(
+  client: ImapflowConnection,
+  range: string,
+  opts: ImapFetchUidRangeOptions,
+  mailbox: string,
+): Promise<{ selectedUids: number[]; skippedUids: number[]; deferredUids: number[] }> {
+  const maxMimeBytes = resolveImapMaxMimeBytes()
+  const maxPageBytes = resolveImapMaxPageBytes()
+  const startingBytes = Math.max(0, opts.heldBytes ?? 0)
+  const selectedUids: number[] = []
+  const skippedUids: number[] = []
+  const deferredUids: number[] = []
+  let plannedBytes = startingBytes
+  let seen = 0
+  for await (const message of client.fetch(range, { uid: true, size: true }, { uid: true })) {
+    const uid = Number(message.uid)
+    const size = Number(message.size ?? 0)
+    if (deferredUids.length > 0) {
+      deferredUids.push(uid)
+    } else if (size > maxMimeBytes) {
+      mailboxStatusLogger.warn('skipping an inbound message over the size cap', { mailbox, uid, bytes: size, maxBytes: maxMimeBytes })
+      skippedUids.push(uid)
+    } else if (plannedBytes + size <= maxPageBytes || (selectedUids.length === 0 && startingBytes === 0)) {
+      selectedUids.push(uid)
+      plannedBytes += size
+    } else {
+      deferredUids.push(uid)
+    }
+    seen += 1
+    if (opts.limit && seen >= opts.limit) break
+  }
+  return { selectedUids, skippedUids, deferredUids }
+}
+
 function extractCapabilityKeys(client: ImapflowConnection): string[] {
   // imapflow's `client.capabilities` is a `Map<string, boolean | string>`
   // (see imapflow/lib/imap-flow.js — `this.capabilities = new Map()`). The
@@ -466,7 +570,7 @@ interface ImapflowConnection {
   connect(): Promise<void>
   logout(): Promise<void>
   getMailboxLock(name: string): Promise<{ release(): void }>
-  fetch(range: string, query: Record<string, unknown>, options?: Record<string, unknown>): AsyncIterable<{ uid: number; source?: Buffer | string; internalDate?: Date | string; flags?: Iterable<string> }>
+  fetch(range: string, query: Record<string, unknown>, options?: Record<string, unknown>): AsyncIterable<{ uid: number; size?: number; source?: Buffer | string; internalDate?: Date | string; flags?: Iterable<string> }>
   append(mailbox: string, rawMessage: Buffer, flags?: string[]): Promise<void>
   list?(): Promise<ImapflowListEntry[]>
   status?(
