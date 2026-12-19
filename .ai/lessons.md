@@ -18,7 +18,7 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 
 ## Catalog
 
-- [Keep independent integration coverage free of optional fixtures](lessons/keep-independent-integration-coverage-free-of-optional-fixtures.md) — area:testing,integration; module:customer_accounts,cli; topic:module-dependencies,integration-discovery,fixtures
+- [Keep independent integration coverage free of optional fixtures](lessons/keep-independent-integration-coverage-free-of-optional-fixtures.md) — area:testing,integration; module:customer_accounts,cli,auth; topic:module-dependencies,integration-discovery,fixtures
 
 - [Measure selection and surface contrast in component previews](lessons/measure-selection-and-surface-contrast-in-component-previews.md) — area:testing; module:design_system; topic:contrast,component-previews,theme-isolation
 
