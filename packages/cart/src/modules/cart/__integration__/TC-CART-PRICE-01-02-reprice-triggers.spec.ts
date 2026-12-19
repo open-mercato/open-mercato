@@ -164,14 +164,12 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
       };
       expect(body.versionBumpReason).toBe('repricing');
       expect(body.priceChanges).toEqual([
-        expect.objectContaining({
-          reason: 'buyer_context_changed',
-          oldUnitPriceNet: '10',
-          newUnitPriceNet: '15',
-          oldUnitPriceGross: '12',
-          newUnitPriceGross: '18',
-        }),
+        expect.objectContaining({ reason: 'buyer_context_changed' }),
       ]);
+      expect(Number(body.priceChanges?.[0]?.oldUnitPriceNet)).toBe(10);
+      expect(Number(body.priceChanges?.[0]?.newUnitPriceNet)).toBe(15);
+      expect(Number(body.priceChanges?.[0]?.oldUnitPriceGross)).toBe(12);
+      expect(Number(body.priceChanges?.[0]?.newUnitPriceGross)).toBe(18);
       expect(body.cart.currencyCode).toBe('USD');
       expect(body.cart.locale).toBe('en');
 
@@ -211,18 +209,16 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
     const body = response.body as {
       cart: { currencyCode: string; locale: string; updatedAt: string };
       versionBumpReason?: string;
-      priceChanges?: Array<{ reason: string }>;
+      priceChanges?: Array<{ reason: string; oldUnitPriceNet: string; newUnitPriceNet: string; oldUnitPriceGross: string; newUnitPriceGross: string }>;
     };
     expect(body.versionBumpReason).toBe('repricing');
     expect(body.priceChanges).toEqual([
-      expect.objectContaining({
-        reason: 'buyer_context_changed',
-        oldUnitPriceNet: '10',
-        newUnitPriceNet: '11',
-        oldUnitPriceGross: '12',
-        newUnitPriceGross: '13.2',
-      }),
+      expect.objectContaining({ reason: 'buyer_context_changed' }),
     ]);
+    expect(Number(body.priceChanges?.[0]?.oldUnitPriceNet)).toBe(10);
+    expect(Number(body.priceChanges?.[0]?.newUnitPriceNet)).toBe(11);
+    expect(Number(body.priceChanges?.[0]?.oldUnitPriceGross)).toBe(12);
+    expect(Number(body.priceChanges?.[0]?.newUnitPriceGross)).toBe(13.2);
     expect(body.cart.locale).toBe('de');
     expect(body.cart.currencyCode).toBe('EUR');
 
@@ -264,12 +260,10 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
       };
       expect(body.versionBumpReason).toBe('repricing');
       expect(body.priceChanges).toEqual([
-        expect.objectContaining({
-          reason: 'buyer_context_changed',
-          newUnitPriceNet: '15',
-          newUnitPriceGross: '18',
-        }),
+        expect.objectContaining({ reason: 'buyer_context_changed' }),
       ]);
+      expect(Number(body.priceChanges?.[0]?.newUnitPriceNet)).toBe(15);
+      expect(Number(body.priceChanges?.[0]?.newUnitPriceGross)).toBe(18);
       expect(body.cart.currencyCode).toBe('USD');
       expect(body.cart.locale).toBe('de');
 

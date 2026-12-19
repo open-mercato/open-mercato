@@ -211,4 +211,33 @@ describe('SchedulerService.ensureModuleSchedule (#11109)', () => {
     await service.enable(defaultId)
     expect(rows.get(defaultId)?.isEnabled).toBe(true)
   })
+
+  it('ignores JSONB object key reordering in targetPayload and leaves cleared nextRunAt untouched on paused schedules', async () => {
+    const { service, rows, mockBullMQ } = makeInMemorySchedulerHarness()
+
+    await service.ensureModuleSchedule({
+      ...AI_CLEANUP_DECLARATION,
+      targetPayload: { retentionDays: 30, mode: 'prune' },
+    })
+    const stored = rows.get(AI_CLEANUP_DECLARATION.id)!
+    // Simulate Postgres jsonb returning keys in sorted order and a paused schedule with cleared nextRunAt.
+    stored.targetPayload = { mode: 'prune', retentionDays: 30 }
+    stored.isEnabled = false
+    stored.nextRunAt = null
+    const revisionBefore = stored.triggerRevision ?? 1
+    mockBullMQ.register.mockClear()
+    mockBullMQ.unregister.mockClear()
+
+    jest.setSystemTime(new Date('2026-12-19T12:04:00.000Z'))
+    await service.ensureModuleSchedule({
+      ...AI_CLEANUP_DECLARATION,
+      targetPayload: { retentionDays: 30, mode: 'prune' },
+    })
+
+    expect(stored.triggerRevision ?? 1).toBe(revisionBefore)
+    expect(stored.nextRunAt).toBeNull()
+    expect(stored.isEnabled).toBe(false)
+    expect(mockBullMQ.register).not.toHaveBeenCalled()
+    expect(mockBullMQ.unregister).not.toHaveBeenCalled()
+  })
 })

@@ -94,6 +94,27 @@ function sameCadence(
   )
 }
 
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJsonValue)
+  }
+  if (value !== null && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const entry = (value as Record<string, unknown>)[key]
+      if (entry !== undefined) {
+        sorted[key] = canonicalizeJsonValue(entry)
+      }
+    }
+    return sorted
+  }
+  return value
+}
+
+function stableJsonEqual(a: unknown, b: unknown): boolean {
+  return JSON.stringify(canonicalizeJsonValue(a ?? null)) === JSON.stringify(canonicalizeJsonValue(b ?? null))
+}
+
 export class SchedulerService {
   constructor(
     private em: () => EntityManager,
@@ -287,9 +308,13 @@ export class SchedulerService {
     let cadenceChanged = false
     let syncRequired = false
 
-    const activatesSchedule = !schedule
-      && nextSourceType === 'user'
-      && (registration.isEnabled ?? true)
+    const effectiveIsEnabled = schedule ? schedule.isEnabled : (registration.isEnabled ?? true)
+    const tenantChanged = schedule ? (schedule.tenantId || null) !== nextTenantId : false
+    const changedToUserSource = schedule ? schedule.sourceType !== 'user' && nextSourceType === 'user' : false
+    const activatesSchedule =
+      nextSourceType === 'user'
+      && effectiveIsEnabled
+      && (!schedule || tenantChanged || changedToUserSource)
 
     await withTenantActiveScheduleSlot(em, nextTenantId, activatesSchedule, () => {
       if (schedule) {
@@ -320,13 +345,13 @@ export class SchedulerService {
           || schedule.targetType !== registration.targetType
           || (schedule.targetQueue || null) !== nextQueue
           || (schedule.targetCommand || null) !== nextCommand
-          || JSON.stringify(schedule.targetPayload ?? null) !== JSON.stringify(nextPayload)
+          || !stableJsonEqual(schedule.targetPayload, nextPayload)
           || (schedule.requireFeature || null) !== nextRequireFeature
           || schedule.sourceType !== nextSourceType
           || (schedule.sourceModule || null) !== nextSourceModule
           || cadenceChanged
         )
-        const needsInitialNextRun = !schedule.nextRunAt
+        const needsInitialNextRun = schedule.isEnabled && !schedule.nextRunAt
         if (!metadataChanged && !executionChanged && !needsInitialNextRun) {
           return
         }
