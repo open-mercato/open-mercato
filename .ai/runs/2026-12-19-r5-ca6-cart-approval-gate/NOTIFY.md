@@ -15,3 +15,8 @@
 - Coordinator: CA8 #13312 merged; merged origin/main into the branch (merge commit, no history rewrite). Conflicts in the spec changelog (kept rev 10.18 above 10.17; added the missing 10.17 Revised entry), cart AGENTS.md (CA8 sentence + CA6 sentence), race-harness header and imports.
 - Step 2.6-merge-fix: CA8's `proposal.test.ts` fake container answers `customerGroupsService` with `undefined`.
 - Final gate recorded in final-gate-checks.md; failures are the pre-existing locale/sandbox/CPU-cap ones. Playwright deferred to CI (no app, shared DB only).
+
+## 2026-12-19T21:09:56Z — review and run end
+- Subagent delegation: one independent read-only reviewer of the diff (no blockers/majors; minors fixed in 2.7-review-fix).
+- om-auto-review-pr verdict: approve (comment review; self-approval blocked). PR flipped to ready; in-progress released.
+- PR: https://github.com/open-mercato/open-mercato/pull/13348
