@@ -23,8 +23,8 @@
 | 2 | 2.5 | Upgrade action assisted_selling.register-schedules with five locales | inline | done | 67d68e762e |
 | 2 | 2.6 | Privacy class erasure through the erase routine | inline | done | ab18b68bfc |
 | 2 | 2.7 | Declare scheduler as an optional module dependency with its capability label | inline | done | ee06fc047a |
-| 3 | 3.1 | Playwright TC-ASSIST-004 erasure triggers | inline | done | 827b9cff50 |
-| 3 | 3.2 | Playwright TC-ASSIST-005 schedules and upgrade action | inline | todo | — |
+| 3 | 3.1 | Playwright TC-ASSIST-004 erasure triggers | inline | done | 76487a51b8 |
+| 3 | 3.2 | Playwright TC-ASSIST-005 schedules and upgrade action | inline | done | 53e1d0f6ed |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-retention-erasure | inline | todo | — |
 
 ## Goal
