@@ -1896,6 +1896,14 @@ describe('server dev managed process exits', () => {
 })
 
 describe('server start managed process exits', () => {
+  const savedEnvironment = process.env
+  beforeEach(() => {
+    process.env = { ...savedEnvironment, TENANT_DATA_ENCRYPTION: 'no', OM_SERVER_HOSTNAME: ' 127.0.0.1 ' }
+  })
+  afterEach(() => {
+    process.env = savedEnvironment
+  })
+
   const originalAutoSpawnScheduler = process.env.AUTO_SPAWN_SCHEDULER
   const originalAutoSpawnWorkers = process.env.AUTO_SPAWN_WORKERS
   const originalLazy = process.env.OM_AUTO_SPAWN_WORKERS_LAZY
@@ -2197,6 +2205,7 @@ describe('server start managed process exits', () => {
 
     const { spawn } = await import('child_process')
     const allSpawnCalls = (spawn as jest.Mock).mock.calls.map((call) => call[1] as string[])
+    expect(allSpawnCalls.some(args => args.slice(1).join(' ') === 'start --hostname 127.0.0.1')).toBe(true)
     const queueWorkerSpawn = allSpawnCalls.find((args) => args.slice(1).join(' ') === 'queue worker --all')
     expect(queueWorkerSpawn).toBeUndefined()
 

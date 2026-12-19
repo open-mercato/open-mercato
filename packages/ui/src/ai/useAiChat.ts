@@ -106,6 +106,7 @@ export interface UseAiChatInput {
    * props at any time to reset the conversation.
    */
   conversationId?: string
+  initialIsOwner?: boolean
   /**
    * Runtime provider override (4b.2). Forwarded as `?provider=` query param
    * on every POST to the dispatcher. Undefined/null means use the agent's
@@ -161,6 +162,7 @@ export interface UseAiChatResult {
    * `false` for shared participants (read-only view), `null` while unresolved.
    */
   isOwner: boolean | null
+  isHydratingOwnership: boolean
   sendMessage: (input: string, files?: AiChatMessageFile[]) => Promise<void>
   cancel: () => void
   reset: () => void
@@ -942,17 +944,20 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
 
     async function hydrateFromServer(): Promise<void> {
       const transcriptResult = await loadAiServerTranscript(effectiveConversationId, { limit: 100 })
-      if (cancelled || latestStatusRef.current !== 'idle') return
+      if (cancelled) return
+      setOwnership({
+        conversationId: effectiveConversationId,
+        isOwner: transcriptResult.ok ? transcriptResult.data.conversation.isOwner ?? null : null,
+      })
+      if (latestStatusRef.current !== 'idle') return
 
       if (transcriptResult.ok) {
         const transcript = transcriptResult.data
-        if (typeof transcript.conversation.isOwner === 'boolean') {
-          setIsOwner(transcript.conversation.isOwner)
-        }
+
         const serverMessages = transcript.messages
           .map(serverMessageToChatMessage)
           .filter((message): message is AiChatMessage => message !== null)
-        if (serverMessages.length > 0 || !localCandidate || localCandidate.messages.length === 0) {
+        if (transcript.conversation.isOwner === false || serverMessages.length > 0 || !localCandidate?.messages.length) {
           updateMessages(serverMessages)
           if (serverMessages.length > 0) persistSnapshot(serverMessages, true)
           return
@@ -987,7 +992,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
         return
       }
 
-      if (hasImportMarker(agent, effectiveConversationId)) return
+      if (input.initialIsOwner === false || hasImportMarker(agent, effectiveConversationId)) return
       const imported = await importAiLocalConversation({
         agentId: agent,
         conversationId: effectiveConversationId,
@@ -1002,7 +1007,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     return () => {
       cancelled = true
     }
-  }, [agent, effectiveConversationId, persistKey, persistSnapshot, updateMessages])
+  }, [agent, effectiveConversationId, input.initialIsOwner, persistKey, persistSnapshot, updateMessages])
 
   const setStatus = React.useCallback((next: 'idle' | 'submitting' | 'streaming') => {
     if (mountedRef.current) {
@@ -1018,7 +1023,10 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
   >(null)
 
   const [lastLoopTrace, setLastLoopTrace] = React.useState<LoopTracePanelTrace | null>(null)
-  const [isOwner, setIsOwner] = React.useState<boolean | null>(null)
+  const [ownership, setOwnership] = React.useState<{ conversationId: string; isOwner: boolean | null } | null>(null)
+  const isOwner = (ownership?.conversationId === effectiveConversationId ? ownership.isOwner : null)
+    ?? input.initialIsOwner ?? null
+  const isHydratingOwnership = Boolean(conversationIdInput) && ownership?.conversationId !== effectiveConversationId
 
   const abortRef = React.useRef<AbortController | null>(null)
   const onErrorRef = React.useRef(onError)
@@ -1065,7 +1073,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
   const sendMessage = React.useCallback(
     async (textInput: string, files?: AiChatMessageFile[]) => {
       const trimmed = textInput.trim()
-      if (!trimmed) return
+      if (!trimmed || isOwner === false || isHydratingOwnership) return
       if (abortRef.current) {
         abortRef.current.abort()
       }
@@ -1142,15 +1150,21 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
 
       if (!response.ok) {
         const envelope = await readErrorEnvelope(response)
-        if (mountedRef.current) {
-          setLastResponseDebug({ status: response.status, text: envelope.message })
+        const denied = response.status === 403 && envelope.code === 'conversation_read_only'
+        if (denied && abortRef.current !== controller) return
+        if (!denied || effectiveConversationIdRef.current === effectiveConversationId) {
+          if (mountedRef.current) {
+            if (denied) setOwnership({ conversationId: effectiveConversationId, isOwner: false })
+            setLastResponseDebug({ status: response.status, text: envelope.message })
+          }
+          emitError(envelope)
         }
-        emitError(envelope)
         writeSessionStreamState(sessionStorageKey, false)
         setStatus('idle')
-        updateMessages((current) => current.filter((entry) => entry.id !== assistantId), {
-          persistWhenUnmounted: true,
-        })
+        updateMessages(
+          (current) => current.filter((entry) => entry.id !== assistantId && (!denied || entry.id !== userMessage.id)),
+          { persistWhenUnmounted: true },
+        )
         abortRef.current = null
         return
       }
@@ -1310,7 +1324,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
         setStatus('idle')
       }
     },
-    [agent, apiPath, attachmentIds, debug, effectiveConversationId, emitError, messages, modelOverride, pageContext, providerOverride],
+    [agent, apiPath, attachmentIds, debug, effectiveConversationId, emitError, isHydratingOwnership, isOwner, messages, modelOverride, pageContext, providerOverride],
   )
 
   React.useEffect(() => {
@@ -1369,6 +1383,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     conversationId: effectiveConversationId,
     lastLoopTrace,
     isOwner,
+    isHydratingOwnership,
     sendMessage,
     cancel,
     reset,

@@ -148,6 +148,7 @@ describe('<AiChat> unmount-mid-stream persistence (issue #1816)', () => {
     )
 
     const textarea = screen.getByLabelText('Message composer') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.closest('form')).not.toHaveClass('hidden'))
     fireEvent.change(textarea, { target: { value: 'hello' } })
     await act(async () => {
       fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
@@ -187,6 +188,7 @@ describe('<AiChat> unmount-mid-stream persistence (issue #1816)', () => {
     )
 
     const textarea = screen.getByLabelText('Message composer') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.closest('form')).not.toHaveClass('hidden'))
     fireEvent.change(textarea, { target: { value: 'how are you' } })
     await act(async () => {
       fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
@@ -228,6 +230,7 @@ describe('<AiChat> unmount-mid-stream persistence (issue #1816)', () => {
     )
 
     const textarea = screen.getByLabelText('Message composer') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.closest('form')).not.toHaveClass('hidden'))
     fireEvent.change(textarea, { target: { value: 'answer later' } })
     await act(async () => {
       fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
@@ -261,6 +264,7 @@ describe('<AiChat> unmount-mid-stream persistence (issue #1816)', () => {
     )
 
     const textarea = screen.getByLabelText('Message composer') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.closest('form')).not.toHaveClass('hidden'))
     fireEvent.change(textarea, { target: { value: 'keep working' } })
     await act(async () => {
       fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })

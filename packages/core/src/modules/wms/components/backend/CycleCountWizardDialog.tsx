@@ -89,6 +89,7 @@ type CycleCountFormState = {
   locationId: string
   catalogVariantId: string
   lotId: string
+  serialNumber: string
   countedQuantity: number
   setupNotes: string
   countNotes: string
@@ -106,6 +107,7 @@ const EMPTY_FORM: CycleCountFormState = {
   locationId: '',
   catalogVariantId: '',
   lotId: '',
+  serialNumber: '',
   countedQuantity: 0,
   setupNotes: '',
   countNotes: '',
@@ -637,6 +639,7 @@ export function CycleCountWizardDialog({
       locationId,
       catalogVariantId,
       lotId: form.lotId.trim() || null,
+      serialNumber: form.serialNumber,
     })
       .then((value) => {
         if (!cancelled) {
@@ -678,6 +681,7 @@ export function CycleCountWizardDialog({
   }, [
     form.catalogVariantId,
     form.locationId,
+    form.serialNumber,
     form.lotId,
     form.warehouseId,
     open,
@@ -825,6 +829,7 @@ export function CycleCountWizardDialog({
         locationId: parsed.data.locationId,
         catalogVariantId: parsed.data.catalogVariantId,
         lotId: parsed.data.lotId ?? null,
+        serialNumber: form.serialNumber,
       })
       setSystemOnHand(onHand)
       setStep(3)
@@ -909,12 +914,13 @@ export function CycleCountWizardDialog({
         referenceId,
         performedBy: form.assigneeId.trim() || access.userId,
       }
+      if (form.serialNumber.trim()) payload.serialNumber = form.serialNumber.trim()
       if (form.lotId.trim()) payload.lotId = form.lotId.trim()
       if (notes || Object.values(setupMetadata).some((value) => value !== null && value !== 0)) {
         payload.metadata = { notes: notes || undefined, setup: setupMetadata }
       }
 
-      await runMutation({
+      const posted = await runMutation({
         operation: async () => {
           const call = await apiCall<{
             ok?: boolean
@@ -950,7 +956,7 @@ export function CycleCountWizardDialog({
         mutationPayload: payload,
       })
 
-      const deltaLabel = formatSignedQuantity(variance)
+      const deltaLabel = formatSignedQuantity(Number(posted?.adjustmentDelta ?? variance))
       flash(
         t('wms.backend.inventory.cycleCount.flash.success', 'Cycle count posted ({delta})', {
           delta: deltaLabel,
@@ -1657,6 +1663,17 @@ export function CycleCountWizardDialog({
                         />
                       </FormField>
                     </div>
+
+                    <FormField
+                      label={t('wms.backend.inventory.cycleCount.form.serial', 'Serial number')}
+                    >
+                      <Input
+                        value={form.serialNumber}
+                        maxLength={120}
+                        disabled={submitting}
+                        onChange={(event) => patchForm({ serialNumber: event.target.value })}
+                      />
+                    </FormField>
 
                     <FormField
                       label={t('wms.backend.inventory.cycleCount.form.counted', 'Counted')}

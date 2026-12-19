@@ -115,6 +115,17 @@ function resolveLineDiscountTotal(
   return line.discountAmountBasis === 'line' ? amount : amount * quantity
 }
 
+export function deriveGrossUnitPriceForDiscountedLine(result: SalesLineCalculationResult) {
+  const { line } = result
+  if (line.unitPriceNet == null || result.discountAmount <= 0) return null
+  const unitNet = toNumber(line.unitPriceNet)
+  const rate = toNumber(line.taxRate) / 100
+  const subtotal = Math.max(unitNet * toNumber(line.quantity) - result.discountAmount, 0)
+  const tax = round(subtotal * rate)
+  if (result.netAmount !== round(subtotal) || result.taxAmount !== tax || result.grossAmount !== round(subtotal + tax)) return null
+  return round(unitNet * (1 + rate))
+}
+
 function buildBaseLineResult(line: SalesLineSnapshot): SalesLineCalculationResult {
   const quantity = Math.max(toNumber(line.quantity, 0), 0)
   const taxRate = toNumber(line.taxRate, 0) / 100

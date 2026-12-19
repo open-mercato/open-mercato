@@ -11,6 +11,8 @@ export async function register(): Promise<void> {
     const { assertJwtSecretPolicy } = await import('@open-mercato/shared/lib/auth/jwt')
     try {
       assertJwtSecretPolicy()
+      const { assertTenantEncryptionKeyConfigured } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+      assertTenantEncryptionKeyConfigured()
     } catch (err) {
       // Next.js reports a throwing instrumentation hook as an unhandled rejection and then leaves
       // the process running, answering 500s — an orchestrator would read that container as healthy

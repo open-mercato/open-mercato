@@ -80,11 +80,7 @@ describe('kms timeout handling', () => {
     delete process.env.VAULT_ADDR
     delete process.env.VAULT_TOKEN
 
-    const service = createKmsService()
-    const dek = await service.createTenantDek('tenant-auth-only')
-
-    expect(service.isHealthy()).toBe(false)
-    expect(dek).toBeNull()
+    expect(() => createKmsService()).toThrow('no key source is configured')
   })
 
   it('never prints the explicit fallback secret or a deterministic verifier in the banner', () => {

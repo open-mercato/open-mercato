@@ -7,6 +7,23 @@ import { render, screen, within } from '@testing-library/react'
 import PrivacyPage from '../modules/content/frontend/privacy/page'
 import TermsPage from '../modules/content/frontend/terms/page'
 
+const mockGetAuthFromCookies = jest.fn()
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromCookies: () => mockGetAuthFromCookies(),
+}))
+
+it.each([PrivacyPage, TermsPage])('omits login links for a staff session on %p', async (page) => {
+  mockGetAuthFromCookies.mockResolvedValueOnce({ sub: 'staff' })
+  const { container } = render(await page())
+  expect(container.querySelector('a[href="/login"]')).toBeNull()
+})
+
+it('retains the login link for anonymous users', async () => {
+  mockGetAuthFromCookies.mockResolvedValueOnce(null)
+  const { container } = render(await PrivacyPage())
+  expect(container.querySelector('a[href="/login"]')).not.toBeNull()
+})
+
 function isOpenMercatoPlatformLink(href: string | null): boolean {
   if (typeof href !== 'string' || href.trim().length === 0) {
     return false
@@ -32,8 +49,8 @@ jest.mock('next/link', () => {
 jest.mock('next/image', () => (props: any) => <img alt={props.alt} {...props} />)
 
 describe('PrivacyPage', () => {
-  beforeEach(() => {
-    render(<PrivacyPage />)
+  beforeEach(async () => {
+    render(await PrivacyPage())
   })
 
   it('renders "Privacy Policy" as the page title', () => {
@@ -80,8 +97,8 @@ describe('PrivacyPage', () => {
 })
 
 describe('TermsPage', () => {
-  beforeEach(() => {
-    render(<TermsPage />)
+  beforeEach(async () => {
+    render(await TermsPage())
   })
 
   it('renders "Terms of Service" as the page title', () => {

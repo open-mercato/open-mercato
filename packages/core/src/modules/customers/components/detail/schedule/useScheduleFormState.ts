@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { resolveTaskTitle } from '../taskTitle'
 import type { ActivityType } from './fieldConfig'
 import { isDateRequired } from './fieldConfig'
 
@@ -166,7 +167,7 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
         // Edit mode: populate from existing interaction
         const resolvedType = (editData.interactionType as ActivityType) ?? 'meeting'
         setActivityType(resolvedType)
-        setTitle(editData.title ?? '')
+        setTitle(resolvedType === 'task' ? resolveTaskTitle(editData.title, editData.body) : editData.title ?? '')
         // `scheduledAt` is the canonical term of anything that was ever planned, so it
         // wins whenever it is set: the save path recomputes `scheduledAt` from these
         // seeded date/time fields, and seeding from `occurredAt` first silently

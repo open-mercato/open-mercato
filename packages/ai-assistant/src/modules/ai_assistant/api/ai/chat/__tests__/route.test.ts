@@ -227,6 +227,35 @@ describe('POST /api/ai/chat', () => {
     expect(json.code).toBe('agent_unknown')
   })
 
+  it('returns 403 conversation_read_only and does not invoke runAiAgentText when createOrGet throws AiChatConversationAccessError', async () => {
+    seedAgentRegistryForTests([
+      makeAgent({
+        id: 'customers.assistant',
+        moduleId: 'customers',
+      }),
+    ])
+    const accessError = new Error('Conversation is not accessible to the caller.')
+    accessError.name = 'AiChatConversationAccessError'
+    createOrGetConversationMock.mockRejectedValueOnce(accessError)
+
+    const response = await POST(
+      buildRequest({
+        agent: 'customers.assistant',
+        body: {
+          conversationId: 'conv-other-user',
+          messages: [{ id: 'msg-user-1', role: 'user', content: 'Trying to reply to shared chat' }],
+        },
+      }) as Parameters<typeof POST>[0],
+    )
+
+    expect(response.status).toBe(403)
+    const json = await response.json()
+    expect(json.code).toBe('conversation_read_only')
+    expect(runAiAgentTextMock).not.toHaveBeenCalled()
+    expect(appendConversationMessageMock).not.toHaveBeenCalled()
+  })
+
+
   it('returns 403 when the agent requires features the user lacks', async () => {
     seedAgentRegistryForTests([
       makeAgent({

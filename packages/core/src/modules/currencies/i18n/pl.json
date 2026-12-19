@@ -6,6 +6,7 @@
   "currencies.create.title": "Utwórz Walutę",
   "currencies.currencies.update": "Aktualizuj walutę",
   "currencies.edit.title": "Edytuj Walutę",
+  "currencies.errors.codeChangeHasRates": "Nie można zmienić kodu tej waluty, dopóki używają go aktywne kursy wymiany. Najpierw usuń lub dezaktywuj te kursy wymiany.",
   "currencies.exchange_rates.update": "Aktualizuj kurs wymiany",
   "currencies.fetch.description": "Zarządzaj automatycznym pobieraniem kursów walut od zewnętrznych dostawców",
   "currencies.fetch.disabled": "Wyłączony",

@@ -41,3 +41,9 @@ describe('compileToDnf complexity cap', () => {
     expect(() => normalizeFilters(filter)).toThrow(AdvancedFilterComplexityError)
   })
 })
+
+test('an empty alternative makes the OR true without removing outer restrictions', () => {
+  expect(normalizeFilters({ $or: [{}, { name: 'item' }] })).toEqual([])
+  expect(normalizeFilters({ tenantId: 'tenant', $or: [{}, { name: 'item' }] }))
+    .toEqual(normalizeFilters({ tenantId: 'tenant' }))
+})

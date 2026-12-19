@@ -92,26 +92,33 @@ export function GroupPickerField({ value, onChange, disabled }: CustomFieldProps
   const t = useT()
   const labelId = React.useId()
   const currentId = typeof value === 'string' ? value.trim() : ''
-  const [unknownId, setUnknownId] = React.useState<string | null>(null)
-  const [isLoading, setIsLoading] = React.useState(false)
+  const [resolved, setResolved] = React.useState<{ id: string; group: RemoteGroup | null } | null>(null)
+  const isLoading = Boolean(currentId) && resolved?.id !== currentId
 
   React.useEffect(() => {
     let cancelled = false
     if (!currentId) {
-      setUnknownId(null)
-      setIsLoading(false)
+      setResolved(null)
       return
     }
-    setIsLoading(true)
-    lookupGroup(currentId).then((group) => {
-      if (cancelled) return
-      setUnknownId(group ? null : currentId)
-      setIsLoading(false)
+    void lookupGroup(currentId).then((group) => {
+      if (!cancelled) setResolved({ id: currentId, group })
     })
     return () => {
       cancelled = true
     }
   }, [currentId])
+
+  const unknownId = currentId && !isLoading && !resolved?.group ? currentId : null
+  const seedOptions = React.useMemo(() => {
+    if (!currentId || isLoading) return undefined
+    const option = resolved?.group && mapGroup(resolved.group, t)
+    return [option || {
+      value: currentId,
+      label: t('customer_groups.widgets.groupPicker.unknownGroupLabel', 'Deleted or unknown group'),
+    }]
+  }, [currentId, isLoading, resolved, t])
+  const loadSuggestions = React.useCallback((query?: string) => loadGroups(query, '20', t), [t])
 
   return (
     <div className="space-y-2" data-crud-field-id="customerGroupId" role="group" aria-labelledby={labelId}>
@@ -119,16 +126,14 @@ export function GroupPickerField({ value, onChange, disabled }: CustomFieldProps
         {t('customer_groups.widgets.groupPicker.label', 'Customer group')}
       </Label>
       <ComboboxInput
-        value={currentId}
+        value={isLoading ? '' : currentId}
         onChange={(next) => onChange(next || null)}
         disabled={disabled || isLoading}
         allowCustomValues={false}
         placeholder={t('customer_groups.widgets.groupPicker.placeholder', 'Search customer groups…')}
-        loadSuggestions={(query) => loadGroups(query, '20', t)}
-        resolveLabel={async (id) => {
-          const group = await lookupGroup(id)
-          return group ? mapGroup(group, t)?.label ?? id : id
-        }}
+        clearable
+        seedOptions={seedOptions}
+        loadSuggestions={loadSuggestions}
       />
       {unknownId ? (
         <Tag variant="error" dot>

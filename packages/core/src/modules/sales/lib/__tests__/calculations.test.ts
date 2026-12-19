@@ -22,6 +22,7 @@ const mockLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLog
 import {
   calculateDocumentTotals,
   calculateLine,
+  deriveGrossUnitPriceForDiscountedLine,
   rebuildDocumentResult,
   registerSalesTotalsCalculator,
 } from '../calculations'
@@ -612,6 +613,17 @@ describe('buildBaseLineResult net amount reconciliation (issue #5644)', () => {
     currencyCode: 'USD',
     unitPriceNet: 100,
     ...overrides,
+  })
+
+  it.each(['order', 'quote'] as const)('preserves the pre-discount gross unit price on a %s', async (documentKind) => {
+    const result = await calculateLine({
+      documentKind,
+      line: callerLine({ taxRate: 20, discountPercent: 10 }),
+      context: baseContext,
+    })
+    expect(result.grossAmount).toBe(216)
+    expect(deriveGrossUnitPriceForDiscountedLine(result)).toBe(120)
+    expect(deriveGrossUnitPriceForDiscountedLine({ ...result, taxAmount: 0 })).toBeNull()
   })
 
   it('keeps the computed net amount and warns when a supplied totalNetAmount diverges', async () => {

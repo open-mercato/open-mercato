@@ -663,6 +663,7 @@
   "agent_orchestrator.evalRuns.verdict.failed": "Fail",
   "agent_orchestrator.evalRuns.verdict.passed": "Pass",
   "agent_orchestrator.evalRuns.verdict.skipped": "Skipped",
+  "agent_orchestrator.facts.deal": "Deal",
   "agent_orchestrator.files.contextEstimate": "Context estimate",
   "agent_orchestrator.files.copied": "File copied to clipboard.",
   "agent_orchestrator.files.copy": "Copy",

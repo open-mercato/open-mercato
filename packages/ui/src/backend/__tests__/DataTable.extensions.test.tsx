@@ -200,6 +200,25 @@ describe('DataTable extensions', () => {
     queryClient.clear()
   })
 
+  it('only adds an injected action to rows matching its visibility predicate', () => {
+    const action = {
+      id: 'review', label: 'Review', onSelect: jest.fn(),
+      isVisible: (row: { id: string }) => row.id === 'r1',
+    }
+    useInjectionDataWidgetsMock.mockImplementation((spotId: string) => ({
+      widgets: spotId.endsWith(':row-actions') ? [{ metadata: { id: 'test.review' }, rowActions: [action] }] : [],
+      isLoading: false, error: null,
+    }))
+    const rendered = renderTable({
+      columns: [{ accessorKey: 'name', header: 'Name' }],
+      data: [{ id: 'r1', name: 'Alice' }, { id: 'r2', name: 'Bob' }],
+      injectionSpotId: 'data-table:customers.people',
+    })
+    expect(screen.getByText('Alice').closest('tr')?.querySelector('button')).toBeTruthy()
+    expect(screen.getByText('Bob').closest('tr')?.querySelector('button')).toBeNull()
+    rendered.cleanupQueryClient()
+  })
+
   it('allows filter-scope bulk actions without selected rows and forwards injection context', async () => {
     const onExecute = jest.fn(async () => ({ ok: true }))
     useInjectionDataWidgetsMock.mockImplementation((spotId: string) => {
