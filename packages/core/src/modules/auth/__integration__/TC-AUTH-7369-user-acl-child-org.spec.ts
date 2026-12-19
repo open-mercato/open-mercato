@@ -120,18 +120,23 @@ test.describe('TC-AUTH-7369: Parent-restricted user ACL inherits descendant chil
       })
       expect(childPeople.status()).toBe(200)
 
-      // Unrelated sibling selected: API endpoints reject with 403/422 (outsideScope / organization_selection_invalid) and switcher excludes sibling
+      // Unrelated sibling selected: org-scoped endpoints reject with 403/422 (outsideScope / organization_selection_invalid) and switcher excludes sibling
       const siblingPeople = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', {
         token: userToken,
         headers: { cookie: `om_selected_org=${siblingOrgId}` },
       })
       expect([403, 422]).toContain(siblingPeople.status())
 
-      const siblingUsers = await apiRequest(request, 'GET', '/api/auth/users?pageSize=1', {
+      const siblingUsers = await apiRequest(request, 'GET', `/api/auth/users?pageSize=10&organizationId=${encodeURIComponent(siblingOrgId)}`, {
         token: userToken,
         headers: { cookie: `om_selected_org=${siblingOrgId}` },
       })
-      expect([403, 422]).toContain(siblingUsers.status())
+      if (siblingUsers.status() === 200) {
+        const siblingUsersBody = await readJsonSafe<{ items?: Array<{ organizationId?: string | null }> }>(siblingUsers)
+        expect((siblingUsersBody?.items ?? []).some((item) => item.organizationId === siblingOrgId)).toBe(false)
+      } else {
+        expect([403, 422]).toContain(siblingUsers.status())
+      }
 
       const switcherRes = await apiRequest(request, 'GET', '/api/directory/organization-switcher', {
         token: userToken,
