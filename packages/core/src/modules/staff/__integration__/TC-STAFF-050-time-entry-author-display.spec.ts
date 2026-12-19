@@ -107,7 +107,7 @@ test.describe('TC-STAFF-050: time entry author display and taskless timer edit',
 
       await login(page, 'admin')
       await page.goto(`/backend/staff/time-tracking/entries?ids=${encodeURIComponent(entryId as string)}`)
-      const row = page.getByText(note).first()
+      const row = page.locator('tbody tr').getByText(note).first()
       await expect(row).toBeVisible({ timeout: 20_000 })
       await row.click()
 
