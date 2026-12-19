@@ -370,6 +370,52 @@ describe('useNotificationActions guarded mutations', () => {
     expect(setUnreadCount).not.toHaveBeenCalled()
   })
 
+  it('does not double-decrement unreadCount when an unread notification is dismissed while its action is in flight (#7556)', async () => {
+    const React = await import('react')
+    let resolveAction!: (value: { ok: boolean; result: Record<string, unknown> }) => void
+    apiCallMock.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveAction = resolve
+      }),
+    )
+
+    const { result } = renderHook(() => {
+      const [items, setItems] = React.useState<NotificationDto[]>([
+        makeNotification('n1', 'unread'),
+        makeNotification('n2', 'unread'),
+      ])
+      const [unreadCount, setUnreadCount] = React.useState(2)
+      const actions = useNotificationActions(items, setItems, setUnreadCount)
+      return { items, unreadCount, actions }
+    })
+
+    let actionPromise!: Promise<{ href?: string }>
+    await act(async () => {
+      actionPromise = result.current.actions.executeAction('n1', 'approve')
+    })
+
+    await act(async () => {
+      await result.current.actions.dismiss('n1')
+    })
+    expect(result.current.unreadCount).toBe(1)
+
+    await act(async () => {
+      resolveAction({ ok: true, result: { ok: true } })
+      await actionPromise
+    })
+    expect(result.current.unreadCount).toBe(1)
+
+    apiCallOrThrowMock.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, status: 'actioned', actionTaken: 'approve', readAt: '2026-12-19T10:00:00.000Z' },
+    })
+    await act(async () => {
+      await result.current.actions.undoDismiss()
+    })
+    expect(result.current.unreadCount).toBe(1)
+    expect(result.current.items.find((n) => n.id === 'n1')?.status).toBe('actioned')
+  })
+
   it('routes markAllRead through the guarded mutation path', async () => {
     const { result } = renderActions([makeNotification('n1')])
     await act(async () => {

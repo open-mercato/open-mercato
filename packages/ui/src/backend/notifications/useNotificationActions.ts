@@ -56,6 +56,8 @@ export function useNotificationActions(
 ): NotificationActionsResult {
   const markAsReadRef = React.useRef<(id: string) => Promise<void>>(async () => {})
   const dismissRef = React.useRef<(id: string) => Promise<void>>(async () => {})
+  const notificationsRef = React.useRef<NotificationDto[]>(notifications)
+  notificationsRef.current = notifications
   const [dismissUndo, setDismissUndo] = React.useState<NotificationDismissUndoState>(null)
   const dismissUndoTimerRef = React.useRef<number | null>(null)
 
@@ -99,6 +101,7 @@ export function useNotificationActions(
     })
 
     if (result.ok) {
+      const current = notificationsRef.current.find((n) => n.id === id)
       setNotifications((prev) =>
         prev.map((n) =>
           n.id === id ? { ...n, status: 'actioned', actionTaken: actionId } : n,
@@ -116,12 +119,14 @@ export function useNotificationActions(
             }
           : prev,
       )
-      setUnreadCount((prev) => Math.max(0, prev - 1))
+      if (current?.status === 'unread') {
+        setUnreadCount((prev) => Math.max(0, prev - 1))
+      }
     } else if (
       result.status === 409 &&
       result.result?.code === NOTIFICATION_ACTION_ALREADY_EXECUTED_ERROR_CODE
     ) {
-      const notification = notifications.find((n) => n.id === id)
+      const current = notificationsRef.current.find((n) => n.id === id)
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, status: 'actioned' } : n)),
       )
@@ -136,7 +141,7 @@ export function useNotificationActions(
             }
           : prev,
       )
-      if (notification?.status === 'unread') {
+      if (current?.status === 'unread') {
         setUnreadCount((prev) => Math.max(0, prev - 1))
       }
     } else {

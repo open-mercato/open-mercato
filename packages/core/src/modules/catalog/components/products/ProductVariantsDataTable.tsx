@@ -71,7 +71,7 @@ export function ProductVariantsDataTable({
       {
         id: "sku",
         accessorKey: "sku",
-        header: "SKU",
+        header: t("catalog.products.table.sku", "SKU"),
         cell: ({ row }) => {
           const sku = row.original.sku || "—";
           return (
