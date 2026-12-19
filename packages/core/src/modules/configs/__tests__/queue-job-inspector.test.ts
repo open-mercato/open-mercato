@@ -370,9 +370,9 @@ describe('inspectRecentJobs — producer envelopes, redaction and audit scope (#
       context: { returnedCount: 4, returnedJobs: [cases[0]] },
     })
     expect(sibling).toMatchObject({ tenantId, organizationId: siblingOrg, actorUserId: null })
-    expect(sibling.context).toEqual({ returnedJobs: [cases[1]] })
+    expect(sibling.context).toEqual({ returnedJobs: [{ id: 'sibling-job' }] })
     expect(foreign).toMatchObject({ tenantId: foreignTenant, organizationId: foreignOrg, actorUserId: null })
-    expect(foreign.context).toEqual({ returnedJobs: [cases[2], cases[3]] })
+    expect(foreign.context).toEqual({ returnedJobs: [{ id: 'foreign-job' }, { id: 'foreign-job-2' }] })
   })
 
   it('omits a foreign direct id from the actor summary', async () => {
@@ -383,7 +383,8 @@ describe('inspectRecentJobs — producer envelopes, redaction and audit scope (#
 
     const [summary, owner] = audit.logMany.mock.calls[0][0]
     expect(summary.context).toMatchObject({ id: null, returnedJobs: [] })
-    expect(owner.context).toEqual({ returnedJobs: [{ id: 'foreign', tenantId: foreignTenant, organizationId: null }] })
+    expect(owner).toMatchObject({ tenantId: foreignTenant, organizationId: null })
+    expect(owner.context).toEqual({ returnedJobs: [{ id: 'foreign' }] })
   })
 
   it('uses verified events queue options to read an own-tenant event with nested payload scope', async () => {

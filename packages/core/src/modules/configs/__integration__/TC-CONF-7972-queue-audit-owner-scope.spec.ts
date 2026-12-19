@@ -85,7 +85,7 @@ test('only each data owner sees its job identifiers after a cross-tenant inspect
     expect(localAudit).toMatchObject({ ...localScope, context: { returnedJobs: [{ id: localId, ...localScope }] } })
     expect(JSON.stringify(localRows)).not.toContain(ownerId)
     expect(ownerAudit).toMatchObject({ ...ownerScope, actorUserId: null })
-    expect(ownerAudit?.context).toEqual({ returnedJobs: [{ id: ownerId, ...ownerScope }] })
+    expect(ownerAudit?.context).toEqual({ returnedJobs: [{ id: ownerId }] })
     expect(JSON.stringify(ownerRows)).not.toContain(localId)
     expect(JSON.stringify([...localRows, ...ownerRows])).not.toContain(note)
   } finally {

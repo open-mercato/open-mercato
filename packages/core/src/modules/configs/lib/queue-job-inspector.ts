@@ -211,7 +211,7 @@ function buildAuditRows(opts: InspectRecentJobsOptions, jobs: InspectedJobDto[],
       tenantId,
       organizationId,
       actorUserId: null,
-      context: { returnedJobs: ids.map((id) => ({ id, tenantId, organizationId })) },
+      context: { returnedJobs: ids.map((id) => ({ id })) },
     })),
   ]
 }
