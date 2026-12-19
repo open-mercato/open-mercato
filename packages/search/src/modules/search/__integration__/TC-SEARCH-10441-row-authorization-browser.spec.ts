@@ -772,6 +772,9 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
         await expect(panel.getByRole('option').first()).toContainText(arm.allowedAddrSecret)
         await expect(panel).not.toContainText(arm.deniedAddrSecret)
 
+        await panel.getByRole('option').first().click()
+        await page.waitForURL(new RegExp(`${escapeRegex(arm.expectedUrlPrefix)}$`), { timeout: 15_000 })
+
         // Minimal topbar-only readers lack search.view and must be refused by hybrid search without leakage.
         for (const [query, deniedSecret] of [
           [noteToken, arm.deniedNoteSecret],
@@ -865,6 +868,7 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
       await plInput.fill('a')
       const plPanel = plPage.locator('#topbar-search-results')
       await expect(plPanel).toBeVisible()
+      await expect(plPanel).toContainText(/Wpisz co najmniej \d+ znak/i)
       await expect(plPanel).not.toContainText('search.dialog.')
       await expect(plPanel).toContainText('Zakres: bieżąca organizacja')
 
@@ -932,6 +936,7 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
         })
         const expandedEl = document.querySelector<HTMLElement>('[data-search-expanded="true"]')
         const inputEl = expandedEl?.querySelector<HTMLElement>('input[role="combobox"]') ?? null
+        const popoverEl = document.querySelector<HTMLElement>('#topbar-search-results')
         const headerEl = document.querySelector('header')
         const controls = Array.from(headerEl?.querySelectorAll<HTMLElement>('button, a, [role="button"]') ?? [])
           .filter((el) => !expandedEl?.contains(el))
@@ -944,6 +949,7 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
           scrollWidth: document.documentElement.scrollWidth,
           expandedBox: expandedEl ? toBox(expandedEl.getBoundingClientRect()) : null,
           inputBox: inputEl ? toBox(inputEl.getBoundingClientRect()) : null,
+          popoverBox: popoverEl ? toBox(popoverEl.getBoundingClientRect()) : null,
           controls,
         }
       })
@@ -951,8 +957,11 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
       expect(layout.scrollWidth).toBeLessThanOrEqual(390)
       expect(layout.expandedBox).not.toBeNull()
       expect(layout.inputBox).not.toBeNull()
+      expect(layout.popoverBox).not.toBeNull()
       expect(layout.inputBox!.left).toBeGreaterThanOrEqual(0)
       expect(layout.inputBox!.right).toBeLessThanOrEqual(390)
+      expect(layout.popoverBox!.left).toBeGreaterThanOrEqual(0)
+      expect(layout.popoverBox!.right).toBeLessThanOrEqual(390)
       for (const control of layout.controls) {
         expect(
           boxesOverlap(layout.expandedBox!, control.box),
@@ -964,17 +973,47 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
         ).toBe(false)
       }
 
-      // 3. Simulated 503 outage -> error state -> recovery on real 200 -> Escape closes listbox.
+      // 3. Loading state + simulated 503 outage -> error state -> recovery on real 200 -> Escape closes listbox.
       const errorPage = await openActorPage(browser, reader.token, cleanup, { baseURL })
+      let releaseOutage: () => void = () => undefined
+      const outageGate = new Promise<void>((resolve) => {
+        releaseOutage = resolve
+      })
       await errorPage.route('**/api/search/search/global*', async (route) => {
+        await outageGate
         await route.fulfill({
           status: 503,
           contentType: 'application/json',
           body: JSON.stringify({ error: 'Simulated search outage' }),
         })
       })
-      const errSearch = await searchViaGlobalShortcut(errorPage, token)
-      expect(errSearch.status).toBe(503)
+      let errInput = errorPage.locator('[data-search-expanded="true"] input[role="combobox"]')
+      let errRes
+      try {
+        await errorPage.keyboard.press(SHORTCUT_KEY)
+        errInput = errorPage.locator('[data-search-expanded="true"] input[role="combobox"]')
+        await expect(errInput).toBeVisible({ timeout: 5_000 })
+        const errResponsePromise = errorPage.waitForResponse(
+          (response) => {
+            try {
+              const url = new URL(response.url())
+              return url.pathname === '/api/search/search/global' && url.searchParams.get('q') === token
+            } catch {
+              return false
+            }
+          },
+          { timeout: 15_000 },
+        )
+        await errInput.fill(token)
+        await expect(errorPage.locator('[data-search-expanded="true"] .animate-spin')).toBeVisible({
+          timeout: 5_000,
+        })
+        releaseOutage()
+        errRes = await errResponsePromise
+      } finally {
+        releaseOutage()
+      }
+      expect(errRes.status()).toBe(503)
       const errPanel = errorPage.locator('#topbar-search-results')
       await expect(errPanel).toContainText('Simulated search outage')
       await expect(errPanel.getByRole('option')).toHaveCount(0)
@@ -984,7 +1023,7 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
       expect(recovered.status).toBe(200)
       await expect(errPanel).not.toContainText('Simulated search outage')
       await expect(errPanel.getByRole('option')).toHaveCount(1)
-      await errorPage.locator('[data-search-expanded="true"] input[role="combobox"]').press('Escape')
+      await errInput.press('Escape')
       await expect(errPanel.getByRole('listbox')).toHaveCount(0)
     } finally {
       await deleteMessageAsActor(request, senderToken, messageId)
@@ -1126,7 +1165,7 @@ test.describe('TC-SEARCH-10441: row-authorized global search in the browser', ()
         'foreign message id',
       )
 
-      await waitUntilGlobalIndexed(request, homeSender.token, boundaryToken, MESSAGE_ENTITY, [homeMsgId])
+      await waitUntilGlobalIndexed(request, homeReader.token, boundaryToken, MESSAGE_ENTITY, [homeMsgId])
       await waitUntilGlobalIndexed(request, otherOrgSender.token, boundaryToken, MESSAGE_ENTITY, [otherOrgMsgId])
       await waitUntilGlobalIndexed(request, foreignSender.token, boundaryToken, MESSAGE_ENTITY, [foreignMsgId])
 
