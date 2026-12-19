@@ -186,6 +186,7 @@ export function mergeStoreSettings(
   current: Partial<EcommerceStoreSettings> | null | undefined,
   patch: EcommerceStoreSettingsPatch,
 ): EcommerceStoreSettings {
+  const shipping = patch.shipping ?? current?.shipping
   return {
     branding: current?.branding ?? {},
     contact: patch.contact ?? current?.contact ?? {},
@@ -196,6 +197,7 @@ export function mergeStoreSettings(
       ...patch.display,
     },
     seo: patch.seo ?? current?.seo ?? {},
+    ...(shipping !== undefined ? { shipping } : {}),
   }
 }
 

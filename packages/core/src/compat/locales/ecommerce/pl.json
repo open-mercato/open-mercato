@@ -338,6 +338,7 @@
   "ecommerce.validation.localeInvalid": "Język musi być kodem języka, np. en lub en-US.",
   "ecommerce.validation.localesDuplicate": "Każdy obsługiwany język może wystąpić tylko raz.",
   "ecommerce.validation.pathPrefixInvalid": "Prefiks ścieżki może zawierać tylko małe litery, cyfry, myślniki i ukośniki, np. /shop.",
+  "ecommerce.validation.shippingTaxRateInvalid": "Stawka podatku od wysyłki musi być liczbą dziesiętną od 0 do 100.",
   "ecommerce.validation.slugInvalid": "Slug może zawierać tylko małe litery, cyfry i pojedyncze myślniki między nimi.",
   "ecommerce.validation.urlInvalid": "Podaj prawidłowy adres URL http(s) lub ścieżkę zaczynającą się od /.",
   "notifications.categories.ecommerce": "E-commerce",

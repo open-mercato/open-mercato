@@ -34,6 +34,7 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { EcommerceStore, EcommerceStoreChannelBinding, EcommerceStoreDomainBinding } from '../../../data/entities'
 import { eventsConfig } from '../../../events'
 import { createFakeEm, uniqueViolation } from '../../__tests__/fakeEm'
+import { ecommerceStoreSettingsSchema } from '../../../data/validators'
 
 type RawInput = Record<string, unknown>
 type StoreCrudOptions = CrudFactoryOptions<RawInput, RawInput, Record<string, unknown>>
@@ -353,6 +354,64 @@ describe('ecommerce store CRUD route', () => {
       expect(em.flush).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps a stored settings.shipping when the patch carries only contact', async () => {
+      const { em } = createFakeEm()
+      const stored = { flatRate: { amount: '5.00', currencyCode: 'USD' }, taxRate: '23' }
+      const store = makeStore({ settings: { ...makeStore().settings, shipping: stored } })
+
+      await opts.update!.applyToEntity(
+        store,
+        { id: STORE_ID, settings: { contact: { email: 'orders@example.com' } } },
+        createCtx(em),
+      )
+
+      expect(store.settings.shipping).toEqual(stored)
+      expect(store.settings.contact).toEqual({ email: 'orders@example.com' })
+    })
+
+    it('replaces the whole settings.shipping object when the patch carries it', async () => {
+      const { em } = createFakeEm()
+      const store = makeStore({
+        settings: { ...makeStore().settings, shipping: { flatRate: { amount: '5.00', currencyCode: 'USD' }, taxRate: '23' } },
+      })
+
+      await opts.update!.applyToEntity(
+        store,
+        { id: STORE_ID, settings: { shipping: { flatRate: { amount: '9.99', currencyCode: 'EUR' } } } },
+        createCtx(em),
+      )
+
+      expect(store.settings.shipping).toEqual({ flatRate: { amount: '9.99', currencyCode: 'EUR' } })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('adds no shipping key when neither the stored settings nor the patch carry one', async () => {
+      const { em } = createFakeEm()
+      const store = makeStore()
+
+      await opts.update!.applyToEntity(store, { id: STORE_ID, settings: { seo: { siteName: 'Main shop' } } }, createCtx(em))
+
+      expect(store.settings).not.toHaveProperty('shipping')
+    })
+
+    it.each([
+      ['a JSON number amount', { flatRate: { amount: 9.99, currencyCode: 'EUR' } }],
+      ['a negative amount', { flatRate: { amount: '-1.00', currencyCode: 'EUR' } }],
+      ['a lower-case currency', { flatRate: { amount: '9.99', currencyCode: 'eur' } }],
+      ['a four-letter currency', { flatRate: { amount: '9.99', currencyCode: 'EURO' } }],
+      ['a tax rate above 100', { taxRate: '101' }],
+      ['an unknown key', { carriers: ['inpost'] }],
+    ])('refuses settings.shipping with %s', async (_label, shipping) => {
+      const { em } = createFakeEm()
+      const store = makeStore()
+
+      await expect(
+        opts.update!.applyToEntity(store, { id: STORE_ID, settings: { shipping } }, createCtx(em)),
+      ).rejects.toMatchObject({ name: 'ZodError' })
+      expect(store.settings).not.toHaveProperty('shipping')
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
     it('switches the primary store: clears the previous one in the same write and announces it after commit', async () => {
       const previous = makeStore({ id: OTHER_STORE_ID, isPrimary: true })
       const { em, calls } = createFakeEm({ findRows: () => [previous] })
@@ -612,5 +671,36 @@ describe('ecommerce store CRUD route', () => {
       )
       expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('ecommerce store settings shipping key', () => {
+  const storedWithoutShipping = {
+    branding: {},
+    contact: { email: 'shop@example.com' },
+    display: { priceDisplayModeDefault: 'gross', enableSearch: true },
+    seo: {},
+  }
+
+  it('parses a stored row without shipping unchanged and adds no key', () => {
+    const parsed = ecommerceStoreSettingsSchema.parse(storedWithoutShipping)
+
+    expect(parsed).toEqual(storedWithoutShipping)
+    expect(parsed).not.toHaveProperty('shipping')
+  })
+
+  it('parses a stored shipping object with a decimal-string flat rate and tax rate', () => {
+    const parsed = ecommerceStoreSettingsSchema.parse({
+      ...storedWithoutShipping,
+      shipping: { flatRate: { amount: '9.990', currencyCode: 'EUR' }, taxRate: '23' },
+    })
+
+    expect(parsed.shipping).toEqual({ flatRate: { amount: '9.99', currencyCode: 'EUR' }, taxRate: '23' })
+  })
+
+  it('accepts a null flat rate and a null tax rate', () => {
+    const parsed = ecommerceStoreSettingsSchema.parse({ ...storedWithoutShipping, shipping: { flatRate: null, taxRate: null } })
+
+    expect(parsed.shipping).toEqual({ flatRate: null, taxRate: null })
   })
 })

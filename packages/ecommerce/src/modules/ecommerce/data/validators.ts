@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { compareDecimals, decimalToString, isDecimalInput, isNegativeDecimal } from '@open-mercato/shared/lib/decimal'
 import { CATALOG_PRODUCT_TYPES } from '@open-mercato/core/modules/catalog/data/types'
 import {
   ecommerceBrandingFontIds,
@@ -184,12 +185,50 @@ export const ecommerceStoreSeoSchema = z
 
 export type EcommerceStoreSeo = z.infer<typeof ecommerceStoreSeoSchema>
 
+const currencyCodeSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Z]{3}$/, 'ecommerce.validation.currencyCodeInvalid')
+
+const shippingFlatRateAmountSchema = z
+  .string()
+  .trim()
+  .refine(isDecimalInput, { message: 'invalidDecimal' })
+  .transform((value) => decimalToString(value))
+  .refine((value) => !isNegativeDecimal(value), { message: 'decimalMustBeNonNegative' })
+
+const shippingTaxRateSchema = z
+  .string()
+  .trim()
+  .refine(isDecimalInput, { message: 'invalidDecimal' })
+  .transform((value) => decimalToString(value))
+  .refine((value) => !isNegativeDecimal(value) && compareDecimals(value, 100) <= 0, {
+    message: 'ecommerce.validation.shippingTaxRateInvalid',
+  })
+
+export const ecommerceStoreShippingSchema = z
+  .object({
+    flatRate: z
+      .object({
+        amount: shippingFlatRateAmountSchema,
+        currencyCode: currencyCodeSchema,
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    taxRate: shippingTaxRateSchema.nullable().optional(),
+  })
+  .strict()
+
+export type EcommerceStoreShipping = z.infer<typeof ecommerceStoreShippingSchema>
+
 export const ecommerceStoreSettingsSchema = z
   .object({
     branding: ecommerceStoreBrandingSchema.prefault({}),
     contact: ecommerceStoreContactSchema.prefault({}),
     display: ecommerceStoreDisplaySchema.prefault({}),
     seo: ecommerceStoreSeoSchema.prefault({}),
+    shipping: ecommerceStoreShippingSchema.optional(),
   })
   .strict()
 
@@ -201,6 +240,7 @@ export const ecommerceStoreSettingsPatchSchema = z
     contact: ecommerceStoreContactSchema.optional(),
     display: z.object(ecommerceStoreDisplayShape).partial().strict().optional(),
     seo: ecommerceStoreSeoSchema.optional(),
+    shipping: ecommerceStoreShippingSchema.optional(),
   })
   .strict()
 
@@ -235,11 +275,6 @@ const supportedLocalesSchema = z
   .refine((locales) => new Set(locales).size === locales.length, {
     message: 'ecommerce.validation.localesDuplicate',
   })
-
-const currencyCodeSchema = z
-  .string()
-  .trim()
-  .regex(/^[A-Z]{3}$/, 'ecommerce.validation.currencyCodeInvalid')
 
 type LocalePair = { defaultLocale?: string; supportedLocales?: string[] }
 
