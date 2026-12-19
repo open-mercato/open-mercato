@@ -51,7 +51,7 @@ segment: deleted_at=NULL                     ended_at=NULL
 
 **The delete round-trip is the part that needs care.** For `delete.undo` to restore exactly what it removed, `delete.execute` stamps the entry and its segments with the **same** `deletedAt` instant and records that instant in the undo payload. Undo then restores segments matching `(timeEntryId, deletedAt = recordedInstant)` — which cannot resurrect a segment the user had deleted individually beforehand, because that row carries a different timestamp.
 
-Logs written **before** this change carry no recorded instant; their undo restores nothing, which is correct — those deletes never cascaded, so there is nothing to put back.
+Logs written **before** this change carry no recorded instant. Because `Migration20260826193000_staff_segment_orphan_backfill` stamps orphaned segments from those deletes with the parent entry's `deleted_at`, `deleteTimeEntryCommand.undo` falls back to `entry.deletedAt` when `segmentsDeletedAt` is absent (#9080): backfilled segments are restored with the entry, segments deleted individually earlier stay deleted, and un-backfilled live segments are unaffected.
 
 ## 📝 Architecture
 
