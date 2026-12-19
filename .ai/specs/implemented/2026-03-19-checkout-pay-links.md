@@ -1964,10 +1964,6 @@ Preferred doc locations:
 
 ## Migration & Backward Compatibility
 
-<<<<<<< HEAD
-=======
-The response-schema repair for #9851 documents existing payment-status and administrative checkout-link responses, including exact-decimal companion fields. It changes only OpenAPI metadata: routes, guards, serialized payloads and mutation behavior stay compatible.
-
 ### Checkout email and customer-data hardening (#9159, 2026-11-15)
 
 The public submit schema and email-template interpretation are stable surfaces with intentional security narrowing. Undeclared payer fields, malformed nonempty email addresses, names over 100 characters and Markdown or multiline interpretation of variable values enabled merchant-branded email injection. Preserving those branches during a bridge release would retain the vulnerability. Route URLs, response shapes, events, database schema and exported signatures remain unchanged.
@@ -1976,7 +1972,6 @@ The endpoint filters undeclared fields before validating collected values, retai
 
 Clients must submit only declared customer fields, use valid email addresses, and limit first/last names to 100 characters. Template authors must put formatting in the template and variables in text, rather than URL attributes. Operators rebuild/deploy checkout and worker processes together, configure the new budgets for their expected volume, and use the shared Redis limiter in multi-process deployments. Existing stored customer data is not rewritten; rendering protects queued historical records too. No database migration is required. The emergency waiver of deprecation steps 1–3 and the client/operator migration were approved by `@pkarw` on 2026-12-18 ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/13058#issuecomment-7845984038)). See UPGRADE_NOTES.md.
 
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
 Phase A keeps core changes minimal, but it does introduce one **additive** contract surface in `payment_gateways`: a generic provider-descriptor registry/service/API for session settings, supported currencies, payment types, and presentation capabilities.
 
 - **Auto-discovery conventions**: additive only; new package/module files follow existing conventions
