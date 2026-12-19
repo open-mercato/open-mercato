@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-imap-fetch-byte-budget",
+  "title": "Inbound IMAP fetch buffers whole RFC822 messages with no byte cap",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/imap-fetch-byte-budget",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:12:01.680Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/channel-imap && npx jest src/modules/channel_imap/lib/__tests__/fetch-byte-budget.test.ts",
+    "red": {
+      "state": "5a830319a692",
+      "code": 1,
+      "at": "2026-12-19T01:09:35.908Z"
+    },
+    "green": {
+      "state": "f2a5129dcb79",
+      "at": "2026-12-19T01:12:32.708Z"
+    }
+  },
+  "gate": {
+    "state": "f2a5129dcb79",
+    "at": "2026-12-19T01:16:04.218Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 48
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 10
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 5
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 137
+      }
+    ],
+    "complete": false
+  }
+}

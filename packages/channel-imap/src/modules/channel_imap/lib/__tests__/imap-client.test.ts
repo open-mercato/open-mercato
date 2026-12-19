@@ -85,13 +85,18 @@ describe('ImapflowClient.fetchUidRange — UID range mode', () => {
     const client = getImapClient()
     const result = await client.fetchUidRange(connection, '61978:*', {})
 
-    expect(mockFetch).toHaveBeenCalledTimes(1)
-    const [range, query, options] = mockFetch.mock.calls[0]
-    expect(range).toBe('61978:*')
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+    const [sizeRange, sizeQuery, sizeOptions] = mockFetch.mock.calls[0]
+    expect(sizeRange).toBe('61978:*')
+    expect(sizeQuery).toMatchObject({ uid: true, size: true })
+    expect(sizeQuery).not.toHaveProperty('source')
+    const [range, query, options] = mockFetch.mock.calls[1]
+    expect(range).toBe('150')
     expect(query).toMatchObject({ source: true })
     // Regression guard for the silent inbound-drop bug: a sequence-number range
     // "n:*" collapses to the single newest message, so each poll fetched only the
-    // latest mail and skipped everything else. The third arg MUST request UID-mode.
+    // latest mail and skipped everything else. Both fetches MUST request UID-mode.
+    expect(sizeOptions).toEqual({ uid: true })
     expect(options).toEqual({ uid: true })
 
     expect(result).toHaveLength(1)
