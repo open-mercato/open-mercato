@@ -108,3 +108,5 @@ export function resolveInitSuperadminCredentials(args: string[], env: NodeJS.Pro
   }
   return { email, password: suppliedPassword ?? 'secret', skipPasswordPolicy }
 }
+
+export { initTranslator as createInitTranslator }
