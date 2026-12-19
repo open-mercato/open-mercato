@@ -93,18 +93,22 @@ describe('customer_accounts unlink subscribers on CRM delete', () => {
     expect(calls[0].data.updatedAt).toBeInstanceOf(Date)
   })
 
-  test('swallows errors so a failing unlink does not break the event bus', async () => {
+  test('logs and rethrows nativeUpdate errors so the persistent events worker retries (#11205)', async () => {
     const errorEm = {
       nativeUpdate: async () => {
         throw new Error('db down')
       },
     }
     mockLogger.error.mockClear()
-    const errorSpy = mockLogger.error
     await expect(
       unlinkOnPersonDelete({ entityId: 'id', tenantId: 't' }, makeCtx(errorEm)),
-    ).resolves.toBeUndefined()
-    expect(errorSpy).toHaveBeenCalled()
-    errorSpy.mockRestore()
+    ).rejects.toThrow('db down')
+    expect(mockLogger.error).toHaveBeenCalledTimes(1)
+
+    mockLogger.error.mockClear()
+    await expect(
+      unlinkOnCompanyDelete({ entityId: 'comp-id', tenantId: 't' }, makeCtx(errorEm)),
+    ).rejects.toThrow('db down')
+    expect(mockLogger.error).toHaveBeenCalledTimes(1)
   })
 })
