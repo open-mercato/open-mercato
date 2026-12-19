@@ -136,12 +136,12 @@ import {
   SALES_RESOURCE_KIND_QUOTE,
 } from "./shared";
 import {
-  loadShipmentSnapshot,
+  buildShipmentSnapshots,
   restoreShipmentSnapshot,
   type ShipmentSnapshot,
 } from "./shipments";
 import {
-  loadPaymentSnapshot,
+  buildPaymentSnapshots,
   restorePaymentSnapshot,
   type PaymentSnapshot,
 } from "./payments";
@@ -2352,8 +2352,10 @@ async function loadOrderSnapshot(
       { populate: ["tag"] },
       { tenantId: order.tenantId, organizationId: order.organizationId },
     ),
-    em.find(SalesShipment, { order: order }),
-    em.find(SalesPayment, { order: order }),
+    findWithDecryption(em, SalesShipment, { order, ...decryptionScope },
+      { populate: ["order", "items", "items.orderLine"] }, decryptionScope),
+    findWithDecryption(em, SalesPayment, { order, ...decryptionScope },
+      { populate: ["order", "allocations", "allocations.order", "allocations.invoice"] }, decryptionScope),
     loadCustomFieldValues({
       em,
       entityId: E.sales.sales_order,
@@ -2388,16 +2390,8 @@ async function loadOrderSnapshot(
         })
       : Promise.resolve({}),
   ]);
-  const shipmentSnapshots = (
-    await Promise.all(
-      shipments.map((entry) => loadShipmentSnapshot(em, entry.id)),
-    )
-  ).filter((entry): entry is ShipmentSnapshot => !!entry);
-  const paymentSnapshots = (
-    await Promise.all(
-      payments.map((entry) => loadPaymentSnapshot(em, entry.id)),
-    )
-  ).filter((entry): entry is PaymentSnapshot => !!entry);
+  const shipmentSnapshots = await buildShipmentSnapshots(em, shipments);
+  const paymentSnapshots = await buildPaymentSnapshots(em, payments);
   const addressSnapshots: DocumentAddressSnapshot[] = addresses.map(
     (entry) => ({
       id: entry.id,
