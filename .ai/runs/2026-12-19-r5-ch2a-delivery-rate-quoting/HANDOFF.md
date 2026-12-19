@@ -1,22 +1,22 @@
 # Handoff — 2026-12-19-r5-ch2a-delivery-rate-quoting
 
-**Last updated:** 2026-12-19T17:51:19Z
+**Last updated:** 2026-12-19T19:40:24Z
 **Branch:** feat/r5-ch2a-delivery-rate-quoting
-**PR:** https://github.com/open-mercato/open-mercato/pull/13341 (draft)
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** 1c9863513a — feat(checkout): map the session address onto the carrier address and hash it for the delivery cache
+**PR:** https://github.com/open-mercato/open-mercato/pull/13341
+**Current phase/step:** all Steps done; final gate run; review pass next
+**Last commit:** 4bb70d69c4 — test(checkout): TC-CHKT-057 delivery options, upgrade notes and spec changelog
 
 ## What just happened
-- Steps 1.1–1.5 landed; checkpoint 1 green (checkout, ecommerce, wms tests; checkout, core typecheck).
+- Steps 2.1–2.4 landed (quote, cache, route, integration spec + fragment + §21 v2.4.19). Final gate: see final-gate-checks.md (only pre-existing environment failures).
 
 ## Next concrete action
-- Step 2.1: lib/deliveryRateQuote.ts computeDeliveryOptions and the store context on resolveCurrentSession.
+- om-auto-review-pr 13341 --autofix; then summary, ready, release.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
+- Dev runtime runnable: not started (Playwright TC-CHKT-057 left to CI)
 - Browser / UI checks: skipped (no UI)
 - Database/migration state: clean (no schema change)
 
