@@ -1,16 +1,16 @@
 # Handoff — 2026-12-19-r5-as6-retention-erasure
 
-**Last updated:** 2026-12-19T19:50:35Z
+**Last updated:** 2026-12-19T20:08:00Z
 **Branch:** feat/r5-as6-retention-erasure
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit pending)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13367 (draft)
+**Current phase/step:** Phase 3 Step 3.1
+**Last commit:** ee06fc047a — fix(assisted_selling): declare scheduler as an optional dependency with its capability label
 
 ## What just happened
-- Run folder planned; prerequisites verified on origin/main c06ba47891.
+- Steps 1.1–2.7 landed; checkpoint 1 green (see checkpoint-1-checks.md).
 
 ## Next concrete action
-- Step 1.1: spec rev 6.7 wording (Docs prerequisites of the wave-7 pack, part file AS6.md).
+- Step 3.1: Playwright TC-ASSIST-004 erasure triggers.
 
 ## Blockers / open questions
 - none
