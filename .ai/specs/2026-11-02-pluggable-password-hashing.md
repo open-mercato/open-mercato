@@ -138,3 +138,5 @@ Before claiming inventory completeness, an authorized operator must provide prof
 - 2026-12-17: Added opt-in exact complete-profile schedule, strict operator budgets, acceptance-preserving miss fallback, native synthetic vectors/admission coverage and explicit inventory/startup prerequisites. Refs #11489; residual remains until deployment coverage is demonstrated.
 
 The monorepo and standalone template Node.js instrumentation prewarms the configured schedule before subsequent runtime initialization. Schedule configuration or native adapter initialization failures exit the serving process before readiness; builds, edge runtimes and deployments without the opt-in schedule retain their existing path. Custom serving hosts must provide the equivalent pretraffic initialization.
+
+- 2026-12-19: Preserve retryable verifier-capacity errors after scheduled and historical verification work; scrub fallback verifier failure telemetry without allowing telemetry failures to change authentication results. Serving-process integration and deployment QA remain outstanding.

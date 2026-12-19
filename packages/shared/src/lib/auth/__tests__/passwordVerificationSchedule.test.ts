@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import * as native from '@node-rs/argon2'
+import { registerTelemetryRuntime, resetTelemetryRuntime } from '../../telemetry/runtime'
 import { hash as bcryptHash } from 'bcryptjs'
 const bcryptNative = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
 import {
@@ -229,6 +230,57 @@ describe('exact synthetic native verification schedule', () => {
     await expect(hasher.equalizeTiming('test')).rejects.toThrow('synthetic initialization failure')
     await expect(hasher.equalizeTiming('test')).resolves.toBeUndefined()
     expect(hash).toHaveBeenCalled()
+  })
+
+  test.each([creation, { ...creation, timeCost: 2 }])('adapter capacity failure remains retryable for %j', async (profile) => {
+    const encoded = await fixture(profile)
+    const busy = new PasswordHasherBusyError()
+    const { operations, adapter } = recorder()
+    const verify = adapter.verify
+    adapter.verify = async (stored, password) => {
+      if (stored === encoded) throw busy
+      return verify(stored, password)
+    }
+    const hasher = createPasswordHasher(config(), { loadArgon2: async () => adapter })
+    await hasher.prepare!()
+    operations.length = 0
+    await expect(hasher.verify('correct', encoded)).rejects.toBe(busy)
+    expect(operations).toHaveLength(sortedArgon.length - (profiles.some((listed) => verificationProfileKey(listed) === verificationProfileKey(profile)) ? 1 : 0))
+    adapter.verify = verify
+    await expect(hasher.verify('correct', encoded)).resolves.toBe(true)
+  })
+
+  test.each([false, true])('historical fallback reports scrubbed failures when telemetry throws: %s', async (telemetryThrows) => {
+    const encoded = await fixture({ ...creation, timeCost: 2 })
+    const { adapter } = recorder()
+    const verify = adapter.verify
+    adapter.verify = async (stored, password) => {
+      if (stored === encoded) throw new Error('sensitive credential details')
+      return verify(stored, password)
+    }
+    const reportError = jest.fn(() => {
+      if (telemetryThrows) throw new Error('telemetry unavailable')
+      return null
+    })
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, operation) => operation(),
+      recordHttpDuration: () => undefined,
+      reportError,
+      shutdown: async () => undefined,
+    })
+    try {
+      const hasher = createPasswordHasher(config(), { loadArgon2: async () => adapter })
+      await expect(hasher.verify('correct', encoded)).resolves.toBe(false)
+      expect(reportError).toHaveBeenCalledWith(
+        new Error('[internal] Scheduled password verification failed'),
+        { module: 'shared', code: 'shared.password_hash_verification_failed' },
+      )
+      expect(JSON.stringify(reportError.mock.calls)).not.toContain('sensitive credential details')
+    } finally {
+      resetTelemetryRuntime()
+    }
   })
 
   test('cold admission caps concurrent whole schedules; queue overflow and failure recover without recursive admission', async () => {
