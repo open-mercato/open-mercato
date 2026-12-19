@@ -16,6 +16,7 @@ import {
 import { staffTeamMemberCommentCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
+  canReassignAuthor,
   commandActorScope,
   commandInputScope,
   ensureOrganizationScope,
@@ -205,7 +206,7 @@ const updateCommentCommand: CommandHandler<StaffTeamMemberCommentUpdateInput, { 
       comment.member = member
     }
     if (parsed.body !== undefined) comment.body = parsed.body
-    if (parsed.authorUserId !== undefined) comment.authorUserId = parsed.authorUserId ?? null
+    if (parsed.authorUserId !== undefined && canReassignAuthor(ctx)) comment.authorUserId = parsed.authorUserId ?? null
     if (parsed.appearanceIcon !== undefined) comment.appearanceIcon = parsed.appearanceIcon ?? null
     if (parsed.appearanceColor !== undefined) comment.appearanceColor = parsed.appearanceColor ?? null
 

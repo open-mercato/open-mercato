@@ -24,6 +24,7 @@ import {
 import { staffTeamMemberActivityCrudEvents } from '../lib/crud'
 import {
   applyScopeToWhere,
+  canReassignAuthor,
   commandActorScope,
   commandInputScope,
   ensureOrganizationScope,
@@ -304,7 +305,7 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
     if (parsed.subject !== undefined) activity.subject = parsed.subject ?? null
     if (parsed.body !== undefined) activity.body = parsed.body ?? null
     if (parsed.occurredAt !== undefined) activity.occurredAt = parsed.occurredAt ?? null
-    if (parsed.authorUserId !== undefined) activity.authorUserId = parsed.authorUserId ?? null
+    if (parsed.authorUserId !== undefined && canReassignAuthor(ctx)) activity.authorUserId = parsed.authorUserId ?? null
     if (parsed.appearanceIcon !== undefined) activity.appearanceIcon = parsed.appearanceIcon ?? null
     if (parsed.appearanceColor !== undefined) activity.appearanceColor = parsed.appearanceColor ?? null
 
