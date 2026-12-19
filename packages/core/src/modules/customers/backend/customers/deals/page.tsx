@@ -19,7 +19,8 @@ import {
   readHasExpectedCloseAtParam,
 } from '../../../lib/dealsListHref'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -201,6 +202,8 @@ function formatGroupedAmount(amount: number | null | undefined): string | null {
 
 export default function CustomersDealsPage() {
   const t = useT()
+  const { payload: chrome } = useBackendChrome()
+  const canManageDeals = hasFeature(chrome?.grantedFeatures, 'customers.deals.manage')
   // Resolved through the component registry so downstream apps can hide a view
   // (or replace the whole switcher) without forking this page.
   const DealsViewTabsRow = useRegisteredComponent<ViewTabsRowProps>(
@@ -1306,13 +1309,13 @@ export default function CustomersDealsPage() {
           actionsColumnAlign="center"
           title={t('customers.deals.list.title')}
           titleHeadingLevel={1}
-          actions={(
+          actions={canManageDeals ? (
             <Button asChild>
               <Link href="/backend/customers/deals/create">
                 {t('customers.deals.list.actions.new', 'New deal')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -1509,7 +1512,7 @@ export default function CustomersDealsPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.deals.entityPlural', 'deals')}
-              createHref="/backend/customers/deals/create"
+              createHref={canManageDeals ? '/backend/customers/deals/create' : undefined}
               createLabel={t('customers.deals.list.actions.new', 'New deal')}
             />
           )}
