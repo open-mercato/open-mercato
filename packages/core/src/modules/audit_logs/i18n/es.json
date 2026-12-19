@@ -89,6 +89,7 @@
   "audit_logs.error.redo_failed": "Error al rehacer",
   "audit_logs.error.undo": "No se pudo deshacer la acción",
   "audit_logs.error.undo_failed": "No se pudo deshacer la acción",
+  "audit_logs.errors.recovery_refused": "Esta operación requiere recuperación. Conserva su identidad y consulta su estado antes de continuar.",
   "audit_logs.export.comma": "CSV (coma)",
   "audit_logs.export.description": "Hasta 1000 acciones según el filtro Solo reversibles. Elija punto y coma si su hoja de cálculo usa ese separador de listas.",
   "audit_logs.export.invalid_delimiter": "Elija coma o punto y coma como separador CSV.",
@@ -97,6 +98,8 @@
   "audit_logs.hint.view_self_only": "Solo se muestran sus propios cambios. Contacte a un administrador para un acceso más amplio.",
   "audit_logs.nav.title": "Registros de auditoría",
   "audit_logs.privacy.classes.action_logs": "Registros de acciones",
+  "audit_logs.privacy.classes.command_recovery": "Evidencia de recuperación de comandos",
+  "audit_logs.privacy.recovery_quiescence_required": "La eliminación requiere retirar el espacio de nombres y verificar que no quedan operaciones activas.",
   "audit_logs.summary.active": "Activo",
   "audit_logs.summary.change": "{field}: {from} → {to}",
   "audit_logs.summary.count": "Campos modificados: {count}",
@@ -130,8 +133,5 @@
   "audit_logs.version_history.status.failed": "Fallido",
   "audit_logs.version_history.status.redone": "Rehecho",
   "audit_logs.version_history.status.undone": "Deshecho",
-  "audit_logs.version_history.title": "Historial de versiones",
-  "audit_logs.errors.recovery_refused": "Esta operación requiere recuperación. Conserva su identidad y consulta su estado antes de continuar.",
-  "audit_logs.privacy.classes.command_recovery": "Evidencia de recuperación de comandos",
-  "audit_logs.privacy.recovery_quiescence_required": "La eliminación requiere retirar el espacio de nombres y verificar que no quedan operaciones activas."
+  "audit_logs.version_history.title": "Historial de versiones"
 }

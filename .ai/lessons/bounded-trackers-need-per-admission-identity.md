@@ -2,7 +2,7 @@
 title: "Bounded trackers need per-admission identity"
 modules: ["shared", "audit_logs"]
 areas: ["architecture", "testing"]
-topics: ["concurrency", "observability", "testing", "security", "tenant-isolation", "receipt-quiescence", "rls-completeness"]
+topics: ["concurrency", "observability", "security", "tenant-isolation", "receipt-quiescence", "rls-completeness"]
 ---
 
 # Bounded trackers need per-admission identity
