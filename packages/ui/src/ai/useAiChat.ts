@@ -1014,6 +1014,8 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     },
     [effectiveConversationId],
   )
+  const normalizedInitialIsOwnerRef = React.useRef<boolean | null>(normalizedInitialIsOwner)
+  normalizedInitialIsOwnerRef.current = normalizedInitialIsOwner
   const setIsHydratingOwnership = React.useCallback(
     (next: boolean) => {
       setOwnershipState((prev) => ({
@@ -1021,11 +1023,11 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
         isOwner:
           prev.conversationId === effectiveConversationId
             ? prev.isOwner
-            : normalizedInitialIsOwner,
+            : normalizedInitialIsOwnerRef.current,
         isHydrating: next,
       }))
     },
-    [effectiveConversationId, normalizedInitialIsOwner],
+    [effectiveConversationId],
   )
   const isOwnerRef = React.useRef<boolean | null>(isOwner)
   const isHydratingOwnershipRef = React.useRef<boolean>(isHydratingOwnership)
@@ -1150,7 +1152,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     return () => {
       cancelled = true
     }
-  }, [agent, effectiveConversationId, persistKey, persisted, persistSnapshot, shouldHydrateFromServer, updateMessages])
+  }, [agent, effectiveConversationId, persistKey, persisted, persistSnapshot, setIsHydratingOwnership, setIsOwner, shouldHydrateFromServer, updateMessages])
 
   const setStatus = React.useCallback((next: 'idle' | 'submitting' | 'streaming') => {
     if (mountedRef.current) {
@@ -1488,7 +1490,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
         setStatus('idle')
       }
     },
-    [agent, apiPath, attachmentIds, debug, effectiveConversationId, emitError, messages, modelOverride, pageContext, providerOverride, sessionStorageKey, updateMessages],
+    [agent, apiPath, attachmentIds, debug, effectiveConversationId, emitError, messages, modelOverride, pageContext, providerOverride, sessionStorageKey, setStatus, updateMessages],
   )
 
   React.useEffect(() => {
