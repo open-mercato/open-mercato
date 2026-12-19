@@ -445,6 +445,7 @@
   "resources.resources.detail.tabs.activities": "Actividades",
   "resources.resources.detail.tabs.notes": "Notas",
   "resources.resources.detail.untitled": "Recurso sin nombre",
+  "resources.resources.errors.availabilityRuleSetUnavailable": "El horario de disponibilidad seleccionado no está disponible.",
   "resources.resources.errors.resourceTypeDeleted": "Esto asignaría el recurso a un tipo de recurso eliminado. Restaura primero el tipo de recurso.",
   "resources.resources.errors.resourceTypeUnavailable": "El tipo de recurso seleccionado ya no está disponible.",
   "resources.resources.flash.created": "Recurso creado.",
