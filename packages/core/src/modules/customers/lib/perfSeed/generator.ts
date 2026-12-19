@@ -6,6 +6,7 @@ import {
   CUSTOMER_DEAL_CUSTOM_FIELDS,
   CUSTOMER_PERSON_CUSTOM_FIELDS,
 } from '../../customFieldDefaults'
+import { hashPersonPhoneDigits } from '../personPhoneLookup'
 import { createRng, deterministicUuid, zipfWeights, type Rng } from './prng'
 import {
   ACTION_WORDS,
@@ -566,6 +567,7 @@ export function buildEntityBundle(ctx: GeneratorContext, index: number): EntityB
     owner_user_id: plan.ownerUserId,
     primary_email: email,
     primary_phone: phone,
+    primary_phone_digits_hash: plan.kind === 'person' ? hashPersonPhoneDigits(phone, ctx.scope.organizationId) : null,
     status,
     lifecycle_stage: lifecycleStage,
     source,

@@ -105,10 +105,14 @@ describe('perf seed CLI options', () => {
     expect(withAllow.options.allowNonEmpty).toBe(true)
   })
 
-  it('requires owners unless running dry and validates the tier', () => {
+  it('requires owners unless running dry, validates the tier, and rejects unrecognized boolean flag values', () => {
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S'], now, '/work').ok).toBe(false)
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--dry-run'], now, '/work').ok).toBe(true)
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XL', '--dry-run'], now, '/work').ok).toBe(false)
+    expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--dry-run', '--resume', 'flase'], now, '/work').ok).toBe(false)
+    const explicitFalse = parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--dry-run', '--resume', 'false'], now, '/work')
+    expect(explicitFalse.ok).toBe(true)
+    if (explicitFalse.ok) expect(explicitFalse.options.resume).toBe(false)
   })
 
   it('exits with the usage code on invalid input and runs a dry run without a database', async () => {

@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { loadScopedCustomFieldDefs } from '@open-mercato/core/modules/entities/lib/scoped-field-defs'
 import type { CustomFieldDraft, SeedScope, SqlRow, SqlValue } from './types'
@@ -98,8 +99,11 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
   }
 
   const encryptRows = async (entityId: string, table: string, rows: SqlRow[]): Promise<SqlRow[]> => {
+    if (!isTenantDataEncryptionEnabled()) return rows
     const service = options.service
-    if (!service || !service.isEnabled()) return rows
+    if (!service) {
+      throw new Error('[seed-perf] tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
+    }
     const output: SqlRow[] = []
     for (const row of rows) {
       const { tenantId, organizationId } = readScope(row)

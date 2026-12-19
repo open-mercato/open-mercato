@@ -48,7 +48,7 @@ const emMarker = { marker: 'em' } as unknown as EntityManager
 
 function buildEncryptor(service: TenantDataEncryptionService | null, defs: CustomFieldDefIndex = new Map(), withHashColumn = false) {
   const entityColumns = new Set([
-    'id', 'organization_id', 'tenant_id', 'kind', 'display_name', 'description', 'owner_user_id', 'primary_email', 'primary_phone',
+    'id', 'organization_id', 'tenant_id', 'kind', 'display_name', 'description', 'owner_user_id', 'primary_email', 'primary_phone', 'primary_phone_digits_hash',
     'status', 'lifecycle_stage', 'source', 'temperature', 'renewal_quarter', 'next_interaction_at', 'next_interaction_name',
     'next_interaction_ref_id', 'next_interaction_icon', 'next_interaction_color', 'is_active', 'created_at', 'updated_at', 'deleted_at',
   ])
@@ -103,14 +103,47 @@ describe('perf seed encryption wiring', () => {
     expect(encryptEntityPayload).toHaveBeenCalledWith('customers:customer_deal_company_link', expect.any(Object), null, null, { em: emMarker })
   })
 
-  it('leaves rows untouched when encryption is disabled', async () => {
-    const { service, encryptEntityPayload } = createMockService(false)
-    const row = buildEntityBundle(buildTestContext(), 0).rows.customer_entities[0]
-    const [stored] = await buildEncryptor(service).encryptRows('customers:customer_entity', 'customer_entities', [row])
-    expect(stored).toBe(row)
-    expect(encryptEntityPayload).not.toHaveBeenCalled()
-    const [withoutService] = await buildEncryptor(null).encryptRows('customers:customer_entity', 'customer_entities', [row])
-    expect(withoutService).toBe(row)
+  it('leaves rows untouched when encryption is disabled by env', async () => {
+    const prev = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    try {
+      const { service, encryptEntityPayload } = createMockService(false)
+      const row = buildEntityBundle(buildTestContext(), 0).rows.customer_entities[0]
+      const [stored] = await buildEncryptor(service).encryptRows('customers:customer_entity', 'customer_entities', [row])
+      expect(stored).toBe(row)
+      expect(encryptEntityPayload).not.toHaveBeenCalled()
+      const [withoutService] = await buildEncryptor(null).encryptRows('customers:customer_entity', 'customer_entities', [row])
+      expect(withoutService).toBe(row)
+    } finally {
+      if (prev === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prev
+    }
+  })
+
+  it('fails closed when TENANT_DATA_ENCRYPTION=true and KMS is unhealthy or service is missing', async () => {
+    const prev = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      const row = buildEntityBundle(buildTestContext(), 0).rows.customer_entities[0]
+      // Missing service fails closed
+      await expect(
+        buildEncryptor(null).encryptRows('customers:customer_entity', 'customer_entities', [row]),
+      ).rejects.toThrow(/TenantDataEncryptionService is unavailable/)
+
+      // Unhealthy KMS (isEnabled() === false) must STILL delegate to encryptEntityPayload so unavailable policy runs
+      const kmsError = new Error('KMS unavailable (reject)')
+      const unhealthyService = {
+        isEnabled: () => false,
+        encryptEntityPayload: jest.fn(async () => { throw kmsError }),
+      } as unknown as TenantDataEncryptionService
+      await expect(
+        buildEncryptor(unhealthyService).encryptRows('customers:customer_entity', 'customer_entities', [row]),
+      ).rejects.toThrow('KMS unavailable (reject)')
+      expect(unhealthyService.encryptEntityPayload).toHaveBeenCalledTimes(1)
+    } finally {
+      if (prev === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prev
+    }
   })
 
   it('stores custom field values in the column the write path would pick and encrypts flagged definitions', async () => {

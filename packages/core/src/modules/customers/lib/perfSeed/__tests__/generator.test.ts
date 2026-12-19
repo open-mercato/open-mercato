@@ -1,3 +1,4 @@
+import { hashPersonPhoneDigits } from '../../personPhoneLookup'
 import { buildBatch, buildEntityBundle, isCompanyIndex, planEntity, resolveEntityCount } from '../generator'
 import { PERF_V1, PERF_V2 } from '../profile'
 import type { SqlRow } from '../types'
@@ -206,5 +207,28 @@ describe('perf seed generator distributions (10k sample)', () => {
     const personFields = batch.customFields.filter((draft) => draft.entityId === 'customers:customer_person_profile')
     expect(Math.abs(personFields.length / (people.length * 3) - PERF_V1.customFieldFillRate)).toBeLessThan(0.03)
     for (const entity of batch.rows.customer_entities) expect(entity.owner_user_id).toEqual(expect.any(String))
+  })
+
+  it('sets primary_phone_digits_hash for person entities and null for companies', () => {
+    const prevPepper = process.env.LOOKUP_HASH_PEPPER
+    process.env.LOOKUP_HASH_PEPPER = 'perf-seed-test-pepper'
+    try {
+      const ctx = buildTestContext({ entityCount: 20 })
+      const sampleBatch = buildBatch(ctx, 0, 20)
+      const personEntities = sampleBatch.rows.customer_entities.filter((row) => row.kind === 'person')
+      const companyEntities = sampleBatch.rows.customer_entities.filter((row) => row.kind === 'company')
+      expect(personEntities.length).toBeGreaterThan(0)
+      expect(companyEntities.length).toBeGreaterThan(0)
+      for (const row of personEntities) {
+        expect(row.primary_phone_digits_hash).toBe(hashPersonPhoneDigits(String(row.primary_phone), ctx.scope.organizationId))
+        expect(row.primary_phone_digits_hash).toEqual(expect.any(String))
+      }
+      for (const row of companyEntities) {
+        expect(row.primary_phone_digits_hash).toBeNull()
+      }
+    } finally {
+      if (prevPepper === undefined) delete process.env.LOOKUP_HASH_PEPPER
+      else process.env.LOOKUP_HASH_PEPPER = prevPepper
+    }
   })
 })

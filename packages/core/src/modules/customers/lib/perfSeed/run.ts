@@ -217,7 +217,13 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
 
   const entityCount = resolveEntityCount(profile, options.tier, options.scale)
   const identity = identityFor(options, entityCount)
-  const existing = await readSeedState(options.outDir)
+  let existing: SeedState | null
+  try {
+    existing = await readSeedState(options.outDir)
+  } catch (error) {
+    deps.writeError(`[seed-perf] cannot read seed state: ${errorMessage(error)}`)
+    return SEED_PERF_EXIT.usage
+  }
   const decision = decideResume(existing, identity, options.resume)
   if (decision.kind === 'error') {
     deps.writeError(`[seed-perf] ${decision.message}`)
@@ -231,9 +237,9 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
     const em = (container.resolve('em') as EntityManager).fork()
     const db = em.getKysely<PerfSeedDatabase>()
     const encryptionService = resolveEncryptionService(container, em)
-    const encryptionActive = Boolean(isTenantDataEncryptionEnabled() && encryptionService?.isEnabled())
+    const encryptionEnabled = isTenantDataEncryptionEnabled()
     deps.writeLine(
-      `[seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} entities=${entityCount} seed=${options.seed} anchor=${options.anchor} encryption=${encryptionActive ? 'on' : 'off'} out=${options.outDir}`,
+      `[seed-perf] profile=${options.profile} tier=${options.tier} scale=${options.scale} entities=${entityCount} seed=${options.seed} anchor=${options.anchor} encryption=${encryptionEnabled ? 'on' : 'off'} out=${options.outDir}`,
     )
 
     let state: SeedState
@@ -241,6 +247,9 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
     let customFieldDefs: Awaited<ReturnType<typeof loadCustomFieldDefIndex>>
     let encryptor: RowEncryptor
     try {
+      if (encryptionEnabled && !encryptionService) {
+        throw new Error('tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
+      }
       const baseline = decision.kind === 'resume' ? decision.state.baseline : await captureTableCounts(db, { scope })
       if (decision.kind !== 'resume' && baseline.customer_entities > 0 && !options.allowNonEmpty) {
         deps.writeError(

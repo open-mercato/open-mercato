@@ -91,11 +91,11 @@ async function makeFirstPipelineDefault(em: EntityManager, scope: SeedScope, ref
     {},
     { tenantId: scope.tenantId, organizationId: scope.organizationId },
   )
+  if (pipelines.some((pipeline) => pipeline.isDefault)) return
   let changed = false
   for (const pipeline of pipelines) {
-    const shouldBeDefault = pipeline.id === primaryId
-    if (pipeline.isDefault !== shouldBeDefault) {
-      pipeline.isDefault = shouldBeDefault
+    if (pipeline.id === primaryId && !pipeline.isDefault) {
+      pipeline.isDefault = true
       changed = true
     }
   }

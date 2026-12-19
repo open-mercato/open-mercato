@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { decryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   CustomerCompanyProfile,
@@ -79,14 +80,24 @@ function compareFields(
 
 async function assertCiphertextAtRest(
   db: PerfSeedDb,
+  em: EntityManager,
   service: TenantDataEncryptionService | null,
   ctx: GeneratorContext,
-  table: 'customer_entities' | 'customer_people' | 'customer_interactions',
+  table: 'customer_entities' | 'customer_people' | 'customer_companies' | 'customer_interactions',
   expectedRows: SqlRow[],
   failures: string[],
 ): Promise<void> {
-  if (!service || !service.isEnabled() || !expectedRows.length) return
-  const fields = await service.getEncryptedFieldNames(ENCRYPTION_ENTITY_BY_TABLE[table], ctx.scope.tenantId, ctx.scope.organizationId)
+  if (!isTenantDataEncryptionEnabled() || !expectedRows.length) return
+  if (!service) {
+    failures.push(`${table}: tenant data encryption is enabled but TenantDataEncryptionService is unavailable`)
+    return
+  }
+  const fields = await service.getEncryptedFieldNames(
+    ENCRYPTION_ENTITY_BY_TABLE[table],
+    ctx.scope.tenantId,
+    ctx.scope.organizationId,
+    { ignoreRuntimeHealth: true, em },
+  )
   if (!fields.length) return
   const rawRows = await selectRowsByIds(db, table, ctx.scope, expectedRows.map((row) => String(row.id)))
   const rawById = new Map(rawRows.map((row) => [String(row.id), row]))
@@ -213,9 +224,10 @@ export async function verifySeed(input: {
     }, failures)
   }
 
-  await assertCiphertextAtRest(db, service, ctx, 'customer_entities', entityRows, failures)
-  await assertCiphertextAtRest(db, service, ctx, 'customer_people', personRows, failures)
-  await assertCiphertextAtRest(db, service, ctx, 'customer_interactions', interactionRows, failures)
+  await assertCiphertextAtRest(db, em, service, ctx, 'customer_entities', entityRows, failures)
+  await assertCiphertextAtRest(db, em, service, ctx, 'customer_people', personRows, failures)
+  await assertCiphertextAtRest(db, em, service, ctx, 'customer_companies', companyRows, failures)
+  await assertCiphertextAtRest(db, em, service, ctx, 'customer_interactions', interactionRows, failures)
   const customFieldChecks = await verifyCustomFields(db, service, ctx, input.customFieldDefs, bundles, failures)
 
   return {

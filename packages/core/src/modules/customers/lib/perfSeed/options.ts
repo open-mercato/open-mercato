@@ -30,11 +30,16 @@ export type SeedPerfOptions = {
 const flagSchema = z
   .union([z.string(), z.boolean()])
   .optional()
-  .transform((value) => {
+  .transform((value, ctx) => {
     if (value === undefined) return false
     if (typeof value === 'boolean') return value
     if (!value.trim()) return true
-    return parseBooleanToken(value) ?? true
+    const parsed = parseBooleanToken(value)
+    if (parsed === null) {
+      ctx.addIssue({ code: 'custom', message: `invalid boolean flag value: "${value}"` })
+      return z.NEVER
+    }
+    return parsed
   })
 
 const optionsSchema = z
