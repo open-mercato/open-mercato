@@ -15,6 +15,11 @@ import {
 } from '../../../../../lib/pending-action-types'
 import { checkStatusAndExpiry } from '../../../../../lib/pending-action-recheck'
 import { executePendingActionCancel } from '../../../../../lib/pending-action-cancel'
+import {
+  resolvePendingActionAlreadyResolvedMessage,
+  resolvePendingActionExpiredMessage,
+  resolvePendingActionNotFoundMessage,
+} from '../../../../../lib/pending-action-messages'
 
 const logger = createLogger('ai_assistant')
 
@@ -217,7 +222,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       if (!current) {
         return jsonError(
           404,
-          `No pending action "${pendingActionId}" accessible to the caller.`,
+          await resolvePendingActionNotFoundMessage(),
           'pending_action_not_found',
         )
       }
@@ -230,25 +235,26 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       if (current.status === 'expired') {
         return jsonError(
           409,
-          'Pending action has expired. The model must re-propose the mutation.',
+          await resolvePendingActionExpiredMessage(),
           'expired',
           { pendingAction: serializePendingActionForClient(current) },
         )
       }
       return jsonError(
         409,
-        `Pending action is in status "${current.status}"; expected "pending".`,
+        await resolvePendingActionAlreadyResolvedMessage(),
         'invalid_status',
-        { pendingAction: serializePendingActionForClient(current) },
+        {
+          status: current.status,
+          pendingAction: serializePendingActionForClient(current),
+        },
       )
     }
 
     if (cancelResult.status === 'expired') {
       return jsonError(
         409,
-        !statusCheck.ok && statusCheck.code === 'expired'
-          ? statusCheck.message
-          : 'Pending action has expired. The model must re-propose the mutation.',
+        await resolvePendingActionExpiredMessage(),
         'expired',
         { pendingAction: serializePendingActionForClient(cancelResult.row) },
       )
