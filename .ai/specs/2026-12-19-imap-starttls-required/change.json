@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-19-imap-starttls-required",
+  "title": "IMAP STARTTLS transport authenticates in cleartext when the upgrade is missing",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/imap-starttls-required",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:17:53.203Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "yarn workspace @open-mercato/channel-imap jest src/modules/channel_imap/lib/__tests__/imap-client-starttls.test.ts",
+    "red": {
+      "state": "ee1172285654",
+      "code": 1,
+      "at": "2026-12-19T01:17:41.178Z"
+    }
+  }
+}
