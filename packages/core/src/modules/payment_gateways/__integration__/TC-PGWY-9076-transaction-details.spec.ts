@@ -4,7 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
-import { capturePayment, createPaymentSession } from './helpers/fixtures'
+import { capturePayment, createPaymentSession, refundPayment } from './helpers/fixtures'
 
 async function deleteTransactions(ids: string[]) {
   await withClient(async (client) => {
@@ -79,6 +79,32 @@ test('shows captured and refundable amounts while hiding changes from a view-onl
     await testInfo.attach('payment-amounts-view-only', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' })
   } finally {
     try { await deleteTransactions(ids) } finally { await viewer.cleanup() }
+  }
+})
+
+test('withholds the refundable amount after a polled partial refund and a later local refund', async ({ request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const { transactionId } = await createPaymentSession(request, token, { amount: 100, currencyCode: 'USD' })
+  try {
+    await capturePayment(request, token, transactionId)
+    await withClient(async (client) => {
+      await client.query(
+        `update gateway_transactions set unified_status = 'partially_refunded', last_polled_at = now() - interval '1 minute'
+         where id = $1`,
+        [transactionId],
+      )
+    })
+    const refund = await refundPayment(request, token, transactionId, 10)
+    expect(refund.status).toBe('partially_refunded')
+
+    const details = await apiRequest(request, 'GET', `/api/payment_gateways/transactions/${transactionId}`, { token })
+    expect(details.ok()).toBe(true)
+    expect(await details.json()).toMatchObject({ transaction: {
+      captured: { amount: '100', currencyCode: 'USD' },
+      refundable: null,
+    } })
+  } finally {
+    await deleteTransactions([transactionId])
   }
 })
 

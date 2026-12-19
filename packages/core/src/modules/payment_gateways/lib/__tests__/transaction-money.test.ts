@@ -44,6 +44,17 @@ it.each([
   })
 })
 
+it.each([
+  ['before', '2026-12-19T05:00:00Z'],
+  ['after', '2026-12-19T06:00:00Z'],
+])('keeps the balance unknown when a provider poll took place %s a local partial refund', async (_order, polledAt) => {
+  const polledTransaction = { ...transaction, lastPolledAt: new Date(polledAt) }
+  expect(await readTransactionMoney(container, polledTransaction, [completedRefund], options)).toMatchObject({
+    captured: { amount: '40.64', currencyCode: 'USD' },
+    refundable: null,
+  })
+})
+
 it('leaves the balance unknown while a refund is outstanding', async () => {
   const pending = { ...options, hasOutstandingRefund: true }
   expect(await readTransactionMoney(container, transaction, [completedRefund], pending)).toMatchObject({ refundable: null })

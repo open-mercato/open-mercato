@@ -17,7 +17,7 @@ const capturedStatuses = new Set(['captured', 'partially_captured', 'partially_r
 export async function readTransactionMoney(
   container: Parameters<typeof resolveCurrency>[0],
   transaction: Pick<GatewayTransaction, 'capturedAmount' | 'currencyCode' | 'unifiedStatus' | 'organizationId' | 'tenantId' | 'lastPolledAt' | 'webhookLog'>,
-  completedOperations: Pick<GatewayPaymentOperation, 'operationType' | 'result' | 'updatedAt'>[],
+  completedOperations: Pick<GatewayPaymentOperation, 'operationType' | 'result'>[],
   options: { hasOutstandingCapture: boolean; hasOutstandingRefund: boolean; operationHistoryIsComplete: boolean },
 ) {
   const unavailable = { captured: null, refundable: null }
@@ -42,12 +42,11 @@ export async function readTransactionMoney(
   }
 
   const refunds = completedOperations.filter((operation) => operation.operationType === 'refund')
-  const latestRefundAt = refunds[0]?.updatedAt
   const providerRefundNotReconciled = readWebhookLog(transaction.webhookLog).some(
     (entry) => entry.unifiedStatus === 'refunded' || entry.unifiedStatus === 'partially_refunded',
   )
   const missingRefundHistory = transaction.unifiedStatus === 'partially_refunded'
-    && (!latestRefundAt || (transaction.lastPolledAt != null && transaction.lastPolledAt >= latestRefundAt))
+    && (refunds.length === 0 || transaction.lastPolledAt != null)
   if (
     captureIsUnknown || options.hasOutstandingRefund || !options.operationHistoryIsComplete
     || missingRefundHistory || providerRefundNotReconciled || transaction.unifiedStatus === 'unknown'

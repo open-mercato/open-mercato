@@ -23,7 +23,10 @@ test('TC-CGRP-039: an existing tenant gets one approval expiry schedule across o
   test.skip(!modules?.some(({ id }) => id === 'upgrade_actions'), 'Requires the opt-in upgrade_actions module.')
 
   const probe = await apiRequest(request, 'POST', ACTIONS_PATH, { token, data: { actionId: '' } })
-  test.skip(probe.status() === 403, 'Requires the app server to run with UPGRADE_ACTIONS_ENABLED=true.')
+  if (probe.status() === 403) {
+    expect(await readJsonSafe(probe)).toMatchObject({ error: 'Upgrade actions are disabled' })
+    test.skip(true, 'Requires the app server to run with UPGRADE_ACTIONS_ENABLED=true.')
+  }
   expect(probe.status()).toBe(400)
 
   const tenantId = await createTenantFixture(request, token, `Approval expiry upgrade ${randomUUID()}`)
