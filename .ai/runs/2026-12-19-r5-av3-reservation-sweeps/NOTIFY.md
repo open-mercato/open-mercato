@@ -12,3 +12,8 @@
 - validation.commands: build/generate/i18n/typecheck/lint pass; `yarn test` failures are environment/load only (Polish-locale cli asserts, bc-guard CPU and promotions P95 under load, create-mercato-app bwrap).
 - Decision: `scheduler` added to availability `optionalRequires` because the coupling check asked for it (PLAN difference 18).
 - Checkpoint 1 folded into the final gate (all 8 Steps landed before a checkpoint fired).
+
+## 2026-12-19T18:19:49Z — run end
+- PR https://github.com/open-mercato/open-mercato/pull/13315 ready for review; labels review, feature, needs-qa, priority-medium, risk-high.
+- om-auto-review-pr: approve-equivalent (COMMENT); nit fixed in 9e1e0bc8bc.
+- Claim released after this commit.

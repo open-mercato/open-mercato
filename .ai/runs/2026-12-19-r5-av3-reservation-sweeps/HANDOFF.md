@@ -1,17 +1,21 @@
 # Handoff — 2026-12-19-r5-av3-reservation-sweeps
 
-**Last updated:** 2026-12-19T18:16:22Z
+**Last updated:** 2026-12-19T18:19:49Z
 **Branch:** feat/r5-av3-reservation-sweeps
 **PR:** https://github.com/open-mercato/open-mercato/pull/13315
-**Current phase/step:** all Steps done; final gate recorded
-**Last commit:** ace705d3e4 (Step 3.2)
+**Current phase/step:** complete — PR ready for review
+**Last commit:** 9e1e0bc8bc (3.2-review-fix)
 
 ## What just happened
 - Steps 1.1–3.2 landed (spec amendments, wms helper + shared release helper, schedules/workers/setup, expiry, drift check, upgrade action + i18n + TC-AVAIL-008, real-PG suite, upgrade note + §18).
 - Final gate recorded in final-gate-checks.md: card gate green incl. PG suites and TC-AVAIL-008 (1 passed); full `yarn test` failures are environment/load noise only.
 
+## What also happened
+- om-auto-review-pr: no blockers/majors, one nit fixed (9e1e0bc8bc); posted as COMMENT (self-approval blocked).
+- Labels: review, feature, needs-qa, priority-medium, risk-high. PR marked ready.
+
 ## Next concrete action
-- om-auto-review-pr pass, labels, PR ready, tracker #13311 AV3 row.
+- Independent review + approval, QA (needs-qa steps in the PR body), CI green. Nothing left for this run.
 
 ## Blockers / open questions
 - none

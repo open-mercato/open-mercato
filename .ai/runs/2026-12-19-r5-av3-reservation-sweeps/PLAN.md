@@ -24,7 +24,7 @@
 | 2 | 2.3 | Upgrade action, i18n, compat copies, TC-AVAIL-008 and the gated-tests row | inline | done | b4f65f01cb |
 | 3 | 3.1 | Real-Postgres sweep and drift suite | inline | done | 0868fc2812 |
 | 3 | 3.2 | Upgrade-notes fragment and spec changelog entry | inline | done | ace705d3e4 |
-| 3 | 3.2-review-fix | Review fix: JSDoc module header in lib/scheduling.ts | inline | done | (this commit) |
+| 3 | 3.2-review-fix | Review fix: JSDoc module header in lib/scheduling.ts | inline | done | 9e1e0bc8bc |
 
 All Steps run inline: they share one design (CAS state machine, lock order, per-hold isolation, the duck-typed wms surface) that an executor would have to re-derive, and the PG suite asserts that design against real rows.
 
