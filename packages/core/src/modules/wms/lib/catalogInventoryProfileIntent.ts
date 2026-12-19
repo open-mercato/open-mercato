@@ -97,6 +97,7 @@ export function tryDecodeCatalogInventoryProfileIntent(
   const result = catalogInventoryProfileIntentSchema.safeParse(parsed)
   if (result.success) return { ok: true, intent: result.data }
 
-  const ruleKey = result.error.issues.find((issue) => issue.message.startsWith(INTENT_ERROR_KEY_PREFIX))?.message
-  return { ok: false, messageKey: ruleKey ?? INVALID_INTENT_ERROR_KEY }
+  const messages = result.error.issues.map((issue) => issue.message)
+  const onlyRuleMessages = messages.every((message) => message.startsWith(INTENT_ERROR_KEY_PREFIX))
+  return { ok: false, messageKey: onlyRuleMessages && messages[0] ? messages[0] : INVALID_INTENT_ERROR_KEY }
 }

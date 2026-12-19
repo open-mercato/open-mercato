@@ -37,7 +37,7 @@ describe('tryDecodeCatalogInventoryProfileIntent', () => {
     })
   })
 
-  it.each(['reorderPoint', 'safetyStock'])('reports the non-negative key for a negative %s', (field) => {
+  it.each(['reorderPoint', 'safetyStock'] as const)('reports the non-negative key for a negative %s', (field) => {
     const header = encodeCatalogInventoryProfileIntent({
       sourceEntityId: 'catalog:catalog_product',
       manageInventory: true,
@@ -48,6 +48,19 @@ describe('tryDecodeCatalogInventoryProfileIntent', () => {
     expect(tryDecodeCatalogInventoryProfileIntent(header)).toEqual({
       ok: false,
       messageKey: 'wms.widgets.catalog.inventoryProfile.errors.nonNegative',
+    })
+  })
+
+  it('reports an invalid intent when a rule breaks alongside a malformed field', () => {
+    const header = encodeURIComponent(JSON.stringify({
+      sourceEntityId: 123,
+      manageInventory: true,
+      defaultUom: 'u'.repeat(33),
+      defaultStrategy: 'fifo',
+    }))
+    expect(tryDecodeCatalogInventoryProfileIntent(header)).toEqual({
+      ok: false,
+      messageKey: 'wms.widgets.catalog.inventoryProfile.errors.invalidIntent',
     })
   })
 
