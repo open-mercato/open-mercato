@@ -1,5 +1,23 @@
 import { z } from 'zod'
-import { canonicalizeResourceTag } from '@open-mercato/shared/lib/crud/cache'
+
+// Client-safe copy of canonicalizeResourceTag from @open-mercato/shared/lib/crud/cache:
+// config.ts is imported by client components, and importing crud/cache pulls @open-mercato/cache (ioredis).
+function canonicalizeResourceKind(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null
+  const trimmed = String(value).trim()
+  if (!trimmed.length) return null
+  const normalized = trimmed
+    .replace(/::/g, '.')
+    .replace(/[/\\]+/g, '.')
+    .replace(/[\s]+/g, '.')
+    .replace(/_/g, '.')
+    .replace(/-+/g, '.')
+    .replace(/([a-z0-9])([A-Z])/g, '$1.$2')
+    .replace(/\.{2,}/g, '.')
+    .replace(/(?:^\.+|\.+$)/g, '')
+    .toLowerCase()
+  return normalized.length ? normalized : null
+}
 
 export const recordLockStrategySchema = z.enum(['optimistic', 'pessimistic'])
 
@@ -58,13 +76,13 @@ export function isRecordLockingEnabledForResource(
   if (!settings.enabled) return false
   if (!resourceKind || resourceKind.trim().length === 0) return false
   const normalizedResourceKind = resourceKind.trim()
-  const canonicalResourceKind = canonicalizeResourceTag(normalizedResourceKind)
+  const canonicalResourceKind = canonicalizeResourceKind(normalizedResourceKind)
   const enabledResources = settings.enabledResources.map((item) => item.trim()).filter((item) => item.length > 0)
   if (!enabledResources.length) return true
   if (enabledResources.includes('*')) return true
   return enabledResources.some((entry) => {
     if (entry === normalizedResourceKind) return true
-    if (canonicalResourceKind && canonicalizeResourceTag(entry) === canonicalResourceKind) return true
+    if (canonicalResourceKind && canonicalizeResourceKind(entry) === canonicalResourceKind) return true
     if (entry.endsWith('.*')) {
       const prefix = entry.slice(0, -1)
       return normalizedResourceKind.startsWith(prefix)
