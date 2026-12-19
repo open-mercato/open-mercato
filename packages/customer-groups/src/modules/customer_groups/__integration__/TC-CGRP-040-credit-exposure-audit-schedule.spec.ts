@@ -25,8 +25,6 @@ type ScheduleRow = {
 }
 
 test('TC-CGRP-040: every organization gets one credit exposure audit schedule, new or upgraded', async ({ request }) => {
-  // onOrganizationCreated runs in a persistent subscriber; on a cold app the event worker
-  // can take a while to pick it up.
   test.setTimeout(180_000)
   const token = await getAuthToken(request, 'superadmin')
   const inventory = await apiRequest(request, 'GET', '/api/configs/modules', { token })
