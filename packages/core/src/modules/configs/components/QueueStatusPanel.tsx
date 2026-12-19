@@ -585,7 +585,7 @@ export function QueueStatusPanel() {
       </form>
 
       {hasLocalStrategyNotice ? (
-        <p role="note" className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+        <p role="note" className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           {t(
             'configs.queuesStatus.localStrategyNotice',
             'Local queue strategy: completed-job timestamps and failed-job details are not retained by the file-based queue, so unavailable timing metrics are marked n/a and counts are approximate.',
