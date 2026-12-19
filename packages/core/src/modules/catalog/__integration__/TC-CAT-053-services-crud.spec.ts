@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth';
 import {
   createCategoryFixture,
   deleteCatalogCategoryIfExists,
@@ -220,6 +221,69 @@ test.describe('TC-CAT-053: catalog services CRUD', () => {
     } finally {
       await deleteGeneralEntityIfExists(request, token, SERVICES_PATH, serviceId);
       await deleteCatalogCategoryIfExists(request, token, categoryId);
+    }
+  });
+
+  test('rejects a currency without a default price on the create form (#11219)', async ({ page, request, baseURL }) => {
+    const token = await getAuthToken(request, 'admin');
+    const title = `QA service currency only ${randomUUID()}`;
+    const search = `search=${encodeURIComponent(title)}`;
+    const createPath = '/backend/catalog/services/create';
+
+    try {
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' });
+      await page.goto(createPath);
+      await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true');
+      await page.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
+
+      const currencySelect = page.getByRole('combobox').filter({ hasText: 'Select currency…' });
+      await currencySelect.click();
+      const option = page.getByRole('listbox').getByRole('option').first();
+      const currencyLabel = await option.innerText();
+      await option.click();
+      await expect(page.getByRole('combobox').filter({ hasText: currencyLabel })).toBeVisible();
+      await expect(page.getByRole('textbox', { name: 'Default price', exact: true })).toHaveValue('');
+
+      await page.getByRole('button', { name: 'Create', exact: true }).first().click();
+
+      await expect(page.getByText('Provide both default price and currency, or leave both empty.', { exact: true }).first()).toBeVisible();
+      await expect(page).toHaveURL(/\/backend\/catalog\/services\/create$/);
+      expect(await listServices(request, token, search)).toEqual([]);
+    } finally {
+      const services = await listServices(request, token, search);
+      for (const service of services.filter((row) => row.title === title)) {
+        await deleteGeneralEntityIfExists(request, token, SERVICES_PATH, service.id);
+      }
+    }
+  });
+
+  test('shows and preserves the saved default price in the Polish edit form (#11221)', async ({ page, request, baseURL }) => {
+    const token = await getAuthToken(request, 'admin');
+    let serviceId: string | null = null;
+
+    try {
+      const created = await apiRequest(request, 'POST', SERVICES_PATH, {
+        token,
+        data: {
+          title: `QA service Polish price ${randomUUID()}`,
+          defaultPriceAmount: 1250.5,
+          defaultPriceCurrencyCode: 'PLN',
+        },
+      });
+      expect(created.status()).toBe(201);
+      serviceId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'service fixture should return an id');
+
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'pl' });
+      await page.goto(`/backend/catalog/services/${serviceId}/edit`);
+      await expect(page.getByRole('textbox', { name: 'Cena domyślna', exact: true })).toHaveValue('1250,50');
+
+      await page.getByRole('button', { name: 'Zapisz', exact: true }).first().click();
+      await expect(page).toHaveURL(/\/backend\/catalog\/services(?:\?|$)/);
+      const service = await readService(request, token, serviceId);
+      expect(Number(service.default_price_amount)).toBe(1250.5);
+      expect(service.default_price_currency_code).toBe('PLN');
+    } finally {
+      await deleteGeneralEntityIfExists(request, token, SERVICES_PATH, serviceId);
     }
   });
 });
