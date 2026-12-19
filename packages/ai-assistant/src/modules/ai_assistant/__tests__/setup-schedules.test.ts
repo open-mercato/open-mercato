@@ -105,4 +105,30 @@ describe('ai_assistant setup schedules', () => {
     await setup.seedDefaults?.({ container } as never)
     expect(store.get(retentionScheduleId)?.isEnabled).toBe(false)
   })
+
+  it('uses ensureModuleSchedule for the three AI Assistant system schedules when available (#11109)', async () => {
+    const ensureModuleSchedule = jest.fn(async () => {})
+    const register = jest.fn(async () => {})
+    const container = {
+      hasRegistration(name: string) {
+        return name === 'schedulerService'
+      },
+      resolve(name: string) {
+        if (name !== 'schedulerService') throw new Error(`unexpected registration: ${name}`)
+        return { ensureModuleSchedule, register }
+      },
+    }
+
+    await setup.seedDefaults?.({ container } as never)
+
+    expect(ensureModuleSchedule).toHaveBeenCalledTimes(3)
+    expect(ensureModuleSchedule.mock.calls.map(([r]) => (r as Record<string, unknown>).targetQueue)).toEqual([
+      'ai-pending-action-cleanup',
+      'ai-token-usage-prune',
+      'ai-agent-run-prune',
+    ])
+    // Retention schedule continues through register() without isEnabled.
+    expect(register).toHaveBeenCalledTimes(1)
+    expect((register.mock.calls[0][0] as Record<string, unknown>).targetQueue).toBe(RETENTION_PRUNE_QUEUE)
+  })
 })
