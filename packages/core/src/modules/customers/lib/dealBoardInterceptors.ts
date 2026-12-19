@@ -7,6 +7,7 @@ import type { RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 import { compileRowAccessTermsSql } from '@open-mercato/shared/lib/access/terms'
 import { compileRowAccessPredicatePositional, type PositionalSqlFragment } from '@open-mercato/shared/lib/access/route'
 import { parseExtensionHeaders } from '@open-mercato/shared/lib/umes/extension-headers'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
@@ -68,8 +69,9 @@ function cleanObject(value: Record<string, unknown> | undefined): Record<string,
 function cloneQuery(value: Record<string, unknown>): Record<string, unknown> {
   try {
     return structuredClone(value)
-  } catch {
-    return value
+  } catch (error) {
+    reportTelemetryError(error, { module: 'customers', code: 'customers.deal_board_query_clone_failed' })
+    throw error
   }
 }
 
@@ -115,14 +117,15 @@ async function resolveUserFeatures(params: {
   organizationId: string | null
 }): Promise<string[] | undefined> {
   try {
-    const rbac = params.container.resolve<RbacServiceLike>('rbacService')
+    const rbac = params.container.resolve<RbacServiceLike | undefined>('rbacService', { allowUnregistered: true })
     if (typeof rbac?.getGrantedFeatures !== 'function') return undefined
     return await rbac.getGrantedFeatures(params.auth.sub, {
       tenantId: params.tenantId,
       organizationId: params.organizationId,
     })
-  } catch {
-    return undefined
+  } catch (error) {
+    reportTelemetryError(error, { module: 'customers', code: 'customers.deal_board_feature_lookup_failed' })
+    throw error
   }
 }
 

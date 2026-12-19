@@ -4,6 +4,7 @@ import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQue
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -146,6 +147,35 @@ describe('GET /api/customers/deals/aggregate — deals list before interceptors 
     expect(getGrantedFeaturesMock).not.toHaveBeenCalled()
     expect(executeMock).toHaveBeenCalledTimes(1)
     expect(String(executeMock.mock.calls[0][0])).not.toContain('SELECT DISTINCT pipeline_stage_id')
+  })
+
+  it('reports feature lookup failures and stops before evaluating interceptors', async () => {
+    const { GET } = await loadRoute()
+    const failure = new Error('RBAC unavailable')
+    const before = jest.fn(async () => ({ ok: true as const }))
+    registerDealInterceptors([{
+      id: 'app.restrict-board',
+      targetRoute: 'customers/deals',
+      methods: ['GET'],
+      features: ['app.board.restrict'],
+      before,
+    }])
+    getGrantedFeaturesMock.mockRejectedValueOnce(failure)
+
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    try {
+      await expect(GET(new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}`)))
+        .rejects.toThrow(failure)
+      expect(report).toHaveBeenCalledWith(failure, {
+        module: 'customers',
+        code: 'customers.deal_board_feature_lookup_failed',
+      })
+      expect(before).not.toHaveBeenCalled()
+      expect(executeMock).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
   })
 
   it('applies a stage-gated open-status default interceptor and isolates warm cache entries by effective status and caller features', async () => {
