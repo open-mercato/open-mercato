@@ -990,7 +990,7 @@
   "catalog.services.work.actions.remove": "Remove",
   "catalog.services.work.allocation.fixedHours": "Fixed hours",
   "catalog.services.work.allocation.ratio": "Ratio",
-  "catalog.services.work.description": "Store decoupled staff and resource references with label snapshots.",
+  "catalog.services.work.description": "Add the teams, roles, people, or resources needed to deliver this service. Set a share of the work or a fixed number of hours for each.",
   "catalog.services.work.empty": "No work requirements yet.",
   "catalog.services.work.field.allocationMode": "Mode",
   "catalog.services.work.field.label": "Label",
