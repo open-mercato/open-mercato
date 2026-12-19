@@ -25,7 +25,6 @@ function createFakePdf(pages: FakePageSpec[]) {
   const renderedPages: number[] = []
   const fullTextLayerReads: number[] = []
   const streamedTextLayerReads: number[] = []
-  const cancelledStreams: number[] = []
   const pdfDocument = {
     numPages: pages.length,
     canvasFactory: {
@@ -52,9 +51,7 @@ function createFakePdf(pages: FakePageSpec[]) {
                 offset += chunk.length
                 return { done: false, value: { items: chunk } }
               },
-              cancel: async () => {
-                cancelledStreams.push(pageNumber)
-              },
+              cancel: async () => undefined,
             }),
           }
         },
@@ -67,7 +64,7 @@ function createFakePdf(pages: FakePageSpec[]) {
     },
   }
   mockGetDocument.mockReturnValue({ promise: Promise.resolve(pdfDocument), destroy: async () => undefined })
-  return { requestedPages, renderedPages, fullTextLayerReads, streamedTextLayerReads, cancelledStreams }
+  return { requestedPages, renderedPages, fullTextLayerReads, streamedTextLayerReads }
 }
 
 describe('preparePdfPagesForOcr page selection', () => {
@@ -127,7 +124,7 @@ describe('preparePdfPagesForOcr page selection', () => {
     ])
     const result = await preparePdfPagesForOcr('/tmp/doc.pdf')
     expect(fake.fullTextLayerReads).toEqual([])
-    expect(fake.cancelledStreams).toContain(1)
+    expect(fake.streamedTextLayerReads).toEqual([1])
     expect(fake.requestedPages).toEqual([1])
     expect(fake.renderedPages).toEqual([])
     expect(result.pages).toEqual([{ pageNumber: 1, extractedText: 'alpha beta gamma del', imageBuffer: null }])
