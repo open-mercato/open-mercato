@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuidV5 } from '@open-mercato/shared/lib/retention/schedule'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 
 export const ASSISTED_SELLING_IDLE_CLOSE_QUEUE = 'assisted_selling.idle_close'
@@ -35,20 +35,12 @@ type SchedulerServiceLike = {
   register: (registration: AssistedSellingScheduleRegistration, options?: AssistedSellingScheduleTransactionOptions) => Promise<void>
 }
 
-export function stableUuidFromString(input: string): string {
-  const bytes = createHash('sha256').update(input).digest().subarray(0, 16)
-  bytes[6] = (bytes[6] & 0x0f) | 0x50
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Buffer.from(bytes).toString('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
-
 export function idleCloseScheduleId(organizationId: string): string {
-  return stableUuidFromString(`assisted_selling:idle-close:${organizationId}`)
+  return stableScheduleUuidV5(`assisted_selling:idle-close:${organizationId}`)
 }
 
 export function retentionScheduleId(organizationId: string): string {
-  return stableUuidFromString(`assisted_selling:retention:${organizationId}`)
+  return stableScheduleUuidV5(`assisted_selling:retention:${organizationId}`)
 }
 
 export function buildAssistedSellingScheduleRegistrations(scope: AssistedSellingScheduleScope): AssistedSellingScheduleRegistration[] {

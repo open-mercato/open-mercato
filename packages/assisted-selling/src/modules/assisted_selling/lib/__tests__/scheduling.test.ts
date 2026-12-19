@@ -1,11 +1,11 @@
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { stableScheduleUuidV5 } from '@open-mercato/shared/lib/retention/schedule'
 import {
   ASSISTED_SELLING_IDLE_CLOSE_QUEUE,
   ASSISTED_SELLING_RETENTION_QUEUE,
   idleCloseScheduleId,
   registerAssistedSellingSchedules,
   retentionScheduleId,
-  stableUuidFromString,
 } from '../scheduling'
 import { metadata as idleCloseWorker } from '../../workers/idle-close.worker'
 import { metadata as retentionWorker } from '../../workers/retention.worker'
@@ -58,8 +58,8 @@ describe('registerAssistedSellingSchedules', () => {
   })
 
   it('derives stable v5-shaped ids per organization', () => {
-    expect(idleCloseScheduleId(scope.organizationId)).toBe(stableUuidFromString(`assisted_selling:idle-close:${scope.organizationId}`))
-    expect(retentionScheduleId(scope.organizationId)).toBe(stableUuidFromString(`assisted_selling:retention:${scope.organizationId}`))
+    expect(idleCloseScheduleId(scope.organizationId)).toBe(stableScheduleUuidV5(`assisted_selling:idle-close:${scope.organizationId}`))
+    expect(retentionScheduleId(scope.organizationId)).toBe(stableScheduleUuidV5(`assisted_selling:retention:${scope.organizationId}`))
     expect(idleCloseScheduleId(scope.organizationId)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
     expect(idleCloseScheduleId(otherOrganization)).not.toBe(idleCloseScheduleId(scope.organizationId))
     expect(retentionScheduleId(scope.organizationId)).not.toBe(idleCloseScheduleId(scope.organizationId))

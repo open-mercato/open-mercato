@@ -25,7 +25,8 @@
 | 2 | 2.7 | Declare scheduler as an optional module dependency with its capability label | inline | done | ee06fc047a |
 | 3 | 3.1 | Playwright TC-ASSIST-004 erasure triggers | inline | done | 76487a51b8 |
 | 3 | 3.2 | Playwright TC-ASSIST-005 schedules and upgrade action | inline | done | 3ec3fd3ee4 |
-| 3 | 3.3 | Upgrade note fragment assisted-selling-retention-erasure | inline | done | 178cd4690d |
+| 3 | 3.3 | Upgrade note fragment assisted-selling-retention-erasure | inline | done | 040a683c9e |
+| 4 | 4.1 | Adopt the shared stable schedule UUID helper after merging main | inline | done | 7128d2af75 |
 
 ## Goal
 
@@ -78,6 +79,8 @@ Close idle selling conversations, erase closed ones after the store's retention 
 **3.1 Playwright TC-ASSIST-004 erasure triggers.** Staff deletion through `DELETE /api/auth/users` in two organizations; portal-user deletion through `DELETE /api/customer_accounts/admin/users/:id`; second tenant untouched; bounded DB polling.
 
 **3.2 Playwright TC-ASSIST-005 schedules and upgrade action.** Organization created through the API gets two `scheduled_jobs` rows; the upgrade action restores them and is idempotent; gated on `upgrade_actions` + `UPGRADE_ACTIONS_ENABLED` (TC-CGRP-039 probes). Row in `.ai/qa/gated-integration-tests.md`.
+
+**4.1 Adopt the shared stable schedule UUID helper after merging main.** Added at the final gate: main gained #13332 (`stableScheduleUuidV5` in `@open-mercato/shared/lib/retention/schedule` plus a guard that forbids local `stableUuidFromString` copies). `lib/scheduling.ts` imports the shared helper; ids are unchanged (same v5-shaped hash).
 
 **3.3 Upgrade note fragment assisted-selling-retention-erasure.** Two schedules, the upgrade action per organization (CLI form), three erasure triggers, privacy erasure.
 
