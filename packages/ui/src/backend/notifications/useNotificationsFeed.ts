@@ -42,9 +42,9 @@ export type UseNotificationsFeedInternal = {
   dispatchNotifications: (items: NotificationDto[]) => void
 }
 
+export const MAX_NOTIFICATIONS = 50
 const PULSE_DURATION_MS = 3000
 const MAX_SEEN_NOTIFICATION_IDS = 200
-const MAX_NOTIFICATIONS = 50
 
 export function useNotificationsFeed(
   options: UseNotificationsFeedOptions = {},
@@ -62,6 +62,7 @@ export function useNotificationsFeed(
   const lastIdRef = React.useRef<string | null>(null)
   const seenIdsRef = React.useRef<Set<string>>(new Set())
   const optimisticEntriesRef = React.useRef<Array<{ notification: NotificationDto; atSeq: number }>>([])
+  const initialFetchDoneRef = React.useRef(false)
   const prevUnreadRef = React.useRef(0)
   const pulseTimeoutRef = React.useRef<number | null>(null)
   const fetchSeqRef = React.useRef(0)
@@ -166,9 +167,16 @@ export function useNotificationsFeed(
         missingOptimisticUnread = missingOptimistic.filter((item) => item.status === 'unread').length
         const merged = [...missingOptimistic, ...fetched].slice(0, MAX_NOTIFICATIONS)
 
-        if (fetched.length > 0 && lastIdRef.current && fetched[0].id !== lastIdRef.current && !seenIdsRef.current.has(fetched[0].id)) {
+        if (
+          initialFetchDoneRef.current
+          && fetched.length > 0
+          && lastIdRef.current
+          && fetched[0].id !== lastIdRef.current
+          && !seenIdsRef.current.has(fetched[0].id)
+        ) {
           triggerPulse()
         }
+        initialFetchDoneRef.current = true
         for (let i = merged.length - 1; i >= 0; i -= 1) {
           recordSeenId(merged[i].id)
         }

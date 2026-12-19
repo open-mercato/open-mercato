@@ -672,4 +672,41 @@ describe('useNotificationsSse transport', () => {
     await flushMicrotasks()
     expect(result.current.unreadCount).toBe(1)
   })
+
+  it('does not resurrect a dismissed already-seen item or inflate unreadCount during an in-flight fetch', async () => {
+    listItems = [makeNotification('n-2', 'unread'), makeNotification('n-1', 'unread')]
+    unreadCountValue = 2
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+
+    let resolveFetch: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+    mockApiCall.mockImplementation(async (url) => {
+      if (url === '/api/notifications/unread-count') {
+        return { ok: true, result: { unreadCount: 1 } } as Awaited<ReturnType<typeof apiCall>>
+      }
+      return new Promise((resolve) => { resolveFetch = resolve }) as ReturnType<typeof apiCall>
+    })
+
+    act(() => {
+      result.current.refresh()
+    })
+    // Re-deliver already-seen n-1 while a refetch that reflects n-1's dismissal is in flight
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: {
+          id: 'notifications.notification.created',
+          payload: { notification: makeNotification('n-1', 'unread') },
+        },
+      }))
+    })
+    await flushMicrotasks()
+
+    await act(async () => {
+      resolveFetch({ ok: true, result: { items: [makeNotification('n-2', 'unread')] } } as Awaited<ReturnType<typeof apiCall>>)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.notifications.map((n) => n.id)).toEqual(['n-2'])
+    expect(result.current.unreadCount).toBe(1)
+  })
 })

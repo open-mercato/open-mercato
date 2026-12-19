@@ -3,7 +3,7 @@ import * as React from 'react'
 import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
 import type { NotificationDto } from '@open-mercato/shared/modules/notifications/types'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '../injection/useAppEvent'
-import { useNotificationsFeed, type UseNotificationsFeedResult } from './useNotificationsFeed'
+import { MAX_NOTIFICATIONS, useNotificationsFeed, type UseNotificationsFeedResult } from './useNotificationsFeed'
 
 type NotificationCreatedPayload = {
   recipientUserId?: string
@@ -42,9 +42,9 @@ export function useNotificationsSse(): UseNotificationsSseResult {
       if (notification.id === lastIdRef.current) return
       const alreadySeen = seenIdsRef.current.has(notification.id)
       lastIdRef.current = notification.id
-      recordOptimisticNotification(notification)
-      setNotifications((prev) => [notification, ...prev.filter((item) => item.id !== notification.id)].slice(0, 50))
+      setNotifications((prev) => [notification, ...prev.filter((item) => item.id !== notification.id)].slice(0, MAX_NOTIFICATIONS))
       if (!alreadySeen) {
+        recordOptimisticNotification(notification)
         if (notification.status === 'unread') {
           setUnreadCount((prev) => prev + 1)
         }
