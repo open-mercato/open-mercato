@@ -9546,6 +9546,12 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@open-mercato/ui@workspace:packages/ui"
   dependencies:
+<<<<<<< HEAD
+=======
+    "@codemirror/state": "npm:^6.6.0"
+    "@codemirror/view": "npm:^6.23.0"
+    "@date-fns/tz": "npm:^1.4.1"
+>>>>>>> 5fe898cfe2 (fix(ui,search,catalog,customers): resolve five reported UI and widget recovery issues (#12392, #12049, #10440, #11089, #11112) (#13256))
     "@dnd-kit/core": "npm:^6.3.1"
     "@dnd-kit/sortable": "npm:^10.0.0"
     "@dnd-kit/utilities": "npm:^3.2.2"

@@ -133,6 +133,12 @@
     }
   },
   "dependencies": {
+<<<<<<< HEAD
+=======
+    "@codemirror/state": "^6.6.0",
+    "@codemirror/view": "^6.23.0",
+    "@date-fns/tz": "^1.4.1",
+>>>>>>> 5fe898cfe2 (fix(ui,search,catalog,customers): resolve five reported UI and widget recovery issues (#12392, #12049, #10440, #11089, #11112) (#13256))
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",

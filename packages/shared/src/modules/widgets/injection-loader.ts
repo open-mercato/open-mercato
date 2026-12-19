@@ -309,12 +309,13 @@ async function loadWidgetEntries(): Promise<WidgetEntry[]> {
         moduleId: entry.moduleId || 'unknown',
       }))
     )
-    widgetEntriesPromise = promise.catch((err) => {
-      if (widgetEntriesPromise === promise) {
+    const trackedPromise = promise.catch((err) => {
+      if (widgetEntriesPromise === trackedPromise) {
         widgetEntriesPromise = null
       }
       throw err
     })
+    widgetEntriesPromise = trackedPromise
   }
   return widgetEntriesPromise
 }
@@ -356,12 +357,13 @@ async function loadInjectionTable(): Promise<Map<InjectionSpotId, TableEntry[]>>
 
       return table
     })
-    injectionTablePromise = promise.catch((err) => {
-      if (injectionTablePromise === promise) {
+    const trackedPromise = promise.catch((err) => {
+      if (injectionTablePromise === trackedPromise) {
         injectionTablePromise = null
       }
       throw err
     })
+    injectionTablePromise = trackedPromise
   }
   return injectionTablePromise
 }
@@ -436,39 +438,73 @@ async function loadEntry(entry: WidgetEntry): Promise<InjectionAnyWidgetModule<a
       .then(() => entry.loader())
       .then((mod) => ensureValidInjectionModule(mod, entry.key, entry.moduleId))
     widgetCache.set(entry.key, promise)
+    // Evict transient failures only if this exact promise is still current, so a
+    // concurrent re-registration or invalidation is never clobbered.
+    promise.catch(() => {
+      if (widgetCache.get(entry.key) === promise) widgetCache.delete(entry.key)
+    })
   }
   return widgetCache.get(entry.key)!
 }
 
-async function loadWidgetLookupIndex(): Promise<WidgetLookupIndex> {
+async function loadWidgetLookupIndex(skipKeys?: ReadonlySet<string>): Promise<WidgetLookupIndex> {
   const version = getInjectionRegistryVersion()
-  if (!widgetLookupIndexPromise || widgetLookupIndexPromise.version !== version) {
-    const promise = Promise.resolve().then(async () => {
-      const widgetEntries = await loadWidgetEntries()
-      const settled = await Promise.allSettled(widgetEntries.map((entry) => loadEntry(entry)))
-      const widgetsById = new Map<string, LoadedInjectionWidget>()
-      const dataWidgetsById = new Map<string, LoadedInjectionDataWidget>()
-
-      settled.forEach((result, index) => {
-        if (result.status !== 'fulfilled') return
-        const entry = widgetEntries[index]
-        const module = result.value
-        if (isLoadedInjectionWidget(module)) {
-          if (!widgetsById.has(module.metadata.id)) {
-            widgetsById.set(module.metadata.id, { ...module, moduleId: entry.moduleId, key: entry.key })
-          }
-          return
-        }
-        if (!dataWidgetsById.has(module.metadata.id)) {
-          dataWidgetsById.set(module.metadata.id, { ...module, moduleId: entry.moduleId, key: entry.key })
-        }
-      })
-
-      return { widgetsById, dataWidgetsById }
-    })
-    widgetLookupIndexPromise = { version, promise }
+  const hasSkipKeys = Boolean(skipKeys && skipKeys.size > 0)
+  if (!hasSkipKeys && widgetLookupIndexPromise && widgetLookupIndexPromise.version === version) {
+    return widgetLookupIndexPromise.promise
   }
-  return widgetLookupIndexPromise.promise
+
+  let cacheEntry: { version: number; promise: Promise<WidgetLookupIndex> } | null = null
+  const promise = Promise.resolve().then(async () => {
+    const widgetEntries = await loadWidgetEntries()
+    const settled = await Promise.allSettled(
+      widgetEntries.map((entry) => {
+        if (skipKeys?.has(entry.key)) {
+          return Promise.reject(new Error(`[internal] Skipped failed widget entry "${entry.key}" in fallback lookup`))
+        }
+        return loadEntry(entry)
+      }),
+    )
+    const widgetsById = new Map<string, LoadedInjectionWidget>()
+    const dataWidgetsById = new Map<string, LoadedInjectionDataWidget>()
+    let hasFailures = false
+
+    settled.forEach((result, index) => {
+      if (result.status !== 'fulfilled') {
+        hasFailures = true
+        return
+      }
+      const entry = widgetEntries[index]
+      const module = result.value
+      if (isLoadedInjectionWidget(module)) {
+        if (!widgetsById.has(module.metadata.id)) {
+          widgetsById.set(module.metadata.id, { ...module, moduleId: entry.moduleId, key: entry.key })
+        }
+        return
+      }
+      if (!dataWidgetsById.has(module.metadata.id)) {
+        dataWidgetsById.set(module.metadata.id, { ...module, moduleId: entry.moduleId, key: entry.key })
+      }
+    })
+
+    // Keep healthy siblings usable immediately, but do not permanently cache an
+    // incomplete fallback index: the next lookup will reuse cached healthy entries
+    // and retry only the evicted failed loaders.
+    if (hasFailures && cacheEntry && widgetLookupIndexPromise === cacheEntry) {
+      widgetLookupIndexPromise = null
+    }
+
+    return { widgetsById, dataWidgetsById }
+  })
+
+  if (!hasSkipKeys) {
+    cacheEntry = { version, promise }
+    widgetLookupIndexPromise = cacheEntry
+    promise.catch(() => {
+      if (widgetLookupIndexPromise === cacheEntry) widgetLookupIndexPromise = null
+    })
+  }
+  return promise
 }
 
 function applyRequiredModuleGate<T extends LoadedInjectionWidget | LoadedInjectionDataWidget>(
@@ -485,7 +521,7 @@ function applyRequiredModuleGate<T extends LoadedInjectionWidget | LoadedInjecti
 
 type HintedLookupResult<T> =
   | { resolved: true; widget: T | null }
-  | { resolved: false }
+  | { resolved: false; failedKey?: string }
 
 async function tryLoadHintedWidgetById<T extends LoadedInjectionWidget | LoadedInjectionDataWidget>(
   widgetId: string,
@@ -496,7 +532,22 @@ async function tryLoadHintedWidgetById<T extends LoadedInjectionWidget | LoadedI
   const entry = widgetEntries.find((candidate) => candidate.widgetId === widgetId)
   if (!entry) return { resolved: false }
 
-  const module = await loadEntry(entry).catch(() => null)
+  let module: Awaited<ReturnType<typeof loadEntry>>
+  try {
+    module = await loadEntry(entry)
+  } catch {
+    // Only fall back to the full lookup index when another entry could plausibly
+    // provide this widgetId (another entry with the same widgetId or an unhinted
+    // entry). In the standard generated-registry case, avoid eagerly scanning every
+    // unrelated widget chunk in the app.
+    const hasAlternativeCandidate = widgetEntries.some(
+      (candidate) => candidate.key !== entry.key && (!candidate.widgetId || candidate.widgetId === widgetId),
+    )
+    if (!hasAlternativeCandidate) {
+      return { resolved: true, widget: null }
+    }
+    return { resolved: false, failedKey: entry.key }
+  }
   if (!module || module.metadata.id !== widgetId || !isExpectedKind(module)) {
     return { resolved: false }
   }
@@ -609,7 +660,7 @@ export async function loadInjectionWidgetById(widgetId: string): Promise<LoadedI
   const hinted = await tryLoadHintedWidgetById<LoadedInjectionWidget>(widgetId, isLoadedInjectionWidget, enabledModuleIds)
   if (hinted.resolved) return hinted.widget
 
-  const index = await loadWidgetLookupIndex()
+  const index = await loadWidgetLookupIndex(hinted.failedKey ? new Set([hinted.failedKey]) : undefined)
   const widget = index.widgetsById.get(widgetId)
   return widget ? applyRequiredModuleGate(widget, enabledModuleIds) : null
 }
@@ -619,17 +670,42 @@ export async function loadInjectionDataWidgetById(widgetId: string): Promise<Loa
   const hinted = await tryLoadHintedWidgetById<LoadedInjectionDataWidget>(widgetId, isLoadedInjectionDataWidget, enabledModuleIds)
   if (hinted.resolved) return hinted.widget
 
-  const index = await loadWidgetLookupIndex()
+  const index = await loadWidgetLookupIndex(hinted.failedKey ? new Set([hinted.failedKey]) : undefined)
   const widget = index.dataWidgetsById.get(widgetId)
   return widget ? applyRequiredModuleGate(widget, enabledModuleIds) : null
 }
 
 export async function loadInjectionWidgetsForSpot(spotId: InjectionSpotId): Promise<LoadedInjectionWidget[]> {
   const entries = await getResolvedEntriesForSpot(spotId)
+  const enabledModuleIds = getEnabledModuleIdsForInjection()
   const widgets: LoadedInjectionWidget[] = []
-  for (const { widgetId, placement, priority } of entries) {
-    const widget = await loadInjectionWidgetById(widgetId)
+  const failedHintKeys = new Set<string>()
+  const pendingIndexes: number[] = []
+  const results = new Array<LoadedInjectionWidget | null>(entries.length).fill(null)
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]
+    const hinted = await tryLoadHintedWidgetById<LoadedInjectionWidget>(entry.widgetId, isLoadedInjectionWidget, enabledModuleIds)
+    if (hinted.resolved) {
+      results[index] = hinted.widget
+    } else {
+      if (hinted.failedKey) failedHintKeys.add(hinted.failedKey)
+      pendingIndexes.push(index)
+    }
+  }
+
+  if (pendingIndexes.length > 0) {
+    const lookupIndex = await loadWidgetLookupIndex(failedHintKeys.size > 0 ? failedHintKeys : undefined)
+    for (const index of pendingIndexes) {
+      const widget = lookupIndex.widgetsById.get(entries[index].widgetId)
+      results[index] = widget ? applyRequiredModuleGate(widget, enabledModuleIds) : null
+    }
+  }
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const widget = results[index]
     if (!widget) continue
+    const { placement, priority } = entries[index]
     const combinedPlacement = placement
       ? { ...placement, priority: typeof priority === 'number' ? priority : 0 }
       : { priority: typeof priority === 'number' ? priority : 0 }
@@ -640,10 +716,35 @@ export async function loadInjectionWidgetsForSpot(spotId: InjectionSpotId): Prom
 
 export async function loadInjectionDataWidgetsForSpot(spotId: InjectionSpotId): Promise<LoadedInjectionDataWidget[]> {
   const entries = await getResolvedEntriesForSpot(spotId)
+  const enabledModuleIds = getEnabledModuleIdsForInjection()
   const widgets: LoadedInjectionDataWidget[] = []
-  for (const { widgetId, placement, priority } of entries) {
-    const widget = await loadInjectionDataWidgetById(widgetId)
+  const failedHintKeys = new Set<string>()
+  const pendingIndexes: number[] = []
+  const results = new Array<LoadedInjectionDataWidget | null>(entries.length).fill(null)
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]
+    const hinted = await tryLoadHintedWidgetById<LoadedInjectionDataWidget>(entry.widgetId, isLoadedInjectionDataWidget, enabledModuleIds)
+    if (hinted.resolved) {
+      results[index] = hinted.widget
+    } else {
+      if (hinted.failedKey) failedHintKeys.add(hinted.failedKey)
+      pendingIndexes.push(index)
+    }
+  }
+
+  if (pendingIndexes.length > 0) {
+    const lookupIndex = await loadWidgetLookupIndex(failedHintKeys.size > 0 ? failedHintKeys : undefined)
+    for (const index of pendingIndexes) {
+      const widget = lookupIndex.dataWidgetsById.get(entries[index].widgetId)
+      results[index] = widget ? applyRequiredModuleGate(widget, enabledModuleIds) : null
+    }
+  }
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const widget = results[index]
     if (!widget) continue
+    const { placement, priority } = entries[index]
     const combinedPlacement = placement
       ? { ...placement, priority: typeof priority === 'number' ? priority : 0 }
       : { priority: typeof priority === 'number' ? priority : 0 }
