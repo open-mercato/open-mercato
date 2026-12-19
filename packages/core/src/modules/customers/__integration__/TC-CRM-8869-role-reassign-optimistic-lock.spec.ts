@@ -184,6 +184,7 @@ async function assertStaleUiReassign(
   fixtures: RoleFixtures,
   url: string,
   rolesPath: string,
+  openRolesButtonName?: RegExp,
 ): Promise<void> {
   const createRes = await apiRequest(request, 'POST', rolesPath, {
     token: fixtures.adminAToken,
@@ -203,6 +204,15 @@ async function assertStaleUiReassign(
 
     await pageA.goto(url, { waitUntil: 'domcontentloaded' })
     await pageB.goto(url, { waitUntil: 'domcontentloaded' })
+
+    if (openRolesButtonName) {
+      const btnA = pageA.getByRole('button', { name: openRolesButtonName })
+      const btnB = pageB.getByRole('button', { name: openRolesButtonName })
+      await expect(btnA).toBeVisible({ timeout: 30_000 })
+      await expect(btnB).toBeVisible({ timeout: 30_000 })
+      await btnA.click()
+      await btnB.click()
+    }
 
     const cardA = pageA.locator(`[data-role-card="${fixtures.roleValue}"]`)
     const cardB = pageB.locator(`[data-role-card="${fixtures.roleValue}"]`)
@@ -391,6 +401,7 @@ test.describe('TC-CRM-8869: Role reassignment optimistic locking', () => {
         f,
         `/backend/customers/people-v2/${f.personId}`,
         `/api/customers/people/${f.personId}/roles`,
+        /^My roles$/i,
       )
     } finally {
       await cleanupFixtures(request, fixtures)
