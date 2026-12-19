@@ -12,6 +12,7 @@
  */
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 
 const apiCallMock = jest.fn()
 
@@ -229,6 +230,42 @@ describe('OrganizationSwitcher tenant cookie', () => {
     await screen.findByRole('button', { name: /All organizations/ })
     expect(readSelectedOrgCookie()).toBe('__all__')
     expect(apiCallMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the load error and preserves scope when both validation attempts become stale', async () => {
+    const siblingOrganizationId = '33333333-3333-4333-8333-333333333333'
+    document.cookie = `om_selected_tenant=${tenantId}; path=/; max-age=3600`
+    document.cookie = `om_selected_org=${organizationId}; path=/; max-age=3600`
+
+    const response = {
+      ok: true,
+      status: 200,
+      result: {
+        items: [{ id: organizationId, name: 'Previous organization', depth: 0, children: [] }],
+        selectedId: organizationId,
+        tenantId,
+      },
+    }
+    apiCallMock
+      .mockImplementationOnce(async () => {
+        document.cookie = `om_selected_org=${siblingOrganizationId}; path=/; max-age=3600`
+        return response
+      })
+      .mockImplementationOnce(async () => {
+        document.cookie = 'om_selected_org=__all__; path=/; max-age=3600'
+        return response
+      })
+
+    render(<OrganizationSwitcher />)
+
+    expect(await screen.findByText('organizationSwitcher.error')).toBeInTheDocument()
+    expect(screen.queryByText('organizationSwitcher.loading')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(readSelectedOrgCookie()).toBe('__all__')
+    expect(readTenantCookie()).toBe(tenantId)
+    expect(emitOrganizationScopeChanged).not.toHaveBeenCalled()
+    expect(router.refresh).not.toHaveBeenCalled()
   })
 
   it('does not overwrite an external __all__ cookie with a stale in-flight selectedId response', async () => {
