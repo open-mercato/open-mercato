@@ -2753,4 +2753,72 @@ describe('simple product default-variant resolution (#7709) and gross-mode total
       grandTotalGrossAmount: 36.9,
     })
   })
+
+  it('preserves exact net-authored totals on a gross-mode cart across add and same-tier update (TC-ECOM-020)', async () => {
+    seededCarts = [makeCartFixture({ taxMode: 'gross', currencyCode: 'EUR' })]
+    seededPriceRows = [{ id: 'price-net-only', tenantId: TENANT_ID, organizationId: ORG_ID, minQuantity: 1, maxQuantity: 9 }]
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const addHandler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const updateHandler = getHandler<CartLinesUpdateInput, CartLinesUpdateOutcome>('cart.lines.update')
+    const resolveLinePrice = jest.fn(async () =>
+      makeResolvedLinePrice({
+        priceRow: {
+          id: 'price-net-only',
+          unitPriceNet: '1.031',
+          unitPriceGross: null,
+          taxRate: null,
+          priceKind: { id: 'pk-gross', displayMode: 'including-tax' },
+        },
+        amountNet: 1.031,
+        amountNetExact: '1.031',
+        amountGross: 1.0826,
+        amountGrossExact: '1.0826',
+        taxRatePercent: 5,
+        priceBasis: 'net',
+      }),
+    )
+    const em = makeEm()
+    const ctx = makeCtx({
+      em,
+      catalogBuyerPricingService: { resolveLinePrice },
+      salesCalculationService: realSalesCalc,
+    })
+
+    const added = await addHandler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 2, addedByActorType: 'buyer' },
+      ctx,
+    )
+    expect(added.status).toBe('added')
+    expect(seededCartLines[0].unitPriceNet).toBe('1.031')
+    expect(seededCartLines[0].unitPriceGross).toBe('1.0826')
+    expect(seededCartLines[0].lineTotals).toMatchObject({
+      netAmountExact: '2.062',
+      taxAmountExact: '0.1031',
+      grossAmountExact: '2.1651',
+    })
+    expect(seededCarts[0].totals).toMatchObject({
+      subtotalNetAmountExact: '2.062',
+      taxTotalAmountExact: '0.1031',
+      subtotalGrossAmountExact: '2.1651',
+    })
+
+    // Same-tier update 2 -> 4 must keep the net-authored basis without re-calling pricing service
+    resolveLinePrice.mockClear()
+    const updated = await updateHandler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lineId: seededCartLines[0].id, quantity: 4 },
+      ctx,
+    )
+    expect(updated.status).toBe('updated')
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+    expect(seededCartLines[0].lineTotals).toMatchObject({
+      netAmountExact: '4.124',
+      taxAmountExact: '0.2062',
+      grossAmountExact: '4.3302',
+    })
+    expect(seededCarts[0].totals).toMatchObject({
+      subtotalNetAmountExact: '4.124',
+      taxTotalAmountExact: '0.2062',
+      subtotalGrossAmountExact: '4.3302',
+    })
+  })
 })

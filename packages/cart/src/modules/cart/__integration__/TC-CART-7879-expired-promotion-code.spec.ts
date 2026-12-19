@@ -11,6 +11,7 @@ import {
   createCartProductFixture,
   createCartStorefrontFixture,
   createStorefrontCart,
+  deleteCartRowIfExists,
   uniqueStamp,
   type CartProductFixture,
   type CartStorefrontFixture,
@@ -104,6 +105,7 @@ test.describe('TC-CART-7879: expired and future promotion codes are refused at e
     const stamp = uniqueStamp();
     let store: CartStorefrontFixture | null = null;
     let product: CartProductFixture | null = null;
+    let cartId: string | null = null;
     const promotionIds: string[] = [];
     const codeIds: string[] = [];
 
@@ -147,6 +149,7 @@ test.describe('TC-CART-7879: expired and future promotion codes are refused at e
       await attachCodeDiscountTree(request, adminToken, livePromo, liveCode.id);
 
       const cart = await createStorefrontCart(store.hostname);
+      cartId = cart.cartId;
       const addLine = await cartStorefrontRequest(store.hostname, CART_LINES_PATH, {
         method: 'POST',
         cartToken: cart.token,
@@ -194,6 +197,7 @@ test.describe('TC-CART-7879: expired and future promotion codes are refused at e
       expect(liveBody.cart.promotions.some((entry) => entry.promotionId === livePromo.id && entry.code === liveCode.code)).toBe(true);
       expect(liveBody.cart.totals.grandTotalGrossAmount).toBe(36);
     } finally {
+      if (cartId) await deleteCartRowIfExists(cartId);
       for (const id of promotionIds) await deleteIfExists(request, adminToken, PROMOTIONS_PATH, id);
       for (const id of codeIds) await deleteIfExists(request, adminToken, CODES_PATH, id);
       await cleanupCartProductFixture(request, adminToken, product);

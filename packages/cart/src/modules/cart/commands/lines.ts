@@ -53,7 +53,7 @@ import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/
 import { MAX_CART_LINE_QUANTITY } from '../data/validators'
 import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'
 import { Cart, CartLine } from '../data/entities'
-import type { CartChannel, CartLineActorType, CartLineOrigin, CartLineUnitPriceOverrideBasis } from '../data/entities'
+import type { CartChannel, CartLineActorType, CartLineOrigin, CartLineUnitPriceOverrideBasis, CartTaxMode } from '../data/entities'
 import {
   applyUnitPriceOverrideSnapshot,
   parseUnitPriceOverrideInput,
@@ -73,7 +73,12 @@ import { shouldEnforceAssortmentScope } from '../lib/routeContext'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { assertCartTokenHashUnchanged } from '../lib/token'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
-import { buildRecomputeCartTotalsPhase, resolveUnitPriceTotalsInput } from '../lib/reprice'
+import {
+  buildRecomputeCartTotalsPhase,
+  readStoredLinePriceBasis,
+  resolveResolvedLinePriceBasis,
+  resolveUnitPriceTotalsInput,
+} from '../lib/reprice'
 import type { CartPriceChange } from '../lib/reprice'
 import { buildPromotionsEffectsPhase } from '../lib/promotionContext'
 import type { CartPromotionWarning } from '../lib/promotionContext'
@@ -451,12 +456,17 @@ async function computeLineTotals(
     unitPriceNetExact?: string | null
     unitPriceGrossExact?: string | null
     taxRate: number | null
+    priceBasis?: CartTaxMode | null
     configuration: Record<string, unknown> | null
     amountDecimalPlaces: number
   },
 ): Promise<Record<string, unknown>> {
   const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
-  const unitPriceInputs = resolveUnitPriceTotalsInput(params, cart.taxMode)
+  const unitPriceInputs = resolveUnitPriceTotalsInput(
+    params,
+    params.priceBasis ?? cart.taxMode,
+    { omitDerivedGross: true },
+  )
   const result = await salesCalculationService.calculateLine({
     documentKind: 'quote',
     line: {
@@ -496,6 +506,7 @@ async function priceLineFromUnitPriceOverride(
     name: line.name,
     quantity: params.quantity,
     ...unitPriceOverrideTotalsInput(params.override, params.taxRate),
+    priceBasis: params.override.basis,
     amountDecimalPlaces: resolveAmountDecimalPlaces(params.currencyDecimalPlaces),
     configuration: line.configuration ?? null,
   })
@@ -1182,6 +1193,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
             unitPriceGross: resolved.amountGross,
             unitPriceNetExact: resolved.amountNetExact,
             unitPriceGrossExact: resolved.amountGrossExact,
+            priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
             amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
             taxRate: resolved.taxRatePercent,
             configuration: existing.configuration ?? null,
@@ -1246,6 +1258,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
             unitPriceGross: resolved.amountGross,
             unitPriceNetExact: resolved.amountNetExact,
             unitPriceGrossExact: resolved.amountGrossExact,
+            priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
             amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
             taxRate: resolved.taxRatePercent,
             configuration: fields.configuration,
@@ -1474,6 +1487,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           unitPriceGross: resolved.amountGross,
           unitPriceNetExact: resolved.amountNetExact,
           unitPriceGrossExact: resolved.amountGrossExact,
+          priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
           amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
           taxRate: resolved.taxRatePercent,
           configuration: line.configuration ?? null,
@@ -1502,6 +1516,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
           unitPriceNetExact: line.unitPriceNet ?? null,
           unitPriceGrossExact: line.unitPriceGross ?? null,
+          priceBasis: readStoredLinePriceBasis(line) ?? cart.taxMode,
           amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
           taxRate: line.taxRate != null ? Number(line.taxRate) : null,
           configuration: line.configuration ?? null,
@@ -1931,6 +1946,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
           unitPriceGross: resolved.amountGross,
           unitPriceNetExact: resolved.amountNetExact,
           unitPriceGrossExact: resolved.amountGrossExact,
+          priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
           amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
           taxRate: resolved.taxRatePercent,
           configuration: existingLine.configuration ?? null,
@@ -1981,6 +1997,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         unitPriceGross: resolved.amountGross,
         unitPriceNetExact: resolved.amountNetExact,
         unitPriceGrossExact: resolved.amountGrossExact,
+        priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
         amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
         taxRate: resolved.taxRatePercent,
         configuration: fields.configuration,

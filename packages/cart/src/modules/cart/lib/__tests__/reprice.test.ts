@@ -566,4 +566,74 @@ describe('buildRecomputeCartTotalsPhase', () => {
     expect(overrideSnap.unitPriceNetExact).toBe('15.00')
     expect(overrideSnap.unitPriceGrossExact).toBeNull()
   })
+
+  it('preserves net-authored catalog price basis on a gross-mode cart without rounding drift (TC-ECOM-020)', async () => {
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const cart = makeCart({ taxMode: 'gross', currencyCode: 'USD' })
+    const line = makeLine({
+      quantity: '2',
+      unitPriceNet: '1.031',
+      unitPriceGross: '1.0826',
+      taxRate: '5',
+      lineTotals: {},
+    })
+    const resolveLinePrice = jest.fn(async () => ({
+      priceRow: {
+        id: 'price-net-only',
+        unitPriceNet: '1.031',
+        unitPriceGross: null,
+        taxRate: null,
+        priceKind: { id: 'pk-gross', displayMode: 'including-tax' },
+      },
+      amountNet: 1.031,
+      amountNetExact: '1.031',
+      amountGross: 1.0826,
+      amountGrossExact: '1.0826',
+      taxRatePercent: 5,
+      priceBasis: 'net' as const,
+      priceIsPromotional: false,
+      currentTier: null,
+      nextTier: null,
+      tiers: [],
+    }))
+    const container = {
+      resolve: <T = unknown>(token: string): T => {
+        if (token === 'salesCalculationService') return realSalesCalc as T
+        if (token === 'catalogBuyerPricingService') return { resolveLinePrice } as T
+        throw new Error(`Unexpected DI token: ${token}`)
+      },
+    }
+
+    const phases = buildCartLineRepricePhases(
+      em,
+      container,
+      cart,
+      [line],
+      'stale_snapshot',
+      new Date('2026-02-01T00:00:00.000Z'),
+      [],
+      [],
+      2,
+    )
+    for (const phase of phases) await phase()
+
+    expect(line.unitPriceNet).toBe('1.031')
+    expect(line.unitPriceGross).toBe('1.0826')
+    expect(line.lineTotals).toMatchObject({
+      netAmountExact: '2.062',
+      taxAmountExact: '0.1031',
+      grossAmountExact: '2.1651',
+    })
+
+    await buildRecomputeCartTotalsPhase(container, cart, [line], new Date('2026-02-01T00:00:00.000Z'), [], [], 2)()
+    expect(cart.totals).toMatchObject({
+      subtotalNetAmountExact: '2.062',
+      taxTotalAmountExact: '0.1031',
+      subtotalGrossAmountExact: '2.1651',
+      grandTotalGrossAmountExact: '2.1651',
+    })
+
+    const snap = toCartTotalsLineSnapshot(line, 'USD', 'gross')
+    expect(snap.unitPriceNetExact).toBe('1.031')
+  })
 })

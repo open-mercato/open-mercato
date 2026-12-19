@@ -8,6 +8,7 @@ import {
   cleanupCartStorefrontFixture,
   createCartStorefrontFixture,
   createStorefrontCart,
+  deleteCartRowIfExists,
   uniqueStamp,
   type CartStorefrontFixture,
 } from './helpers';
@@ -33,6 +34,7 @@ test.describe('TC-CART-7709: simple product add without variantId resolves sole 
     let multiProductId: string | null = null;
     let variantId: string | null = null;
     let priceKindId: string | null = null;
+    const cartIds: string[] = [];
 
     try {
       store = await createCartStorefrontFixture(request, adminToken, {});
@@ -99,6 +101,7 @@ test.describe('TC-CART-7709: simple product add without variantId resolves sole 
       expect(priceRes.status(), await priceRes.text()).toBe(201);
 
       const cart = await createStorefrontCart(store.hostname);
+      cartIds.push(cart.cartId);
 
       // Add WITHOUT variantId — must succeed with 201 and resolve default variantId at 20.00 gross.
       const addWithoutVariant = await cartStorefrontRequest(store.hostname, CART_LINES_PATH, {
@@ -132,6 +135,7 @@ test.describe('TC-CART-7709: simple product add without variantId resolves sole 
 
       // Bulk add without variantId on a fresh cart also resolves the sole active default variant.
       const bulkCart = await createStorefrontCart(store.hostname);
+      cartIds.push(bulkCart.cartId);
       const bulkAdd = await cartStorefrontRequest(store.hostname, CART_LINES_BULK_PATH, {
         method: 'POST',
         cartToken: bulkCart.token,
@@ -197,6 +201,7 @@ test.describe('TC-CART-7709: simple product add without variantId resolves sole 
       });
       expect(ambiguousAdd.status, ambiguousAdd.text).toBe(422);
     } finally {
+      for (const id of cartIds) await deleteCartRowIfExists(id);
       if (multiProductId) await apiRequest(request, 'DELETE', `${PRODUCTS_PATH}?id=${encodeURIComponent(multiProductId)}`, { token: adminToken }).catch(() => undefined);
       if (productId) await apiRequest(request, 'DELETE', `${PRODUCTS_PATH}?id=${encodeURIComponent(productId)}`, { token: adminToken }).catch(() => undefined);
       if (priceKindId) await apiRequest(request, 'DELETE', `${PRICE_KINDS_PATH}?id=${encodeURIComponent(priceKindId)}`, { token: adminToken }).catch(() => undefined);

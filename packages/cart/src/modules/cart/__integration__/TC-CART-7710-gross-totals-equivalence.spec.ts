@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   CART_LINES_PATH,
@@ -11,6 +12,7 @@ import {
   createCartProductFixture,
   createCartStorefrontFixture,
   createStorefrontCart,
+  deleteCartRowIfExists,
   uniqueStamp,
   type CartProductFixture,
   type CartStorefrontFixture,
@@ -36,6 +38,7 @@ test.describe('TC-CART-7710: gross-mode cart totals match backoffice order witho
     const stamp = uniqueStamp();
     let store: CartStorefrontFixture | null = null;
     let product: CartProductFixture | null = null;
+    let cartId: string | null = null;
     let orderId: string | null = null;
     let promotionId: string | null = null;
     let codeId: string | null = null;
@@ -50,6 +53,7 @@ test.describe('TC-CART-7710: gross-mode cart totals match backoffice order witho
       });
 
       const cart = await createStorefrontCart(store.hostname);
+      cartId = cart.cartId;
       const addLine = await cartStorefrontRequest(store.hostname, CART_LINES_PATH, {
         method: 'POST',
         cartToken: cart.token,
@@ -206,9 +210,97 @@ test.describe('TC-CART-7710: gross-mode cart totals match backoffice order witho
       expect(discountedBody.cart.totals.grandTotalGrossAmount).toBe(90);
       expect(discountedBody.cart.totals.discountTotalAmount).toBe(8.13);
     } finally {
+      if (cartId) await deleteCartRowIfExists(cartId);
       await deleteIfExists(request, adminToken, PROMOTIONS_PATH, promotionId);
       await deleteIfExists(request, adminToken, CODES_PATH, codeId);
       await deleteIfExists(request, adminToken, ORDERS_PATH, orderId);
+      await cleanupCartProductFixture(request, adminToken, product);
+      await cleanupCartStorefrontFixture(request, adminToken, store);
+    }
+  });
+
+  test('net-only catalog price (1.031 @ 5% tax) on a gross-mode cart preserves exact net basis across add and same-tier update', async ({ request }) => {
+    const adminToken = await getAuthToken(request, 'admin');
+    const stamp = uniqueStamp();
+    let store: CartStorefrontFixture | null = null;
+    let product: CartProductFixture | null = null;
+    let cartId: string | null = null;
+
+    try {
+      store = await createCartStorefrontFixture(request, adminToken, {});
+      product = await createCartProductFixture(request, adminToken, {
+        stamp,
+        label: 'net-only-5',
+        salesChannelId: store.salesChannelId,
+        unitPriceNet: 1.031,
+        unitPriceGross: 1.0826,
+        taxRate: 5,
+      });
+
+      await withClient(async (client) => {
+        const result = await client.query(
+          'update catalog_product_variant_prices set unit_price_gross = null where id = $1 and tenant_id = $2 and organization_id = $3',
+          [product!.priceId, store!.tenantId, store!.organizationId],
+        );
+        expect(result.rowCount).toBe(1);
+      });
+
+      const cart = await createStorefrontCart(store.hostname);
+      cartId = cart.cartId;
+      const added = await cartStorefrontRequest(store.hostname, CART_LINES_PATH, {
+        method: 'POST',
+        cartToken: cart.token,
+        body: { productId: product.productId, quantity: '2' },
+      });
+      expect(added.status, added.text).toBe(201);
+      expect(added.body).toMatchObject({
+        cart: {
+          lines: [
+            {
+              unitPriceNet: '1.031',
+              unitPriceGross: '1.0826',
+              lineTotals: {
+                netAmountExact: '2.062',
+                taxAmountExact: '0.1031',
+                grossAmountExact: '2.1651',
+              },
+            },
+          ],
+          totals: {
+            subtotalNetAmountExact: '2.062',
+            taxTotalAmountExact: '0.1031',
+            subtotalGrossAmountExact: '2.1651',
+          },
+        },
+      });
+
+      const lineId = (added.body as { cart: { lines: Array<{ id: string }> } }).cart.lines[0].id;
+      const updated = await cartStorefrontRequest(store.hostname, cartLinePath(lineId), {
+        method: 'PATCH',
+        cartToken: cart.token,
+        body: { quantity: '4' },
+      });
+      expect(updated.status, updated.text).toBe(200);
+      expect(updated.body).toMatchObject({
+        cart: {
+          lines: [
+            {
+              lineTotals: {
+                netAmountExact: '4.124',
+                taxAmountExact: '0.2062',
+                grossAmountExact: '4.3302',
+              },
+            },
+          ],
+          totals: {
+            subtotalNetAmountExact: '4.124',
+            taxTotalAmountExact: '0.2062',
+            subtotalGrossAmountExact: '4.3302',
+          },
+        },
+      });
+    } finally {
+      if (cartId) await deleteCartRowIfExists(cartId);
       await cleanupCartProductFixture(request, adminToken, product);
       await cleanupCartStorefrontFixture(request, adminToken, store);
     }

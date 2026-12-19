@@ -12,7 +12,7 @@ import type { SalesCalculationService } from '@open-mercato/core/modules/sales/s
 import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core/modules/sales/lib/types'
 import { Cart, CartLine } from '../data/entities'
 import type { CartTaxMode } from '../data/entities'
-import { absDecimal, decimalToString, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { absDecimal, decimalToString, parseDecimal, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 import { resolvedPriceString, samePrice } from './exactPricing'
 import { applyUnitPriceOverrideSnapshot, pickOverrideTaxRate, readUnitPriceOverride, unitPriceOverrideTotalsInput } from './unitPriceOverride'
 
@@ -153,6 +153,44 @@ function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedA
   line.pricedAt = pricedAt
 }
 
+export function resolveResolvedLinePriceBasis(
+  resolved: Pick<ResolvedLinePrice, 'priceRow' | 'priceBasis'>,
+  cartTaxMode?: CartTaxMode | null,
+): CartTaxMode {
+  if (resolved.priceBasis === 'net' || resolved.priceBasis === 'gross') {
+    return resolved.priceBasis
+  }
+  const row = resolved.priceRow
+  if (row) {
+    const hasNet = parseDecimal(row.unitPriceNet) !== null
+    const hasGross = parseDecimal(row.unitPriceGross) !== null
+    if (hasNet && !hasGross) return 'net'
+    if (hasGross && !hasNet) return 'gross'
+    if (hasNet && hasGross) {
+      const priceKind = row.priceKind
+      if (priceKind && typeof priceKind !== 'string') {
+        if (priceKind.displayMode === 'excluding-tax') return 'net'
+        if (priceKind.displayMode === 'including-tax') return 'gross'
+      }
+    }
+  }
+  return cartTaxMode === 'gross' ? 'gross' : 'net'
+}
+
+export function readStoredLinePriceBasis(
+  line: Pick<CartLine, 'lineTotals'>,
+): CartTaxMode | null {
+  const lineTotals = line.lineTotals
+  if (!lineTotals || typeof lineTotals !== 'object') return null
+  const calcLine = (lineTotals as { line?: Record<string, unknown> }).line
+  if (!calcLine || typeof calcLine !== 'object') return null
+  const hasNet = calcLine.unitPriceNetExact != null || calcLine.unitPriceNet != null
+  const hasGross = calcLine.unitPriceGrossExact != null || calcLine.unitPriceGross != null
+  if (hasNet && !hasGross) return 'net'
+  if (hasGross && !hasNet) return 'gross'
+  return null
+}
+
 export function resolveUnitPriceTotalsInput(
   params: {
     unitPriceNet: number | null
@@ -161,15 +199,26 @@ export function resolveUnitPriceTotalsInput(
     unitPriceGrossExact?: string | null
     taxRate: number | null
   },
-  taxMode?: CartTaxMode | null,
+  priceBasis?: CartTaxMode | null,
+  options?: { omitDerivedGross?: boolean },
 ) {
+  const hasNet = params.unitPriceNetExact != null || params.unitPriceNet != null
   const hasGross = params.unitPriceGrossExact != null || params.unitPriceGross != null
-  if (taxMode === 'gross' && hasGross) {
+  if (priceBasis === 'gross' && hasGross) {
     return {
       unitPriceNet: null,
       unitPriceGross: params.unitPriceGross,
       unitPriceNetExact: null,
       unitPriceGrossExact: params.unitPriceGrossExact ?? null,
+      taxRate: params.taxRate,
+    }
+  }
+  if (priceBasis === 'net' && hasNet && options?.omitDerivedGross) {
+    return {
+      unitPriceNet: params.unitPriceNet,
+      unitPriceGross: null,
+      unitPriceNetExact: params.unitPriceNetExact ?? null,
+      unitPriceGrossExact: null,
       taxRate: params.taxRate,
     }
   }
@@ -185,12 +234,19 @@ export function resolveUnitPriceTotalsInput(
 /**
  * Release 5, slice CA2b (§4.2) — an override line stores both unit sides, but its totals come
  * from the override side alone, so the derived side never shifts them by a rounding step.
- * For regular lines in `'gross'` tax mode (#7710), pass gross alone so `salesCalculationService`
- * derives net at full precision instead of compounding a 4-decimal derived net rounding step.
+ * For regular lines (#7710 / TC-ECOM-020), honor the line's stored authored price basis
+ * (falling back to `taxMode` when absent): gross-authored lines pass gross alone so
+ * `salesCalculationService` derives net at full precision, while net-authored lines preserve
+ * their original exact net input even on gross-mode carts.
  */
-function lineUnitPriceInputs(line: CartLine, taxMode?: CartTaxMode | null) {
+function lineUnitPriceInputs(
+  line: CartLine,
+  taxMode?: CartTaxMode | null,
+  options?: { priceBasis?: CartTaxMode | null; omitDerivedGross?: boolean },
+) {
   const override = readUnitPriceOverride(line)
   if (override) return unitPriceOverrideTotalsInput(override, line.taxRate ?? null)
+  const effectiveBasis = options?.priceBasis ?? readStoredLinePriceBasis(line) ?? taxMode ?? null
   return resolveUnitPriceTotalsInput(
     {
       unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
@@ -199,7 +255,8 @@ function lineUnitPriceInputs(line: CartLine, taxMode?: CartTaxMode | null) {
       unitPriceGrossExact: line.unitPriceGross ?? null,
       taxRate: line.taxRate != null ? Number(line.taxRate) : null,
     },
-    taxMode,
+    effectiveBasis,
+    options,
   )
 }
 
@@ -208,6 +265,7 @@ async function computeLineTotals(
   cart: Cart,
   line: CartLine,
   amountDecimalPlaces: number,
+  priceBasis?: CartTaxMode | null,
 ): Promise<Record<string, unknown>> {
   const result = await salesCalculationService.calculateLine({
     documentKind: 'quote',
@@ -218,7 +276,7 @@ async function computeLineTotals(
       name: line.name,
       quantity: Number(line.quantity),
       currencyCode: cart.currencyCode,
-      ...lineUnitPriceInputs(line, cart.taxMode),
+      ...lineUnitPriceInputs(line, cart.taxMode, { priceBasis, omitDerivedGross: true }),
       configuration: line.configuration ?? null,
     },
     context: { tenantId: cart.tenantId, organizationId: cart.organizationId, currencyCode: cart.currencyCode, amountDecimalPlaces },
@@ -306,8 +364,9 @@ export function buildCartLineRepricePhases(
 
     const oldNet = line.unitPriceNet ?? null
     const oldGross = line.unitPriceGross ?? null
+    const priceBasis = resolveResolvedLinePriceBasis(resolved, cart.taxMode)
     applyPriceSnapshot(line, resolved, now)
-    line.lineTotals = await computeLineTotals(salesCalculationService, cart, line, amountDecimalPlaces)
+    line.lineTotals = await computeLineTotals(salesCalculationService, cart, line, amountDecimalPlaces, priceBasis)
     touched.push(line)
 
     const newNet = line.unitPriceNet ?? null

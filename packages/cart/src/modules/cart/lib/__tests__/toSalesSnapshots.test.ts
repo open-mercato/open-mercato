@@ -318,5 +318,21 @@ describe('getCartSalesSnapshot (C1 session binding, D-R5-CA14 attempt fence)', (
       unitPriceGrossExact: '20',
       taxRate: 23,
     })
+
+    // Net-authored catalog price on a gross-mode cart preserves net basis from lineTotals.line
+    const netAuthoredLine = makeLine({
+      unitPriceNet: '1.031',
+      unitPriceGross: '1.0826',
+      taxRate: '5',
+      lineTotals: {
+        line: { unitPriceNet: 1.031, unitPriceNetExact: '1.031', unitPriceGross: null, unitPriceGrossExact: null },
+      },
+    })
+    const netAuthoredGrossCartSnapshot = buildCartSalesSnapshot(makeCart({ taxMode: 'gross' }), [netAuthoredLine], [])
+    expect(netAuthoredGrossCartSnapshot.lines[0].snapshot).toMatchObject({
+      unitPriceNet: 1.031,
+      unitPriceNetExact: '1.031',
+      taxRate: 5,
+    })
   })
 })
