@@ -47,6 +47,17 @@ function summarizeBatch(
   return { count: records.length, labels }
 }
 
+function isTerminalAction(candidate: AiPendingActionCardAction | null | undefined): boolean {
+  if (!candidate) return false
+  return (
+    candidate.status === 'confirmed' ||
+    candidate.status === 'failed' ||
+    candidate.status === 'cancelled' ||
+    candidate.status === 'expired' ||
+    Boolean(candidate.executionResult?.error)
+  )
+}
+
 export function MutationPreviewCard(props: MutationPreviewCardProps) {
   const t = useT()
   const pendingActionId = props.pendingActionId ?? ''
@@ -58,10 +69,14 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
     endpoint: props.endpoint,
     disabled: !pendingActionId,
   })
-  const action = polled ?? injected
 
   const [expanded, setExpanded] = React.useState(false)
   const [phase, setPhase] = React.useState<'preview' | 'confirming'>('preview')
+  const [isConfirming, setIsConfirming] = React.useState(false)
+  const [isCancelling, setIsCancelling] = React.useState(false)
+  const [confirmSnapshot, setConfirmSnapshot] = React.useState<AiPendingActionCardAction | null>(null)
+  const confirmInFlightRef = React.useRef(false)
+  const cancelInFlightRef = React.useRef(false)
   const [confirmError, setConfirmError] = React.useState<{
     status: number
     code?: string
@@ -69,74 +84,105 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
     extra?: Record<string, unknown>
   } | null>(null)
 
+  // Prefer the freshest terminal or non-pending snapshot so a stale/failed
+  // post-confirm poll cannot briefly revert the card back to an active Cancel.
+  const action = isTerminalAction(polled)
+    ? polled
+    : isTerminalAction(confirmSnapshot)
+      ? confirmSnapshot
+      : polled && polled.status !== 'pending'
+        ? polled
+        : confirmSnapshot ?? polled ?? injected
+
   const handleConfirm = React.useCallback(async () => {
     if (!pendingActionId) return
-    if (phase !== 'preview') return
+    if (phase !== 'preview' || confirmInFlightRef.current || cancelInFlightRef.current) return
+    confirmInFlightRef.current = true
+    setIsConfirming(true)
     setPhase('confirming')
     setConfirmError(null)
-    const result = await confirmPendingAction(pendingActionId, {
-      endpoint: props.endpoint,
-    })
-    if (!result.ok) {
-      // Network / timeout / 4xx / 5xx — rewind the card to the preview
-      // phase, which renders the envelope inline (e.g. the 412
-      // `stale_version` refusal with the stale rows) so the operator can
-      // read the error, ask for a re-proposal, or retry.
-      setConfirmError(result.error)
-      setPhase('preview')
-      await refresh()
-      return
-    }
-    // HTTP 200 path. The dispatcher returns `ok: false` AND a populated
-    // `mutationResult.error` when the wrapped tool handler failed inside
-    // the confirm route — the row is already in a terminal state but the
-    // overall HTTP call succeeded. Treat that as a confirm error too so
-    // the alert renders inline instead of leaving the card on the
-    // generic "applying…" spinner forever.
-    const handlerError = result.data?.mutationResult?.error
-    if (result.data?.ok === false || handlerError) {
-      const mappedCode =
-        typeof handlerError?.code === 'string' && handlerError.code.length > 0
-          ? handlerError.code
-          : 'execution_failed'
-      setConfirmError({
-        status: 200,
-        code: mappedCode,
-        message:
-          handlerError?.message ??
-          t(
-            'ai_assistant.chat.mutation_cards.preview.handlerError',
-            'The mutation handler reported an error. Review the details and re-propose if needed.',
-          ),
+    let keepConfirming = false
+    try {
+      const result = await confirmPendingAction(pendingActionId, {
+        endpoint: props.endpoint,
       })
+      if (!result.ok) {
+        // Network / timeout / 4xx / 5xx — rewind the card to the preview
+        // phase, which renders the envelope inline (e.g. the 412
+        // `stale_version` refusal with the stale rows) so the operator can
+        // read the error, ask for a re-proposal, or retry.
+        setConfirmError(result.error)
+        setPhase('preview')
+        setIsConfirming(false)
+        confirmInFlightRef.current = false
+        await refresh()
+        return
+      }
+      if (result.data?.pendingAction) {
+        setConfirmSnapshot(result.data.pendingAction)
+      }
+      // HTTP 200 path. The dispatcher returns `ok: false` AND a populated
+      // `mutationResult.error` when the wrapped tool handler failed inside
+      // the confirm route — the row is already in a terminal state but the
+      // overall HTTP call succeeded. Treat that as a confirm error too so
+      // the alert renders inline instead of leaving the card on the
+      // generic "applying…" spinner forever.
+      const handlerError = result.data?.mutationResult?.error
+      if (result.data?.ok === false || handlerError) {
+        const mappedCode =
+          typeof handlerError?.code === 'string' && handlerError.code.length > 0
+            ? handlerError.code
+            : 'execution_failed'
+        setConfirmError({
+          status: 200,
+          code: mappedCode,
+          message:
+            handlerError?.message ??
+            t(
+              'ai_assistant.chat.mutation_cards.preview.handlerError',
+              'The mutation handler reported an error. Review the details and re-propose if needed.',
+            ),
+        })
+        await refresh()
+        return
+      }
+      if (result.data?.pendingAction?.status !== 'pending') {
+        keepConfirming = true
+      }
+      await refresh()
+    } finally {
+      if (!keepConfirming) {
+        confirmInFlightRef.current = false
+        setIsConfirming(false)
+      }
     }
-    await refresh()
   }, [pendingActionId, phase, props.endpoint, refresh, t])
 
   const handleCancel = React.useCallback(async () => {
     if (!pendingActionId) return
-    const result = await cancelPendingAction(pendingActionId, {
-      endpoint: props.endpoint,
-    })
-    if (!result.ok) {
-      setConfirmError(result.error)
+    if (confirmInFlightRef.current || cancelInFlightRef.current) return
+    cancelInFlightRef.current = true
+    setIsCancelling(true)
+    try {
+      const result = await cancelPendingAction(pendingActionId, {
+        endpoint: props.endpoint,
+      })
+      if (!result.ok) {
+        setConfirmError(result.error)
+      }
+      await refresh()
+    } finally {
+      cancelInFlightRef.current = false
+      setIsCancelling(false)
     }
-    await refresh()
   }, [pendingActionId, props.endpoint, refresh])
 
-  const currentStatus = action?.status ?? null
-  const executionError = action?.executionResult?.error
   // Treat any captured handler error as terminal too — the dispatcher
   // sometimes returns the action before the row has fully transitioned
   // out of `executing`, and we must never leave the spinner masking a
   // real failure. The MutationResultCard's failure path renders the
   // error envelope as long as `executionResult.error` is set.
-  const isTerminal =
-    currentStatus === 'confirmed' ||
-    currentStatus === 'failed' ||
-    currentStatus === 'cancelled' ||
-    currentStatus === 'expired' ||
-    Boolean(executionError)
+  const isTerminal = isTerminalAction(action)
 
   const { handleKeyDown } = useAiShortcuts({
     onSubmit: () => {
@@ -145,7 +191,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
     onCancel: () => {
       void handleCancel()
     },
-    enabled: phase === 'preview' && !isTerminal && !unavailable,
+    enabled: phase === 'preview' && !isTerminal && !unavailable && !isConfirming && !isCancelling,
   })
 
   // Terminal — short-circuit into the result card.
@@ -170,6 +216,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
         pendingActionId={pendingActionId}
         initialAction={action ?? undefined}
         endpoint={props.endpoint}
+        confirming={isConfirming}
         payload={{
           sideEffectsSummary: action?.sideEffectsSummary ?? null,
           pendingAction: action ?? undefined,
@@ -296,6 +343,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
               type="button"
               variant="outline"
               size="sm"
+              disabled={isConfirming || isCancelling}
               onClick={() => {
                 void handleCancel()
               }}
@@ -306,6 +354,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
             <Button
               type="button"
               size="sm"
+              disabled={isConfirming || isCancelling}
               onClick={() => {
                 void handleConfirm()
               }}

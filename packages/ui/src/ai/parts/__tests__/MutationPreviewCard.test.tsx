@@ -326,4 +326,166 @@ describe('MutationPreviewCard', () => {
     expect(screen.getByText('Confirm failed')).toBeInTheDocument()
     expect(screen.getByText('Caller lacks a required feature.')).toBeInTheDocument()
   })
+
+  it('disables Cancel and ignores second clicks and Escape while confirm is in flight', async () => {
+    let resolveConfirm!: (value: { ok: true; data: { ok: true; pendingAction: AiPendingActionCardAction } }) => void
+    const pendingAction = makeAction({ status: 'pending' })
+    const refresh = jest.fn().mockResolvedValue(pendingAction)
+    ;(useAiPendingActionPolling as jest.Mock).mockReturnValue({
+      action: pendingAction,
+      status: 'pending',
+      isPolling: true,
+      error: null,
+      refresh,
+    })
+    ;(confirmPendingAction as jest.Mock).mockReturnValue(
+      new Promise((resolve) => {
+        resolveConfirm = resolve
+      }),
+    )
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+
+    const confirmButton = screen.getByRole('button', { name: 'Confirm' })
+    const previewCard = document.querySelector('[data-ai-mutation-preview]') as HTMLElement
+    // Same-frame duplicate confirm and Escape before React swaps to ConfirmationCard.
+    fireEvent.click(confirmButton, { detail: 1 })
+    fireEvent.click(confirmButton, { detail: 2 })
+    fireEvent.keyDown(previewCard, { key: 'Enter', metaKey: true })
+    fireEvent.keyDown(previewCard, { key: 'Escape' })
+
+    const confirmationCard = await waitFor(() => {
+      const node = document.querySelector('[data-ai-confirmation-card]') as HTMLElement | null
+      expect(node).not.toBeNull()
+      return node!
+    })
+    const cancelButton = document.querySelector('[data-ai-confirmation-cancel]') as HTMLButtonElement
+    expect(cancelButton.disabled).toBe(true)
+
+    fireEvent.click(cancelButton, { detail: 2 })
+    fireEvent.click(cancelButton, { detail: 1 })
+    fireEvent.keyDown(confirmationCard, { key: 'Escape' })
+
+    expect(confirmPendingAction).toHaveBeenCalledTimes(1)
+    expect(cancelPendingAction).not.toHaveBeenCalled()
+
+    // Even if the follow-up poll returns a stale pending snapshot, the confirmed
+    // response snapshot keeps the card terminal without re-enabling Cancel.
+    resolveConfirm({ ok: true, data: { ok: true, pendingAction: makeAction({ status: 'confirmed' }) } })
+    await waitFor(() => {
+      expect(document.querySelector('[data-ai-mutation-result]')).not.toBeNull()
+    })
+    expect(document.querySelector('[data-ai-confirmation-cancel]')).toBeNull()
+    expect(cancelPendingAction).not.toHaveBeenCalled()
+  })
+
+  it('keeps Confirm and Cancel protected while a preview cancel request is in flight', async () => {
+    let resolveCancel!: (value: { ok: true; data: { ok: true; pendingAction: AiPendingActionCardAction } }) => void
+    installPollingMock(makeAction({ status: 'pending' }))
+    ;(cancelPendingAction as jest.Mock).mockReturnValue(
+      new Promise((resolve) => {
+        resolveCancel = resolve
+      }),
+    )
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
+    const confirmButton = screen.getByRole('button', { name: 'Confirm' }) as HTMLButtonElement
+    const previewCard = document.querySelector('[data-ai-mutation-preview]') as HTMLElement
+
+    fireEvent.click(cancelButton)
+    fireEvent.click(cancelButton)
+    fireEvent.click(confirmButton)
+    fireEvent.keyDown(previewCard, { key: 'Enter', metaKey: true })
+
+    await waitFor(() => {
+      expect(cancelButton.disabled).toBe(true)
+      expect(confirmButton.disabled).toBe(true)
+    })
+    expect(cancelPendingAction).toHaveBeenCalledTimes(1)
+    expect(confirmPendingAction).not.toHaveBeenCalled()
+
+    resolveCancel({ ok: true, data: { ok: true, pendingAction: makeAction({ status: 'cancelled' }) } })
+    await waitFor(() => {
+      expect(cancelButton.disabled).toBe(false)
+      expect(confirmButton.disabled).toBe(false)
+    })
+  })
+
+  it('transitions to the result card on a failed HTTP 200 handler outcome without re-enabling Cancel', async () => {
+    const failedAction = makeAction({
+      status: 'failed',
+      executionResult: { error: { code: 'handler_failed', message: 'Boom' } },
+    })
+    const pendingAction = makeAction({ status: 'pending' })
+    const refresh = jest.fn().mockResolvedValue(pendingAction)
+    ;(useAiPendingActionPolling as jest.Mock).mockReturnValue({
+      action: pendingAction,
+      status: 'pending',
+      isPolling: true,
+      error: null,
+      refresh,
+    })
+    ;(confirmPendingAction as jest.Mock).mockResolvedValue({
+      ok: true,
+      data: {
+        ok: false,
+        pendingAction: failedAction,
+        mutationResult: failedAction.executionResult,
+      },
+    })
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-ai-mutation-result]')).not.toBeNull()
+    })
+    expect(document.querySelector('[data-ai-confirmation-cancel]')).toBeNull()
+    expect(cancelPendingAction).not.toHaveBeenCalled()
+  })
+
+  it('re-enables Cancel after a failed confirm rewinds to preview', async () => {
+    let rejectWithError!: (value: { ok: false; error: { status: number; code: string; message: string } }) => void
+    installPollingMock(makeAction({ status: 'pending' }))
+    ;(confirmPendingAction as jest.Mock).mockReturnValue(
+      new Promise((resolve) => {
+        rejectWithError = resolve
+      }),
+    )
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    const confirmingCancel = await waitFor(() => {
+      const button = document.querySelector('[data-ai-confirmation-cancel]') as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      return button!
+    })
+    expect(confirmingCancel.disabled).toBe(true)
+
+    rejectWithError({
+      ok: false,
+      error: { status: 412, code: 'schema_drift', message: 'Tool input changed.' },
+    })
+    const previewCancel = await waitFor(() => {
+      const button = document.querySelector('[data-ai-mutation-preview-cancel]') as HTMLButtonElement | null
+      expect(button).not.toBeNull()
+      return button!
+    })
+    expect(previewCancel.disabled).toBe(false)
+    fireEvent.click(previewCancel)
+    await waitFor(() => expect(cancelPendingAction).toHaveBeenCalledTimes(1))
+  })
 })
