@@ -71,7 +71,7 @@ import type {
   CatalogUnitConversion,
 } from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
 import { moneyFromColumns, moneyToColumns } from "@open-mercato/shared/lib/db/moneyColumns";
-import { createMoney, resolveCurrency, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
+import { createMoney, resolveCurrency, resolveMoney, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
 import {
   applyOmnibusSnapshotsToLines,
   type OmnibusSnapshotTarget,
@@ -108,6 +108,8 @@ import {
   customerSnapshotSchema,
   recurrenceInputSchema,
   type QuoteCreateInput,
+  type QuoteCreateCommandInput,
+  type QuoteApprovalClaim,
   type QuoteLineCreateInput,
   type QuoteAdjustmentCreateInput,
   type OrderCreateInput,
@@ -189,6 +191,7 @@ import {
   decimalToString,
   decimalsEqual,
   divideDecimals,
+  isZeroDecimal,
   maxDecimal,
   multiplyDecimals,
   parseDecimal,
@@ -245,7 +248,7 @@ import {
   refuseOnExternalOrder,
   requireOrderTotalsForExternalWrite,
 } from "../lib/externalAmounts";
-import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
+import { deriveGrossUnitPriceForDiscountedLine, EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
@@ -283,6 +286,11 @@ import {
 import type { AuthContext } from "@open-mercato/shared/lib/auth/server";
 import type { TranslateWithFallbackFn } from "@open-mercato/shared/lib/i18n/translate";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  buildQuoteApprovalRequirement,
+  createQuoteApprovalLookup,
+  readTrustedQuoteApprovalClaim,
+} from "../lib/publicQuoteTenantScope";
 
 const logger = createLogger('sales')
 const documentCreateReplay = Symbol('sales.documentCreateReplay');
@@ -293,6 +301,7 @@ type DocumentCreateReplay = {
   tenantId: string;
   organizationId: string;
   lines: Array<{ id: string; snapshot: OmnibusSnapshotTarget }>;
+  approvalRequirement?: Record<string, unknown> | null;
 };
 type DocumentCreateReplayContext = CommandRuntimeContext & {
   [documentCreateReplay]?: DocumentCreateReplay;
@@ -644,6 +653,7 @@ type QuoteGraphSnapshot = {
     deliveryWindowSnapshot: Record<string, unknown> | null;
     paymentMethodSnapshot: Record<string, unknown> | null;
     metadata: Record<string, unknown> | null;
+    approvalRequirement?: Record<string, unknown> | null;
     customFieldSetId: string | null;
     customFields: Record<string, unknown> | null;
     subtotalNetAmount: string;
@@ -2194,6 +2204,9 @@ async function loadQuoteSnapshot(
         ? cloneJson(quote.paymentMethodSnapshot)
         : null,
       metadata: quote.metadata ? cloneJson(quote.metadata) : null,
+      approvalRequirement: quote.approvalRequirement
+        ? cloneJson(quote.approvalRequirement)
+        : null,
       customFieldSetId: quote.customFieldSetId ?? null,
       customFields: quoteCustomFields[quote.id]
         ? cloneJson(quoteCustomFields[quote.id])
@@ -3784,9 +3797,12 @@ function convertLineCalculationToEntityInput(
   index: number,
 ) {
   const line = lineResult.line;
+  const unitPriceNet = exactAmountString(line.unitPriceNetExact, line.unitPriceNet);
+  const unitPriceGross = exactAmountString(line.unitPriceGrossExact, line.unitPriceGross);
+  const amountsAreExternal = isExternalAmountsMode(line.amountsMode);
   // The gross-derived net repair heals core-owned rows; on an external line a
   // zero net is the caller's figure, not a defect to correct.
-  const persistTotals = isExternalAmountsMode(line.amountsMode)
+  const persistTotals = amountsAreExternal
     ? <T,>(payload: T): T => payload
     : reconcileLinePersistedTotals;
   return persistTotals({
@@ -3813,17 +3829,18 @@ function convertLineCalculationToEntityInput(
         : null,
     currencyCode: line.currencyCode,
     unitPriceNet:
-      exactAmountString(line.unitPriceNetExact, line.unitPriceNet) ??
+      unitPriceNet ??
       (line.unitPriceGross !== null && line.unitPriceGross !== undefined
         ? deriveExactLineNetFromGross(
             null,
-            exactAmountString(line.unitPriceGrossExact, line.unitPriceGross),
+            unitPriceGross,
             line.taxRate,
             lineResult.amountDecimalPlaces,
           )
         : deriveUnitAmount(lineResult.netAmountExact, lineResult.netAmount, line.quantity, lineResult.amountDecimalPlaces)),
     unitPriceGross:
-      exactAmountString(line.unitPriceGrossExact, line.unitPriceGross) ??
+      unitPriceGross ??
+      (unitPriceNet !== null && !amountsAreExternal ? deriveGrossUnitPriceForDiscountedLine(unitPriceNet, lineResult) : null) ??
       deriveUnitAmount(lineResult.grossAmountExact, lineResult.grossAmount, line.quantity, lineResult.amountDecimalPlaces),
     discountAmount: exactAmountString(lineResult.discountAmountExact, lineResult.discountAmount) ?? "0",
     discountPercent: toNumericString(line.discountPercent) ?? "0",
@@ -4794,6 +4811,11 @@ function applyQuoteSnapshot(
     ? cloneJson(snapshot.paymentMethodSnapshot)
     : null;
   quote.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
+  if (snapshot.approvalRequirement !== undefined) {
+    quote.approvalRequirement = snapshot.approvalRequirement
+      ? cloneJson(snapshot.approvalRequirement)
+      : null;
+  }
   quote.channelId = snapshot.channelId ?? null;
   quote.customFieldSetId = snapshot.customFieldSetId ?? null;
   quote.subtotalNetAmount = snapshot.subtotalNetAmount;
@@ -6064,15 +6086,43 @@ async function restoreOrderGraph(
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
 
+/**
+ * The approval verdict is honoured only from a trusted system caller's `approvalClaim`; a redo
+ * replays the recorded verdict verbatim. Anyone else's claim is ignored.
+ */
+async function resolveCreatedQuoteApprovalRequirement(
+  ctx: CommandRuntimeContext,
+  parsed: QuoteCreateInput,
+  claim: QuoteApprovalClaim | null,
+  replay: DocumentCreateReplay | undefined,
+  totals: SalesDocumentCalculationResult["totals"],
+): Promise<Record<string, unknown> | null> {
+  if (replay) return replay.approvalRequirement ? cloneJson(replay.approvalRequirement) : null;
+  if (!claim) return null;
+  const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId };
+  const shippingGross = resolveExactDecimal(totals.shippingGrossAmountExact, totals.shippingGrossAmount);
+  const quotedShippingGross = shippingGross && !isZeroDecimal(shippingGross)
+    ? snapshotMoney(await resolveMoney(ctx.container, scope, { amount: shippingGross, currencyCode: parsed.currencyCode }))
+    : null;
+  const requirement = await buildQuoteApprovalRequirement({
+    claim,
+    buyerCustomerEntityId: parsed.customerEntityId ?? null,
+    quotedShippingGross,
+    lookupApproval: createQuoteApprovalLookup(ctx.container, scope),
+  });
+  return requirement;
+}
+
 const createQuoteCommand = {
   id: "sales.quotes.create",
   async execute(
-    rawInput: QuoteCreateInput,
+    rawInput: QuoteCreateCommandInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
     redoLogEntry?: CommandUndoLogEntry,
   ): Promise<CreateQuoteResult> {
     const initial = quoteCreateSchema.parse(rawInput ?? {});
+    const approvalClaim = readTrustedQuoteApprovalClaim(rawInput, ctx);
     if (initial.recurrence) {
       ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
       await ensureRecurrenceWritePermission(ctx, "quote", {
@@ -6322,6 +6372,7 @@ const createQuoteCommand = {
       adjustments: adjustmentDrafts,
       context: calculationContext,
     });
+    quote.approvalRequirement = await resolveCreatedQuoteApprovalRequirement(ctx, parsed, approvalClaim, replay, calculation.totals);
 
     let eventBus: EventBus | null = null;
     try {
@@ -6541,11 +6592,14 @@ const createQuoteCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: {
+        ...buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+        approvalRequirement: after.quote.approvalRequirement ?? null,
+      },
     };
     return createQuoteCommand.execute(input, replayCtx, true, logEntry);
   },
-} satisfies CommandHandler<QuoteCreateInput, CreateQuoteResult>;
+} satisfies CommandHandler<QuoteCreateCommandInput, CreateQuoteResult>;
 
 const deleteQuoteCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },

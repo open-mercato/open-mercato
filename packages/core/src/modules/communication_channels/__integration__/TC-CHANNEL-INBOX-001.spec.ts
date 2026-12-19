@@ -305,13 +305,22 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
       expect(reassigned.ok()).toBe(true)
       expect((await listFolder(request, operatorToken, 'archived')).has(unassignedId)).toBe(false)
       expect((await listFolder(request, operatorToken, 'all')).has(unassignedId)).toBe(false)
+      const directDetail = await apiRequest(request, 'GET', `/api/messages/${unassignedId}?skipMarkRead=1`, { token: operatorToken })
+      expect(directDetail.status(), 'direct detail read must be denied after reassignment to another operator').toBe(403)
       const denied = await apiRequest(request, 'DELETE', `/api/messages/${unassignedId}/archive`, { token: operatorToken })
       expect(denied.status()).toBe(403)
       const restored = await apiRequest(request, 'PUT', assignmentUrl, {
         token: adminToken, data: { assignedUserId: null },
       })
       expect(restored.ok()).toBe(true)
-      expect((await listFolder(request, operatorToken, 'archived')).get(unassignedId)).toBe('archived')
+      expect(
+        (await listFolder(request, operatorToken, 'archived')).has(unassignedId),
+        'saved archived state must not be restored after eligibility was lost',
+      ).toBe(false)
+      expect(
+        (await listFolder(request, operatorToken, 'inbox')).get(unassignedId),
+        'returning to unassigned eligibility must start fresh as unread',
+      ).toBe('unread')
 
       const deleted = await apiRequest(request, 'DELETE', `/api/messages/${unassignedId}`, { token: operatorToken })
       expect(deleted.status(), 'delete must work on an unassigned channel message').toBe(200)

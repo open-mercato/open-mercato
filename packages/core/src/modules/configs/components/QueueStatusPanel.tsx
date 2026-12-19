@@ -70,7 +70,7 @@ type FetchState = {
   snapshot: QueueStatusSnapshot | null
 }
 
-type InspectorTarget = { queue: string; jobId: string } | null
+type InspectorTarget = { queue: string; jobId?: string; jobType?: string } | null
 
 function FailedJobsTable({
   jobs,
@@ -199,11 +199,13 @@ function QueueCard({
   t,
   canInspectPayloads,
   onInspect,
+  onBrowse,
 }: {
   entry: QueueStatusEntryDto
   t: TranslateFn
   canInspectPayloads: boolean
   onInspect: (queue: string, jobId: string) => void
+  onBrowse: (queue: string, opener: HTMLButtonElement) => void
 }) {
   return (
     <article className="flex flex-col gap-4 rounded-lg border bg-card p-4">
@@ -217,11 +219,20 @@ function QueueCard({
               : ''}
           </p>
         </div>
-        <StatusBadge variant={FIDELITY_BADGE_VARIANTS[entry.fidelity]}>
-          {entry.fidelity === 'partial'
-            ? t('configs.queuesStatus.fidelity.partial', 'Partial (approximate)')
-            : t('configs.queuesStatus.fidelity.exact', 'Exact')}
-        </StatusBadge>
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge variant={FIDELITY_BADGE_VARIANTS[entry.fidelity]}>
+            {entry.fidelity === 'partial'
+              ? t('configs.queuesStatus.fidelity.partial', 'Partial (approximate)')
+              : t('configs.queuesStatus.fidelity.exact', 'Exact')}
+          </StatusBadge>
+          {canInspectPayloads && !entry.error ? (
+            <Button type="button" size="sm" variant="outline"
+              aria-label={t('configs.queuesStatus.inspector.recentJobsForQueue', 'Recent jobs in {{queue}}', { queue: entry.queue })}
+              onClick={(event) => onBrowse(entry.queue, event.currentTarget)}>
+              {t('configs.queuesStatus.inspector.recentJobs', 'Recent jobs')}
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {entry.error ? (
@@ -419,6 +430,11 @@ export function QueueStatusPanel() {
     setInspectorTarget({ queue, jobId })
   }, [])
 
+  const handleBrowseJobs = React.useCallback((queue: string, opener: HTMLButtonElement) => {
+    inspectorOpenerRef.current = opener
+    setInspectorTarget({ queue, jobType: appliedFilters.type })
+  }, [appliedFilters.type])
+
   const handleInspectorClosed = React.useCallback(() => {
     setInspectorTarget(null)
   }, [])
@@ -519,6 +535,7 @@ export function QueueStatusPanel() {
               t={t}
               canInspectPayloads={snapshot.canInspectPayloads}
               onInspect={handleInspect}
+              onBrowse={handleBrowseJobs}
             />
           ))}
         </div>
@@ -528,6 +545,7 @@ export function QueueStatusPanel() {
         <QueueJobInspector
           queue={inspectorTarget.queue}
           jobId={inspectorTarget.jobId}
+          jobType={inspectorTarget.jobType}
           onClose={handleInspectorClosed}
           returnFocusRef={inspectorOpenerRef}
         />
