@@ -90,6 +90,7 @@ describe('sync_excel parser', () => {
         rowStart: 1,
         nextOffset: 2,
         rows: [{ 'Record Id': 'ext-2', 'Lead Name': 'Grace', Description: null }],
+        rowValues: [['ext-2', 'Grace', null]],
       },
       {
         delimiter: ',',
@@ -98,8 +99,58 @@ describe('sync_excel parser', () => {
         rowStart: 2,
         nextOffset: 3,
         rows: [{ 'Record Id': 'ext-3', 'Lead Name': 'Linus', Description: 'Kernel "main"' }],
+        rowValues: [['ext-3', 'Linus', 'Kernel "main"']],
       },
     ])
+  })
+
+  it('preserves distinct values by position for duplicate, trimmed, and blank-generated colliding headers', async () => {
+    const cases: Array<{ csv: string; expectedHeaders: string[]; expectedValues: Array<string | null>; uniqueObject: Record<string, string | null> }> = [
+      {
+        csv: 'Id,Email,Email\n1,first@example.test,second@example.test\n',
+        expectedHeaders: ['Id', 'Email', 'Email'],
+        expectedValues: ['1', 'first@example.test', 'second@example.test'],
+        uniqueObject: { Id: '1' },
+      },
+      {
+        csv: 'Id, Email ,Email\n1,first@example.test,second@example.test\n',
+        expectedHeaders: ['Id', 'Email', 'Email'],
+        expectedValues: ['1', 'first@example.test', 'second@example.test'],
+        uniqueObject: { Id: '1' },
+      },
+      {
+        csv: 'Id,,Column 2\n1,first,second\n',
+        expectedHeaders: ['Id', 'Column 2', 'Column 2'],
+        expectedValues: ['1', 'first', 'second'],
+        uniqueObject: { Id: '1' },
+      },
+      {
+        csv: 'Id,Column 3,\n1,first,second\n',
+        expectedHeaders: ['Id', 'Column 3', 'Column 3'],
+        expectedValues: ['1', 'first', 'second'],
+        uniqueObject: { Id: '1' },
+      },
+    ]
+
+    for (const testCase of cases) {
+      const preview = parseCsvPreview(Buffer.from(testCase.csv, 'utf-8'), { maxRows: 5 })
+      expect(preview.headers).toEqual(testCase.expectedHeaders)
+      expect(preview.sampleRowValues).toEqual([testCase.expectedValues])
+      expect(preview.sampleRows).toEqual([testCase.uniqueObject])
+
+      const batches = []
+      for await (const batch of parseCsvDocumentBatches(Readable.from([Buffer.from(testCase.csv, 'utf-8')]), {
+        batchSize: 1,
+        startOffset: 0,
+      })) {
+        batches.push(batch)
+      }
+
+      expect(batches).toHaveLength(1)
+      expect(batches[0].headers).toEqual(testCase.expectedHeaders)
+      expect(batches[0].rowValues).toEqual([testCase.expectedValues])
+      expect(batches[0].rows).toEqual([testCase.uniqueObject])
+    }
   })
 
   it('detects semicolon CSV when the header spans multiple chunks', async () => {

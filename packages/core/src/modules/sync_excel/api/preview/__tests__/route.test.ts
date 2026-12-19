@@ -1,11 +1,16 @@
 /** @jest-environment node */
 
+import { Readable } from 'stream'
+
 const mockGetAuthFromRequest = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockResolveSyncExcelConcreteScope = jest.fn()
+const mockOpenScoped = jest.fn()
+const mockRelease = jest.fn(async () => undefined)
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return {}
+    if (token === 'attachmentService') return { openScoped: mockOpenScoped }
     return undefined
   }),
 }
@@ -100,5 +105,46 @@ describe('sync_excel preview route scope', () => {
         tenantId: '22222222-2222-4222-8222-222222222222',
       },
     )
+    await expect(response.json()).resolves.toMatchObject({
+      sampleRowValues: [['ada@example.com', 'Ada Lovelace']],
+    })
+    expect(mockOpenScoped).not.toHaveBeenCalled()
+  })
+
+  it('streams positional sampleRowValues when stored headers contain duplicates', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: '11111111-1111-4111-8111-111111111111',
+      attachmentId: '22222222-2222-4222-8222-222222222222',
+      filename: 'Dup.csv',
+      mimeType: 'text/csv',
+      fileSize: 42,
+      entityType: 'customers.person',
+      headers: ['Id', 'Email', 'Email'],
+      sampleRows: [{ Id: '1', Email: 'second@example.test' }],
+      totalRows: 1,
+    })
+    mockOpenScoped.mockResolvedValueOnce({
+      openStream: () => Readable.from([Buffer.from('Id,Email,Email\n1,first@example.test,second@example.test\n')]),
+      release: mockRelease,
+    })
+
+    const response = await getHandler(new Request('http://localhost/api/sync_excel/preview?uploadId=11111111-1111-4111-8111-111111111111&entityType=customers.person', {
+      headers: {
+        cookie: 'om_selected_org=33333333-3333-4333-8333-333333333333',
+      },
+    }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({
+      headers: ['Id', 'Email', 'Email'],
+      sampleRows: [{ Id: '1' }],
+      sampleRowValues: [['1', 'first@example.test', 'second@example.test']],
+      suggestedMapping: {
+        fields: [expect.objectContaining({ externalField: 'Email', externalColumnIndex: 1 })],
+        unmappedColumnIndices: [0, 2],
+      },
+    })
+    expect(mockOpenScoped).toHaveBeenCalledTimes(1)
+    expect(mockRelease).toHaveBeenCalledTimes(1)
   })
 })

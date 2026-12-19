@@ -3,7 +3,13 @@
 import * as React from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
-import type { FieldMapping } from '../../../../data_sync/lib/adapter'
+import {
+  buildHeaderPositionsMap,
+  findDuplicateHeaderLabels,
+  normalizeCsvHeaderLabel,
+  resolveSyncExcelMapping,
+  type SyncExcelFieldMapping,
+} from '../../../lib/source-mapping'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -60,6 +66,7 @@ type UploadResponse = {
   entityType: 'customers.person'
   headers: string[]
   sampleRows: PreviewRow[]
+  sampleRowValues?: Array<Array<string | null>>
   totalRows: number
   suggestedMapping: SuggestedMapping
 }
@@ -91,6 +98,7 @@ type SyncRunDetail = {
 
 type MappingRowState = {
   sourceColumn: string
+  columnIndex?: number
   targetField: string
 }
 
@@ -119,20 +127,112 @@ const RUN_POLL_INTERVAL_MS = 4_000
 const SELECT_CLASS_NAME = 'flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
 
 function buildMappingRows(headers: string[], suggestedMapping: SuggestedMapping): MappingRowState[] {
-  const mappedFields = new Map(suggestedMapping.fields.map((field) => [field.externalField, field.localField]))
-  return headers.map((header) => ({
+  const normalizedHeaders = headers.map((header, index) => normalizeCsvHeaderLabel(header, index))
+  const resolved = resolveSyncExcelMapping(normalizedHeaders, suggestedMapping)
+  const mappedFieldsByIndex = new Map<number, string>()
+  if (resolved.ok) {
+    for (const entry of resolved.fields) {
+      if (entry.columnIndex !== null && entry.field.mappingKind !== 'ignore') {
+        mappedFieldsByIndex.set(entry.columnIndex, entry.field.localField)
+      }
+    }
+  } else {
+    for (const field of suggestedMapping.fields) {
+      if (
+        typeof field.externalColumnIndex === 'number'
+        && Number.isInteger(field.externalColumnIndex)
+        && field.externalColumnIndex >= 0
+        && field.externalColumnIndex < normalizedHeaders.length
+        && field.mappingKind !== 'ignore'
+      ) {
+        mappedFieldsByIndex.set(field.externalColumnIndex, field.localField)
+      }
+    }
+  }
+  return normalizedHeaders.map((header, columnIndex) => ({
     sourceColumn: header,
-    targetField: mappedFields.get(header) ?? '',
+    columnIndex,
+    targetField: mappedFieldsByIndex.get(columnIndex) ?? '',
   }))
 }
 
-function buildFieldMapping(sourceColumn: string, targetField: string, targetOptions: MappingTargetOption[]): FieldMapping {
+function resolvePersistedMappingRows(
+  headers: string[],
+  persistedRows: MappingRowState[],
+): { rows: MappingRowState[]; ambiguousColumns: string[] } {
+  const normalizedHeaders = headers.map((header, index) => normalizeCsvHeaderLabel(header, index))
+  const positionsByHeader = buildHeaderPositionsMap(normalizedHeaders)
+  const hasExplicitIndices = persistedRows.every((row) => typeof row.columnIndex === 'number')
+  if (hasExplicitIndices) {
+    const byIndex = new Map<number, MappingRowState>()
+    const mismatchColumns: string[] = []
+    for (const row of persistedRows) {
+      const idx = row.columnIndex!
+      if (!Number.isInteger(idx) || idx < 0 || idx >= normalizedHeaders.length) continue
+      const expected = normalizeCsvHeaderLabel(row.sourceColumn, idx)
+      if (normalizedHeaders[idx] !== expected) {
+        mismatchColumns.push(expected)
+        continue
+      }
+      byIndex.set(idx, { sourceColumn: normalizedHeaders[idx], columnIndex: idx, targetField: row.targetField })
+    }
+    return {
+      rows: normalizedHeaders.map((header, columnIndex) => (
+        byIndex.get(columnIndex) ?? { sourceColumn: header, columnIndex, targetField: '' }
+      )),
+      ambiguousColumns: Array.from(new Set(mismatchColumns)),
+    }
+  }
+
+  // Legacy name-based snapshot without column indices: resolve unique matches and flag ambiguous ones.
+  const ambiguousColumns = new Set<string>()
+  const targetByIndex = new Map<number, string>()
+  const legacyByLabel = new Map<string, MappingRowState[]>()
+  for (const row of persistedRows) {
+    const label = row.sourceColumn.trim()
+    const bucket = legacyByLabel.get(label)
+    if (bucket) bucket.push(row)
+    else legacyByLabel.set(label, [row])
+  }
+
+  for (const [label, rows] of legacyByLabel.entries()) {
+    const matches = positionsByHeader.get(label) ?? []
+    if (matches.length > 1) {
+      if (rows.some((row) => row.targetField.trim().length > 0)) {
+        ambiguousColumns.add(label)
+      }
+      continue
+    }
+    if (matches.length === 1 && rows.length === 1) {
+      targetByIndex.set(matches[0], rows[0].targetField)
+    } else if (matches.length === 1 && rows.length > 1) {
+      ambiguousColumns.add(label)
+    }
+  }
+
+  return {
+    rows: normalizedHeaders.map((header, columnIndex) => ({
+      sourceColumn: header,
+      columnIndex,
+      targetField: targetByIndex.get(columnIndex) ?? '',
+    })),
+    ambiguousColumns: Array.from(ambiguousColumns),
+  }
+}
+
+function buildFieldMapping(
+  sourceColumn: string,
+  columnIndex: number,
+  targetField: string,
+  targetOptions: MappingTargetOption[],
+): SyncExcelFieldMapping {
   const matchedOption = findMappingTargetOption(targetOptions, targetField)
   const mappingKind = matchedOption?.mappingKind ?? (targetField.startsWith('cf:') ? 'custom_field' : 'core')
   const dedupeRole = matchedOption?.dedupeRole
 
   return {
     externalField: sourceColumn,
+    externalColumnIndex: columnIndex,
     localField: targetField,
     mappingKind,
     ...(dedupeRole ? { dedupeRole } : {}),
@@ -150,21 +250,27 @@ function buildMapping(
   matchStrategy: SuggestedMapping['matchStrategy'],
   targetOptions: MappingTargetOption[],
 ): SuggestedMapping {
-  const mappedRows = rows.filter((row) => row.targetField.trim().length > 0)
-  const fields = mappedRows.map((row) => buildFieldMapping(row.sourceColumn, row.targetField, targetOptions))
+  const mappedRows = rows
+    .map((row, index) => ({ ...row, columnIndex: row.columnIndex ?? index }))
+    .filter((row) => row.targetField.trim().length > 0)
+  const fields = mappedRows.map((row) => buildFieldMapping(row.sourceColumn, row.columnIndex, row.targetField, targetOptions))
   const resolvedMatchStrategy = matchStrategy === 'custom' ? inferMatchStrategy(rows) : matchStrategy
   const matchField = resolvedMatchStrategy === 'externalId'
     ? 'person.externalId'
     : resolvedMatchStrategy === 'email'
       ? 'person.primaryEmail'
       : undefined
+  const unmappedEntries = rows
+    .map((row, index) => ({ sourceColumn: row.sourceColumn, columnIndex: row.columnIndex ?? index, targetField: row.targetField }))
+    .filter((row) => row.targetField.trim().length === 0)
 
   return {
     entityType: ENTITY_TYPE,
     matchStrategy: resolvedMatchStrategy,
     ...(matchField ? { matchField } : {}),
     fields,
-    unmappedColumns: rows.filter((row) => row.targetField.trim().length === 0).map((row) => row.sourceColumn),
+    unmappedColumns: unmappedEntries.map((row) => row.sourceColumn),
+    unmappedColumnIndices: unmappedEntries.map((row) => row.columnIndex),
   }
 }
 
@@ -279,6 +385,7 @@ function readPersistedSessionSnapshot(integrationId: string | undefined): Persis
           Boolean(row)
           && typeof row.sourceColumn === 'string'
           && typeof row.targetField === 'string'
+          && (row.columnIndex === undefined || (typeof row.columnIndex === 'number' && Number.isInteger(row.columnIndex) && row.columnIndex >= 0))
         )),
       matchStrategy: parsed.matchStrategy,
       runId: typeof parsed.runId === 'string' && parsed.runId.trim().length > 0 ? parsed.runId : null,
@@ -318,6 +425,7 @@ export default function SyncExcelUploadConfigWidget({
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null)
   const [preview, setPreview] = React.useState<UploadResponse | null>(null)
   const [mappingRows, setMappingRows] = React.useState<MappingRowState[]>([])
+  const [ambiguousMappingColumns, setAmbiguousMappingColumns] = React.useState<string[]>([])
   const [matchStrategy, setMatchStrategy] = React.useState<SuggestedMapping['matchStrategy']>('custom')
   const [isMappingDirty, setIsMappingDirty] = React.useState(false)
   const [runDetail, setRunDetail] = React.useState<SyncRunDetail | null>(null)
@@ -347,7 +455,12 @@ export default function SyncExcelUploadConfigWidget({
   )
   const resolvedIntegrationEnabled = data?.state?.isEnabled ?? context.state?.isEnabled ?? true
   const diagnostics = React.useMemo(() => buildDiagnostics(mappingRows), [mappingRows])
+  const duplicateHeaderLabels = React.useMemo(
+    () => findDuplicateHeaderLabels(mappingRows.map((row, index) => normalizeCsvHeaderLabel(row.sourceColumn, row.columnIndex ?? index))),
+    [mappingRows],
+  )
   const canStartImport = Boolean(preview)
+    && ambiguousMappingColumns.length === 0
     && diagnostics.duplicateTargets.length === 0
     && diagnostics.hasNameTarget
     && diagnostics.hasIdentityTarget
@@ -416,7 +529,9 @@ export default function SyncExcelUploadConfigWidget({
     )
 
     if (shouldRestoreSnapshot) {
-      setMappingRows(restoredSnapshot!.mappingRows)
+      const resolvedSnapshot = resolvePersistedMappingRows(nextPreview.headers, restoredSnapshot!.mappingRows)
+      setMappingRows(resolvedSnapshot.rows)
+      setAmbiguousMappingColumns(resolvedSnapshot.ambiguousColumns)
       setMatchStrategy(restoredSnapshot!.matchStrategy)
       setRunId(restoredSnapshot!.runId)
       setProgressJobId(restoredSnapshot!.progressJobId)
@@ -426,7 +541,7 @@ export default function SyncExcelUploadConfigWidget({
         uploadId: nextPreview.uploadId,
         filename: nextPreview.filename,
         preview: nextPreview,
-        mappingRows: restoredSnapshot!.mappingRows,
+        mappingRows: resolvedSnapshot.rows,
         matchStrategy: restoredSnapshot!.matchStrategy,
         runId: restoredSnapshot!.runId,
         progressJobId: restoredSnapshot!.progressJobId,
@@ -450,6 +565,7 @@ export default function SyncExcelUploadConfigWidget({
 
     const nextRows = buildMappingRows(nextPreview.headers, nextSuggestedMapping)
     setMappingRows(nextRows)
+    setAmbiguousMappingColumns([])
     setMatchStrategy(nextSuggestedMapping.matchStrategy)
     setIsMappingDirty(false)
     lastAppliedSuggestionSignatureRef.current = buildSuggestedMappingSignature(nextPreview.headers, nextSuggestedMapping)
@@ -690,14 +806,16 @@ export default function SyncExcelUploadConfigWidget({
     }
   }, [preview, syncPreviewState, t])
 
-  const handleTargetFieldChange = React.useCallback((sourceColumn: string, targetField: string) => {
+  const handleTargetFieldChange = React.useCallback((columnIndex: number, targetField: string) => {
     setIsMappingDirty(true)
-    setMappingRows((current) => current.map((row) => row.sourceColumn === sourceColumn ? { ...row, targetField } : row))
+    setAmbiguousMappingColumns([])
+    setMappingRows((current) => current.map((row, index) => ((row.columnIndex ?? index) === columnIndex ? { ...row, targetField } : row)))
   }, [])
 
   const handleResetToSuggested = React.useCallback(() => {
     if (!preview || !previewSuggestion) return
     setMappingRows(buildMappingRows(preview.headers, previewSuggestion))
+    setAmbiguousMappingColumns([])
     setMatchStrategy(previewSuggestion.matchStrategy)
     setIsMappingDirty(false)
     lastAppliedSuggestionSignatureRef.current = buildSuggestedMappingSignature(preview.headers, previewSuggestion)
@@ -809,6 +927,7 @@ export default function SyncExcelUploadConfigWidget({
   }, [context, refreshRunDetail, runId])
 
   const firstSampleRow = preview?.sampleRows[0] ?? null
+  const firstSampleRowValues = preview?.sampleRowValues?.[0] ?? null
 
   return (
     <div className="space-y-6">
@@ -925,29 +1044,50 @@ export default function SyncExcelUploadConfigWidget({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {mappingRows.map((row) => (
-                      <TableRow key={row.sourceColumn}>
-                        <TableCell className="font-medium">{row.sourceColumn}</TableCell>
-                        <TableCell className="max-w-[260px] truncate text-muted-foreground">
-                          {firstSampleRow?.[row.sourceColumn] ?? '—'}
-                        </TableCell>
-                        <TableCell>
-                          <select
-                            className={SELECT_CLASS_NAME}
-                            value={row.targetField}
-                            onChange={(event) => handleTargetFieldChange(row.sourceColumn, event.target.value)}
-                            disabled={isStartingImport || isRunActive}
-                          >
-                            <option value="">{t('sync_excel.mapping.targets.ignore', 'Leave unmapped')}</option>
-                            {targetOptions.map((option) => (
-                              <option key={option.value} value={option.value}>
-                                {option.labelKey ? t(option.labelKey, option.fallback) : option.fallback}
-                              </option>
-                            ))}
-                          </select>
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {mappingRows.map((row, index) => {
+                      const columnIndex = row.columnIndex ?? index
+                      const isDuplicate = duplicateHeaderLabels.has(normalizeCsvHeaderLabel(row.sourceColumn, columnIndex))
+                      const positionLabel = t('sync_excel.widget.mapping.columnPosition', 'Column {index}', { index: columnIndex + 1 })
+                      const selectLabel = isDuplicate ? `${row.sourceColumn} (${positionLabel})` : row.sourceColumn
+                      const sampleValue = firstSampleRowValues
+                        ? firstSampleRowValues[columnIndex] ?? null
+                        : isDuplicate
+                          ? null
+                          : firstSampleRow?.[row.sourceColumn] ?? null
+                      return (
+                        <TableRow key={columnIndex}>
+                          <TableCell className="font-medium">
+                            {isDuplicate ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span>{row.sourceColumn}</span>
+                                <Badge variant="outline" className="text-xs font-normal">
+                                  {positionLabel}
+                                </Badge>
+                              </div>
+                            ) : row.sourceColumn}
+                          </TableCell>
+                          <TableCell className="max-w-[260px] truncate text-muted-foreground">
+                            {sampleValue ?? '—'}
+                          </TableCell>
+                          <TableCell>
+                            <select
+                              aria-label={selectLabel}
+                              className={SELECT_CLASS_NAME}
+                              value={row.targetField}
+                              onChange={(event) => handleTargetFieldChange(columnIndex, event.target.value)}
+                              disabled={isStartingImport || isRunActive}
+                            >
+                              <option value="">{t('sync_excel.mapping.targets.ignore', 'Leave unmapped')}</option>
+                              {targetOptions.map((option) => (
+                                <option key={option.value} value={option.value}>
+                                  {option.labelKey ? t(option.labelKey, option.fallback) : option.fallback}
+                                </option>
+                              ))}
+                            </select>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
                   </TableBody>
                 </Table>
               </div>
@@ -1039,6 +1179,18 @@ export default function SyncExcelUploadConfigWidget({
                     message={t(
                       'sync_excel.widget.validation.duplicateRiskMessage',
                       'This mapping does not use the recommended External ID or Email matching strategy. Re-importing the same dataset may create duplicate people.',
+                    )}
+                  />
+                ) : null}
+
+                {ambiguousMappingColumns.length > 0 ? (
+                  <StatusAlert
+                    variant="error"
+                    title={t('sync_excel.widget.validation.ambiguousMappingTitle', 'Ambiguous column mapping')}
+                    message={t(
+                      'sync_excel.widget.validation.ambiguousMappingMessage',
+                      'Multiple CSV columns share a header label. Select the exact column position for: {columns}',
+                      { columns: ambiguousMappingColumns.join(', ') },
                     )}
                   />
                 ) : null}

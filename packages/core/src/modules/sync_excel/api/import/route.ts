@@ -16,6 +16,7 @@ import { SyncExcelUpload } from '../../data/entities'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { scopedSyncExcelUpload } from '../../lib/upload-storage'
 import { createCursor } from '../../lib/adapters/customers'
+import { resolveSyncExcelMapping } from '../../lib/source-mapping'
 import {
   syncExcelImportRequestSchema,
   syncExcelImportResponseSchema,
@@ -129,6 +130,14 @@ export async function POST(request: Request) {
 
     if (input.mapping.entityType !== input.entityType) {
       return NextResponse.json({ error: 'Mapping entity type does not match requested import target.' }, { status: 422 })
+    }
+
+    const resolvedMapping = resolveSyncExcelMapping(upload.headers, input.mapping)
+    if (!resolvedMapping.ok) {
+      return NextResponse.json(
+        { error: resolvedMapping.error, conflicts: resolvedMapping.conflicts },
+        { status: 422 },
+      )
     }
 
     const overlap = await syncRunService.findRunningOverlap('sync_excel', input.entityType, 'import', scope)

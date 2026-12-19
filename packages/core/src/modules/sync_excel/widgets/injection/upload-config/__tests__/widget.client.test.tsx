@@ -334,4 +334,135 @@ describe('SyncExcelUploadConfigWidget', () => {
     )
     expect(screen.getByLabelText('How to match existing people')).toHaveValue('email')
   })
+
+  it('disambiguates duplicate headers by position and submits externalColumnIndex for the chosen duplicate', async () => {
+    const dupPreview = {
+      uploadId: 'upload-dup-1',
+      filename: 'Dup.csv',
+      mimeType: 'text/csv',
+      fileSize: 512,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'Email', 'Email'],
+      sampleRows: [{ 'Lead Name': 'Ada Lovelace' }],
+      sampleRowValues: [['Ada Lovelace', 'first@example.test', 'second@example.test']],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: ['Email'],
+        unmappedColumnIndices: [2],
+      },
+    }
+    window.sessionStorage.clear()
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-1')
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?')) {
+        return { ok: true, result: dupPreview } as any
+      }
+      if (url === '/api/sync_excel/import') {
+        return { ok: true, result: { runId: 'run-dup-1', progressJobId: null, status: 'pending' } } as any
+      }
+      if (url === '/api/data_sync/runs/run-dup-1') {
+        return { ok: true, result: completedRun } as any
+      }
+      return { ok: false, result: null } as any
+    })
+
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('first@example.test')).toBeTruthy())
+    expect(screen.getByText('second@example.test')).toBeTruthy()
+    expect(screen.getByText('Column 2')).toBeTruthy()
+    expect(screen.getByText('Column 3')).toBeTruthy()
+
+    const firstEmailSelect = screen.getByLabelText('Email (Column 2)')
+    const secondEmailSelect = screen.getByLabelText('Email (Column 3)')
+    expect(firstEmailSelect).toHaveValue('person.primaryEmail')
+    expect(secondEmailSelect).toHaveValue('')
+
+    fireEvent.change(firstEmailSelect, { target: { value: '' } })
+    fireEvent.change(secondEmailSelect, { target: { value: 'person.primaryEmail' } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Start import' })).not.toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Start import' }))
+
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/sync_excel/import',
+      expect.objectContaining({ method: 'POST' }),
+      { fallback: null },
+    ))
+    const importCall = mockApiCall.mock.calls.find(([url]) => url === '/api/sync_excel/import')
+    const submitted = JSON.parse(String((importCall?.[1] as RequestInit)?.body))
+    expect(submitted.mapping.fields).toEqual([
+      expect.objectContaining({ externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName' }),
+      expect.objectContaining({ externalField: 'Email', externalColumnIndex: 2, localField: 'person.primaryEmail' }),
+    ])
+    expect(submitted.mapping.unmappedColumns).toEqual(['Email'])
+    expect(submitted.mapping.unmappedColumnIndices).toEqual([1])
+  })
+
+  it('flags ambiguous legacy sessionStorage mappings instead of silently assigning duplicate headers', async () => {
+    const dupPreview = {
+      uploadId: 'upload-dup-legacy',
+      filename: 'Dup.csv',
+      mimeType: 'text/csv',
+      fileSize: 512,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'Email', 'Email'],
+      sampleRows: [{ 'Lead Name': 'Ada Lovelace' }],
+      sampleRowValues: [['Ada Lovelace', 'first@example.test', 'second@example.test']],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: ['Email'],
+        unmappedColumnIndices: [2],
+      },
+    }
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-dup-legacy',
+      filename: 'Dup.csv',
+      preview: dupPreview,
+      mappingRows: [
+        { sourceColumn: 'Lead Name', targetField: 'person.displayName' },
+        { sourceColumn: 'Email', targetField: 'person.primaryEmail' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-legacy')
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?')) {
+        return { ok: true, result: dupPreview } as any
+      }
+      return { ok: false, result: null } as any
+    })
+
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Ambiguous column mapping')).toBeTruthy())
+    expect(screen.getByLabelText('Email (Column 2)')).toHaveValue('')
+    expect(screen.getByLabelText('Email (Column 3)')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
+  })
 })

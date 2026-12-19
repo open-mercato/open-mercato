@@ -11,7 +11,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
+import { InventoryImportMappingError, parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
 import { applyInventoryImport, validateInventoryImport } from '../../../lib/inventoryImportService'
 import {
   inventoryImportApplySchema,
@@ -209,6 +209,15 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
   } catch (error) {
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
+    }
+    if (error instanceof InventoryImportMappingError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          conflicts: error.conflicts,
+        },
+        { status: 400 },
+      )
     }
     if (error instanceof z.ZodError) {
       return NextResponse.json(

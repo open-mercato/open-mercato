@@ -1,8 +1,9 @@
-import type { DataMapping, FieldMapping } from '../../data_sync/lib/adapter'
+import type { SyncExcelDataMapping, SyncExcelFieldMapping } from './source-mapping'
 import { detectCustomersPersonMapping } from './column-detector'
 
-export type SuggestedMapping = DataMapping & {
+export type SuggestedMapping = SyncExcelDataMapping & {
   unmappedColumns: string[]
+  unmappedColumnIndices?: number[]
 }
 
 export function buildSuggestedMapping(entityType: string, headers: string[]): SuggestedMapping {
@@ -13,7 +14,8 @@ export function buildSuggestedMapping(entityType: string, headers: string[]): Su
   return {
     entityType,
     matchStrategy: 'custom',
-    fields: [] as FieldMapping[],
+    fields: [] as SyncExcelFieldMapping[],
     unmappedColumns: headers.slice(),
+    unmappedColumnIndices: headers.map((_, index) => index),
   }
 }

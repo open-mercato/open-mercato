@@ -1,5 +1,10 @@
 import type { CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
-import type { FieldMapping, FieldMappingDedupeRole, FieldMappingKind } from '../../../../data_sync/lib/adapter'
+import type { FieldMappingDedupeRole, FieldMappingKind } from '../../../../data_sync/lib/adapter'
+import {
+  normalizeCsvHeaderLabel,
+  resolveSyncExcelMapping,
+  type SyncExcelFieldMapping,
+} from '../../../lib/source-mapping'
 
 export const SYNC_EXCEL_PEOPLE_CUSTOM_FIELD_ENTITY_IDS = [
   'customers:customer_entity',
@@ -10,8 +15,9 @@ export type SuggestedMapping = {
   entityType: 'customers.person'
   matchStrategy: 'externalId' | 'email' | 'custom'
   matchField?: string
-  fields: FieldMapping[]
+  fields: SyncExcelFieldMapping[]
   unmappedColumns: string[]
+  unmappedColumnIndices?: number[]
 }
 
 export type MappingTargetOption = {
@@ -330,35 +336,75 @@ export function buildPeopleSuggestedMapping(
   suggestedMapping: SuggestedMapping,
   customFieldDefs: CustomFieldDefDto[],
 ): SuggestedMapping {
-  const fields = [...suggestedMapping.fields]
-  const usedExternalFields = new Set(fields.map((field) => field.externalField))
-  const usedTargetFields = new Set(fields.map((field) => field.localField))
+  const normalizedHeaders = headers.map((header, index) => normalizeCsvHeaderLabel(header, index))
+  const resolved = resolveSyncExcelMapping(normalizedHeaders, suggestedMapping)
+  const fields: SyncExcelFieldMapping[] = []
+  const usedColumnIndices = new Set<number>()
+  const usedTargetFields = new Set<string>()
+  const conflictingFields = new Set(
+    resolved.ok ? [] : resolved.conflicts.map((conflict) => conflict.externalField.trim()),
+  )
+
+  if (resolved.ok) {
+    for (const entry of resolved.fields) {
+      if (entry.columnIndex !== null) {
+        usedColumnIndices.add(entry.columnIndex)
+        fields.push({
+          ...entry.field,
+          externalColumnIndex: entry.columnIndex,
+        })
+      } else {
+        fields.push({ ...entry.field })
+      }
+      usedTargetFields.add(entry.field.localField)
+    }
+  } else {
+    for (const field of suggestedMapping.fields) {
+      fields.push({ ...field })
+      if (typeof field.externalColumnIndex === 'number' && Number.isInteger(field.externalColumnIndex) && field.externalColumnIndex >= 0 && field.externalColumnIndex < normalizedHeaders.length) {
+        usedColumnIndices.add(field.externalColumnIndex)
+      }
+      usedTargetFields.add(field.localField)
+    }
+  }
+
   const supplementalTargetOptions = buildPeopleTargetOptions(customFieldDefs).filter(
     (option) => option.mappingKind === 'custom_field' || option.value.startsWith('address.'),
   )
 
-  for (const header of headers) {
-    if (usedExternalFields.has(header)) continue
+  normalizedHeaders.forEach((header, columnIndex) => {
+    if (usedColumnIndices.has(columnIndex)) return
+    if (conflictingFields.has(header.trim())) return
     const normalizedHeader = normalizeMatchToken(header)
     const matchedOption = supplementalTargetOptions.find((option) => {
       if (usedTargetFields.has(option.value)) return false
       return option.matchTokens.includes(normalizedHeader)
     })
-    if (!matchedOption) continue
+    if (!matchedOption) return
 
     fields.push({
       externalField: header,
+      externalColumnIndex: columnIndex,
       localField: matchedOption.value,
       mappingKind: matchedOption.mappingKind,
     })
-    usedExternalFields.add(header)
+    usedColumnIndices.add(columnIndex)
     usedTargetFields.add(matchedOption.value)
-  }
+  })
+
+  const unmappedColumnIndices: number[] = []
+  const unmappedColumns: string[] = []
+  normalizedHeaders.forEach((header, columnIndex) => {
+    if (usedColumnIndices.has(columnIndex)) return
+    unmappedColumnIndices.push(columnIndex)
+    unmappedColumns.push(header)
+  })
 
   return {
     ...suggestedMapping,
     fields,
-    unmappedColumns: headers.filter((header) => !usedExternalFields.has(header)),
+    unmappedColumns,
+    unmappedColumnIndices,
   }
 }
 
@@ -369,6 +415,7 @@ export function buildSuggestedMappingSignature(headers: string[], suggestedMappi
     matchField: suggestedMapping.matchField ?? null,
     fields: suggestedMapping.fields.map((field) => ({
       externalField: field.externalField,
+      externalColumnIndex: field.externalColumnIndex ?? null,
       localField: field.localField,
       mappingKind: field.mappingKind ?? null,
       dedupeRole: field.dedupeRole ?? null,

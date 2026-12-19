@@ -13,6 +13,7 @@ const mockUpload = {
   attachmentId: '66666666-6666-4666-8666-666666666666',
   filename: 'Leads.csv',
   entityType: 'customers.person',
+  headers: ['Record Id', 'First Name', 'Last Name', 'Unused'] as string[],
   status: 'uploaded',
   syncRunId: null as string | null,
 }
@@ -125,6 +126,7 @@ describe('sync_excel import route', () => {
     mockIntegrationStateService.upsert.mockResolvedValue(undefined)
     mockUpload.status = 'uploaded'
     mockUpload.syncRunId = null
+    mockUpload.headers = ['Record Id', 'First Name', 'Last Name', 'Unused']
     mockAttachmentService.describeScoped.mockResolvedValue({ id: mockUpload.attachmentId })
     mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess: mockRunAfterSuccess })
     mockGetAuthFromRequest.mockResolvedValue({
@@ -470,5 +472,67 @@ describe('sync_excel import route', () => {
     expect(mockStartDataSyncRun).toHaveBeenCalledWith(expect.objectContaining({
       input: expect.objectContaining({ batchSize: 10 }),
     }))
+  })
+
+  it('rejects ambiguous legacy name-based mappings with 422 before persisting mapping or starting a run', async () => {
+    mockUpload.headers = ['Id', 'Email', 'Email']
+    mockReadJsonSafe.mockResolvedValueOnce({
+      uploadId: mockUpload.id,
+      entityType: 'customers.person',
+      mapping: {
+        entityType: 'customers.person',
+        matchStrategy: 'email',
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Email', localField: 'person.primaryEmail', mappingKind: 'core' },
+        ],
+        unmappedColumns: ['Id'],
+      },
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/sync_excel/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }))
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining('columns 2, 3'),
+      conflicts: [{ externalField: 'Email', positions: [2, 3], columnIndices: [1, 2], reason: 'ambiguous_header' }],
+    })
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+    expect(mockCredentialsService.save).not.toHaveBeenCalled()
+    expect(mockIntegrationStateService.upsert).not.toHaveBeenCalled()
+  })
+
+  it('accepts explicit externalColumnIndex selections for duplicate headers', async () => {
+    mockUpload.headers = ['Id', 'Email', 'Email']
+    mockReadJsonSafe.mockResolvedValueOnce({
+      uploadId: mockUpload.id,
+      entityType: 'customers.person',
+      mapping: {
+        entityType: 'customers.person',
+        matchStrategy: 'email',
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Email', externalColumnIndex: 2, localField: 'person.primaryEmail', mappingKind: 'core' },
+        ],
+        unmappedColumns: ['Id', 'Email'],
+        unmappedColumnIndices: [0, 1],
+      },
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/sync_excel/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockExistingMapping.mapping).toMatchObject({
+      fields: [{ externalField: 'Email', externalColumnIndex: 2, localField: 'person.primaryEmail' }],
+      unmappedColumnIndices: [0, 1],
+    })
   })
 })

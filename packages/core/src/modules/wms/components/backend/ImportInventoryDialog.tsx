@@ -35,7 +35,10 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import {
   countMappedColumns,
   detectColumnMappings,
+  findDuplicateInventoryHeaderLabels,
+  InventoryImportMappingError,
   mapCsvRowsWithMappings,
+  normalizeInventoryHeaderLabel,
   parseCsvText,
   type DetectedColumnMapping,
   type InventoryImportRawRow,
@@ -300,10 +303,10 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   }, [])
 
   const handleMappingChange = React.useCallback(
-    (csvColumn: string, value: string) => {
+    (columnIndex: number, value: string) => {
       setColumnMappings((current) =>
-        current.map((mapping) => {
-          if (mapping.csvColumn !== csvColumn) return mapping
+        current.map((mapping, index) => {
+          if ((mapping.columnIndex ?? index) !== columnIndex) return mapping
           if (value === 'skip') {
             return { ...mapping, targetField: null, status: 'skipped' }
           }
@@ -342,6 +345,29 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     [handleFileSelection],
   )
 
+  const duplicateHeaderLabels = React.useMemo(
+    () => findDuplicateInventoryHeaderLabels(
+      columnMappings.map((mapping, index) => normalizeInventoryHeaderLabel(mapping.csvColumn, mapping.columnIndex ?? index)),
+    ),
+    [columnMappings],
+  )
+
+  const duplicateTargetConflicts = React.useMemo(() => {
+    const positionsByTarget = new Map<keyof InventoryImportRawRow, number[]>()
+    columnMappings.forEach((mapping, index) => {
+      if (mapping.status === 'skipped' || !mapping.targetField) return
+      const position = (mapping.columnIndex ?? index) + 1
+      const existing = positionsByTarget.get(mapping.targetField)
+      if (existing) existing.push(position)
+      else positionsByTarget.set(mapping.targetField, [position])
+    })
+    return Array.from(positionsByTarget.entries())
+      .filter(([, positions]) => positions.length > 1)
+      .map(([targetField, positions]) => ({ targetField, positions }))
+  }, [columnMappings])
+
+  const hasDuplicateTargets = duplicateTargetConflicts.length > 0
+
   const handleValidate = React.useCallback(async () => {
     if (!access.scopeReady || !access.organizationId || !access.tenantId) {
       flash(t('wms.backend.inventory.import.errors.scope', 'Select organization scope before importing.'), 'error')
@@ -349,6 +375,20 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     }
     if (!selectedFile) {
       flash(t('wms.backend.inventory.import.errors.file', 'Choose a CSV file first.'), 'error')
+      return false
+    }
+    if (hasDuplicateTargets) {
+      const targets = duplicateTargetConflicts
+        .map(({ targetField, positions }) => `${targetFieldLabel(targetField)} (${positions.map((index) => t('wms.backend.inventory.import.mapping.columnPosition', 'Column {index}', { index })).join(', ')})`)
+        .join(', ')
+      flash(
+        t(
+          'wms.backend.inventory.import.mapping.duplicateTargets',
+          'Multiple columns are mapped to the same field. Skip or remap duplicates before continuing: {targets}',
+          { targets },
+        ),
+        'error',
+      )
       return false
     }
 
@@ -384,6 +424,10 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
       }
       return Boolean(call.result)
     } catch (error) {
+      if (error instanceof InventoryImportMappingError) {
+        flash(error.message, 'error')
+        return false
+      }
       logger.error('validate failed', { component: 'ImportInventoryDialog', err: error })
       flash(t('wms.backend.inventory.import.errors.validate', 'Validation failed.'), 'error')
       return false
@@ -395,11 +439,14 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     access.scopeReady,
     access.tenantId,
     columnMappings,
+    duplicateTargetConflicts,
+    hasDuplicateTargets,
     importBatchId,
     reconcileMode,
     selectedFile,
     skipDuplicates,
     t,
+    targetFieldLabel,
   ])
 
   const applyRows = React.useMemo(() => {
@@ -563,11 +610,12 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
         if (validating || applying) return
+        if (step === 2 && hasDuplicateTargets) return
         if (step === 3 && !canApply) return
         void handlePrimaryAction()
       }
     },
-    [applying, canApply, closeDialog, handlePrimaryAction, step, validating],
+    [applying, canApply, closeDialog, handlePrimaryAction, hasDuplicateTargets, step, validating],
   )
 
   const stepSubtitle = React.useMemo(() => {
@@ -594,6 +642,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     validating ||
     applying ||
     (step === 1 && !selectedFile) ||
+    (step === 2 && hasDuplicateTargets) ||
     (step === 3 && !canApply)
 
   const primaryLabel = React.useMemo(() => {
@@ -778,43 +827,73 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                 </div>
               </div>
 
+              {hasDuplicateTargets ? (
+                <Alert status="error" style="light">
+                  <AlertDescription>
+                    {t(
+                      'wms.backend.inventory.import.mapping.duplicateTargets',
+                      'Multiple columns are mapped to the same field. Skip or remap duplicates before continuing: {targets}',
+                      {
+                        targets: duplicateTargetConflicts
+                          .map(({ targetField, positions }) => `${targetFieldLabel(targetField)} (${positions.map((index) => t('wms.backend.inventory.import.mapping.columnPosition', 'Column {index}', { index })).join(', ')})`)
+                          .join(', '),
+                      },
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
               <div className="space-y-2">
-                {columnMappings.map((mapping) => (
-                  <div
-                    key={mapping.csvColumn}
-                    className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2 rounded-lg border px-3 py-2.5"
-                  >
-                    <p className="truncate text-sm font-semibold text-foreground">{mapping.csvColumn}</p>
-                    <span className="text-sm text-muted-foreground" aria-hidden="true">
-                      →
-                    </span>
-                    <Select
-                      value={mapping.targetField ?? 'skip'}
-                      onValueChange={(value) => handleMappingChange(mapping.csvColumn, value)}
+                {columnMappings.map((mapping, index) => {
+                  const columnIndex = mapping.columnIndex ?? index
+                  const displayLabel = normalizeInventoryHeaderLabel(mapping.csvColumn, columnIndex)
+                  const isDuplicate = duplicateHeaderLabels.has(displayLabel)
+                  const positionLabel = t('wms.backend.inventory.import.mapping.columnPosition', 'Column {index}', {
+                    index: columnIndex + 1,
+                  })
+                  const triggerLabel = isDuplicate ? `${displayLabel} (${positionLabel})` : displayLabel
+                  return (
+                    <div
+                      key={columnIndex}
+                      className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2 rounded-lg border px-3 py-2.5"
                     >
-                      <SelectTrigger className="h-9">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {TARGET_FIELD_KEYS.map((field) => (
-                          <SelectItem key={field} value={field}>
-                            {targetFieldLabel(field)}
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-foreground">{displayLabel}</p>
+                        {isDuplicate ? (
+                          <p className="text-xs text-muted-foreground">{positionLabel}</p>
+                        ) : null}
+                      </div>
+                      <span className="text-sm text-muted-foreground" aria-hidden="true">
+                        →
+                      </span>
+                      <Select
+                        value={mapping.targetField ?? 'skip'}
+                        onValueChange={(value) => handleMappingChange(columnIndex, value)}
+                      >
+                        <SelectTrigger className="h-9" aria-label={triggerLabel}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {TARGET_FIELD_KEYS.map((field) => (
+                            <SelectItem key={field} value={field}>
+                              {targetFieldLabel(field)}
+                            </SelectItem>
+                          ))}
+                          <SelectItem value="skip">
+                            {t('wms.backend.inventory.import.mapping.skipColumn', '— skip column')}
                           </SelectItem>
-                        ))}
-                        <SelectItem value="skip">
-                          {t('wms.backend.inventory.import.mapping.skipColumn', '— skip column')}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <div className="flex justify-end">
-                      <StatusBadge variant={mapping.status === 'mapped' ? 'success' : 'neutral'}>
-                        {mapping.status === 'mapped'
-                          ? t('wms.backend.inventory.import.mapping.status.mapped', 'Mapped')
-                          : t('wms.backend.inventory.import.mapping.status.skipped', 'Skipped')}
-                      </StatusBadge>
+                        </SelectContent>
+                      </Select>
+                      <div className="flex justify-end">
+                        <StatusBadge variant={mapping.status === 'mapped' ? 'success' : 'neutral'}>
+                          {mapping.status === 'mapped'
+                            ? t('wms.backend.inventory.import.mapping.status.mapped', 'Mapped')
+                            : t('wms.backend.inventory.import.mapping.status.skipped', 'Skipped')}
+                        </StatusBadge>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
 
               <div className="flex items-start gap-3 rounded-lg border px-3 py-3">
