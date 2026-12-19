@@ -17,6 +17,7 @@ import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
+import { emitSalesDocumentDataRefresh } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
 import { useWmsInventoryMutationAccess } from '../../../components/backend/useWmsInventoryMutationAccess'
 import { loadWarehouseOptions } from '../../../components/backend/wmsLookupLoaders'
 import {
@@ -277,23 +278,33 @@ export default function SalesOrderStockContextWidget(
     if (!orderId || !organizationId || !tenantId) return
     setRerunning(true)
     try {
-      const response = await apiCall<{ ok?: boolean }>(
-        `/api/wms/sales-orders/${orderId}/re-run-reservation`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ organizationId, tenantId }),
+      const mutationPayload = { organizationId, tenantId }
+      await runMutation({
+        operation: async () => {
+          const response = await apiCall<{ ok?: boolean }>(
+            `/api/wms/sales-orders/${orderId}/re-run-reservation`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(mutationPayload),
+            },
+          )
+          if (!response.ok) await raiseCrudError(response.response)
         },
-      )
-      if (!response.ok) await raiseCrudError(response.response)
-      router.refresh()
-      flash(
-        t(
-          'wms.widgets.sales.stockContext.rerunSuccess',
-          'Reservation re-run triggered. Stock context will refresh shortly.',
-        ),
-        'success',
-      )
+        context: mutationContext,
+        mutationPayload,
+        onSuccess: () => {
+          emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
+          router.refresh()
+          flash(
+            t(
+              'wms.widgets.sales.stockContext.rerunSuccess',
+              'Reservation re-run triggered. Stock context will refresh shortly.',
+            ),
+            'success',
+          )
+        },
+      })
     } catch {
       flash(
         t(
@@ -305,7 +316,7 @@ export default function SalesOrderStockContextWidget(
     } finally {
       setRerunning(false)
     }
-  }, [orderId, organizationId, router, t, tenantId])
+  }, [mutationContext, orderId, organizationId, router, runMutation, t, tenantId])
 
   if (!wms) return null
 
