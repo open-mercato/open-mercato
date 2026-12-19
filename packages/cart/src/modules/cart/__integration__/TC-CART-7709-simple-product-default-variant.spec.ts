@@ -30,6 +30,7 @@ test.describe('TC-CART-7709: simple product add without variantId resolves sole 
     let store: CartStorefrontFixture | null = null;
     let categoryId: string | null = null;
     let productId: string | null = null;
+    let multiProductId: string | null = null;
     let variantId: string | null = null;
     let priceKindId: string | null = null;
 
@@ -144,7 +145,59 @@ test.describe('TC-CART-7709: simple product add without variantId resolves sole 
       expect(bulkBody.cart.lines[0].variantId).toBe(variantId);
       expect(Number(bulkBody.cart.lines[0].quantity)).toBe(2);
       expect(bulkBody.cart.totals.grandTotalGrossAmount).toBe(40);
+
+      // Negative control: a product with 2 active variants must NOT silently pick a variant when variantId is omitted.
+      const multiProdRes = await apiRequest(request, 'POST', PRODUCTS_PATH, {
+        token: adminToken,
+        data: {
+          title: `QA 7709 Two Variants ${stamp}`,
+          handle: `qa-7709-multi-${stamp}`.toLowerCase(),
+          sku: `QA-7709-M-${stamp}`.toUpperCase(),
+          productType: 'simple',
+          isConfigurable: false,
+          description: 'Negative control with two active variants for QA #7709.',
+          categoryIds: [categoryId],
+        },
+      });
+      expect(multiProdRes.status(), await multiProdRes.text()).toBe(201);
+      multiProductId = expectId((await readJsonSafe<{ id?: string }>(multiProdRes))?.id, 'multi product id');
+
+      for (const [index, isDefault] of [true, false].entries()) {
+        const mvRes = await apiRequest(request, 'POST', VARIANTS_PATH, {
+          token: adminToken,
+          data: {
+            productId: multiProductId,
+            name: `Option ${index + 1}`,
+            sku: `QA-7709-M${index + 1}-${stamp}`.toUpperCase(),
+            isDefault,
+            isActive: true,
+          },
+        });
+        expect(mvRes.status(), await mvRes.text()).toBe(201);
+        const mvId = expectId((await readJsonSafe<{ id?: string }>(mvRes))?.id, 'multi variant id');
+        const mpRes = await apiRequest(request, 'POST', PRICES_PATH, {
+          token: adminToken,
+          data: {
+            productId: multiProductId,
+            variantId: mvId,
+            channelId: store.salesChannelId,
+            priceKindId,
+            currencyCode: 'EUR',
+            unitPriceGross: 25 + index,
+            taxRate: 23,
+          },
+        });
+        expect(mpRes.status(), await mpRes.text()).toBe(201);
+      }
+
+      const ambiguousAdd = await cartStorefrontRequest(store.hostname, CART_LINES_PATH, {
+        method: 'POST',
+        cartToken: bulkCart.token,
+        body: { productId: multiProductId, quantity: '1' },
+      });
+      expect(ambiguousAdd.status, ambiguousAdd.text).toBe(422);
     } finally {
+      if (multiProductId) await apiRequest(request, 'DELETE', `${PRODUCTS_PATH}?id=${encodeURIComponent(multiProductId)}`, { token: adminToken }).catch(() => undefined);
       if (productId) await apiRequest(request, 'DELETE', `${PRODUCTS_PATH}?id=${encodeURIComponent(productId)}`, { token: adminToken }).catch(() => undefined);
       if (priceKindId) await apiRequest(request, 'DELETE', `${PRICE_KINDS_PATH}?id=${encodeURIComponent(priceKindId)}`, { token: adminToken }).catch(() => undefined);
       if (categoryId) await apiRequest(request, 'DELETE', `${CATEGORIES_PATH}?id=${encodeURIComponent(categoryId)}`, { token: adminToken }).catch(() => undefined);

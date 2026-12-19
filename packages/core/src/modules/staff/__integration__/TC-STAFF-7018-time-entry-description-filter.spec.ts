@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
@@ -50,7 +51,7 @@ async function queryEntries(request: APIRequestContext, token: string, projectId
 
 test.describe('TC-STAFF-7018: time-entries description contains filter', () => {
   test('respects short words and infix substrings in API and entries list UI', async ({ page, context, request, baseURL }) => {
-    const stamp = String(Date.now()).slice(-8)
+    const stamp = `${String(Date.now()).slice(-6)}-${randomUUID().replace(/-/g, '').slice(0, 6)}`
     const token = await getAuthToken(request, 'admin')
     const entryDate = new Date().toISOString().slice(0, 10)
     const sprintNotes = `Sprint planning meeting ${stamp}`
@@ -126,12 +127,25 @@ test.describe('TC-STAFF-7018: time-entries description contains filter', () => {
       await expect(page.getByText(triageNotes)).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText(sprintNotes)).toBeVisible()
 
-      const applyDescriptionFilter = async (phrase: string) => {
-        await page.getByRole('button', { name: /^Filters/i }).click()
-        const input = page.getByRole('textbox', { name: /Description contains/i })
+      const applyDescriptionFilter = async (
+        phrase: string,
+        labels: { filters: RegExp; description: RegExp; apply: RegExp } = {
+          filters: /^Filters/i,
+          description: /Description contains/i,
+          apply: /^Apply$/i,
+        },
+      ) => {
+        await page.getByRole('button', { name: labels.filters }).click()
+        const input = page.getByRole('textbox', { name: labels.description })
         await expect(input).toBeVisible({ timeout: 10_000 })
         await input.fill(phrase)
-        await page.getByRole('button', { name: /^Apply$/i }).last().click()
+        const responsePromise = page.waitForResponse((response) => {
+          if (response.request().method() !== 'GET' || !response.ok()) return false
+          const url = new URL(response.url())
+          return url.pathname === ENTRIES_PATH && url.searchParams.get('q') === phrase
+        })
+        await page.getByRole('button', { name: labels.apply }).last().click()
+        await responsePromise
       }
 
       // Bare infix substring "riage" finds only "Bug triage meeting".
@@ -150,15 +164,15 @@ test.describe('TC-STAFF-7018: time-entries description contains filter', () => {
       await expect(page.getByText(sprintNotes)).toHaveCount(0)
 
       // Polish UI check ("Opis zawiera") with short-word phrase "QA meeting" and infix "riage".
+      const plLabels = { filters: /^Filtry/i, description: /Opis zawiera/i, apply: /^Zastosuj$/i }
       await context.addCookies([{ name: 'locale', value: 'pl', url: origin }])
       await page.goto(`${ENTRIES_PAGE}?ids=${entryIds.join(',')}`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(triageNotes)).toBeVisible({ timeout: 15_000 })
-      await page.getByRole('button', { name: /^Filtry/i }).click()
-      const plInput = page.getByRole('textbox', { name: /Opis zawiera/i })
-      await expect(plInput).toBeVisible({ timeout: 10_000 })
-      await plInput.fill('QA meeting')
-      await page.getByRole('button', { name: /^Zastosuj$/i }).last().click()
+      await applyDescriptionFilter('QA meeting', plLabels)
       await expect(page.getByText(triageNotes)).toHaveCount(0, { timeout: 10_000 })
+      await expect(page.getByText(sprintNotes)).toHaveCount(0)
+      await applyDescriptionFilter('riage', plLabels)
+      await expect(page.getByText(triageNotes)).toBeVisible({ timeout: 10_000 })
       await expect(page.getByText(sprintNotes)).toHaveCount(0)
     } finally {
       if (origin) {

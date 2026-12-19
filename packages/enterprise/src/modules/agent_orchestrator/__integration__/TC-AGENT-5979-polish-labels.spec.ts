@@ -55,6 +55,9 @@ test.describe('TC-AGENT-5979: Agent Orchestrator Polish residual labels', () => 
       const configTab = page.getByRole('tab', { name: 'Konfiguracja' })
       await expect(configTab).toBeVisible()
       await configTab.click()
+      await expect(page.locator('main').getByText('Rodzaj wyniku', { exact: true }).first()).toBeVisible({
+        timeout: 10_000,
+      })
       await expect(page.locator('main').getByText('Token usage', { exact: true })).toHaveCount(0)
       await expect(page.locator('main').getByText('Result kind', { exact: true })).toHaveCount(0)
     } finally {

@@ -3,6 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   CART_LINES_PATH,
+  CART_PROMOTIONS_PATH,
   cartLinePath,
   cartStorefrontRequest,
   cleanupCartProductFixture,
@@ -17,14 +18,16 @@ import {
 
 /**
  * TC-CART-7710: Gross-mode cart totals for 2 x 20.00 (23% VAT) equal 40.00 gross / 32.5203 net
- * and match a backoffice SalesOrder (#7710).
+ * (matching a backoffice SalesOrder) and 5 x 20.00 - 10% promotion equals 90.00 gross (#7710).
  */
 
 const ORDERS_PATH = '/api/sales/orders';
+const PROMOTIONS_PATH = '/api/promotions';
+const CODES_PATH = '/api/promotions/codes';
 
-async function deleteOrderIfExists(request: APIRequestContext, token: string, id: string | null): Promise<void> {
+async function deleteIfExists(request: APIRequestContext, token: string, path: string, id: string | null): Promise<void> {
   if (!id) return;
-  await apiRequest(request, 'DELETE', `${ORDERS_PATH}?id=${encodeURIComponent(id)}`, { token }).catch(() => undefined);
+  await apiRequest(request, 'DELETE', `${path}?id=${encodeURIComponent(id)}`, { token }).catch(() => undefined);
 }
 
 test.describe('TC-CART-7710: gross-mode cart totals match backoffice order without 0.0001 rounding drift', () => {
@@ -34,6 +37,8 @@ test.describe('TC-CART-7710: gross-mode cart totals match backoffice order witho
     let store: CartStorefrontFixture | null = null;
     let product: CartProductFixture | null = null;
     let orderId: string | null = null;
+    let promotionId: string | null = null;
+    let codeId: string | null = null;
 
     try {
       store = await createCartStorefrontFixture(request, adminToken, {});
@@ -131,8 +136,78 @@ test.describe('TC-CART-7710: gross-mode cart totals match backoffice order witho
       const orderNet = Number(orderRow?.grandTotalNetAmount ?? orderRow?.grand_total_net_amount);
       expect(orderGross).toBe(envelope.cart.totals.grandTotalGrossAmount);
       expect(orderNet).toBe(envelope.cart.totals.grandTotalNetAmount);
+
+      // Headline #7710 scenario: 5 x 20.00 gross (23% VAT) minus 10% code promotion = 90.00 gross (not 90.0002).
+      const patchToFive = await cartStorefrontRequest(store.hostname, cartLinePath(lineId), {
+        method: 'PATCH',
+        cartToken: cart.token,
+        body: { quantity: '5' },
+      });
+      expect(patchToFive.status, patchToFive.text).toBe(200);
+      const fiveBody = patchToFive.body as {
+        cart: { totals: { subtotalGrossAmount: number; grandTotalGrossAmount: number } };
+      };
+      expect(fiveBody.cart.totals.subtotalGrossAmount).toBe(100);
+      expect(fiveBody.cart.totals.grandTotalGrossAmount).toBe(100);
+
+      const codeString = `G7710-${stamp}`.toUpperCase();
+      const codeRes = await apiRequest(request, 'POST', CODES_PATH, {
+        token: adminToken,
+        data: { name: `QA 7710 Code ${stamp}`, type: 'static', code: codeString, usage: 'unlimited', active: true },
+      });
+      expect(codeRes.status(), await codeRes.text()).toBe(201);
+      codeId = expectId((await readJsonSafe<{ id?: string }>(codeRes))?.id, 'code id');
+
+      const promoRes = await apiRequest(request, 'POST', PROMOTIONS_PATH, {
+        token: adminToken,
+        data: { name: `QA 7710 10pct ${stamp}`, order: 0, active: true, eligibleCurrencies: ['EUR'] },
+      });
+      expect(promoRes.status(), await promoRes.text()).toBe(201);
+      promotionId = expectId((await readJsonSafe<{ id?: string }>(promoRes))?.id, 'promotion id');
+
+      const promoDetailRes = await apiRequest(request, 'GET', `${PROMOTIONS_PATH}/${promotionId}`, { token: adminToken });
+      expect(promoDetailRes.status()).toBe(200);
+      const promoDetail = await readJsonSafe<{ updatedAt: string; ruleGroupTree: { id: string } | null }>(promoDetailRes);
+      const rootGroupId = promoDetail?.ruleGroupTree?.id;
+      expect(rootGroupId).toBeTruthy();
+
+      const treeRes = await apiRequest(request, 'PUT', `${PROMOTIONS_PATH}/${promotionId}/tree`, {
+        token: adminToken,
+        data: {
+          updatedAt: promoDetail!.updatedAt,
+          root: {
+            id: rootGroupId,
+            operator: 'and',
+            sortOrder: 0,
+            children: [],
+            rules: [{ ruleType: 'code', config: { codeId } }],
+            benefits: [
+              {
+                benefitType: 'cart_discount',
+                appliesTo: 'order',
+                config: { discountType: 'percentage', value: '10', maxDiscount: null, labels: { en: '10% off' } },
+              },
+            ],
+          },
+        },
+      });
+      expect(treeRes.status(), await treeRes.text()).toBe(200);
+
+      const applyPromo = await cartStorefrontRequest(store.hostname, CART_PROMOTIONS_PATH, {
+        method: 'POST',
+        cartToken: cart.token,
+        body: { codeString },
+      });
+      expect(applyPromo.status, applyPromo.text).toBe(200);
+      const discountedBody = applyPromo.body as {
+        cart: { totals: { subtotalGrossAmount: number; grandTotalGrossAmount: number } };
+      };
+      expect(discountedBody.cart.totals.subtotalGrossAmount).toBe(100);
+      expect(discountedBody.cart.totals.grandTotalGrossAmount).toBe(90);
     } finally {
-      await deleteOrderIfExists(request, adminToken, orderId);
+      await deleteIfExists(request, adminToken, PROMOTIONS_PATH, promotionId);
+      await deleteIfExists(request, adminToken, CODES_PATH, codeId);
+      await deleteIfExists(request, adminToken, ORDERS_PATH, orderId);
       await cleanupCartProductFixture(request, adminToken, product);
       await cleanupCartStorefrontFixture(request, adminToken, store);
     }

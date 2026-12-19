@@ -168,12 +168,11 @@ function isPromotionWithinScheduleWindow(
   return true
 }
 
-async function resolvePromotionIdsForCode(
+async function resolveActivePromotionsForCode(
   em: EntityManager,
   codeId: string,
   scope: CartPromotionsScope,
-  now: Date = new Date(),
-): Promise<string[]> {
+): Promise<Array<Pick<Promotion, 'id' | 'startsAt' | 'endsAt'>>> {
   const codeRules = await em.find(Rule, {
     ruleType: 'code',
     tenantId: scope.tenantId,
@@ -183,16 +182,13 @@ async function resolvePromotionIdsForCode(
     new Set(codeRules.filter((rule) => rule.config?.codeId === codeId).map((rule) => rule.promotionId)),
   )
   if (promotionIds.length === 0) return []
-  const activePromotions = await em.find(Promotion, {
+  return em.find(Promotion, {
     id: { $in: promotionIds },
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     active: true,
     deletedAt: null,
   })
-  return activePromotions
-    .filter((promotion) => isPromotionWithinScheduleWindow(promotion, now))
-    .map((promotion) => promotion.id)
 }
 
 function toCommandResult(result: CartRepriceResult): CartPromotionsCommandResult {
@@ -265,14 +261,14 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     }
 
     const createdPromotionIds: string[] = []
-    const locked: { plan?: CartRepricePlan } = {}
+    const locked: { plan?: CartRepricePlan; appliedAt?: Date } = {}
 
     // Any failure from here on — the promotion lookup, the reservation read, the refused or
     // failed locked write — releases the reservation this call created (§8.1 (c)).
     try {
-      const evaluationNow = new Date()
-      const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope, evaluationNow)
-      if (promotionIds.length === 0) {
+      const preLockNow = new Date()
+      const activePromotions = await resolveActivePromotionsForCode(em, reserved.codeId, scope)
+      if (!activePromotions.some((promotion) => isPromotionWithinScheduleWindow(promotion, preLockNow))) {
         // The code itself is valid (reservation succeeded) but no active, in-window
         // promotion's rule tree references it (either unlinked or outside startsAt/endsAt).
         // Release the reservation just taken rather than leak one for a code that cannot
@@ -312,6 +308,17 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
               await recordBasketMutationActivity(em, cart)
             }
             assertCartActiveUnderLock(cart)
+            // Capture one timestamp under the lock and reuse it for both the schedule-window
+            // re-check and `prepareCartReprice` so a promotion that expires while waiting on
+            // the cart lock cannot slip past admission into an empty placeholder row.
+            const appliedAt = new Date()
+            locked.appliedAt = appliedAt
+            const promotionIds = activePromotions
+              .filter((promotion) => isPromotionWithinScheduleWindow(promotion, appliedAt))
+              .map((promotion) => promotion.id)
+            if (promotionIds.length === 0) {
+              throw codeReservationUnavailableError()
+            }
             // THE KEY DESIGN DECISION (full reasoning lives on `lib/promotionContext.ts`'s
             // sync loop): the placeholder row is persisted (and flushed at this phase's
             // boundary) BEFORE the reprice phases below read `CartPromotionApplication`, so
@@ -324,7 +331,6 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
               scope,
             )) as CartPromotionApplication[]
             const existingPromotionIds = new Set(existingForCode.map((application) => application.promotionId))
-            const appliedAt = new Date()
             for (const promotionId of promotionIds) {
               // Idempotent per (cart, code) — a double-click or a replayed apply with no
               // `Idempotency-Key` must not create a second placeholder row; `reserveCode`
@@ -360,7 +366,7 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
               cart,
               lines,
               input: { cartId: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, trigger: 'promotion_applied', routeContext: input.routeContext },
-              now: new Date(),
+              now: locked.appliedAt ?? new Date(),
               currencyDecimalPlaces,
             })
             locked.plan = plan

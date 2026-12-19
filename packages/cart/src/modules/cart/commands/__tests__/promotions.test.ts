@@ -1189,4 +1189,57 @@ describe('cart.promotions.apply schedule window enforcement (#7879)', () => {
     ).rejects.toMatchObject({ status: 409, body: expect.objectContaining({ code: 'code_reservation_unavailable' }) })
     expect(releaseCode).not.toHaveBeenCalled()
   })
+
+  it('rejects with 409 and releases the reservation if the promotion expires while waiting for the cart lock', async () => {
+    const startMs = new Date('2026-06-15T12:00:00.000Z').getTime()
+    jest.useFakeTimers({ now: startMs })
+    try {
+      seededCarts = [makeCartFixture()]
+      seededApplications = []
+      seededReservations = []
+      seededRules = [
+        { id: 'rule-expiring', promotionId: 'promo-expiring', ruleType: 'code', config: { codeId: 'code-expiring' }, tenantId: TENANT_ID, organizationId: ORG_ID },
+      ]
+      seededPromotions = [
+        {
+          id: 'promo-expiring',
+          active: true,
+          deletedAt: null,
+          startsAt: new Date(startMs - 60_000),
+          // Expires 500ms after pre-lock check — while waiting on the cart lock.
+          endsAt: new Date(startMs + 500),
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+        },
+      ]
+
+      const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+      const em = makeEm()
+      em.refresh.mockImplementation(async (row: FakeRow) => {
+        jest.setSystemTime(startMs + 1_000)
+        return row
+      })
+      const releaseCode = jest.fn(async () => undefined)
+      const evaluate = jest.fn(async () => ({ appliedPromotions: [] }))
+      const ctx = makeCtx({
+        em,
+        promotionsService: {
+          reserveCode: jest.fn(async () => ({ codeId: 'code-expiring', type: 'static' as const, expiresAt: new Date(startMs + 60_000) })),
+          releaseCode,
+          extendReservation: jest.fn(async () => undefined),
+        },
+        evaluate,
+      })
+
+      await expect(
+        handler!.execute({ cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, codeString: 'ALMOSTEXP' }, ctx),
+      ).rejects.toMatchObject({ status: 409, body: expect.objectContaining({ code: 'code_reservation_unavailable' }) })
+
+      expect(seededApplications).toHaveLength(0)
+      expect(evaluate).not.toHaveBeenCalled()
+      expect(releaseCode).toHaveBeenCalledWith('code-expiring', 'cart-1')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })
