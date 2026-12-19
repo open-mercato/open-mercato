@@ -229,6 +229,7 @@ export function buildEntityRolesOpenApi(entityType: EntityType): OpenApiRouteDoc
           { status: 400, description: 'Invalid request', schema: errorSchema },
           { status: 401, description: 'Unauthorized', schema: errorSchema },
           { status: 404, description: 'Role not found', schema: errorSchema },
+          { status: 409, description: 'Role assignment conflict', schema: errorSchema },
         ],
       },
       DELETE: {
