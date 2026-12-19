@@ -14,9 +14,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('@open-mercato/ui/primitives/dialog', () => ({
   Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) => (open ? <div>{children}</div> : null),
-  DialogContent: ({ children, ...props }: React.HTMLAttributes<HTMLDivElement>) => <div {...props}>{children}</div>,
+  DialogContent: ({ children, onCloseAutoFocus: _onCloseAutoFocus, ...props }: React.HTMLAttributes<HTMLDivElement> & { onCloseAutoFocus?: (event: Event) => void }) => <div {...props}>{children}</div>,
   DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogDescription: ({ children, ...props }: React.HTMLAttributes<HTMLParagraphElement>) => <p data-testid="dialog-description" {...props}>{children}</p>,
+  DialogFooter: ({ children, leading }: { children: React.ReactNode; leading?: React.ReactNode }) => <div>{leading}{children}</div>,
   DialogTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
@@ -561,5 +562,54 @@ describe('AssignRoleDialog', () => {
 
     expect(screen.queryByTestId('assign-role-dialog-manage-role-types')).not.toBeInTheDocument()
     expect(screen.queryByTestId('assign-role-dialog-manage-role-types-step2')).not.toBeInTheDocument()
+  })
+
+  it('exposes DialogDescription, aria-pressed on member rows, consistent roster incumbent name, and clear constraint copy (#8879)', async () => {
+    renderWithProviders(
+      <AssignRoleDialog
+        open
+        onClose={jest.fn()}
+        onAssign={jest.fn(async () => undefined)}
+        onReassign={jest.fn(async () => undefined)}
+        editingAssignment={{
+          id: 'role-1',
+          roleType: 'account_manager',
+          userId: 'user-1',
+          userName: 'Admin',
+          userEmail: 'ada@example.com',
+          createdAt: '2026-04-10T10:00:00.000Z',
+        }}
+        roleTypes={[
+          { id: 'rt-1', value: 'account_manager', label: 'Account manager' },
+        ]}
+        entityName="Acme Corp"
+        initialRoleType="account_manager"
+      />,
+    )
+
+    expect(screen.getByTestId('dialog-description')).toHaveTextContent(
+      'Change who holds Account manager for Acme Corp',
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Currently: Ada Lovelace')).toBeInTheDocument()
+    })
+
+    const adaButton = screen.getByRole('button', { name: /Ada Lovelace/i })
+    const graceButton = screen.getByRole('button', { name: /Grace Hopper/i })
+    expect(adaButton).toHaveAttribute('aria-pressed', 'true')
+    expect(graceButton).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(graceButton)
+    expect(graceButton).toHaveAttribute('aria-pressed', 'true')
+    expect(adaButton).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(
+      screen.getByText('Each role has one assignee. The assignment can be changed at any time.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Each role has one assignee. Can be changed at any time.'),
+    ).toBeInTheDocument()
   })
 })

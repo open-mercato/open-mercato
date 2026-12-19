@@ -119,6 +119,9 @@ function RolesSectionContent({
   const [initialRoleType, setInitialRoleType] = React.useState<string | null>(null)
   const [editingAssignment, setEditingAssignment] = React.useState<RoleAssignment | null>(null)
   const rolesRequest = React.useRef<AbortController | null>(null)
+  const sectionRef = React.useRef<HTMLDivElement>(null)
+  const lastDialogTriggerRef = React.useRef<HTMLElement | null>(null)
+  const lastDialogRoleTypeRef = React.useRef<string | null>(null)
   const hasConfiguredRoleTypes = roleTypes.length > 0
 
   const basePath = entityType === 'company' ? 'companies' : 'people'
@@ -328,6 +331,8 @@ function RolesSectionContent({
 
   const openDialog = React.useCallback((roleType?: string | null) => {
     if (!canManageRoles || !hasConfiguredRoleTypes) return
+    lastDialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lastDialogRoleTypeRef.current = roleType ?? null
     setEditingAssignment(null)
     setInitialRoleType(roleType ?? null)
     setDialogOpen(true)
@@ -335,10 +340,36 @@ function RolesSectionContent({
 
   const openReassignDialog = React.useCallback((assignment: RoleAssignment) => {
     if (!canManageRoles) return
+    lastDialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lastDialogRoleTypeRef.current = assignment.roleType
     setEditingAssignment(assignment)
     setInitialRoleType(assignment.roleType)
     setDialogOpen(true)
   }, [canManageRoles])
+
+  const restoreDialogFocus = React.useCallback((): boolean => {
+    const trigger = lastDialogTriggerRef.current
+    if (trigger?.isConnected) {
+      trigger.focus()
+      return true
+    }
+    const roleType = lastDialogRoleTypeRef.current
+    if (roleType && sectionRef.current) {
+      const card = Array.from(sectionRef.current.querySelectorAll<HTMLElement>('[data-role-card]'))
+        .find((el) => el.dataset.roleCard === roleType)
+      const focusable = card?.querySelector<HTMLElement>('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
+      if (focusable) {
+        focusable.focus()
+        return true
+      }
+    }
+    const fallbackButton = sectionRef.current?.querySelector<HTMLElement>('button:not([disabled])')
+    if (fallbackButton) {
+      fallbackButton.focus()
+      return true
+    }
+    return false
+  }, [])
 
   if (loading) {
     return (
@@ -360,7 +391,7 @@ function RolesSectionContent({
       : t('customers.roles.groupTitle.person', 'My roles with {{name}}', { name: resolvedEntityName })
 
   return (
-    <div className="space-y-4">
+    <div ref={sectionRef} className="space-y-4">
       <div className="space-y-1">
         <div className="text-sm font-semibold">{groupTitle}</div>
         <p className="text-xs text-muted-foreground">
@@ -378,19 +409,20 @@ function RolesSectionContent({
           {cards.map((entry) => {
             const assignment = entry.role
             return assignment ? (
-              <RoleAssignmentRow
-                key={assignment.id}
-                role={assignment}
-                roleTypeLabel={entry.roleTypeLabel}
-                runMutationWithContext={runMutationWithContext}
-                entityType={entityType}
-                entityId={entityId}
-                onRemoved={loadRoles}
-                onUpdated={loadRoles}
-                onChangeUser={canManageRoles ? () => openReassignDialog(assignment) : undefined}
-              />
+              <div key={assignment.id} data-role-card={entry.roleType} className="min-w-0">
+                <RoleAssignmentRow
+                  role={assignment}
+                  roleTypeLabel={entry.roleTypeLabel}
+                  runMutationWithContext={runMutationWithContext}
+                  entityType={entityType}
+                  entityId={entityId}
+                  onRemoved={loadRoles}
+                  onUpdated={loadRoles}
+                  onChangeUser={canManageRoles ? () => openReassignDialog(assignment) : undefined}
+                />
+              </div>
             ) : (
-              <div key={entry.roleType} className="flex h-full min-w-0 flex-col rounded-xl border border-dashed bg-muted/20 p-4">
+              <div key={entry.roleType} data-role-card={entry.roleType} className="flex h-full min-w-0 flex-col rounded-xl border border-dashed bg-muted/20 p-4">
                 <div className="break-words text-overline font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                   {entry.roleTypeLabel}
                 </div>
@@ -497,6 +529,7 @@ function RolesSectionContent({
         existingAssignments={roles}
         initialRoleType={initialRoleType}
         canManageRoleTypes={canManageRoleTypes}
+        onRestoreFocus={restoreDialogFocus}
       />
     </div>
   )
