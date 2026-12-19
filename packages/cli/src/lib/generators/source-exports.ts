@@ -11,8 +11,10 @@ function parseModuleSource(sourceFile: string, source: string): ts.SourceFile {
 }
 
 export function sourceHasNamedExport(sourceFile: string, source: string, exportName: string): boolean {
-  const parsed = parseModuleSource(sourceFile, source)
+  return parsedSourceHasNamedExport(parseModuleSource(sourceFile, source), exportName)
+}
 
+export function parsedSourceHasNamedExport(parsed: ts.SourceFile, exportName: string): boolean {
   for (const statement of parsed.statements) {
     if (
       ts.isExportDeclaration(statement)
