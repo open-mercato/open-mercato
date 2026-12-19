@@ -36,4 +36,17 @@ describe('tryDecodeCatalogInventoryProfileIntent', () => {
       messageKey: 'wms.widgets.catalog.inventoryProfile.errors.strategyRequired',
     })
   })
+
+  it('reports the length key when the default UOM is over 32 characters', () => {
+    const header = encodeCatalogInventoryProfileIntent({
+      sourceEntityId: 'catalog:catalog_product',
+      manageInventory: true,
+      defaultUom: 'u'.repeat(33),
+      defaultStrategy: 'fifo',
+    })
+    expect(tryDecodeCatalogInventoryProfileIntent(header)).toEqual({
+      ok: false,
+      messageKey: 'wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong',
+    })
+  })
 })

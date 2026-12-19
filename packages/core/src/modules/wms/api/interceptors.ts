@@ -39,7 +39,7 @@ async function prepareCatalogInventoryProfile(
   const decoded = tryDecodeCatalogInventoryProfileIntent(rawHeader)
   if (!decoded.ok) {
     const { translate } = await resolveTranslations()
-    return { ok: false, statusCode: 400, message: translate(decoded.messageKey) }
+    return { ok: false, statusCode: 400, message: translate(decoded.messageKey), code: 'invalid_inventory_profile_intent' }
   }
   const intent = decoded.intent
   if (intent?.sourceEntityId !== targetEntityId) return { ok: true }

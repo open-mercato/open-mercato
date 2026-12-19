@@ -56,6 +56,7 @@ describe('wms catalog inventory-profile interceptors with a malformed intent hea
       ok: false,
       statusCode: 400,
       message: 'wms.widgets.catalog.inventoryProfile.errors.invalidIntent',
+      code: 'invalid_inventory_profile_intent',
     })
   })
 
@@ -75,6 +76,28 @@ describe('wms catalog inventory-profile interceptors with a malformed intent hea
       ok: false,
       statusCode: 400,
       message: 'wms.widgets.catalog.inventoryProfile.errors.defaultUomRequired',
+      code: 'invalid_inventory_profile_intent',
+    })
+  })
+
+  it.each([
+    { name: 'product', interceptor: productInterceptor, entityId: E.catalog.catalog_product },
+    { name: 'variant', interceptor: variantInterceptor, entityId: E.catalog.catalog_product_variant },
+  ])('$name interceptor answers 400 with the length message when the form sends a default UOM over 32 characters', async ({ interceptor, entityId }) => {
+    const header = encodeCatalogInventoryProfileIntent({
+      sourceEntityId: entityId,
+      manageInventory: true,
+      defaultUom: 'u'.repeat(33),
+      defaultStrategy: 'fifo',
+    })
+
+    const result = await interceptor.before!(requestWithHeader(header), contextWithFeatures())
+
+    expect(result).toEqual({
+      ok: false,
+      statusCode: 400,
+      message: 'wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong',
+      code: 'invalid_inventory_profile_intent',
     })
   })
 

@@ -25,7 +25,16 @@ test('TC-WMS-CATALOG-PROFILE-004: a malformed WMS profile header is refused with
   const suffix = randomUUID()
   const title = `QA malformed profile header ${suffix}`
   const refusedSku = `QA-WMS-BAD-HEADER-${suffix}`
-  const headers = {
+  const formIntentHeaders = {
+    [WMS_CATALOG_PROFILE_HEADER]: encodeURIComponent(JSON.stringify({
+      sourceEntityId: 'catalog:catalog_product',
+      manageInventory: true,
+      defaultUom: 'u'.repeat(33),
+      defaultStrategy: 'fifo',
+    })),
+    'Accept-Language': 'pl',
+  }
+  const unreadableHeaders = {
     [WMS_CATALOG_PROFILE_HEADER]: encodeURIComponent(JSON.stringify({ sourceEntityId: 123, manageInventory: false })),
   }
   let productId: string | null = null
@@ -41,31 +50,36 @@ test('TC-WMS-CATALOG-PROFILE-004: a malformed WMS profile header is refused with
 
     const refusedCreate = await apiRequest(request, 'POST', PRODUCTS_PATH, {
       token,
-      headers,
+      headers: formIntentHeaders,
       data: { title, sku: refusedSku, description: DESCRIPTION },
     })
-    const refusedCreateBody = await readJsonSafe<{ error?: string }>(refusedCreate)
+    const refusedCreateBody = await readJsonSafe<{ error?: string; code?: string }>(refusedCreate)
     const candidates = await readProducts(request, token, { search: refusedSku })
     unexpectedProductId = candidates.find((item) => item.sku === refusedSku)?.id ?? null
 
     const refusedUpdate = await apiRequest(request, 'PUT', PRODUCTS_PATH, {
       token,
-      headers,
+      headers: unreadableHeaders,
       data: { id: productId, title: `${title} refused` },
     })
+    const refusedUpdateBody = await readJsonSafe<{ error?: string; code?: string }>(refusedUpdate)
     const [savedProduct] = await readProducts(request, token, { id: productId })
 
     expect({
       createStatus: refusedCreate.status(),
-      createError: typeof refusedCreateBody?.error === 'string' && refusedCreateBody.error.length > 0,
+      createError: refusedCreateBody?.error,
+      createCode: refusedCreateBody?.code,
       committedCreate: unexpectedProductId,
       updateStatus: refusedUpdate.status(),
+      updateCode: refusedUpdateBody?.code,
       savedTitle: savedProduct?.title,
     }).toEqual({
       createStatus: 400,
-      createError: true,
+      createError: 'Użyj domyślnej JM o długości maksymalnie 32 znaków.',
+      createCode: 'invalid_inventory_profile_intent',
       committedCreate: null,
       updateStatus: 400,
+      updateCode: 'invalid_inventory_profile_intent',
       savedTitle: title,
     })
   } finally {

@@ -1311,6 +1311,7 @@
   "wms.widgets.catalog.inventoryProfile.defaultStrategy": "순환 전략",
   "wms.widgets.catalog.inventoryProfile.defaultUom": "기본 UOM",
   "wms.widgets.catalog.inventoryProfile.errors.defaultUomRequired": "WMS 재고 프로필에 대한 기본 UOM을 제공합니다.",
+  "wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong": "기본 UOM은 최대 32자까지 사용할 수 있습니다.",
   "wms.widgets.catalog.inventoryProfile.errors.fefoRequired": "만료 추적이 활성화된 경우 FEFO가 필요합니다.",
   "wms.widgets.catalog.inventoryProfile.errors.invalidIntent": "이 저장과 함께 전송된 WMS 재고 설정을 읽을 수 없습니다. 페이지를 새로 고친 후 다시 시도하십시오.",
   "wms.widgets.catalog.inventoryProfile.errors.nonNegative": "음수가 아닌 수량을 사용하십시오.",

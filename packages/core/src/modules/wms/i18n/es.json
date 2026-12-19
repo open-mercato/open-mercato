@@ -1311,6 +1311,7 @@
   "wms.widgets.catalog.inventoryProfile.defaultStrategy": "Estrategia de rotación",
   "wms.widgets.catalog.inventoryProfile.defaultUom": "UOM predeterminada",
   "wms.widgets.catalog.inventoryProfile.errors.defaultUomRequired": "Indique una UOM predeterminada para el perfil de inventario de WMS.",
+  "wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong": "Use una UOM predeterminada de 32 caracteres como máximo.",
   "wms.widgets.catalog.inventoryProfile.errors.fefoRequired": "FEFO es obligatorio cuando el seguimiento de caducidad está habilitado.",
   "wms.widgets.catalog.inventoryProfile.errors.invalidIntent": "No se pudo leer la configuración de inventario de WMS enviada con este guardado. Recargue la página e inténtelo de nuevo.",
   "wms.widgets.catalog.inventoryProfile.errors.nonNegative": "Use una cantidad no negativa.",

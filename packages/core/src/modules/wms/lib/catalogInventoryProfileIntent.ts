@@ -13,7 +13,7 @@ export const catalogInventoryProfileIntentSchema = z.object({
   // user never asked for on that other entity.
   sourceEntityId: z.string(),
   manageInventory: z.boolean(),
-  defaultUom: z.string().trim().max(32).nullable().optional(),
+  defaultUom: z.string().trim().max(32, 'wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong').nullable().optional(),
   defaultStrategy: inventoryStrategySchema.optional(),
   trackLot: z.boolean().optional(),
   trackSerial: z.boolean().optional(),

@@ -1311,6 +1311,7 @@
   "wms.widgets.catalog.inventoryProfile.defaultStrategy": "Rotation strategy",
   "wms.widgets.catalog.inventoryProfile.defaultUom": "Default UOM",
   "wms.widgets.catalog.inventoryProfile.errors.defaultUomRequired": "Provide a default UOM for the WMS inventory profile.",
+  "wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong": "Use a default UOM of at most 32 characters.",
   "wms.widgets.catalog.inventoryProfile.errors.fefoRequired": "FEFO is required when expiration tracking is enabled.",
   "wms.widgets.catalog.inventoryProfile.errors.invalidIntent": "The WMS inventory settings sent with this save could not be read. Reload the page and try again.",
   "wms.widgets.catalog.inventoryProfile.errors.nonNegative": "Use a non-negative quantity.",

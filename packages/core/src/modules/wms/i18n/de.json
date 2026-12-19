@@ -1311,6 +1311,7 @@
   "wms.widgets.catalog.inventoryProfile.defaultStrategy": "Rotationsstrategie",
   "wms.widgets.catalog.inventoryProfile.defaultUom": "Standard-Mengeneinheit",
   "wms.widgets.catalog.inventoryProfile.errors.defaultUomRequired": "Geben Sie eine Standard-Mengeneinheit für das WMS-Bestandsprofil an.",
+  "wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong": "Verwenden Sie eine Standard-Mengeneinheit mit höchstens 32 Zeichen.",
   "wms.widgets.catalog.inventoryProfile.errors.fefoRequired": "FEFO ist erforderlich, wenn die Verfallsdatumsverfolgung aktiviert ist.",
   "wms.widgets.catalog.inventoryProfile.errors.invalidIntent": "Die mit dieser Speicherung gesendeten WMS-Bestandseinstellungen konnten nicht gelesen werden. Laden Sie die Seite neu und versuchen Sie es erneut.",
   "wms.widgets.catalog.inventoryProfile.errors.nonNegative": "Verwenden Sie eine nicht negative Menge.",
