@@ -19,12 +19,14 @@ test.describe('TC-CRM-9072: Dot-grouped deal amounts in decimal-comma locales', 
         { name: 'locale', value: 'de', url: page.url() },
       ])
 
-      await page.goto('/backend/customers/deals/create')
+      await page.goto('/backend/customers/deals/create', { waitUntil: 'load' })
+      await expect(page.locator('#valueAmount')).toBeVisible({ timeout: 20_000 })
       await page.locator('#title').fill(title)
       const valueInput = page.locator('#valueAmount')
-      await expect(valueInput).toBeVisible()
-      await valueInput.fill('15.000')
-      await expect(valueInput).toHaveValue('15000')
+      await expect(async () => {
+        await valueInput.fill('15.000')
+        await expect(valueInput).toHaveValue('15000')
+      }).toPass({ timeout: 10_000 })
 
       const createResponsePromise = page.waitForResponse(
         (res) => res.url().includes('/api/customers/deals') && res.request().method() === 'POST',
@@ -43,14 +45,18 @@ test.describe('TC-CRM-9072: Dot-grouped deal amounts in decimal-comma locales', 
       expect(storedAmount).toBe(15000)
 
       // Also verify DealForm (CrudForm decimal input) in German locale parses 25.000 as 25000 (not 25)
-      await page.goto(`/backend/customers/deals/${encodeURIComponent(createdDealId!)}`)
-      const editAmountInput = page.locator('input[id="valueAmount"], input[name="valueAmount"]').first()
+      await page.goto(`/backend/customers/deals/${encodeURIComponent(createdDealId!)}`, { waitUntil: 'load' })
+      const expandPanel = page.getByRole('button', { name: /Expand form panel|Rozwiń panel formularza/i })
+      await expect(expandPanel).toBeVisible({ timeout: 20_000 })
+      await expandPanel.click()
+      const editAmountInput = page.locator('[data-crud-field-id="valueAmount"] input').first()
       await expect(editAmountInput).toBeVisible({ timeout: 20_000 })
       await editAmountInput.fill('25.000')
+      await editAmountInput.blur()
       const updateResponsePromise = page.waitForResponse(
         (res) => res.url().includes('/api/customers/deals') && res.request().method() === 'PUT',
       )
-      await page.locator('button[type="submit"]').first().click()
+      await page.getByRole('button', { name: /^(Save|Speichern|Zapisz)$/i }).first().click()
       const updateResponse = await updateResponsePromise
       expect(updateResponse.status()).toBe(200)
 

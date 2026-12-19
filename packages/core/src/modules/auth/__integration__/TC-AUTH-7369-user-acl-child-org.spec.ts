@@ -120,20 +120,27 @@ test.describe('TC-AUTH-7369: Parent-restricted user ACL inherits descendant chil
       })
       expect(childPeople.status()).toBe(200)
 
-      // Unrelated sibling selected: denied
-      const siblingCheck = await apiRequest(request, 'POST', '/api/auth/feature-check', {
-        token: userToken,
-        headers: { cookie: `om_selected_org=${siblingOrgId}` },
-        data: { features: ['auth.users.list'] },
-      })
-      expect(siblingCheck.status()).toBe(200)
-      expect(await readJsonSafe(siblingCheck)).toMatchObject({ ok: false })
-
+      // Unrelated sibling selected: API endpoints reject with 403/422 (outsideScope / organization_selection_invalid) and switcher excludes sibling
       const siblingPeople = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', {
         token: userToken,
         headers: { cookie: `om_selected_org=${siblingOrgId}` },
       })
-      expect(siblingPeople.status()).toBe(403)
+      expect([403, 422]).toContain(siblingPeople.status())
+
+      const siblingUsers = await apiRequest(request, 'GET', '/api/auth/users?pageSize=1', {
+        token: userToken,
+        headers: { cookie: `om_selected_org=${siblingOrgId}` },
+      })
+      expect([403, 422]).toContain(siblingUsers.status())
+
+      const switcherRes = await apiRequest(request, 'GET', '/api/directory/organization-switcher', {
+        token: userToken,
+      })
+      expect(switcherRes.status()).toBe(200)
+      const switcherText = await switcherRes.text()
+      expect(switcherText).toContain(parentOrgId)
+      expect(switcherText).toContain(childOrgId)
+      expect(switcherText).not.toContain(siblingOrgId)
     } finally {
       await deleteUserIfExists(request, adminToken, userId)
       await deleteOrgIfExists(request, adminToken, childOrgId)

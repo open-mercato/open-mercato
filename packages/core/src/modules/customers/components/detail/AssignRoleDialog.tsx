@@ -534,13 +534,13 @@ export function AssignRoleDialog({
             {step === 2 ? (
               <div className="space-y-4">
                 <div className="rounded-lg bg-muted/30 px-4 py-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
                       <p className="text-overline font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                         {t('customers.roles.dialog.roleTypeLabel', 'Role type')}
                       </p>
-                      <div className="mt-1 flex items-center gap-2">
-                        <span className="text-lg font-semibold text-foreground">
+                      <div className="mt-1 flex flex-wrap items-center gap-2">
+                        <span className="break-words text-lg font-semibold text-foreground">
                           {selectedRole?.label ?? selectedRoleType}
                         </span>
                         <Badge
@@ -558,7 +558,7 @@ export function AssignRoleDialog({
                         </p>
                       ) : null}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {canManageRoleTypes ? (
                         <Button asChild variant="ghost" size="sm">
                           <Link

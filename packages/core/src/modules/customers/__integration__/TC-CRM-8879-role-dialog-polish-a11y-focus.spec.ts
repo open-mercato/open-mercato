@@ -91,7 +91,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       await expect(dialog).toBeVisible()
       const describedBy = await dialog.getAttribute('aria-describedby')
       expect(describedBy).toBeTruthy()
-      await expect(dialog).toContainText('Każda rola ma jednego opiekuna.')
+      await expect(dialog).toContainText('Każda rola ma jedną przypisaną osobę.')
 
       const memberBtn = dialog.getByRole('button', { name: new RegExp(`RosterName ${stamp}`) })
       await expect(memberBtn).toBeVisible({ timeout: 15_000 })
@@ -108,7 +108,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       await expect(triggerButton).toBeFocused()
 
       // Open Change assignee on role 1 and verify "Obecna osoba" badge, consistent RosterName, and focus restore
-      const changeUserBtn = roleCard.getByRole('button', { name: /Zmień osobę|Change user/i })
+      const changeUserBtn = roleCard.getByRole('button', { name: /Zmień użytkownika|Change user/i })
       await changeUserBtn.focus()
       await changeUserBtn.click()
 

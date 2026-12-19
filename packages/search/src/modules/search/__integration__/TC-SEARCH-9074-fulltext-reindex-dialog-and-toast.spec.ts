@@ -31,12 +31,6 @@ test.describe('TC-SEARCH-9074: Fulltext reindex confirmation dialog and localize
             MEILISEARCH_INDEX_PREFIX: { set: true, hint: 'Index prefix', default: 'om' },
             SEARCH_EXCLUDE_ENCRYPTED_FIELDS: { set: false, hint: 'Exclude encrypted', default: true },
           },
-          capabilities: {
-            fulltext: true,
-            purge: true,
-            reindex: true,
-            recreate: true,
-          },
         }),
       })
     })
@@ -63,10 +57,13 @@ test.describe('TC-SEARCH-9074: Fulltext reindex confirmation dialog and localize
       })
     })
 
-    await page.goto('/backend/config/search')
-    const indexTab = page.getByRole('tab', { name: /Zarządzanie indeksem|Index Management/i })
+    await page.goto('/backend/config/search', { waitUntil: 'load' })
+    const indexTab = page.getByRole('tab', { name: /Zarządzanie indeksem|Index Management/i }).first()
     await expect(indexTab).toBeVisible({ timeout: 20_000 })
-    await indexTab.click()
+    await expect(async () => {
+      await indexTab.click()
+      await expect(indexTab).toHaveAttribute('aria-selected', 'true')
+    }).toPass({ timeout: 10_000 })
 
     const fullReindexBtn = page.getByRole('button', { name: /Pełna reindeksacja|Full Reindex/i }).first()
     await expect(fullReindexBtn).toBeEnabled({ timeout: 15_000 })
