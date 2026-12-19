@@ -7,6 +7,7 @@ import type { NotificationService } from '@open-mercato/core/modules/notificatio
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { creditReinstatementRefusedNotification } from '../notifications'
+import { resolveAccountManagerUserId } from './creditIdentity'
 import type { CommerceScope } from '../services/customerCreditService'
 
 export async function notifyCreditReinstatementRefused(
@@ -27,18 +28,13 @@ export async function notifyCreditReinstatementRefused(
     linkHref: `/backend/sales/orders/${orderId}`,
     groupKey: `${type.type}:${orderId}`,
   }
-  const [manager] = isModuleEnabled('customers')
-    ? await em.execute<Array<{ user_id: string }>>(
-      `select user_id from customer_entity_roles
-       where tenant_id = ? and organization_id = ? and entity_id = ?
-         and entity_type = 'company' and role_type = 'account_manager' and deleted_at is null`,
-      [scope.tenantId, scope.organizationId, customerId],
-    )
-    : []
+  const managerUserId = isModuleEnabled('customers')
+    ? await resolveAccountManagerUserId(em, customerId, scope)
+    : null
 
-  if (manager) {
+  if (managerUserId) {
     await notifications.createBatch(
-      buildBatchNotificationFromType(type, { ...options, recipientUserIds: [manager.user_id] }),
+      buildBatchNotificationFromType(type, { ...options, recipientUserIds: [managerUserId] }),
       scope,
       { skipExistingGroup: true },
     )

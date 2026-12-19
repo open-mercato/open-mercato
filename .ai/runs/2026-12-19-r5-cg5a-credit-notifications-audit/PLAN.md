@@ -17,7 +17,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec first: §10.2, §11, §8.4, §12, §13, §14, §16 amendments for CG5a | inline | done | pending |
-| 1 | 1.2 | Shared account-manager and entity-kind lookups, reinstatement notifier moved onto them | inline | todo | — |
+| 1 | 1.2 | Shared account-manager and entity-kind lookups, reinstatement notifier moved onto them | inline | done | pending |
 | 1 | 1.3 | credit.limit_exceeded notification type and helper with the Credit-tab link | inline | todo | — |
 | 1 | 1.4 | Limit-exceeded subscriber with zod payload, scope check and rethrow | inline | todo | — |
 | 1 | 1.5 | Credit exposure audit worker with the one-statement drift query | inline | todo | — |
