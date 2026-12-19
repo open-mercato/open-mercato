@@ -12,6 +12,7 @@ const IGNORED_DIRS = new Set([
   '.next',
   '.mercato',
   '.ai',
+  '.stryker-tmp',
   'dist',
   'build',
   'coverage',
