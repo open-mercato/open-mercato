@@ -89,36 +89,17 @@ export async function executeAction(
     return toPermissionFailure(err)
   }
 
-  const claimedFromStatus = await claimActionForExecution(em, action, ctx)
-  if (!claimedFromStatus) {
-    return { success: false, error: 'Action already processed', statusCode: 409 }
+  let freshAction: InboxProposalAction | null
+  try {
+    freshAction = await em.transactional((transaction) => (
+      claimActionForExecution(transaction, action, checkedFeatures, ctx)
+    ))
+  } catch (err) {
+    if (err instanceof ClaimRefusedError) return err.result
+    throw err
   }
-
-  const freshAction = await findOneWithDecryption(
-    em,
-    InboxProposalAction,
-    {
-      id: action.id,
-      proposalId: action.proposalId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      status: 'processing',
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
   if (!freshAction) {
-    return { success: false, error: 'Action not found', statusCode: 404 }
-  }
-
-  if (!haveSameFeatures(checkedFeatures, getRequiredFeaturesForAction(freshAction))) {
-    try {
-      await ensureUserCanExecuteAction(freshAction, ctx)
-    } catch (err) {
-      await releaseClaim(em, action, claimedFromStatus, ctx)
-      return toPermissionFailure(err)
-    }
+    return { success: false, error: 'Action already processed', statusCode: 409 }
   }
 
   try {
@@ -493,9 +474,8 @@ async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: Exec
 }
 
 function toPermissionFailure(err: unknown): ExecutionResult {
-  const message = err instanceof Error ? err.message : 'Unable to verify permissions'
   if (err instanceof ExecutionError) {
-    return { success: false, error: message, statusCode: err.statusCode }
+    return { success: false, error: err.message, statusCode: err.statusCode }
   }
   getTelemetryRuntime()?.reportError(err, {
     module: 'inbox_ops', code: 'inbox_ops.action_permission_check_failed',
@@ -503,7 +483,7 @@ function toPermissionFailure(err: unknown): ExecutionResult {
   logger.error('Failed to verify permissions for an inbox action', {
     errorType: err instanceof Error ? err.name : typeof err,
   })
-  return { success: false, error: message, statusCode: 503 }
+  return { success: false, error: 'Unable to verify permissions', statusCode: 503 }
 }
 
 function haveSameFeatures(left: string[], right: string[]): boolean {
@@ -512,71 +492,53 @@ function haveSameFeatures(left: string[], right: string[]): boolean {
   return left.every((feature) => rightSet.has(feature))
 }
 
-async function claimActionForExecution(
-  em: EntityManager,
-  action: InboxProposalAction,
-  ctx: ExecutionContext,
-): Promise<InboxActionStatus | null> {
-  const candidateStatuses = ACTION_EXECUTABLE_STATUSES.includes(action.status)
-    ? [action.status, ...ACTION_EXECUTABLE_STATUSES.filter((status) => status !== action.status)]
-    : ACTION_EXECUTABLE_STATUSES
-  for (const candidateStatus of candidateStatuses) {
-    const claimed = await em.nativeUpdate(
-      InboxProposalAction,
-      {
-        id: action.id,
-        proposalId: action.proposalId,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        status: candidateStatus,
-        deletedAt: null,
-      },
-      { status: 'processing' },
-    )
-    if (claimed > 0) return candidateStatus
+class ClaimRefusedError extends Error {
+  constructor(readonly result: ExecutionResult) {
+    super('[internal] Action claim refused')
   }
-  return null
 }
 
-async function releaseClaim(
-  em: EntityManager,
+async function claimActionForExecution(
+  transaction: EntityManager,
   action: InboxProposalAction,
-  claimedFromStatus: InboxActionStatus,
+  checkedFeatures: string[],
   ctx: ExecutionContext,
-): Promise<void> {
-  const restoreClaimedStatus = (manager: EntityManager) => manager.nativeUpdate(
+): Promise<InboxProposalAction | null> {
+  const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+  const claimed = await transaction.nativeUpdate(
     InboxProposalAction,
     {
       id: action.id,
       proposalId: action.proposalId,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      status: 'processing',
+      ...scope,
+      status: { $in: ACTION_EXECUTABLE_STATUSES },
       deletedAt: null,
     },
-    { status: claimedFromStatus },
+    {
+      status: 'processing',
+      executionError: null,
+    },
   )
-  try {
-    await restoreClaimedStatus(em)
-    return
-  } catch (error) {
-    reportClaimReleaseFailure(error, action.id)
-  }
-  try {
-    await restoreClaimedStatus(ctx.em.fork())
-  } catch (error) {
-    reportClaimReleaseFailure(error, action.id)
-  }
-}
+  if (claimed === 0) return null
 
-function reportClaimReleaseFailure(error: unknown, actionId: string): void {
-  getTelemetryRuntime()?.reportError(error, {
-    module: 'inbox_ops', code: 'inbox_ops.action_claim_release_failed',
-  })
-  logger.error('[internal] Failed to release an action claim after a permission check', {
-    actionId,
-    errorType: error instanceof Error ? error.name : typeof error,
-  })
+  const claimedAction = await findOneWithDecryption(
+    transaction,
+    InboxProposalAction,
+    { id: action.id, proposalId: action.proposalId, ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!claimedAction) {
+    throw new ClaimRefusedError({ success: false, error: 'Action not found', statusCode: 404 })
+  }
+  if (haveSameFeatures(checkedFeatures, getRequiredFeaturesForAction(claimedAction))) return claimedAction
+
+  try {
+    await ensureUserCanExecuteAction(claimedAction, ctx)
+  } catch (err) {
+    throw new ClaimRefusedError(toPermissionFailure(err))
+  }
+  return claimedAction
 }
 
 function resolveEntityClassInternal(

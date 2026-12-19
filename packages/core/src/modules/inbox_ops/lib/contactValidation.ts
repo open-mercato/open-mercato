@@ -2,7 +2,7 @@ import type { InboxActionType } from '../data/entities'
 
 /**
  * Lowercase the contact-type fields of an action payload ("Person" / "Company" → "person" / "company").
- * Shared by execution, permission checks and action edits so they all read the same contact type.
+ * Shared by execution and permission checks so they read the same contact type.
  */
 export function normalizeContactTypeFields(payload: Record<string, unknown>): Record<string, unknown> {
   const normalized = { ...payload }
@@ -13,6 +13,26 @@ export function normalizeContactTypeFields(payload: Record<string, unknown>): Re
     normalized.contactType = normalized.contactType.toLowerCase()
   }
   return normalized
+}
+
+const CONTACT_TYPE_FIELD_BY_ACTION: Partial<Record<InboxActionType, 'type' | 'contactType'>> = {
+  create_contact: 'type',
+  link_contact: 'contactType',
+  log_activity: 'contactType',
+}
+
+/**
+ * Lowercase the contact-type field of a built-in contact action's payload, whose schema accepts
+ * only "person" / "company". Payloads of every other action type are returned unchanged.
+ */
+export function normalizeContactActionPayload(
+  actionType: string,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const field = CONTACT_TYPE_FIELD_BY_ACTION[actionType as InboxActionType]
+  const value = field ? payload[field] : undefined
+  if (!field || typeof value !== 'string') return payload
+  return { ...payload, [field]: value.toLowerCase() }
 }
 
 /**

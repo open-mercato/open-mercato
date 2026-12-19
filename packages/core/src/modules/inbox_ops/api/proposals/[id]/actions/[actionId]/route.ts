@@ -10,7 +10,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
-import { normalizeContactTypeFields } from '../../../../../lib/contactValidation'
+import { normalizeContactActionPayload } from '../../../../../lib/contactValidation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -65,12 +65,10 @@ export async function PATCH(req: Request) {
         throw err
       }
 
-      const mergePayload = (payload: Record<string, unknown>) => {
-        const merged = { ...action.payload as Record<string, unknown>, ...payload }
-        return action.actionType === 'create_contact' || action.actionType === 'link_contact'
-          ? normalizeContactTypeFields(merged)
-          : merged
-      }
+      const mergePayload = (payload: Record<string, unknown>) => normalizeContactActionPayload(
+        action.actionType,
+        { ...action.payload as Record<string, unknown>, ...payload },
+      )
       let mergedPayload = mergePayload(parsed.data.payload)
       const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
       const definition = getInboxAction(action.actionType)
