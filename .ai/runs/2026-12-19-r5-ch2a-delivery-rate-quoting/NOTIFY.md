@@ -12,3 +12,5 @@
 - All targeted checks pass. Decision: the shipping tax-rate range message is a new ecommerce key (`ecommerce.validation.shippingTaxRateInvalid`, 5 locales, mirrored into core compat locales); the flat-rate amount reuses the shared decimal codes (`invalidDecimal`, `decimalMustBeNonNegative`) as `moneyInputSchema` does.
 
 - 2026-12-19T19:40:24Z — Final gate: validation.commands pass except pre-existing environment failures (create-mercato-app bwrap sandbox, app api-dispatcher mock, cli locale copy under pl_PL); build:app needed the 16 GB heap. Decision: checkout §21 entry renumbered to v2.4.19 (SA3 took v2.4.18). Playwright TC-CHKT-057 left to CI.
+
+- 2026-12-19T19:44:46Z — Run end: review M1/N1 fixed (4a205bc834), re-review clean; PR marked ready. https://github.com/open-mercato/open-mercato/pull/13341
