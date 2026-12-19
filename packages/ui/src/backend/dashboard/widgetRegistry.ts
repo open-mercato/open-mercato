@@ -55,13 +55,14 @@ async function getEntries(): Promise<Entry[]> {
         registrationWaiters.push(resolve)
       })
       : Promise.resolve().then(() => getDashboardWidgets())
-    entriesPromise = promise.catch((err) => {
+    const trackedPromise = promise.catch((err) => {
       // Clear cache on error so next call can retry after registration
-      if (entriesPromise === promise) {
+      if (entriesPromise === trackedPromise) {
         entriesPromise = null
       }
       throw err
     })
+    entriesPromise = trackedPromise
   }
   return entriesPromise
 }

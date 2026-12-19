@@ -102,10 +102,11 @@ describe('injection widget loader transient failure recovery (#11112)', () => {
     expect(flakyLoader).toHaveBeenCalledTimes(2)
   })
 
-  it('recovers hinted widgetId entries without double-calling the loader within one lookup', async () => {
+  it('recovers hinted widgetId entries without double-calling the loader or loading unrelated hinted widgets', async () => {
     const flakyLoader = jest.fn()
       .mockRejectedValueOnce(new Error('hinted failure'))
       .mockResolvedValueOnce(makeWidgetModule('example.hinted'))
+    const unrelatedLoader = jest.fn().mockResolvedValue(makeWidgetModule('example.unrelated'))
 
     registerCoreInjectionWidgets([
       {
@@ -114,6 +115,13 @@ describe('injection widget loader transient failure recovery (#11112)', () => {
         widgetId: 'example.hinted',
         source: 'app',
         loader: flakyLoader,
+      },
+      {
+        moduleId: 'example',
+        key: 'example:unrelated',
+        widgetId: 'example.unrelated',
+        source: 'app',
+        loader: unrelatedLoader,
       },
     ])
     registerCoreInjectionTables([
@@ -125,10 +133,12 @@ describe('injection widget loader transient failure recovery (#11112)', () => {
 
     await expect(loadInjectionWidgetsForSpot('crud-form:demo:hinted')).resolves.toEqual([])
     expect(flakyLoader).toHaveBeenCalledTimes(1)
+    expect(unrelatedLoader).not.toHaveBeenCalled()
 
     const recovered = await loadInjectionWidgetsForSpot('crud-form:demo:hinted')
     expect(recovered.map((widget) => widget.metadata.id)).toEqual(['example.hinted'])
     expect(flakyLoader).toHaveBeenCalledTimes(2)
+    expect(unrelatedLoader).not.toHaveBeenCalled()
   })
 
   it('leaves a new registration and its cache entry intact when an older in-flight load rejects', async () => {
