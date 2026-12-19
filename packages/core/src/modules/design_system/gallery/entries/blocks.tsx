@@ -3,9 +3,10 @@ import { EntityHeader, entityHeaderTabIds, type EntityHeaderProps } from '@open-
 import { entityHeaderFixtures } from '@open-mercato/ui/blocks/entity-header/fixtures'
 import { Inline, Stack } from '@open-mercato/ui/blocks/stack'
 import { stackFixtures } from '@open-mercato/ui/blocks/stack/fixtures'
-import { Kanban, kanbanFixtures } from '@open-mercato/ui/blocks/kanban'
+import { kanbanFixtures } from '@open-mercato/ui/blocks/kanban'
 import { KeyValue, keyValueFixtures } from '@open-mercato/ui/blocks/key-value'
 import { Timeline, timelineFixtures } from '@open-mercato/ui/blocks/timeline'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Wizard } from '@open-mercato/ui/blocks/wizard'
 import { wizardFixtures } from '@open-mercato/ui/blocks/wizard/fixtures'
 import { entityHeaderPropsSchema } from '@open-mercato/ui/blocks/contracts/entity-header'
@@ -14,7 +15,8 @@ import { keyValuePropsSchema } from '@open-mercato/ui/blocks/contracts/key-value
 import { stackPropsSchema } from '@open-mercato/ui/blocks/contracts/stack'
 import { timelinePropsSchema } from '@open-mercato/ui/blocks/contracts/timeline'
 import { wizardPropsSchema } from '@open-mercato/ui/blocks/contracts/wizard'
-import { EditableKeyValueExample, KanbanBoardExample, WizardNavigationExample } from '../demos/block-interactions'
+import { EditableKeyValueExample, KanbanBoardExample, KanbanFixtureExample, WizardFixtureExample, WizardNavigationExample } from '../demos/block-interactions'
+import { localizeBlockPreview, useLocalizeBlockExample } from '../demos/localize-block-example'
 import type { GalleryEntry } from '../types'
 import { listToolbarEntry } from './blocks-list-toolbar'
 import { bulkActionBarEntry } from './blocks-bulk-action-bar'
@@ -59,11 +61,12 @@ const STACK_TAG_SAMPLES = [
 ]
 
 function StackTagSamples() {
+  const localize = useLocalizeBlockExample()
   return (
     <>
       {STACK_TAG_SAMPLES.map((tag) => (
         <span key={tag.label} className={`rounded-md border border-border bg-muted text-muted-foreground ${tag.size}`}>
-          {tag.label}
+          {localize(tag.label)}
         </span>
       ))}
     </>
@@ -700,6 +703,21 @@ const timelineCode = (props: string) => `import { Timeline } from '@open-mercato
 ${props}
 />`
 
+function TimelineCustomBodyExample() {
+  const t = useT()
+  const localize = useLocalizeBlockExample()
+  return (
+    <Timeline
+      {...localize(timelineFixtures.customBody)}
+      renderItemBody={item => (
+        <p className="text-sm text-muted-foreground">
+          {t('design_system.gallery.blockExamples.timelineCustomBody', 'Custom body for {id}', { id: item.id })}
+        </p>
+      )}
+    />
+  )
+}
+
 const timelineEntry: GalleryEntry = {
   id: 'timeline',
   title: 'Timeline',
@@ -797,7 +815,7 @@ const timelineEntry: GalleryEntry = {
     {
       id: 'custom-body',
       title: 'Custom body',
-      render: () => <Timeline {...timelineFixtures.customBody} />,
+      render: () => <TimelineCustomBodyExample />,
       code: timelineCode(`  items={items}
   order="desc"
   renderItemBody={(item) => <QuoteSummary id={item.id} />}`),
@@ -889,7 +907,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'with-summaries',
       title: 'With summaries',
-      render: () => <Kanban {...kanbanFixtures.withSummaries} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.withSummaries} />,
       code: kanbanCode(`  columns={stages.map((stage) => ({
     id: stage.id,
     title: stage.name,
@@ -914,7 +932,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'empty-column',
       title: 'Empty column',
-      render: () => <Kanban {...kanbanFixtures.emptyColumn} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.emptyColumn} />,
       code: kanbanCode(`  columns={columns}
   onMove={moveTask}
   renderCard={(task) => <TaskCard task={task} />}
@@ -923,7 +941,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'show-more',
       title: 'Show more',
-      render: () => <Kanban {...kanbanFixtures.showMore} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.showMore} />,
       code: kanbanCode(`  columns={stages.map((stage) => ({
     id: stage.id,
     title: stage.name,
@@ -941,7 +959,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'pending',
       title: 'Pending move',
-      render: () => <Kanban {...kanbanFixtures.pending} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.pending} />,
       code: kanbanCode(`  columns={columns}
   pendingCardIds={savingTaskIds}
   onMove={(taskId, statusId) => saveStatus(taskId, statusId)}
@@ -950,7 +968,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'column-error',
       title: 'Column error',
-      render: () => <Kanban {...kanbanFixtures.columnError} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.columnError} />,
       code: kanbanCode(`  columns={stages.map((stage) => ({
     id: stage.id,
     title: stage.name,
@@ -965,7 +983,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'with-trailing-and-footer',
       title: 'With trailing and footer',
-      render: () => <Kanban {...kanbanFixtures.withTrailingAndFooter} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.withTrailingAndFooter} />,
       code: kanbanCode(`  columns={columns}
   onMove={moveDeal}
   renderCard={(deal) => <DealCard deal={deal} />}
@@ -975,7 +993,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'loading',
       title: 'Loading',
-      render: () => <Kanban {...kanbanFixtures.loading} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.loading} />,
       code: kanbanCode(`  columns={[]}
   status="loading"
   onMove={moveDeal}
@@ -984,7 +1002,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'error',
       title: 'Error',
-      render: () => <Kanban {...kanbanFixtures.error} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.error} />,
       code: kanbanCode(`  columns={[]}
   status="error"
   errorMessage={t(loadErrorKey)}
@@ -995,7 +1013,7 @@ const kanbanEntry: GalleryEntry = {
     {
       id: 'empty',
       title: 'Empty',
-      render: () => <Kanban {...kanbanFixtures.empty} />,
+      render: () => <KanbanFixtureExample fixture={kanbanFixtures.empty} />,
       code: kanbanCode(`  columns={[]}
   status="empty"
   onMove={moveDeal}
@@ -1073,7 +1091,7 @@ const wizardEntry: GalleryEntry = {
     {
       id: 'with-error',
       title: 'With error',
-      render: () => <Wizard {...wizardFixtures.withError} />,
+      render: () => <WizardFixtureExample fixture={wizardFixtures.withError} fieldsStep="review" />,
       code: wizardCode(`  activeStepId="review"
   onNext={async () => true}
   onBack={goBack}
@@ -1096,7 +1114,7 @@ const wizardEntry: GalleryEntry = {
     {
       id: 'many-steps',
       title: 'Many steps',
-      render: () => <Wizard {...wizardFixtures.manySteps} />,
+      render: () => <WizardFixtureExample fixture={wizardFixtures.manySteps} fieldsStep="pricing" />,
       code: wizardCode(`  activeStepId="shipping-and-fulfilment"
   onStepSelect={setActiveStepId}
   onNext={async () => true}
@@ -1138,4 +1156,7 @@ const wizardEntry: GalleryEntry = {
   ],
 }
 
-export const entries: GalleryEntry[] = [stackEntry, entityHeaderEntry, keyValueEntry, timelineEntry, kanbanEntry, wizardEntry, bulkActionBarEntry, formSaveBarEntry, decisionPanelEntry, listToolbarEntry, statStripEntry, sectionEntry, recordListEntry, commentThreadEntry, stagePathEntry]
+export const entries: GalleryEntry[] = [stackEntry, entityHeaderEntry, keyValueEntry, timelineEntry, kanbanEntry, wizardEntry, bulkActionBarEntry, formSaveBarEntry, decisionPanelEntry, listToolbarEntry, statStripEntry, sectionEntry, recordListEntry, commentThreadEntry, stagePathEntry].map(entry => ({
+  ...entry,
+  variants: entry.variants.map(variant => ({ ...variant, render: localizeBlockPreview(variant.render) })),
+}))
