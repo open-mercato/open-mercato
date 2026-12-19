@@ -12,7 +12,9 @@ import {
 import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CustomerActivity, CustomerInteraction, CustomerEntity } from '../data/entities'
+import { CustomerActivity, CustomerDictionaryEntry, CustomerInteraction, CustomerEntity } from '../data/entities'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import {
   interactionCreateSchema,
   interactionUpdateSchema,
@@ -38,7 +40,7 @@ import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceRecordGoneIsConflict, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
@@ -54,7 +56,9 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findInteractionUserInScope, requireInteractionUsersInScope } from '../lib/interactionUsers'
-import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
+import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE, isTaskInteractionType, LEGACY_ACTIVITY_WRITE } from '../lib/interactionCompatibility'
+
+const LEGACY_ACTIVITY_TYPE_DEFAULTS = new Set(['call', 'email', 'event', 'meeting', 'note'])
 
 const logger = createLogger('customers')
 
@@ -168,14 +172,61 @@ async function ensureInteractionMutationAccess(
     personEntityId,
     channelId: interaction.channelId,
   }
-  if (!isEmailHiddenFrom(visibility)) return
   const scope = { tenantId: interaction.tenantId, organizationId: interaction.organizationId }
-  const sharedConversations = await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
-  const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
-  if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
-    const { translate } = await resolveTranslations()
-    throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+  if (isEmailHiddenFrom(visibility)) {
+    const sharedConversations = personEntityId
+      ? await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
+      : []
+    const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
+    if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
+    }
   }
+
+  if (LEGACY_ACTIVITY_WRITE in ctx && interaction.source !== CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE) {
+    const rbac = ctx.container.resolve<RbacService>('rbacService')
+    if (!ctx.auth?.sub || !await rbac.userHasAllFeatures(ctx.auth.sub, ['customers.interactions.manage'], scope)) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+    }
+  }
+}
+
+async function ensureLegacyActivityType(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  interactionType: string,
+): Promise<void> {
+  if (!(LEGACY_ACTIVITY_WRITE in ctx)) return
+  const normalizedValue = interactionType.trim().toLowerCase()
+  if (!isTaskInteractionType(normalizedValue)) {
+    if (LEGACY_ACTIVITY_TYPE_DEFAULTS.has(normalizedValue)) return
+    let ancestors: string[] | null = []
+    try {
+      const hierarchy = ctx.container.resolve('organizationHierarchyService') as OrganizationHierarchyService
+      ancestors = await hierarchy.resolveAncestorIds(scope)
+    } catch {
+      ancestors = []
+    }
+    if (ancestors === null) throw notFound('Organization not found')
+    const organizationIds = [scope.organizationId, ...ancestors.slice().reverse()]
+    const configured = await findOneWithDecryption(
+      em,
+      CustomerDictionaryEntry,
+      {
+        tenantId: scope.tenantId,
+        organizationId: { $in: organizationIds },
+        kind: 'activity_type',
+        normalizedValue,
+      },
+      undefined,
+      scope,
+    )
+    if (configured) return
+  }
+  throw await activityTypeUnavailable()
 }
 
 async function ensureInteractionPrivacyChangeAccess(
@@ -284,6 +335,13 @@ async function setInteractionCustomFields(
   })
 }
 
+async function activityTypeUnavailable(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(400, {
+    error: translate('customers.calendar.activityTypes.errors.unavailable', 'Activity type is unavailable'),
+    code: 'activity_type_unavailable',
+  })
+}
 async function emitLifecycleEvent(
   ctx: CommandRuntimeContext,
   eventId: string,
@@ -491,6 +549,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
       if (parsed.dealId) {
         await requireDealInScope(trx, parsed.dealId, entity.tenantId, entity.organizationId)
       }
+      await ensureLegacyActivityType(ctx, trx, entity, parsed.interactionType)
 
       const interaction = buildInteractionGraph(trx, {
         ...(parsed.id ? { id: parsed.id } : {}),
@@ -521,6 +580,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         linkedEntities: parsed.linkedEntities ?? null,
         guestPermissions: parsed.guestPermissions ?? null,
       })
+      if (legacyActivity) interaction.updatedAt = legacyActivity.updatedAt
       trx.persist(interaction)
       await trx.flush()
 
@@ -768,6 +828,11 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       await ensureInteractionPrivacyChangeAccess(ctx, interaction, parsed)
 
       await requireInteractionUsersInScope(trx, interaction, parsed, interaction)
+
+      const nextType = parsed.interactionType ?? interaction.interactionType
+      if (nextType !== interaction.interactionType) {
+        await ensureLegacyActivityType(ctx, trx, interaction, nextType)
+      }
 
       // Re-link to a different person/company (#5938). Resolved before any scalar
       // mutation below so the lookup never lands between a mutation and `trx.flush()`
