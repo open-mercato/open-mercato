@@ -1,0 +1,34 @@
+{
+  "id": "2026-12-19-workflow-branch-resume-claim",
+  "title": "Branch-scoped resume has no atomic claim: concurrent deliveries double-execute a parallel branch",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/workflow-branch-resume-claim",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:58:09.226Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/workflows/lib/__tests__/parallel-branch-resume-race.test.ts",
+    "red": {
+      "state": "1b583f52a10b",
+      "code": 1,
+      "at": "2026-12-19T01:56:56.549Z"
+    },
+    "green": {
+      "state": "523e157b45ff",
+      "at": "2026-12-19T01:58:12.692Z"
+    }
+  }
+}
