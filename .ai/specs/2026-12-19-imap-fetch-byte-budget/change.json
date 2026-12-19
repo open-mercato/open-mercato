@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-19-imap-fetch-byte-budget",
+  "title": "Inbound IMAP fetch buffers whole RFC822 messages with no byte cap",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/imap-fetch-byte-budget",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:12:01.680Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/channel-imap && npx jest src/modules/channel_imap/lib/__tests__/fetch-byte-budget.test.ts",
+    "red": {
+      "state": "5a830319a692",
+      "code": 1,
+      "at": "2026-12-19T01:09:35.908Z"
+    }
+  }
+}
