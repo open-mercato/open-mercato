@@ -20,6 +20,7 @@
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",
   "cart.optionalRequires.customer_accounts": "Logowanie klientów do koszyków zidentyfikowanych kupujących",
+  "cart.optionalRequires.customer_groups": "Bramka akceptacji zakupów dla koszyków B2B",
   "cart.warnings.code_no_longer_valid": "Wcześniej zastosowany kod nie jest już ważny",
   "cart.warnings.line_unavailable": "Ten produkt nie jest już dostępny",
   "cart.warnings.out_of_stock": "Ten produkt jest niedostępny w magazynie",

@@ -20,6 +20,7 @@
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",
   "cart.optionalRequires.customer_accounts": "식별된 구매자 장바구니를 위한 고객 로그인",
+  "cart.optionalRequires.customer_groups": "B2B 장바구니의 구매 승인 게이트",
   "cart.warnings.code_no_longer_valid": "A previously applied code is no longer valid",
   "cart.warnings.line_unavailable": "This line is no longer available for the buyer’s assortment scope",
   "cart.warnings.out_of_stock": "This line is out of stock",

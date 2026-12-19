@@ -20,6 +20,7 @@
   "cart.errors.store_context_unavailable": "Cart is unavailable for this store right now",
   "cart.errors.unexpected": "Unexpected error",
   "cart.optionalRequires.customer_accounts": "Kundenanmeldung für Warenkörbe angemeldeter Käufer",
+  "cart.optionalRequires.customer_groups": "Kaufgenehmigungsprüfung für B2B-Warenkörbe",
   "cart.warnings.code_no_longer_valid": "A previously applied code is no longer valid",
   "cart.warnings.line_unavailable": "This line is no longer available for the buyer’s assortment scope",
   "cart.warnings.out_of_stock": "This line is out of stock",

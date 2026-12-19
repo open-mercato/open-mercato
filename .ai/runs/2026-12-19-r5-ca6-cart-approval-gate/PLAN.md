@@ -22,7 +22,7 @@
 | 1 | 1.2 | `lib/approvalGate.ts`: structural readers, exact-decimal formula, child-scope terms, factory-only approval read | inline | done | d13a822be7 |
 | 1 | 1.3 | Totals phase recomputes `requiresApproval` on the caller's em (`reprice.ts`, `cart.ts`, `lines.ts`) | inline | done | a48e1cae59 |
 | 1 | 1.4 | `cart.lock` gate in the locked step: refusal after the re-price commits | inline | done | 9d686e0dc5 |
-| 1 | 1.5 | `customer_groups` in `optionalRequires`, capability label, dependency-guard cases | inline | todo | — |
+| 1 | 1.5 | `customer_groups` in `optionalRequires`, capability label, dependency-guard cases | inline | done | 0691ff0857 |
 | 2 | 2.1 | Race harness: opt-in customer_groups + currencies registration, seed helpers; pool-exhaustion suites | inline | todo | — |
 | 2 | 2.2 | Real-command approval-gate suite (APR-01/02/04/05/06/09/10, B2B-03, LOCK-07 gate clause, cross-tenant) | inline | todo | — |
 | 2 | 2.3 | Real-command races: line mutation vs lock, login merge vs lock | inline | todo | — |
