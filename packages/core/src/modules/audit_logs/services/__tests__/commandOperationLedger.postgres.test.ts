@@ -187,6 +187,54 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
       }
     }
   }
+  const withRetirementProfile = async (hideOperations: boolean, verify: (subject: CoreMikroORM<PostgreSqlDriver, EntityManager>, admin: CoreMikroORM<PostgreSqlDriver, EntityManager>, tables: { namespace: string; operations: string }) => Promise<void>) => {
+    const config = privateConfig()
+    if (config.host !== '127.0.0.1' || config.dbName !== 'cdcbbc3c_recovery') throw new Error('[internal] Retirement fixture requires the owned loopback database')
+    const roleName = `recovery_retirement_${randomUUID().replaceAll('-', '')}`
+    const schemaName = roleName
+    const quote = (identifier: string) => first.em.getPlatform().quoteIdentifier(identifier)
+    const tables = [first.em.getMetadata(CommandRecoveryNamespace).tableName, first.em.getMetadata(CommandRecoveryOperation).tableName, 'encryption_maps']
+    let subject: CoreMikroORM<PostgreSqlDriver, EntityManager> | undefined
+    let admin: CoreMikroORM<PostgreSqlDriver, EntityManager> | undefined
+    let createdSchema = false, createdRole = false
+    try {
+      await first.em.execute(`create schema ${quote(schemaName)}`)
+      createdSchema = true
+      for (const table of tables) {
+        await first.em.execute(`create table ${quote(schemaName)}.${quote(table)} (like public.${quote(table)} including all)`)
+        await first.em.execute(`insert into ${quote(schemaName)}.${quote(table)} select * from public.${quote(table)}`)
+      }
+      await first.em.execute(`create role ${quote(roleName)} nologin nosuperuser nobypassrls`)
+      createdRole = true
+      await first.em.execute(`grant usage on schema ${quote(schemaName)} to ${quote(roleName)}`)
+      await first.em.execute(`grant select, update on table ${quote(schemaName)}.${quote(tables[0])}, ${quote(schemaName)}.${quote(tables[1])} to ${quote(roleName)}`)
+      await first.em.execute(`grant select on table ${quote(schemaName)}.encryption_maps to ${quote(roleName)}`)
+      if (hideOperations) {
+        const operations = `${quote(schemaName)}.${quote(tables[1])}`
+        await first.em.execute(`alter table ${operations} enable row level security`)
+        await first.em.execute(`alter table ${operations} force row level security`)
+        await first.em.execute(`create policy ${quote('hidden_operations')} on ${operations} for select to ${quote(roleName)} using (false)`)
+      }
+      const options = { driver: PostgreSqlDriver, host: config.host, port: config.port, user: config.user, password: config.password, dbName: config.dbName, schema: schemaName, entities: [ActionLog, CommandRecoveryNamespace, CommandRecoveryOperation], pool: { min: 1, max: 1 } }
+      admin = await MikroORM.init(options)
+      subject = await MikroORM.init(options)
+      await subject.em.execute(`set session authorization ${quote(roleName)}`)
+      const checkSubject = async () => {
+        expect(await subject!.em.execute('select current_user as name, session_user as session, rolsuper, rolbypassrls from pg_roles where rolname = current_user')).toEqual([{ name: roleName, session: roleName, rolsuper: false, rolbypassrls: false }])
+        expect(await subject!.em.execute("select current_setting('row_security') as setting")).toEqual([{ setting: 'on' }])
+      }
+      await checkSubject()
+      expect(subject.em.getMetadata(CommandRecoveryOperation).schema ?? subject.config.get('schema')).toBe(schemaName)
+      expect(await first.em.execute('select pg_get_userbyid(relowner) = ? as owns_table from pg_class where oid = ?::regclass', [roleName, `${schemaName}.${tables[1]}`])).toEqual([{ owns_table: false }])
+      await verify(subject, admin, { namespace: `${quote(schemaName)}.${quote(tables[0])}`, operations: `${quote(schemaName)}.${quote(tables[1])}` })
+      await checkSubject()
+    } finally {
+      await subject?.close(true)
+      await admin?.close(true)
+      if (createdSchema) await first.em.execute(`drop schema ${quote(schemaName)} cascade`)
+      if (createdRole) { await first.em.execute(`drop owned by ${quote(roleName)}`); await first.em.execute(`drop role ${quote(roleName)}`) }
+    }
+  }
   beforeAll(async () => {
     const config = privateConfig()
     const connection = { driver: PostgreSqlDriver, host: config.host, port: config.port, user: config.user, password: config.password, dbName: config.dbName, pool: { min: 0, max: 2 } }
@@ -1129,4 +1177,107 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     } finally { if (existsSync(output)) unlinkSync(output) }
     expect({ writes, emissions }).toEqual({ writes: 0, emissions: 0 })
   }, 30000)
+
+  it.each(['owner', 'publisher'] as const)('refuses R2 when only a live %s operation is hidden from the non-owner retirement client', async (phase) => {
+    const left = host(first), bus = new CommandBus()
+    let release!: () => void, entered!: () => void
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const held = { entered, wait: new Promise<void>((resolve) => { release = resolve }) }
+    if (phase === 'owner') handlerGate = held
+    else publisherGate = held
+    const identity = await bus.issueSafeOperation(left.invocation)
+    const execution = bus.executeSafeOperation(identity, left.invocation)
+    try {
+      await started
+      const active = await left.ledger.read(scope, identity)
+      expect(active.owner).not.toBeNull()
+      expect(active.state).toBe(phase === 'owner' ? 'executing' : 'effects_pending')
+      if (phase === 'publisher') expect(active.dispatchStageId).not.toBeNull()
+      await left.ledger.beginRetirement(scope, identity.namespaceId)
+      await withRetirementProfile(true, async (subject, admin, tables) => {
+        expect(await subject.em.execute(`select state from ${tables.namespace} where id = ?`, [identity.namespaceId])).toEqual([{ state: 'retiring' }])
+        expect(await subject.em.execute(`update ${tables.namespace} set state = state where id = ? returning id`, [identity.namespaceId])).toEqual([{ id: identity.namespaceId }])
+        expect(await subject.em.execute(`select id from ${tables.operations} where namespace_id = ?`, [identity.namespaceId])).toEqual([])
+        const snapshot = async () => ({ namespaces: await admin.em.execute(`select * from ${tables.namespace} order by id`), operations: await admin.em.execute(`select * from ${tables.operations} order by id`) })
+        const before = await snapshot()
+        const connection = subject.em.getConnection('write'), execute = connection.execute.bind(connection)
+        let namespaceLocked = false, operationReadAttempted = false
+        const spy = jest.spyOn(connection, 'execute').mockImplementation(async (query, params, method, transaction, loggerContext) => {
+          if (typeof query === 'string') {
+            if (query.includes('audit_log_recovery_namespaces') && query.toLowerCase().includes('for update')) namespaceLocked = true
+            if (query.includes('audit_log_recovery_operations') && query.toLowerCase().startsWith('select')) { expect(namespaceLocked).toBe(true); operationReadAttempted = true }
+          }
+          return execute(query, params, method, transaction, loggerContext)
+        })
+        let outcome: unknown
+        try {
+          outcome = await host(subject).ledger.finishRetirement(scope, identity.namespaceId).then((retired) => ({ kind: 'resolved', retired }), (error: unknown) => error)
+        } finally { spy.mockRestore() }
+        const after = await snapshot()
+        const namespaceState = (after.namespaces as { state: string }[])[0].state
+        const observed = outcome instanceof Error ? outcome : { ...outcome as object, namespaceState }
+        expect(observed).toMatchObject({ reason: 'ledger_unavailable', status: 503, mutationStarted: false })
+        expect(operationReadAttempted).toBe(true)
+        expect(after).toEqual(before)
+        expect(await subject.em.execute("select current_setting('row_security') as setting")).toEqual([{ setting: 'on' }])
+      })
+    } finally { release(); await execution }
+  })
+
+  it.each([false, true])('retires a fully visible quiescent scope without erasing its neighboring scope (nullOrganization=%s)', async (nullOrganization) => {
+    const left = host(first), bus = new CommandBus()
+    const nullScope = { tenantId, organizationId: null }
+    await first.em.fork().insert(CommandRecoveryNamespace, { ...nullScope, scopeKey: `${tenantId}:-`, realm: 'fixture', state: 'active', generation: 1, protectedWriters: [{ commandId, mode: 'execute' }], payloadRetentionHours: 1, admissionCapacity: 32, createdAt: new Date(), updatedAt: new Date() })
+    const binding = { ...await contract.authorizeCurrent(left.invocation), ...nullScope }
+    const nullOperation = await left.ledger.issue(binding, 'fixture-key-1', async () => 'a'.repeat(64), { binding, intent: { value: 'null-org' }, stages: [], attemptHistory: [] })
+    const concrete = await bus.issueSafeOperation(left.invocation)
+    if (nullOrganization) await left.ledger.acquire(scope, concrete, (await left.ledger.read(scope, concrete)).revision)
+    else { strongReceipt = true; await bus.executeSafeOperation(concrete, left.invocation); await left.ledger.acquire(nullScope, nullOperation.identity, nullOperation.revision) }
+    const target = nullOrganization ? nullOperation.identity : concrete
+    const targetScope = nullOrganization ? nullScope : scope
+    await left.ledger.beginRetirement(targetScope, target.namespaceId)
+    await withRetirementProfile(false, async (subject, admin, tables) => {
+      const neighbors = () => admin.em.execute(`select * from ${tables.operations} where namespace_id <> ? order by id`, [target.namespaceId])
+      const before = await neighbors()
+      expect(await host(subject).ledger.finishRetirement(targetScope, target.namespaceId)).toBe(true)
+      expect(await admin.em.execute(`select state from ${tables.namespace} where id = ?`, [target.namespaceId])).toEqual([{ state: 'retired' }])
+      expect(await admin.em.execute(`select evidence_json, quiescence_proof_id, dispatch_stage_id from ${tables.operations} where namespace_id = ?`, [target.namespaceId])).toEqual([{ evidence_json: null, quiescence_proof_id: null, dispatch_stage_id: null }])
+      expect(await neighbors()).toEqual(before)
+    })
+  })
+
+  it.each([false, true])('isolates R2 from an actual ambient transaction and resets its setting when unresolved=%s', async (unresolved) => {
+    const left = host(first), bus = new CommandBus()
+    const identity = await bus.issueSafeOperation(left.invocation)
+    if (unresolved) await left.ledger.acquire(scope, identity, (await left.ledger.read(scope, identity)).revision)
+    await left.ledger.beginRetirement(scope, identity.namespaceId)
+    const em = left.invocation.ctx.container.resolve<EntityManager>('em')
+    await em.begin()
+    try {
+      const before = await em.execute("select current_setting('row_security') as setting, txid_current()::text as transaction_id")
+      expect(await left.ledger.finishRetirement(scope, identity.namespaceId)).toBe(!unresolved)
+      expect(em.isInTransaction()).toBe(true)
+      expect(await em.execute("select current_setting('row_security') as setting, txid_current()::text as transaction_id")).toEqual(before)
+      expect(await second.em.execute('select state from audit_log_recovery_namespaces where id = ?', [identity.namespaceId])).toEqual([{ state: unresolved ? 'retiring' : 'retired' }])
+      expect(await second.em.execute("select current_setting('row_security') as setting")).toEqual([{ setting: 'on' }])
+    } finally { await em.rollback() }
+    expect(await second.em.execute('select state from audit_log_recovery_namespaces where id = ?', [identity.namespaceId])).toEqual([{ state: unresolved ? 'retiring' : 'retired' }])
+  })
+
+  it('refuses disabled-transaction R2 before SET LOCAL, namespace locking or operation enumeration', async () => {
+    const left = host(first), bus = new CommandBus()
+    const identity = await bus.issueSafeOperation(left.invocation)
+    await left.ledger.beginRetirement(scope, identity.namespaceId)
+    const em = left.invocation.ctx.container.resolve<EntityManager>('em').fork({ clear: true, useContext: false, keepTransactionContext: false, disableTransactions: true })
+    const encryption = left.invocation.ctx.container.resolve<TenantDataEncryptionService>('tenantEncryptionService')
+    const connection = em.getConnection('write'), execute = connection.execute.bind(connection)
+    let queries = 0
+    const spy = jest.spyOn(connection, 'execute').mockImplementation(async (query, params, method, transaction, loggerContext) => { queries += 1; return execute(query, params, method, transaction, loggerContext) })
+    try {
+      await expect(new AuditCommandOperationLedger(em, encryption).finishRetirement(scope, identity.namespaceId)).rejects.toMatchObject({ reason: 'ledger_unavailable', status: 503, mutationStarted: false })
+      expect(queries).toBe(0)
+    } finally { spy.mockRestore() }
+    expect(await first.em.execute('select state from audit_log_recovery_namespaces where id = ?', [identity.namespaceId])).toEqual([{ state: 'retiring' }])
+    expect((await left.ledger.read(scope, identity)).evidence).toBeDefined()
+  })
 })

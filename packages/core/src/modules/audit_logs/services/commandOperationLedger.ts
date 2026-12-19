@@ -5,6 +5,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { requireServiceWriteDek } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { beforeRecoveryAuthority } from '@open-mercato/shared/lib/commands/safe-recovery-readiness'
 import { canonicalizeSafeIntent, SafeCommandPreconditionError, safeIdentityV1Schema, type SafeIdentityV1 } from '@open-mercato/shared/lib/commands/safe-recovery-contract'
 import {
   recoveryBindingSchema, recoveryEvidenceSchema, recoveryScopeSchema, recoveryVersionsSchema,
@@ -267,11 +268,17 @@ export class AuditCommandOperationLedger implements CommandOperationLedger {
 
   async finishRetirement(rawScope: RecoveryScope, namespaceId: string): Promise<boolean> {
     const scope = recoveryScopeSchema.parse(rawScope)
-    return this.em.fork().transactional(async (transaction) => {
+    const metadata = this.em.getMetadata(CommandRecoveryOperation)
+    const schema = metadata.schema ?? this.em.config.get('schema') ?? 'public'
+    const effectiveSchema = metadata.schema ?? this.em.schema ?? this.em.config.get('schema') ?? 'public'
+    if (!schema || schema === '*' || effectiveSchema !== schema) throw new SafeCommandPreconditionError('schema_unready')
+    return beforeRecoveryAuthority(() => this.em.fork({ clear: true, useContext: false, keepTransactionContext: false }).transactional(async (transaction) => {
+      if (!transaction.isInTransaction()) throw new SafeCommandPreconditionError('ledger_unavailable')
+      await transaction.execute('set local row_security = off')
       const namespace = await this.namespace(transaction, scope, { id: namespaceId })
       if (namespace.state === 'retired') return true
       if (namespace.state !== 'retiring') return false
-      const operations = await findWithDecryption(transaction, CommandRecoveryOperation, { ...scope, namespaceId }, undefined, { ...scope, encryptionService: this.tenantEncryptionService })
+      const operations = await findWithDecryption(transaction, CommandRecoveryOperation, { ...scope, namespaceId }, { schema, refresh: true, cache: false }, { ...scope, encryptionService: this.tenantEncryptionService })
       const unresolved = operations.some((operation) => {
         if (operation.ownerToken || !operation.evidenceJson) return true
         const evidence = recoveryEvidenceSchema.parse(operation.evidenceJson)
@@ -287,11 +294,11 @@ export class AuditCommandOperationLedger implements CommandOperationLedger {
         })
       })
       if (unresolved) return false
-      await transaction.nativeUpdate(CommandRecoveryOperation, { ...scope, namespaceId }, { evidenceJson: null, quiescenceProofId: null, dispatchStageId: null, updatedAt: new Date() })
+      await transaction.nativeUpdate(CommandRecoveryOperation, { ...scope, namespaceId }, { evidenceJson: null, quiescenceProofId: null, dispatchStageId: null, updatedAt: new Date() }, { schema })
       namespace.state = 'retired'
       await transaction.flush()
       return true
-    })
+    }, { readOnly: false }))
   }
 
   private async namespace(transaction: EntityManager, scope: RecoveryScope, selector: { id: string } | { realm: string }): Promise<CommandRecoveryNamespace> {
