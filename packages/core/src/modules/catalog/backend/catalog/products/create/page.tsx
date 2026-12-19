@@ -61,7 +61,6 @@ import {
   type VariantDraft,
   type ProductFormValues,
   type ProductUnitConversionDraft,
-  type ProductUnitPriceReferenceUnit,
   type ProductUnitRoundingMode,
   buildLocaleAwareProductFormSchema,
   createInitialProductFormValues,
@@ -90,10 +89,12 @@ import {
 } from "@open-mercato/core/modules/attachments/lib/imageUrls";
 import { ProductUomSection } from "@open-mercato/core/modules/catalog/components/products/ProductUomSection";
 import { ProductComplianceSection } from "@open-mercato/core/modules/catalog/components/products/ProductComplianceSection";
-import { canonicalizeUnitCode } from "@open-mercato/core/modules/catalog/lib/unitCodes";
+import {
+  canonicalizeUnitCode,
+  isValidReferenceUnitCode,
+} from "@open-mercato/core/modules/catalog/lib/unitCodes";
 import { validateCatalogPriceAmountInput } from "@open-mercato/core/modules/catalog/lib/priceValidation";
 import {
-  UNIT_PRICE_REFERENCE_UNITS,
   toTrimmedOrNull,
   parseNumericInput,
   toPositiveNumberOrNull,
@@ -571,9 +572,7 @@ export default function CreateCatalogProductPage() {
             if (unitPriceEnabled) {
               if (
                 !unitPriceReferenceUnit ||
-                !UNIT_PRICE_REFERENCE_UNITS.has(
-                  unitPriceReferenceUnit as ProductUnitPriceReferenceUnit,
-                )
+                !isValidReferenceUnitCode(unitPriceReferenceUnit)
               ) {
                 const message = t(
                   "catalog.products.unitPrice.errors.referenceUnit",

@@ -136,12 +136,12 @@ import {
   SALES_RESOURCE_KIND_QUOTE,
 } from "./shared";
 import {
-  loadShipmentSnapshot,
+  buildShipmentSnapshots,
   restoreShipmentSnapshot,
   type ShipmentSnapshot,
 } from "./shipments";
 import {
-  loadPaymentSnapshot,
+  buildPaymentSnapshots,
   restorePaymentSnapshot,
   type PaymentSnapshot,
 } from "./payments";
@@ -279,7 +279,8 @@ import {
 import { readAddressCustomValues, sealAddressCustomValues } from "@open-mercato/core/modules/entities/lib/addressCustomFields";
 import { notificationTypes } from "../notifications";
 import {
-  REFERENCE_UNIT_CODES,
+  isValidReferenceUnitCode,
+  type ReferenceUnitCode,
   canonicalizeUnitCode,
   toUnitLookupKey,
 } from "@open-mercato/shared/lib/units/unitCodes";
@@ -2352,8 +2353,10 @@ async function loadOrderSnapshot(
       { populate: ["tag"] },
       { tenantId: order.tenantId, organizationId: order.organizationId },
     ),
-    em.find(SalesShipment, { order: order }),
-    em.find(SalesPayment, { order: order }),
+    findWithDecryption(em, SalesShipment, { order, ...decryptionScope },
+      { populate: ["order", "items", "items.orderLine"] }, decryptionScope),
+    findWithDecryption(em, SalesPayment, { order, ...decryptionScope },
+      { populate: ["order", "allocations", "allocations.order", "allocations.invoice"] }, decryptionScope),
     loadCustomFieldValues({
       em,
       entityId: E.sales.sales_order,
@@ -2388,16 +2391,8 @@ async function loadOrderSnapshot(
         })
       : Promise.resolve({}),
   ]);
-  const shipmentSnapshots = (
-    await Promise.all(
-      shipments.map((entry) => loadShipmentSnapshot(em, entry.id)),
-    )
-  ).filter((entry): entry is ShipmentSnapshot => !!entry);
-  const paymentSnapshots = (
-    await Promise.all(
-      payments.map((entry) => loadPaymentSnapshot(em, entry.id)),
-    )
-  ).filter((entry): entry is PaymentSnapshot => !!entry);
+  const shipmentSnapshots = await buildShipmentSnapshots(em, shipments);
+  const paymentSnapshots = await buildPaymentSnapshots(em, payments);
   const addressSnapshots: DocumentAddressSnapshot[] = addresses.map(
     (entry) => ({
       id: entry.id,
@@ -2827,7 +2822,6 @@ function toNumeric(value: string | number | null | undefined): number {
 }
 
 const UNIT_DICTIONARY_KEYS = ["unit", "units", "measurement_units"] as const;
-const UOM_REFERENCE_UNITS = new Set<string>(REFERENCE_UNIT_CODES);
 const UOM_NORMALIZED_SCALE = 6;
 const UOM_NORMALIZED_MAX = 1_000_000_000_000;
 const UNIT_PRICE_AUTOCONVERT_SCALE = 4;
@@ -2837,7 +2831,7 @@ type ProductUomState = {
   baseUnitCode: string | null;
   defaultSalesUnit: string | null;
   unitPriceEnabled: boolean;
-  unitPriceReferenceUnit: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  unitPriceReferenceUnit: ReferenceUnitCode | null;
   unitPriceBaseQuantity: string | null;
   conversionsByUnitKey: Map<string, CatalogUnitConversion>;
 };
@@ -3061,11 +3055,11 @@ export function convertLineUnitPricesOnUnitChange(params: {
 
 function resolveReferenceUnit(
   value: unknown,
-): "kg" | "l" | "m2" | "m3" | "pc" | null {
+): ReferenceUnitCode | null {
   const normalized = toUnitLookupKey(value);
   if (!normalized) return null;
-  if (!UOM_REFERENCE_UNITS.has(normalized)) return null;
-  return normalized as "kg" | "l" | "m2" | "m3" | "pc";
+  if (!isValidReferenceUnitCode(normalized)) return null;
+  return normalized;
 }
 
 async function resolveUnitDictionaryScoped(

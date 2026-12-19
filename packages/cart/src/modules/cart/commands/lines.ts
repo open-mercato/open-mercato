@@ -149,7 +149,7 @@ function getCartLineIdentifiers(line: CartLine) {
  * SAME `'reprice'` value — a lock-triggered rejection is indistinguishable, at this event's
  * granularity, from any other re-price-triggered one.
  */
-export type CartVisibilityRejectionTrigger = 'lines.add' | 'lines.update' | 'lines.bulkAdd' | 'reprice' | 'merge'
+export type CartVisibilityRejectionTrigger = 'lines.add' | 'lines.update' | 'lines.bulkAdd' | 'reprice' | 'merge' | 'proposal_create'
 
 /**
  * Emitted once per REQUEST with the count of lines this call rejected for a VISIBILITY
@@ -244,7 +244,7 @@ export function checkQuantityRule(rules: QuantityRules, requestedQuantity: numbe
   return { status: 'accepted', quantity: requestedQuantity }
 }
 
-function tryResolvePolicyResolutionService(container: { resolve: <T = unknown>(name: string) => T }): PolicyResolutionService | null {
+export function tryResolvePolicyResolutionService(container: { resolve: <T = unknown>(name: string) => T }): PolicyResolutionService | null {
   try {
     return container.resolve<PolicyResolutionService>('policyResolutionService') ?? null
   } catch {
@@ -278,7 +278,7 @@ async function resolveQuantityRulesForProduct(
 // Shared: pricing a line
 // ---------------------------------------------------------------------------
 
-function buildCartPricingRowFilterContext(cart: Cart): PricingContext {
+export function buildCartPricingRowFilterContext(cart: Cart): PricingContext {
   return {
     channelId: cart.salesChannelId ?? null,
     customerId: cart.customerId ?? null,
@@ -316,7 +316,7 @@ function buildBuyerPricingContext(
  * `buildPriceRowFilter`, scoped to the requested product ids (plus any variant ids as an
  * `$or`), never one query per product.
  */
-async function fetchPriceRowsBatch(
+export async function fetchPriceRowsBatch(
   em: EntityManager,
   scope: CartLineScope,
   pricingContext: PricingContext,
@@ -336,7 +336,7 @@ async function fetchPriceRowsBatch(
   return rows as unknown as PriceRow[]
 }
 
-function groupRowsByProduct(rows: PriceRow[], variantToProduct: Map<string, string>): Map<string, PriceRow[]> {
+export function groupRowsByProduct(rows: PriceRow[], variantToProduct: Map<string, string>): Map<string, PriceRow[]> {
   const grouped = new Map<string, PriceRow[]>()
   for (const row of rows) {
     const variantId = resolvePriceVariantId(row)
@@ -349,7 +349,7 @@ function groupRowsByProduct(rows: PriceRow[], variantToProduct: Map<string, stri
   return grouped
 }
 
-async function resolveLinePricing(
+export async function resolveLinePricing(
   em: EntityManager,
   container: { resolve: <T = unknown>(name: string) => T },
   cart: Cart,
@@ -366,7 +366,7 @@ async function resolveLinePricing(
   })
 }
 
-function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedAt: Date): void {
+export function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedAt: Date): void {
   line.unitPriceNet = resolvedPriceString(resolved.amountNetExact, resolved.amountNet)
   line.unitPriceGross = resolvedPriceString(resolved.amountGrossExact, resolved.amountGross)
   line.taxRate = resolved.taxRatePercent !== null ? String(resolved.taxRatePercent) : null
@@ -413,13 +413,13 @@ async function isWithinStoredPriceTier(
  * line's own totals snapshot is computed the same way `sales` would compute it for a real
  * document, with the tax/discount arithmetic owned entirely by `sales`.
  */
-function isSimpleNonConfigurableProduct(
+export function isSimpleNonConfigurableProduct(
   product: Pick<CatalogProduct, 'productType' | 'isConfigurable'>,
 ): boolean {
   return product.productType === 'simple' && product.isConfigurable !== true
 }
 
-function resolveVariantProductId(variant: CatalogProductVariant): string | null {
+export function resolveVariantProductId(variant: CatalogProductVariant): string | null {
   const ref = variant.product as unknown
   if (typeof ref === 'string') return ref
   if (!ref || typeof ref !== 'object') return null
@@ -443,7 +443,7 @@ async function resolveUniqueActiveVariantForSimpleProduct(
   return activeVariants.length === 1 ? activeVariants[0] : null
 }
 
-async function computeLineTotals(
+export async function computeLineTotals(
   container: { resolve: <T = unknown>(name: string) => T },
   cart: Cart,
   params: {
@@ -805,7 +805,7 @@ type NewLineFields = {
   metadata: Record<string, unknown> | null
 }
 
-function resolveSnapshotFields(product: CatalogProduct, variant: CatalogProductVariant | null, configuration: Record<string, unknown> | null, metadata: Record<string, unknown> | null): NewLineFields {
+export function resolveSnapshotFields(product: CatalogProduct, variant: CatalogProductVariant | null, configuration: Record<string, unknown> | null, metadata: Record<string, unknown> | null): NewLineFields {
   return {
     productId: product.id,
     variantId: variant?.id ?? null,
@@ -2127,7 +2127,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
   },
 }
 
-function buildMergeKey(productId: string, variantId: string | null, configuration: Record<string, unknown> | null): string {
+export function buildMergeKey(productId: string, variantId: string | null, configuration: Record<string, unknown> | null): string {
   return `${productId}:${variantId ?? ''}:${canonicalJson(configuration ?? null)}`
 }
 
