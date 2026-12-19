@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
 import { calculateNextRunForWrite } from '../lib/nextRunCalculator.js'
@@ -100,7 +101,7 @@ function canonicalizeJsonValue(value: unknown): unknown {
   }
   if (value !== null && typeof value === 'object') {
     const sorted: Record<string, unknown> = {}
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    for (const key of Object.keys(value as Record<string, unknown>).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))) {
       const entry = (value as Record<string, unknown>)[key]
       if (entry !== undefined) {
         sorted[key] = canonicalizeJsonValue(entry)
@@ -111,8 +112,8 @@ function canonicalizeJsonValue(value: unknown): unknown {
   return value
 }
 
-function stableJsonEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(canonicalizeJsonValue(a ?? null)) === JSON.stringify(canonicalizeJsonValue(b ?? null))
+function stableJsonEqual(left: unknown, right: unknown): boolean {
+  return JSON.stringify(canonicalizeJsonValue(left ?? null)) === JSON.stringify(canonicalizeJsonValue(right ?? null))
 }
 
 export class SchedulerService {
@@ -456,6 +457,7 @@ export class SchedulerService {
     try {
       await this.syncScheduleWithBullMQ(schedule, syncOptions)
     } catch (error: unknown) {
+      reportTelemetryError(error, { module: 'scheduler', code: 'scheduler.module_schedule_sync_failed' })
       logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
     }
   }

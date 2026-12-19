@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../../data/entities.js'
 import type { BullMQSchedulerService } from '../bullmqSchedulerService'
@@ -84,6 +85,20 @@ describe('SchedulerService.ensureModuleSchedule (#11109)', () => {
 
   afterEach(() => {
     jest.useRealTimers()
+  })
+
+  it('reports schedule failures without aborting seeding when telemetry throws', async () => {
+    const failure = new Error('[internal] schedule unavailable')
+    const { service, mockBullMQ } = makeInMemorySchedulerHarness()
+    mockBullMQ.register.mockRejectedValueOnce(failure)
+    const reporter = jest.fn(() => { throw new Error('[internal] telemetry unavailable') })
+    const unregister = registerTelemetryErrorReporter(reporter)
+    try {
+      await service.ensureModuleSchedule(AI_CLEANUP_DECLARATION)
+      expect(reporter).toHaveBeenCalledWith(failure, { module: 'scheduler', code: 'scheduler.module_schedule_sync_failed' })
+    } finally {
+      unregister()
+    }
   })
 
   it('preserves a paused job and an active job nextRunAt across repeated reseeds near deadline', async () => {

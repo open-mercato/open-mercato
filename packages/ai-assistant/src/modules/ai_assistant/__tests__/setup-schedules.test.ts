@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { RETENTION_PRUNE_QUEUE } from '@open-mercato/shared/lib/retention/prune'
 import {
   DEFAULT_RETENTION_SCHEDULE_CRON,
@@ -45,6 +46,21 @@ function makeContainer() {
 }
 
 describe('ai_assistant setup schedules', () => {
+  it('reports schedule failures without aborting seeding when telemetry throws', async () => {
+    const failure = new Error('[internal] schedule unavailable')
+    const { container, register } = makeContainer()
+    register.mockRejectedValueOnce(failure)
+    const reporter = jest.fn(() => { throw new Error('[internal] telemetry unavailable') })
+    const unregister = registerTelemetryErrorReporter(reporter)
+    try {
+      await setup.seedDefaults?.({ container } as never)
+      expect(register).toHaveBeenCalledTimes(4)
+      expect(reporter).toHaveBeenCalledWith(failure, { module: 'ai_assistant', code: 'ai_assistant.schedule_registration_failed' })
+    } finally {
+      unregister()
+    }
+  })
+
   it('registers all four module schedules with uuid ids and preserves existing queues', async () => {
     const { container, register } = makeContainer()
 

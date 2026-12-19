@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createHash } from 'node:crypto'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
@@ -43,6 +44,7 @@ async function ensureAiAssistantSystemSchedule(
       await schedulerService.register(registration)
     }
   } catch (error) {
+    reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.schedule_registration_failed' })
     logger.warn(`Failed to register ${label} schedule`, { err: error })
   }
 }
