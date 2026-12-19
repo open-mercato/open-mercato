@@ -720,7 +720,8 @@ export class SearchService {
     const inflight = slot.inflight.get(variant)
     if (inflight) return inflight
 
-    const probe = (async () => {
+    let probe: Promise<boolean> | undefined
+    probe = (async () => {
       try {
         const value = await strategy.isAvailable()
         if (this.availabilityCacheTtlMs > 0 && this.availabilityStore.get(target) === slot) {
@@ -739,7 +740,7 @@ export class SearchService {
         }
         return false
       } finally {
-        if (slot.inflight.get(variant) === probe) {
+        if (probe && slot.inflight.get(variant) === probe) {
           slot.inflight.delete(variant)
         }
       }
