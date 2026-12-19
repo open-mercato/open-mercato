@@ -142,4 +142,33 @@ describe('openSelectUntilExpanded', () => {
 
     expect(events).toEqual(['waitForVisible', 'getAttribute', 'click']);
   });
+
+  it('starts the expansion budget after waitForVisible resolves', async () => {
+    let time = 0;
+    let expanded = false;
+    const attemptTimeouts: Array<number | undefined> = [];
+    const trigger: SelectTriggerLike = {
+      getAttribute: async () => String(expanded),
+      click: async (options) => {
+        attemptTimeouts.push(options?.timeout);
+        if (attemptTimeouts.length === 2) expanded = true;
+      },
+    };
+
+    await openSelectUntilExpanded(trigger, 'Dynamic — a generated pool of codes', {
+      timeoutMs: 1_000,
+      retryDelayMs: 250,
+      attemptTimeoutMs: 5_000,
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      },
+      waitForVisible: async () => {
+        // Consumes nearly the full timeoutMs before the trigger becomes visible.
+        time += 999;
+      },
+    });
+
+    expect(attemptTimeouts).toEqual([1000, 750]);
+  });
 });

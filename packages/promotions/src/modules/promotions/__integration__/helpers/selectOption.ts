@@ -35,11 +35,14 @@ export async function openSelectUntilExpanded(
   const attemptTimeoutMs = options.attemptTimeoutMs ?? DEFAULT_SELECT_ATTEMPT_TIMEOUT_MS;
   const sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = options.now ?? (() => Date.now());
-  const deadline = now() + timeoutMs;
 
   if (options.waitForVisible) {
     await options.waitForVisible();
   }
+
+  // Start the expansion budget after visibility resolves so a slow initial render
+  // cannot starve the click retry loop down to a 1ms attempt or zero attempts.
+  const deadline = now() + timeoutMs;
 
   while (true) {
     if ((await trigger.getAttribute('aria-expanded')) === 'true') {
