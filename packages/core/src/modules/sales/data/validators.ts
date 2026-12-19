@@ -1,6 +1,7 @@
 import { DEFAULT_QUOTE_VALID_FOR_DAYS, MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { z } from 'zod'
 import { amountComparisonTolerance, withDecimalCaps, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneySnapshotSchema } from '@open-mercato/shared/lib/money'
 import {
   createDictionaryEntrySchema,
   updateDictionaryEntrySchema,
@@ -945,6 +946,22 @@ export const quoteCreateSchema = scoped.extend({
   ...quoteTotalsSchema.shape,
 })
 
+export const quoteApprovalClaimSchema = z.object({
+  required: z.boolean(),
+  approvalId: z.string().uuid().nullable(),
+})
+
+export const quoteApprovalRequirementSchema = z.object({
+  required: z.boolean(),
+  approvalId: z.string().uuid().nullable(),
+  approvalSubjectType: z.string().nullable(),
+  approvalSubjectId: z.string().uuid().nullable(),
+  approvalCustomerId: z.string().uuid().nullable(),
+  buyerCustomerEntityId: z.string().uuid().nullable(),
+  quotedShippingGross: moneySnapshotSchema.nullable().optional(),
+  recordedAt: z.string(),
+})
+
 export const quoteUpdateSchema = z
   .object({
     id: uuid(),
@@ -1381,6 +1398,13 @@ export type OrderAdjustmentCreateInput = z.infer<typeof orderAdjustmentCreateSch
 export type OrderAdjustmentUpdateInput = z.infer<typeof orderAdjustmentUpdateSchema>
 export type QuoteCreateInput = z.infer<typeof quoteCreateSchema>
 export type QuoteUpdateInput = z.infer<typeof quoteUpdateSchema>
+export type QuoteApprovalClaim = z.infer<typeof quoteApprovalClaimSchema>
+/**
+ * `approvalClaim` is a command-only input, never part of the HTTP schema: `sales.quotes.create`
+ * honours it only from a trusted system caller and ignores it from anyone else.
+ */
+export type QuoteCreateCommandInput = QuoteCreateInput & { approvalClaim?: QuoteApprovalClaim | null }
+export type QuoteApprovalRequirement = z.infer<typeof quoteApprovalRequirementSchema>
 export type DocumentCreationKeyRetireInput = z.infer<typeof documentCreationKeyRetireSchema>
 export type QuoteLineCreateInput = z.infer<typeof quoteLineCreateSchema>
 export type QuoteLineUpdateInput = z.infer<typeof quoteLineUpdateSchema>

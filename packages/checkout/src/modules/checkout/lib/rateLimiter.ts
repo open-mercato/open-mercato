@@ -104,8 +104,15 @@ export async function enforceCheckoutRateLimit(options: {
   posture: CheckoutRateLimitPosture
   checkoutSlug?: string
   resolveResource?: () => Promise<CheckoutQuotaResource | null>
+  /** The bucket key itself, e.g. a per-session key; skips the IP, slug and resource keys. */
+  keyOverride?: string
+  /** The bucket key when no client IP is known and no resource resolves, instead of one shared fallback bucket. */
+  noClientIpKey?: string
 }): Promise<NextResponse | null> {
-  const { req, container, config, namespace, errorMessage, posture, checkoutSlug, resolveResource } = options
+  const { req, container, config, namespace, errorMessage, posture, checkoutSlug, resolveResource, keyOverride, noClientIpKey } = options
+  if (keyOverride !== undefined && checkoutSlug !== undefined) {
+    throw new Error('[internal] enforceCheckoutRateLimit: keyOverride cannot be combined with checkoutSlug')
+  }
   try {
     const rateLimiter = resolveOptionalRateLimiter(container)
     if (!rateLimiter) {
@@ -123,6 +130,9 @@ export async function enforceCheckoutRateLimit(options: {
       return null
     }
     const checkOptions = { failClosed: posture === 'fail-closed' }
+    if (keyOverride !== undefined) {
+      return localizeUnavailable(await checkRateLimit(rateLimiter, config, keyOverride, errorMessage, checkOptions))
+    }
     const clientIp = getClientIp(req, rateLimiter.trustProxyDepth)
     if (checkoutSlug !== undefined) {
       if (clientIp) {
@@ -135,7 +145,11 @@ export async function enforceCheckoutRateLimit(options: {
       return localizeUnavailable(await checkRateLimit(rateLimiter, config, linkKey, errorMessage, checkOptions))
     }
     const resource = clientIp ? null : await resolveResource?.() ?? null
-    const key = clientIp ? `${namespace}:${clientIp}` : buildResourceQuotaKey(namespace, resource)
+    const key = clientIp
+      ? `${namespace}:${clientIp}`
+      : !resource && noClientIpKey !== undefined
+        ? noClientIpKey
+        : buildResourceQuotaKey(namespace, resource)
     return localizeUnavailable(await checkRateLimit(rateLimiter, config, key, errorMessage, checkOptions))
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, { module: 'checkout', code: 'checkout.rate_limit_failed' })
@@ -175,3 +189,41 @@ export const checkoutPasswordRateLimitConfig = readEndpointRateLimitConfig('CHEC
   blockDuration: 120,
   keyPrefix: 'checkout-password',
 })
+
+export const checkoutSessionCreateRateLimitConfig = readEndpointRateLimitConfig('CHECKOUT_SESSION_CREATE', {
+  points: 20,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'checkout-session-create',
+})
+
+export const checkoutSessionMutateSessionRateLimitConfig = readEndpointRateLimitConfig('CHECKOUT_SESSION_MUTATE_SESSION', {
+  points: 60,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'checkout-session-mutate-session',
+})
+
+export const checkoutSessionMutateIpRateLimitConfig = readEndpointRateLimitConfig('CHECKOUT_SESSION_MUTATE_IP', {
+  points: 120,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'checkout-session-mutate-ip',
+})
+
+export const checkoutSessionOtherGetRateLimitConfig = readEndpointRateLimitConfig('CHECKOUT_SESSION_OTHER_GET', {
+  points: 120,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'checkout-session-other-get',
+})
+
+/** A per-session bucket key (§13): keyed by the token hash, never the token. */
+export function buildCheckoutSessionScopedRateLimitKey(namespace: string, tokenHash: string): string {
+  return `${namespace}:session:${tokenHash}`
+}
+
+/** A per-cart bucket for session create when no client IP is known; keyed by the cart token's hash, never the token. */
+export function buildCheckoutCartScopedRateLimitKey(namespace: string, cartToken: string): string {
+  return `${namespace}:cart:${createHash('sha256').update(cartToken).digest('hex')}`
+}

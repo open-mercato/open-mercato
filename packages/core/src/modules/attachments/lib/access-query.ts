@@ -42,6 +42,7 @@ export type AttachmentOwnerAccessInput = {
   reportMissingStoragePartition?: boolean
   requireProtected?: boolean
   requireParentEntityAccess?: boolean
+  requireAllParentEntities?: boolean
 }
 
 export type AttachmentOwnerAccessRequest = Pick<
