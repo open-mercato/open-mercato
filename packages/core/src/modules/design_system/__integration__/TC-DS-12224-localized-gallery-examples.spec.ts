@@ -77,6 +77,16 @@ test.describe('TC-DS-12224 localized gallery examples', () => {
     await expect(sender).toHaveValue('Harbour Line orders')
   })
 
+  test('uses localized priority labels on task cards', async ({ page }, testInfo) => {
+    await page.goto(`${galleryPath}?family=blocks&entry=kanban&variant=reorderable`)
+    const example = page.locator('#gallery-variant-kanban-reorderable')
+    await expect(example.getByText('Wysoki', { exact: true }).first()).toBeVisible()
+    await expect(example.getByText('Niski', { exact: true }).first()).toBeVisible()
+    if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
+      await example.screenshot({ path: testInfo.outputPath('kanban-task-priority-pl.png') })
+    }
+  })
+
   test('localizes all screen cards and keeps the selected screen title', async ({ page }, testInfo) => {
     await page.goto(`${galleryPath}?family=screens`)
     for (const title of ['Lista rekordów', 'Szczegóły rekordu', 'Formularz rekordu', 'Tablica sprzedaży', 'Kreator konfiguracji']) {
