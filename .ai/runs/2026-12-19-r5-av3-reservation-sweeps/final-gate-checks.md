@@ -15,7 +15,7 @@
 | `yarn i18n:check-values --baseline` | pass (baseline matches) |
 | `yarn i18n:check-usage` | pass (advisory unused-key count only) |
 | `yarn typecheck --force` | pass |
-| `yarn test --force` | 129/132 tasks pass. Under the machine's Polish locale `cli#test` also failed two `mercato.test.ts` cases that assert English text, so the run was repeated with `LANG=C.UTF-8 --continue`. Remaining failures: `cli` `module-facts.bc-guard` CPU cap (151 s / 121 s under load; 418/418 pass in 90 s when rerun alone), `promotions` `evaluation-engine-performance` P95 171 ms under load (passes alone, P95 58 ms), `create-mercato-app` bwrap sandbox / harness cases (`bwrap: Permission denied`). These failures come from the environment or load and also occur on `main`. None touch this diff. |
+| `yarn test --force` | 129/132 tasks pass. Under the machine's Polish locale `cli#test` also failed two `mercato.test.ts` cases that assert English text, so the run was repeated with `LANG=C.UTF-8 --continue`. Remaining failures: `cli` `module-facts.bc-guard` CPU cap (151 s / 121 s under load; 418/418 pass in 90 s when rerun alone), `promotions` `evaluation-engine-performance` P95 171 ms under load (passes alone, P95 58 ms), `create-mercato-app` bwrap sandbox / harness cases (`bwrap: Permission denied`). These come from the environment or machine load (not re-run on `main`); none is in a package or file this diff touches. |
 | `yarn build:app` | not run as a separate command; the ephemeral runner below built the app (345 s) and served it |
 | `yarn lint --force` | pass |
 
