@@ -252,6 +252,16 @@ export const inventoryReservationReleaseSchema = scopedSchema.extend({
   metadata: metadataSchema,
 })
 
+export const inventoryReservationCreateCommandSchema = inventoryReservationCreateSchema.extend({
+  priorReservationCount: z.coerce.number().int().min(0).optional(),
+  requiredQuantity: positiveQuantity.optional(),
+})
+
+export const inventoryReservationReleaseCommandSchema = inventoryReservationReleaseSchema.extend({
+  quantity: positiveQuantity.optional(),
+  rejectIfAllocated: z.boolean().optional(),
+})
+
 export const inventoryReservationAllocateSchema = scopedSchema.extend({
   reservationId: uuid(),
   metadata: metadataSchema,

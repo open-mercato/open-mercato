@@ -82,3 +82,11 @@ describe('inventoryIdempotency', () => {
     ).not.toBe(key)
   })
 })
+
+it('distinguishes an equal order top-up from the retry of an existing reservation', () => {
+  const request = { sourceType: 'order' as const, sourceId: 'order', catalogVariantId: 'variant', warehouseId: 'warehouse', quantity: 2 }
+  const first = buildReservationIdempotencyKey({ ...request, priorReservationCount: 0 })
+  const next = buildReservationIdempotencyKey({ ...request, priorReservationCount: 1 })
+  expect(next).not.toEqual(first)
+  expect(buildReservationIdempotencyKey({ ...request, priorReservationCount: 1 })).toEqual(next)
+})

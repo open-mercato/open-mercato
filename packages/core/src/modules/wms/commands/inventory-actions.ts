@@ -55,8 +55,8 @@ import {
   inventoryMoveSchema,
   inventoryReceiveSchema,
   inventoryReservationAllocateSchema,
-  inventoryReservationCreateSchema,
-  inventoryReservationReleaseSchema,
+  inventoryReservationCreateCommandSchema,
+  inventoryReservationReleaseCommandSchema,
   type InventoryAdjustInput,
   type InventoryCycleCountInput,
   type InventoryMoveInput,
@@ -978,16 +978,21 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryReservationCreateSchema.parse(rawInput ?? {})
+    const input = inventoryReservationCreateCommandSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      if (input.requiredQuantity !== undefined) {
+        const demandKey = ['wms:inventory-reservation-demand', scope.organizationId, input.sourceType, input.sourceId, input.catalogVariantId].join(':').toLowerCase()
+        await trx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [demandKey])
+      }
       const reservationIdempotencyKey = buildReservationIdempotencyKey({
         sourceType: input.sourceType,
         sourceId: input.sourceId,
+        priorReservationCount: input.priorReservationCount,
         catalogVariantId: input.catalogVariantId,
         warehouseId: input.warehouseId,
         quantity: input.quantity,
@@ -1015,6 +1020,18 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           idempotentReplay: true,
         }
       }
+      let effectiveQuantity = input.quantity
+      if (input.requiredQuantity !== undefined) {
+        const active = await findWithDecryption(trx, InventoryReservation, {
+          ...scope, sourceType: input.sourceType, sourceId: input.sourceId,
+          catalogVariantId: input.catalogVariantId, status: 'active', deletedAt: null,
+        }, undefined, scope)
+        const reserved = active.reduce((total, row) => total + toNumber(row.quantity), 0)
+        effectiveQuantity = Math.min(input.quantity, input.requiredQuantity - reserved)
+        if (effectiveQuantity <= 0.000001) {
+          throw new CrudHttpError(409, { error: 'reservation_demand_already_covered' })
+        }
+      }
       const strategy = await resolveReservationStrategy(trx, ctx, input, scope)
       const balances = await listCandidateBalances(trx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(trx, balances, scope)
@@ -1026,7 +1043,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         strategy,
         receiptMap,
       )
-      let remaining = input.quantity
+      let remaining = effectiveQuantity
       const buckets: AllocationBucket[] = []
       const touchedBalances: InventoryBalance[] = []
       for (const balance of ordered) {
@@ -1072,7 +1089,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           catalogVariantId: input.catalogVariantId,
           lot: buckets.length === 1 && buckets[0].lotId ? trx.getReference(InventoryLot, buckets[0].lotId) : null,
           serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
-          quantity: toNumericString(input.quantity),
+          quantity: toNumericString(effectiveQuantity),
           sourceType: input.sourceType,
           sourceId: input.sourceId,
           expiresAt: input.expiresAt ?? null,
@@ -1106,7 +1123,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           organizationId: scope.organizationId,
           warehouseId: input.warehouseId,
           catalogVariantId: input.catalogVariantId,
-          quantity: input.quantity,
+          quantity: effectiveQuantity,
           reservationEntity: raced,
           touchedBalances: [] as InventoryBalance[],
           idempotentReplay: true,
@@ -1119,7 +1136,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         organizationId: scope.organizationId,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
-        quantity: input.quantity,
+        quantity: effectiveQuantity,
         reservationEntity: reservation,
         touchedBalances,
         idempotentReplay: false,
@@ -1172,7 +1189,7 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
   isUndoable: false,
   async execute(rawInput, ctx) {
-    const input = inventoryReservationReleaseSchema.parse(rawInput ?? {})
+    const input = inventoryReservationReleaseCommandSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
@@ -1182,46 +1199,41 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       const metadata = extractReservationMetadata(reservation)
       const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
       const allocationState = metadata.allocationState ?? 'reserved'
-      const touchedBalances: InventoryBalance[] = []
-      for (const bucket of buckets) {
-        const balance = await findReservationBucketBalance(
-          trx,
-          scope,
-          reservation,
-          bucket,
-        )
-        if (!balance) continue
-        if (allocationState === 'allocated') {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityAllocated',
-            toNumber(balance.quantityAllocated) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        } else {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityReserved',
-            toNumber(balance.quantityReserved) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        }
-        touchedBalances.push(balance)
+      if (input.rejectIfAllocated && (reservation.status !== 'active' || allocationState === 'allocated')) {
+        throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
-      reservation.status = 'released'
-      reservation.metadata = {
-        ...metadata,
-        releasedReason: input.reason,
-        releasedAt: new Date().toISOString(),
+      const total = toNumber(reservation.quantity)
+      const releaseQuantity = input.quantity ?? total
+      if (releaseQuantity > total + 0.000001) throw new CrudHttpError(422, { error: 'invalid_release_quantity' })
+      const touchedBalances: InventoryBalance[] = []
+      const kept: AllocationBucket[] = []
+      let remaining = releaseQuantity
+      for (const bucket of [...buckets].reverse()) {
+        const released = Math.min(bucket.quantity, remaining)
+        if (released > 0) {
+          const balance = await findReservationBucketBalance(trx, scope, reservation, bucket)
+          if (balance) {
+            const field = allocationState === 'allocated' ? 'quantityAllocated' : 'quantityReserved'
+            enforceNonNegativeBalance(balance, field, toNumber(balance[field]) - released, reservation.id, scope)
+            touchedBalances.push(balance)
+          }
+          remaining -= released
+        }
+        if (bucket.quantity - released > 0.000001) kept.unshift({ ...bucket, quantity: bucket.quantity - released })
+      }
+      if (releaseQuantity < total - 0.000001) {
+        reservation.quantity = toNumericString(total - releaseQuantity)
+        reservation.metadata = { ...metadata, allocatedBuckets: kept, lastTrimmedReason: input.reason, lastTrimmedAt: new Date().toISOString() }
+      } else {
+        reservation.status = 'released'
+        reservation.metadata = { ...metadata, releasedReason: input.reason, releasedAt: new Date().toISOString() }
       }
       await trx.flush()
       return {
         reservationId: reservation.id,
         warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
         catalogVariantId: reservation.catalogVariantId,
-        quantity: reservation.quantity,
+        quantity: toNumericString(releaseQuantity),
         tenantId: reservation.tenantId,
         organizationId: reservation.organizationId,
         reservationEntity: reservation,

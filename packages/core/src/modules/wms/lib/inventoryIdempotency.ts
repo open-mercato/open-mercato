@@ -41,6 +41,7 @@ export function buildReservationIdempotencyKey(input: {
   sourceId: string
   catalogVariantId: string
   warehouseId: string
+  priorReservationCount?: number
   quantity: number
 }): string {
   return [
@@ -50,6 +51,7 @@ export function buildReservationIdempotencyKey(input: {
     normalizeSegment(input.catalogVariantId),
     normalizeSegment(input.warehouseId),
     normalizeQuantity(input.quantity),
+    ...(input.priorReservationCount === undefined ? [] : [String(input.priorReservationCount)]),
   ].join('|')
 }
 
