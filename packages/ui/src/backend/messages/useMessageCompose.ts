@@ -4,6 +4,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { MESSAGE_COMPOSER_UPLOAD_PREFIX } from '@open-mercato/shared/modules/messages/compose-payload'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChromePolicy } from '../BackendChromeProvider'
+import { useModuleEnabled } from '../modules/useModuleEnabled'
 import { flash } from '../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { buildOptimisticLockHeader } from '../utils/optimisticLock'
@@ -92,6 +93,10 @@ export type UseMessageComposeResult = {
   attachmentEntityId: string
   attachmentRecordId: string
   showAttachmentSection: boolean
+  canManageAttachments: boolean
+  attachmentManageDenied: boolean
+  attachmentViewDenied: boolean
+  attachmentsModuleEnabled: boolean | null
   recipientIds: string[]
   setRecipientIds: React.Dispatch<React.SetStateAction<string[]>>
   messageType: string
@@ -240,13 +245,18 @@ export function useMessageCompose({
 
   const isComposePublicVisibility = variant === 'compose' && visibility === 'public'
 
+  const attachmentsModuleEnabled = useModuleEnabled('attachments')
   const attachmentEntityId = variant === 'compose' && messageId ? 'messages:message' : 'attachments:library'
   const attachmentRecordId = variant === 'compose' && messageId ? messageId : temporaryAttachmentRecordId
-  const replyAttachmentAccessDenied = variant === 'reply'
-    && chromePolicy.features !== undefined
+  const attachmentPolicyPending = chromePolicy.state === 'pending'
+  const attachmentViewDenied = chromePolicy.features !== undefined
     && !hasFeature(chromePolicy.features, 'attachments.view')
-  const showAttachmentSection = variant !== 'reply'
-    || (chromePolicy.state !== 'pending' && !replyAttachmentAccessDenied)
+  const attachmentManageDenied = chromePolicy.features !== undefined
+    && !hasFeature(chromePolicy.features, 'attachments.manage')
+  const canManageAttachments = !attachmentPolicyPending && !attachmentManageDenied
+  const replyAttachmentAccessDenied = variant === 'reply' && attachmentViewDenied
+  const showAttachmentSection = !attachmentPolicyPending
+    && (variant !== 'reply' || !replyAttachmentAccessDenied)
   const exposedReplyAttachmentRecordRef = React.useRef<string | null>(null)
 
   React.useLayoutEffect(() => {
@@ -424,10 +434,10 @@ export function useMessageCompose({
   }, [isOpen, messageId, t, variant])
 
   React.useEffect(() => {
-    if (!isOpen || !showAttachmentSection) return
+    if (!isOpen || !showAttachmentSection || attachmentPolicyPending || attachmentViewDenied) return
     if (variant !== 'compose' && variant !== 'reply') return
     void loadAttachmentIds().catch(() => null)
-  }, [isOpen, loadAttachmentIds, showAttachmentSection, variant])
+  }, [attachmentPolicyPending, attachmentViewDenied, isOpen, loadAttachmentIds, showAttachmentSection, variant])
 
   React.useEffect(() => {
     if (variant !== 'compose') return
@@ -696,7 +706,10 @@ export function useMessageCompose({
         && !showAttachmentSection
         && attachmentIds.length === 0
         && exposedReplyAttachmentRecordRef.current !== attachmentRecordId
-      if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess) {
+      const composeWithoutAttachmentView = variant === 'compose'
+        && (attachmentPolicyPending || attachmentViewDenied)
+        && attachmentIds.length === 0
+      if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess && !composeWithoutAttachmentView) {
         try {
           nextAttachmentIds = await loadAttachmentIds()
         } catch (error) {
@@ -876,6 +889,10 @@ export function useMessageCompose({
     attachmentEntityId,
     attachmentRecordId,
     showAttachmentSection,
+    canManageAttachments,
+    attachmentManageDenied,
+    attachmentViewDenied,
+    attachmentsModuleEnabled,
     recipientIds,
     setRecipientIds,
     messageType,

@@ -13,6 +13,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  PageHeader: ({ title }: { title: string }) => <div data-slot="page-header"><h1>{title}</h1></div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 

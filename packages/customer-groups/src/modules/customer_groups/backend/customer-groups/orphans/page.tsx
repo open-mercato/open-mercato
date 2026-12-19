@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { CheckCircle2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
@@ -133,26 +133,19 @@ export default function CustomerGroupOrphansPage() {
 
   return (
     <Page>
+      <PageHeader
+        title={t('customer_groups.groups.orphans.pageTitle', 'Orphaned Customer Group References')}
+        description={t(
+          'customer_groups.groups.orphans.description',
+          'Catalog prices and sales tax rates that reference a customer group id with no matching row.',
+        )}
+        actions={orphans.length > 0 ? (
+          <Button type="button" onClick={handleAdoptAll}>
+            {t('customer_groups.groups.orphans.actions.adoptAll', 'Adopt all')}
+          </Button>
+        ) : undefined}
+      />
       <PageBody>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-lg font-medium">
-              {t('customer_groups.groups.orphans.pageTitle', 'Orphaned Customer Group References')}
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              {t(
-                'customer_groups.groups.orphans.description',
-                'Catalog prices and sales tax rates that reference a customer group id with no matching row.',
-              )}
-            </p>
-          </div>
-          {orphans.length > 0 ? (
-            <Button type="button" onClick={handleAdoptAll}>
-              {t('customer_groups.groups.orphans.actions.adoptAll', 'Adopt all')}
-            </Button>
-          ) : null}
-        </div>
-
         {orphans.length === 0 ? (
           <EmptyState
             size="sm"

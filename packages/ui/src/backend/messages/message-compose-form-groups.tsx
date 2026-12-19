@@ -307,6 +307,30 @@ function ReplyModeFields({ compose }: ComposeProps) {
 function MessageAttachments({ compose }: ComposeProps) {
   if (!compose.showAttachmentSection) return null
 
+  const noPermissionNotice = compose.attachmentManageDenied ? (
+    <div
+      data-testid="messages-attachments-no-permission"
+      className="rounded-md border border-dashed border-border/70 px-4 py-3 text-sm text-muted-foreground"
+    >
+      {compose.t(
+        'messages.composer.attachmentsNoPermission',
+        'You do not have permission to attach files.',
+      )}
+    </div>
+  ) : undefined
+
+  if (compose.attachmentViewDenied) {
+    if (compose.attachmentsModuleEnabled === false || !noPermissionNotice) return null
+    return (
+      <div className="space-y-2">
+        <div className="text-base font-medium">
+          {compose.t('messages.attachedFiles', 'Attachments')}
+        </div>
+        {noPermissionNotice}
+      </div>
+    )
+  }
+
   return (
     <AttachmentsSection
       entityId={compose.attachmentEntityId}
@@ -314,6 +338,8 @@ function MessageAttachments({ compose }: ComposeProps) {
       title={compose.t('messages.attachedFiles', 'Attachments')}
       className="space-y-2"
       compact
+      readOnly={!compose.canManageAttachments}
+      readOnlyNotice={noPermissionNotice}
       hideWhenUnavailable
       onChanged={() => { void compose.loadAttachmentIds().catch(() => null) }}
     />

@@ -46,6 +46,7 @@
   "messages.composer.attachmentPicker.maxWarning": "Se alcanzó el límite de adjuntos.",
   "messages.composer.attachmentPicker.title": "Adjuntar archivos",
   "messages.composer.attachmentPicker.upload": "Subir archivos",
+  "messages.composer.attachmentsNoPermission": "No tienes permiso para adjuntar archivos.",
   "messages.composer.confirm.incompatibleObjects": "Cambiar el tipo de mensaje eliminará {count} objetos adjuntos incompatibles. ¿Continuar?",
   "messages.composer.dialogDescription": "Redactar y enviar un mensaje.",
   "messages.composer.hints.actionExpiry": "Las acciones de este tipo vencen tras {hours} horas.",

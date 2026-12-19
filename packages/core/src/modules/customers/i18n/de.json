@@ -1575,6 +1575,7 @@
   "customers.deals.kanban.filter.aria.chip": "Filtern nach: {label}",
   "customers.deals.kanban.filter.cancel": "Abbrechen",
   "customers.deals.kanban.filter.clear": "Zurücksetzen",
+  "customers.deals.kanban.filter.clearAll": "Filter zurücksetzen",
   "customers.deals.kanban.filter.close": "Schließen",
   "customers.deals.kanban.filter.close.title": "Filter: Voraussichtlicher Abschluss",
   "customers.deals.kanban.filter.closeDate": "Abschluss",

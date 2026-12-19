@@ -19,6 +19,8 @@ type FilterBarRowProps = {
   chips: KanbanFilterChip[]
   /** Right-aligned sort chip (popover-backed) */
   sortNode: React.ReactNode
+  /** Optional clear-all action shown at the end of the filter bar when filters are active */
+  clearAction?: React.ReactNode
   onChipClick: (chipId: KanbanFilterChip['id']) => void
 }
 
@@ -26,6 +28,7 @@ export function FilterBarRow({
   leadingChips,
   chips,
   sortNode,
+  clearAction,
   onChipClick,
 }: FilterBarRowProps): React.ReactElement {
   const t = useT()
@@ -61,6 +64,7 @@ export function FilterBarRow({
         ))}
       </HorizontalScrollRow>
       <div className="shrink-0">{sortNode}</div>
+      {clearAction ? <div className="shrink-0">{clearAction}</div> : null}
     </div>
   )
 }
