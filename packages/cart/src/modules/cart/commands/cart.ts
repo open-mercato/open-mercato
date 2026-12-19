@@ -304,7 +304,7 @@ function toTrustedBuyerFields(
 // brand-new cart has nothing to sum, so every amount is zero; optional fields
 // (`shippingNetAmount`, `paidTotalAmount`, etc.) are omitted rather than zeroed, matching how
 // `salesCalculationService` itself only populates them when applicable.
-const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
+export const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
   subtotalNetAmount: 0,
   subtotalGrossAmount: 0,
   discountTotalAmount: 0,

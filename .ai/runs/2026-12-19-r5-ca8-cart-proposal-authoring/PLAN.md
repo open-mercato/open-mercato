@@ -16,8 +16,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec rev 10.17: the CA8 docs prerequisites (D-CA8-1…4) | inline | done | pending |
-| 2 | 2.1 | `cart.proposal.create` with the server-owned `buyerContext` | inline | todo | — |
+| 1 | 1.1 | Spec rev 10.17: the CA8 docs prerequisites (D-CA8-1…4) | inline | done | 042fe50e17 |
+| 2 | 2.1 | `cart.proposal.create` with the server-owned `buyerContext` | inline | done | pending |
 | 2 | 2.2 | `cart.proposal.reject` under the cart lock helper; `resolveProposalAuthor` | inline | todo | — |
 | 2 | 2.3 | Merge: persistent, scoped `cart.cart.merged` / `.adopted` emits | inline | todo | — |
 | 3 | 3.1 | Sweepers: `sweepExpiredProposals`, kind-less purge with the proposal FK exclusion and scoped payload | inline | todo | — |
