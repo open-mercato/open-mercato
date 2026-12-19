@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -91,11 +92,27 @@ async function loadMutableCart(
  * per promotion in that case — the entity is keyed by promotionId specifically so this is
  * representable without inventing a new column).
  */
-async function resolvePromotionIdsForCode(
+function isPromotionWithinScheduleWindow(
+  promotion: Pick<Promotion, 'startsAt' | 'endsAt'>,
+  now: Date,
+): boolean {
+  const nowMs = now.getTime()
+  if (promotion.startsAt != null) {
+    const startsAtMs = promotion.startsAt instanceof Date ? promotion.startsAt.getTime() : new Date(promotion.startsAt).getTime()
+    if (Number.isNaN(startsAtMs) || nowMs < startsAtMs) return false
+  }
+  if (promotion.endsAt != null) {
+    const endsAtMs = promotion.endsAt instanceof Date ? promotion.endsAt.getTime() : new Date(promotion.endsAt).getTime()
+    if (Number.isNaN(endsAtMs) || nowMs > endsAtMs) return false
+  }
+  return true
+}
+
+async function resolveActivePromotionsForCode(
   em: EntityManager,
   codeId: string,
   scope: CartPromotionsScope,
-): Promise<string[]> {
+): Promise<Array<Pick<Promotion, 'id' | 'startsAt' | 'endsAt'>>> {
   const codeRules = await em.find(Rule, {
     ruleType: 'code',
     tenantId: scope.tenantId,
@@ -105,14 +122,13 @@ async function resolvePromotionIdsForCode(
     new Set(codeRules.filter((rule) => rule.config?.codeId === codeId).map((rule) => rule.promotionId)),
   )
   if (promotionIds.length === 0) return []
-  const activePromotions = await em.find(Promotion, {
+  return em.find(Promotion, {
     id: { $in: promotionIds },
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     active: true,
     deletedAt: null,
   })
-  return activePromotions.map((promotion) => promotion.id)
 }
 
 async function dispatchReprice(
@@ -165,6 +181,25 @@ export type CartPromotionsApplyInput = {
   codeString: string
 }
 
+async function readReservedCodeIds(em: EntityManager, cartId: string, scope: CartPromotionsScope): Promise<Set<string>> {
+  const reservations = await em.find(CodeReservation, {
+    cartId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  const applications = (await findWithDecryption(
+    em,
+    CartPromotionApplication,
+    { cartId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    {},
+    scope,
+  )) as CartPromotionApplication[]
+  return new Set([
+    ...reservations.map((reservation) => reservation.codeId),
+    ...applications.map((application) => application.codeId).filter((codeId): codeId is string => !!codeId),
+  ])
+}
+
 const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromotionsCommandResult> = {
   id: 'cart.promotions.apply',
   isUndoable: false,
@@ -181,6 +216,7 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     ctx.container.register({ auth: asValue({ tenantId: cart.tenantId, orgId: cart.organizationId }) })
     const promotionsService = ctx.container.resolve<PromotionsService>('promotionsService')
 
+    const held = await readReservedCodeIds(em, cart.id, scope)
     let reserved: CodeReservationResult
     try {
       reserved = await promotionsService.reserveCode({
@@ -192,15 +228,13 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
       throw codeReservationUnavailableError()
     }
 
-    const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope)
-    if (promotionIds.length === 0) {
-      // The code itself is valid (reservation succeeded) but no active promotion's rule
-      // tree references it — a data/authoring gap, not a buyer error. Release the
-      // reservation just taken rather than leak one for a code that can never produce a
-      // discount, and report the same uniform 409 (documented judgment call, Step 7.2 —
-      // neither the spec nor SPEC-055 names this specific edge case).
-      await promotionsService.releaseCode(reserved.codeId, cart.id)
+    const activePromotions = await resolveActivePromotionsForCode(em, reserved.codeId, scope)
+    const rejectUnavailable = async () => {
+      if (!held.has(reserved.codeId)) await promotionsService.releaseCode(reserved.codeId, cart.id)
       throw codeReservationUnavailableError()
+    }
+    if (!activePromotions.some((promotion) => isPromotionWithinScheduleWindow(promotion, new Date()))) {
+      return rejectUnavailable()
     }
 
     // `reserveCode()`'s own public contract (`CodeReservationResult`) carries no
@@ -216,13 +250,22 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     })
     const codeReservationId = reservationRow?.id ?? null
 
-    const now = new Date()
+    let expired = false
     const createdPromotionIds: string[] = []
 
     await withAtomicFlush(
       em,
       [
         async () => {
+          await em.refresh(cart, { lockMode: LockMode.PESSIMISTIC_WRITE })
+          assertCartNotLocked(cart)
+          if (cart.status !== 'active') throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
+          const now = new Date()
+          const promotionIds = activePromotions.filter((promotion) => isPromotionWithinScheduleWindow(promotion, now)).map((promotion) => promotion.id)
+          if (promotionIds.length === 0) {
+            expired = true
+            return
+          }
           // THE KEY DESIGN DECISION (full reasoning lives on `lib/promotionContext.ts`'s
           // sync loop): persisted HERE, in `cart.promotions.apply`'s own transaction,
           // BEFORE the `cart.reprice` dispatch below runs. By the time that dispatch's
@@ -273,6 +316,7 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
       { transaction: true, label: 'cart.promotions.apply' },
     )
 
+    if (expired) return rejectUnavailable()
     for (const promotionId of createdPromotionIds) {
       await emitCartEvent('cart.promotion.applied', {
         cartId: cart.id,

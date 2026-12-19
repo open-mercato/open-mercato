@@ -57,6 +57,7 @@ import {
 } from '../lib/closureStage'
 import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
 import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
+import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
@@ -588,6 +589,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await requireInteractionUsersInScope(em, parsed, { ownerUserId: parsed.ownerUserId })
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     let deal!: CustomerDeal
     let stageSnapshot: PipelineStageSnapshot | null = null
@@ -868,6 +870,9 @@ const updateDealCommand: CommandHandler<DealUpdateInput, { dealId: string }> = {
       }),
       phases: [
         async () => {
+          if (parsed.ownerUserId && parsed.ownerUserId !== record.ownerUserId) {
+            await requireInteractionUsersInScope(em, record, { ownerUserId: parsed.ownerUserId })
+          }
           requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
           const requestedPipelineId =
             parsed.pipelineId !== undefined ? parsed.pipelineId ?? null : record.pipelineId ?? null

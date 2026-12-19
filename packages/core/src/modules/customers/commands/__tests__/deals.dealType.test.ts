@@ -58,6 +58,20 @@ function harness(initial?: DealRow) {
   return { ctx, rows, em, markOrmEntityChange, emitEvent }
 }
 
+describe('deal owner validation', () => {
+  it('rejects a missing owner before creating the deal', async () => {
+    const { ctx, em } = harness()
+    await expect(createDeal.execute({ ...scope, title: 'New deal', ownerUserId: actorId }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a missing replacement owner before updating the deal', async () => {
+    const { ctx, em } = harness({ id: dealId, ...scope })
+    await expect(updateDeal.execute({ id: dealId, ownerUserId: actorId }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+})
+
 describe('deal type in deal command history', () => {
   it.each([
     { fields: { dealType: 'Expansion,EMEA' }, expected: 'Expansion,EMEA' },

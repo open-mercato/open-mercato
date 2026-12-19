@@ -19,6 +19,7 @@ import {
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { loadAuditLogDisplayMaps } from '../../display'
 import { canViewTenantAuditLogs, requireResolvedTenantScope } from '../../readScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -210,7 +211,8 @@ export async function GET(req: Request) {
     entriesResult.items,
   )
 
-  const { translate } = await resolveTranslations()
+  const { locale, dict, translate } = await resolveTranslations()
+  const localizeActionLabel = await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
   const displayMaps = await loadAuditLogDisplayMaps(em, {
     userIds: entries.map((entry) => entry.actorUserId).filter((value): value is string => Boolean(value)),
     tenantIds: entries.map((entry) => entry.tenantId).filter((value): value is string => Boolean(value)),
@@ -220,7 +222,7 @@ export async function GET(req: Request) {
   const rows = entries.flatMap((entry) => {
     const actionType = deriveActionLogActionType(entry)
     const actionLabel = actionType === 'system'
-      ? entry.actionLabel ?? 'System'
+      ? localizeActionLabel(entry) ?? 'System'
       : actionType.charAt(0).toUpperCase() + actionType.slice(1)
     const baseRow = {
       when: entry.createdAt?.toISOString?.() ?? '',

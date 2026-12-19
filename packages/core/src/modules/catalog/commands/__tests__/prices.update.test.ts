@@ -470,3 +470,17 @@ describe('catalog price update checks the validity window against the stored dat
     expect(record.endsAt).toEqual(JANUARY)
   })
 })
+
+describe('catalog price update customerGroupId clearing', () => {
+  const GROUP_ID = '99999999-9999-4999-8999-999999999992'
+
+  it('clears customerGroupId to null when explicitly set to null', async () => {
+    const { record } = await runUpdate({ customerGroupId: null }, { customerGroupId: GROUP_ID })
+    expect(record.customerGroupId).toBeNull()
+  })
+
+  it('preserves existing customerGroupId when omitted from the update payload', async () => {
+    const { record } = await runUpdate({ unitPriceGross: 150 }, { customerGroupId: GROUP_ID })
+    expect(record.customerGroupId).toBe(GROUP_ID)
+  })
+})

@@ -377,4 +377,92 @@ describe('DefaultCatalogBuyerPricingService.resolveLinePrice', () => {
     expect(result.currentTier).toBeNull()
     expect(result.nextTier).toBeNull()
   })
+
+  it('reports the authored priceBasis for net-only, gross-only, and two-sided price rows', async () => {
+    addTaxRate({ rate: '5.0000' })
+    const netOnly = await buildService().resolveLinePrice(
+      em,
+      [
+        baseRow({
+          id: 'net-only',
+          unitPriceNet: '1.031',
+          unitPriceGross: null,
+          taxRate: null,
+          priceKind: { id: 'pk-gross', code: 'regular', isPromotion: false, displayMode: 'including-tax' } as never,
+        }),
+      ],
+      baseContext(),
+      scope,
+    )
+    expect(netOnly.priceBasis).toBe('net')
+    expect(netOnly.amountNetExact).toBe('1.031')
+    expect(netOnly.amountGrossExact).toBe('1.0826')
+
+    const grossOnly = await buildService().resolveLinePrice(
+      em,
+      [
+        baseRow({
+          id: 'gross-only',
+          unitPriceNet: null,
+          unitPriceGross: '20',
+          taxRate: '23',
+          priceKind: { id: 'pk-net', code: 'wholesale', isPromotion: false, displayMode: 'excluding-tax' } as never,
+        }),
+      ],
+      baseContext(),
+      scope,
+    )
+    expect(grossOnly.priceBasis).toBe('gross')
+
+    const twoSidedGrossKind = await buildService().resolveLinePrice(
+      em,
+      [
+        baseRow({
+          id: 'two-sided-gross',
+          unitPriceNet: '16.2602',
+          unitPriceGross: '20',
+          taxRate: '23',
+          priceKind: { id: 'pk-gross', code: 'regular', isPromotion: false, displayMode: 'including-tax' } as never,
+        }),
+      ],
+      baseContext(),
+      scope,
+    )
+    expect(twoSidedGrossKind.priceBasis).toBe('gross')
+
+    const twoSidedNetKind = await buildService().resolveLinePrice(
+      em,
+      [
+        baseRow({
+          id: 'two-sided-net',
+          unitPriceNet: '16.26',
+          unitPriceGross: '19.9998',
+          taxRate: '23',
+          priceKind: { id: 'pk-net', code: 'wholesale', isPromotion: false, displayMode: 'excluding-tax' } as never,
+        }),
+      ],
+      baseContext(),
+      scope,
+    )
+    expect(twoSidedNetKind.priceBasis).toBe('net')
+
+    const zeroNetOnly = await buildService().resolveLinePrice(
+      em,
+      [baseRow({ id: 'zero-net', unitPriceNet: '0', unitPriceGross: null, taxRate: '5' })],
+      baseContext(),
+      scope,
+    )
+    expect(zeroNetOnly.priceBasis).toBe('net')
+
+    const unpopulatedKind = await buildService().resolveLinePrice(
+      em,
+      [baseRow({ id: 'unpopulated', unitPriceNet: '10', unitPriceGross: '12', priceKind: 'pk-id' as never })],
+      baseContext(),
+      scope,
+    )
+    expect(unpopulatedKind.priceBasis).toBeNull()
+
+    const noRow = await buildService().resolveLinePrice(em, [], baseContext(), scope)
+    expect(noRow.priceBasis).toBeNull()
+  })
 })

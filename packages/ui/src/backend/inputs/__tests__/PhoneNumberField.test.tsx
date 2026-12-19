@@ -281,3 +281,25 @@ describe('PhoneNumberField source options', () => {
     expect(screen.getByTestId('value')).toHaveTextContent('+1 212 555 1234')
   })
 })
+
+describe('PhoneNumberField surface tokens', () => {
+  it('uses bg-control on the enabled wrapper and keeps the inner country trigger transparent', () => {
+    const { container } = render(<PhoneFieldHarness />)
+
+    const wrapper = container.querySelector('[data-slot="phone-input-wrapper"]')
+    expect(wrapper).toHaveClass('bg-control')
+    expect(wrapper).not.toHaveClass('bg-background')
+
+    const trigger = screen.getByRole('combobox', { name: 'Country code' })
+    expect(trigger).toHaveClass('bg-transparent')
+    expect(trigger).not.toHaveClass('bg-control')
+  })
+
+  it('uses bg-bg-disabled without bg-control on the disabled wrapper', () => {
+    const { container } = render(<PhoneFieldHarness disabled />)
+
+    const wrapper = container.querySelector('[data-slot="phone-input-wrapper"]')
+    expect(wrapper).toHaveClass('bg-bg-disabled')
+    expect(wrapper).not.toHaveClass('bg-control')
+  })
+})
