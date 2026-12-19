@@ -143,6 +143,16 @@ const FROZEN_CATALOG = [
     scope: 'organization',
     requiredModules: ['phone_calls', 'entities'],
   },
+  {
+    id: 'customers.seed-company-link-types',
+    version: '0.12.0',
+    messageKey: 'customers.config.upgradeActions.companyLinkTypes.message',
+    ctaKey: 'customers.config.upgradeActions.companyLinkTypes.cta',
+    successKey: 'customers.config.upgradeActions.companyLinkTypes.success',
+    loadingKey: 'customers.config.upgradeActions.companyLinkTypes.loading',
+    scope: 'organization',
+    requiredModules: ['customers'],
+  },
 ]
 
 function identityOf(action: (typeof upgradeActions)[number]) {

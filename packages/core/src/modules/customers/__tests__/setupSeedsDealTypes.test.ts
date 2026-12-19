@@ -13,6 +13,7 @@ jest.mock('../cli', () => ({
   ensureCustomerCustomFieldDefinitions: jest.fn(),
 }))
 jest.mock('../lib/companyRelationshipTypes', () => ({ seedCompanyRelationshipTypes: jest.fn(async () => 'present') }))
+jest.mock('../lib/companyLinks', () => ({ seedDefaultCompanyLinkTypes: jest.fn() }))
 jest.mock('../lib/dealLossReasons', () => ({ seedDealLossReasons: jest.fn() }))
 jest.mock('../commands/shared', () => ({ ensureDictionaryEntry: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({

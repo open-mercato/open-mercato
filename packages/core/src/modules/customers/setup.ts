@@ -17,6 +17,7 @@ import { prepareCompanyRelationshipTypeCacheInvalidation, seedCompanyRelationshi
 import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
 import { seedDealLossReasons } from './lib/dealLossReasons'
 import { prepareDealTypeCacheInvalidation, seedDealTypes } from './lib/dealTypes'
+import { seedDefaultCompanyLinkTypes } from './lib/companyLinks'
 
 const interactionFeatureToggles = [
   {
@@ -86,6 +87,7 @@ export const setup: ModuleSetupConfig = {
       }
     }], { transaction: true })
     await seedDefaultPipeline(ctx.em, scope)
+    await seedDefaultCompanyLinkTypes(ctx.em, scope)
     await ensureCustomerCustomFieldDefinitions(ctx.em, ctx.tenantId)
     await seedInteractionFeatureToggles(ctx.em)
     for (const entry of DEFAULT_CUSTOMER_ROLE_TYPES) {

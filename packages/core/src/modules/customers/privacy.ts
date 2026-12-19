@@ -39,6 +39,8 @@ export const privacy: PrivacyModuleDeclaration = {
     customer_companies: { reason: 'Company entities; not a natural person' },
     customer_company_identifiers: { reason: 'Identifiers belong to the company profile and are retained independently of linked people' },
     customer_company_billing: { reason: 'Company billing settings; no personal data' },
+    customer_company_link_types: { reason: 'Company relationship type configuration; no personal data' },
+    customer_company_links: { reason: 'Company-to-company relationship links; not a natural person' },
     customer_company_relationship_types: { reason: 'Company type assignments; not a natural person' },
     customer_deal_companies: { reason: 'Company-to-deal links; no personal data' },
     customer_deal_stage_transitions: { reason: 'Deal stage transition history; no personal data' },

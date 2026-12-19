@@ -18,12 +18,16 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    expect(facts.entities).toHaveLength(28)
+    expect(facts.entities).toHaveLength(30)
     expect(facts.entities).toContainEqual(expect.objectContaining({
       id: 'customers:customer_company_identifier',
       class: 'CustomerCompanyIdentifier',
       table: 'customer_company_identifiers',
     }))
+    expect(facts.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ class: 'CustomerCompanyLinkType', table: 'customer_company_link_types' }),
+      expect.objectContaining({ class: 'CustomerCompanyLink', table: 'customer_company_links' }),
+    ]))
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -33,11 +37,17 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    expect(facts.events).toHaveLength(54)
+    expect(facts.events).toHaveLength(60)
     expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
       'customers.company_identifier.created',
       'customers.company_identifier.updated',
       'customers.company_identifier.deleted',
+      'customers.company_link_type.created',
+      'customers.company_link_type.updated',
+      'customers.company_link_type.deleted',
+      'customers.company_link.created',
+      'customers.company_link.updated',
+      'customers.company_link.deleted',
     ]))
     expect(facts.aclFeatures).toHaveLength(23)
     expect(facts.aclFeatures).toContain('sales.reopen')

@@ -71,6 +71,7 @@ type CompanyDetailOverview = CompanyOverview & {
 
 const CompanyHierarchySection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyHierarchySection')).CompanyHierarchySection)
 const CompanyIdentifiersSection = lazyCompanySection(async () => (await import('../../../../components/identifiers/CompanyIdentifiersSection')).default)
+const CompanyLinksSection = lazyCompanySection(async () => (await import('../../../../components/detail/CompanyLinksSection')).CompanyLinksSection)
 
 export default function CompanyDetailV2Page({ params }: { params?: { id?: string } }) {
   const id = params?.id
@@ -113,6 +114,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const { payload: chrome } = useBackendChrome()
   const grantedFeatures = chrome?.grantedFeatures
   const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canOpenCustomerSettings =
+    hasFeature(grantedFeatures, 'customers.settings.manage') && hasFeature(grantedFeatures, 'customers.people.view')
   const canEditCompany = canManageCompany && recordAccess.canEdit
   const vatAccess = [recordAccess, profileAccess].flatMap((access) => [access.levelOf('taxId'), access.levelOf('tax_id')])
   const vatLevel = vatAccess.includes('hidden') ? 'hidden' : vatAccess.includes('masked') ? 'masked'
@@ -123,6 +126,10 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     && hasFeature(grantedFeatures, 'customers.activities.view')
     && hasFeature(grantedFeatures, 'customers.activities.manage')
   const canManageCustomFields = canEditCompany && hasFeature(grantedFeatures, 'entities.definitions.manage')
+  const [relationshipsCount, setRelationshipsCount] = React.useState(0)
+  React.useEffect(() => {
+    setRelationshipsCount(0)
+  }, [id])
 
   // Form state
   const [isDirty, setIsDirty] = React.useState(false)
@@ -637,6 +644,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 peopleCount={data.counts?.people ?? 0}
                 dealsCount={dealCount}
                 activitiesCount={data.counts?.activities ?? 0}
+                relationshipsCount={relationshipsCount}
                 sectionAction={sectionAction}
               >
                 {activeTab === 'people' && canViewPeople && (
@@ -670,6 +678,20 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                     companyBusy={isDirty || isSaving}
                     refreshKey={companyRefreshKey}
                     onChange={loadData}
+                    runGuardedMutation={runMutationWithContext}
+                  />
+                )}
+
+                {activeTab === 'relationships' && companyId && (
+                  <CompanyLinksSection
+                    key={companyId}
+                    companyId={companyId}
+                    companyName={companyDisplayName}
+                    companyOrganizationId={data.company.organizationId ?? null}
+                    canManage={canEditCompany}
+                    canOpenSettings={canOpenCustomerSettings}
+                    onActionChange={setSectionAction}
+                    onTotalChange={setRelationshipsCount}
                     runGuardedMutation={runMutationWithContext}
                   />
                 )}

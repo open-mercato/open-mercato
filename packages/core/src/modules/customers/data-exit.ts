@@ -117,6 +117,33 @@ export const dataExit: DataExitModuleDeclaration = {
           'created_at',
         ],
       },
+      'customers:customer_company_link_type': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'name',
+          'normalized_name',
+          'dependency_type',
+          'parent_label',
+          'child_label',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
+      'customers:customer_company_link': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'link_type_id',
+          'dependency_type',
+          'source_company_entity_id',
+          'target_company_entity_id',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
       'customers:customer_deal': {
         allowFields: [
           'id',

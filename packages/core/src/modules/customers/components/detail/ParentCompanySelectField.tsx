@@ -32,6 +32,7 @@ type Props = {
   onChange: (id: string | null, displayName: string) => void
   disabled?: boolean
   invalid?: boolean
+  labels?: { label?: string; placeholder?: string; loadError?: string; clear?: string; selectOrganization?: string }
 }
 
 async function searchCompanies(query: string, organizationId: string, companyId: string | undefined, signal: AbortSignal) {
@@ -56,7 +57,7 @@ async function searchCompanies(query: string, organizationId: string, companyId:
   }
 }
 
-export function ParentCompanySelectField({ companyId, organizationId, value, displayName, onChange, disabled, invalid }: Props) {
+export function ParentCompanySelectField({ companyId, organizationId, value, displayName, onChange, disabled, invalid, labels }: Props) {
   const t = useT()
   const scope = useOrganizationScopeDetail()
   const targetOrganizationId = companyId ? organizationId : organizationId ?? scope.organizationId
@@ -64,8 +65,8 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
   const [query, setQuery] = React.useState('')
   const [result, setResult] = React.useState<Awaited<ReturnType<typeof searchCompanies>> | null>(null)
   const [failed, setFailed] = React.useState(false)
-  const placeholder = t('customers.companies.form.parentCompany.placeholder')
-  const label = t('customers.companies.form.parentCompany.label')
+  const placeholder = labels?.placeholder ?? t('customers.companies.form.parentCompany.placeholder')
+  const label = labels?.label ?? t('customers.companies.form.parentCompany.label')
   const selectedName = value ? displayName || t('customers.companies.form.parentCompany.unavailable') : ''
 
   const previousOrganizationId = React.useRef(targetOrganizationId)
@@ -115,7 +116,7 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
             className="min-w-0 flex-1 justify-between font-normal"
           >
             <span className="truncate">
-              {selectedName || (targetOrganizationId ? placeholder : t('customers.companies.form.parentCompany.selectOrganization'))}
+              {selectedName || (targetOrganizationId ? placeholder : labels?.selectOrganization ?? t('customers.companies.form.parentCompany.selectOrganization'))}
             </span>
             <ChevronDown className="size-4 shrink-0" aria-hidden />
           </Button>
@@ -123,7 +124,7 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
         <DropdownContent align="start" aria-label={label} commandProps={{ shouldFilter: false, label }}>
           <DropdownInput value={query} onValueChange={setQuery} placeholder={placeholder} aria-label={label} />
           <DropdownList>
-            {failed ? <ErrorMessage label={t('customers.companies.form.parentCompany.loadError')} />
+            {failed ? <ErrorMessage label={labels?.loadError ?? t('customers.companies.form.parentCompany.loadError')} />
               : !result ? <LoadingMessage label={t('customers.companies.detail.sectionLoading')} />
               : result.options.map((option) => (
                 <DropdownItem
@@ -153,7 +154,7 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
       </Dropdown>
       {value && (
         <IconButton type="button" variant="ghost" size="sm" disabled={disabled}
-          aria-label={t('customers.companies.form.parentCompany.clear')} onClick={() => onChange(null, '')}>
+          aria-label={labels?.clear ?? t('customers.companies.form.parentCompany.clear')} onClick={() => onChange(null, '')}>
           <X className="size-4" aria-hidden />
         </IconButton>
       )}
