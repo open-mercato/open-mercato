@@ -17,8 +17,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec text: checkout §4.3, §5.3, §9.0, §9.3, §14a, §16, §17 and SPEC-029 §5.1.1/§21 docs prerequisites | inline | done | f9e717a67b |
-| 1 | 1.2 | ecommerce: optional settings.shipping (validators + mergeStoreSettings + tests) | inline | done | (next commit) |
-| 1 | 1.3 | wms: getPrimaryWarehouseAddress and the wmsWarehouseLookupService DI key | inline | todo | — |
+| 1 | 1.2 | ecommerce: optional settings.shipping (validators + mergeStoreSettings + tests) | inline | done | 6362aa63dd |
+| 1 | 1.3 | wms: getPrimaryWarehouseAddress and the wmsWarehouseLookupService DI key | inline | done | (next commit) |
 | 1 | 1.4 | checkout plumbing: @open-mercato/cache dependency, constants, rate-limit config, delivery_unavailable, i18n | inline | todo | — |
 | 1 | 1.5 | checkout lib/deliveryAddress.ts: §5.3 address mapping and cache hashes | inline | todo | — |
 | 2 | 2.1 | checkout lib/deliveryRateQuote.ts: computeDeliveryOptions; store context on resolveCurrentSession | inline | todo | — |
