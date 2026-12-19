@@ -294,6 +294,7 @@ export default function DirectoryOrganizationsPage() {
             />
           )}
           pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
+          error={isError ? t('directory.organizations.list.error.load', 'Failed to load organizations') : null}
           isLoading={isLoading}
           refreshButton={isError ? {
             onRefresh: () => { void refetch() },
