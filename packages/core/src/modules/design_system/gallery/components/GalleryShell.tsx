@@ -21,6 +21,7 @@ import { ComponentIndex } from './ComponentIndex'
 import { FoundationGuide } from './FoundationGuide'
 import { IconsBrowser } from './IconsBrowser'
 import { fullWidthEntryIds, galleryEntryTitle } from '../presentation'
+import { localizeBlockPreview } from '../demos/localize-block-example'
 
 /** 'buttons' → 'Buttons' — untranslated fallback when a family labelKey has no message. */
 function familyLabelFallback(id: string): string {
@@ -115,7 +116,13 @@ export function GalleryShell() {
     family
       .load()
       .then((mod) => {
-        setLoaded((prev) => (prev[family.id] ? prev : { ...prev, [family.id]: mod.entries }))
+        const entries = family.id === 'blocks'
+          ? mod.entries.map(entry => ({
+              ...entry,
+              variants: entry.variants.map(variant => ({ ...variant, render: localizeBlockPreview(variant.render) })),
+            }))
+          : mod.entries
+        setLoaded((prev) => (prev[family.id] ? prev : { ...prev, [family.id]: entries }))
       })
       .catch(() => {
         pendingRef.current.delete(family.id)
