@@ -1,0 +1,31 @@
+{
+  "id": "2026-12-19-pdf-render-scale-floor",
+  "title": "PDF page render scale floor defeats MAX_RENDER_PIXELS clamp",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/pdf-render-scale-floor",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:43:38.019Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/attachments/lib/__tests__/pdfRenderScale.test.ts",
+    "red": {
+      "state": "9b76316a5246",
+      "code": 1,
+      "at": "2026-12-19T01:42:34.482Z"
+    },
+    "green": null
+  }
+}
