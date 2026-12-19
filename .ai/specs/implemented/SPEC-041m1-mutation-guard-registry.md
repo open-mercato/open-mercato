@@ -263,6 +263,22 @@ TC-CRM-GUARD-11491 verifies that denied dictionary creates, upserts, updates and
 
 ---
 
+### Custom route rewrite boundaries (#11490, #12884)
+
+Custom writes revalidate the merged guard payload before persistence. A purge's
+`entityType` is also its guard resource identity: a rewrite to another target
+returns localized HTTP 400 before logging, queueing or callbacks. Unchanged
+payloads keep the original target and authenticated scope through success.
+
+`custom-route-guard-payloads.test.ts` exercises registered guards through the real
+route wrapper, including purge event/callback identity and invalid rewrites.
+`entities/__integration__/TC-API-ENT-11490-registered-guard-boundaries.spec.ts`
+bootstraps the app runtime and registers guards without replacing persistence or
+scope services. It checks rewritten reply parents against another Person's real
+email anchor, committed custom-entity restrictions, and purge rejection plus a
+successful same-target control. Fixtures are scoped and cleaned up. Live execution
+requires the approved integration environment; unit passes do not establish it.
+
 ## Files Touched
 
 | Action | File |
@@ -273,3 +289,14 @@ TC-CRM-GUARD-11491 verifies that denied dictionary creates, upserts, updates and
 | **MODIFY** | `packages/shared/src/lib/crud/mutation-guard.ts` (add @deprecated) |
 | **MODIFY** | Generator scripts (discover `data/guards.ts`) |
 | **MODIFY** | Bootstrap registration (register guards) |
+
+### Workflow code overrides (2026-12-16, #11491)
+
+`PUT /api/workflows/definitions/code:<workflowId>` uses the registry-aware route
+wrapper with the logical `update` operation, including when it creates the first
+persisted override. Guard transformations are revalidated before writing, and
+post-success callbacks receive the persisted override ID after commit. Legacy DI
+guards remain bridged. Main already implements this policy; the release-line
+inline override path receives the same behavior without the unrelated command
+refactoring. Registry veto, invalid transformation, and create/update persistence
+regressions cover the release fix. No public contract or schema change.

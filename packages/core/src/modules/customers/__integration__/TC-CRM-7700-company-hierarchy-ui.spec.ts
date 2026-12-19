@@ -184,7 +184,14 @@ test('HIER-UI-003 deep-links, stacks the ancestor breadcrumb, paginates children
   const breadcrumb = page.getByRole('navigation', { name: 'Company hierarchy' })
   await expect(breadcrumb.getByRole('list')).toHaveCSS('flex-direction', 'column')
   await expect(breadcrumb.getByRole('listitem')).toHaveText([root.name, parent.name])
-  await childRow.getByRole('button', { name: 'Open actions' }).click()
+  const notice = page.getByRole('region', { name: 'Enterprise GDPR notice' })
+  if (await notice.isVisible()) {
+    await notice.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(notice).toBeHidden()
+  }
+  const actions = childRow.getByRole('button', { name: 'Open actions' })
+  await actions.evaluate((button) => button.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }))
+  await actions.click()
   await page.getByRole('menuitem', { name: 'Open company' }).click()
   await expect(page).toHaveURL(new RegExp(`${detailPath(child.id)}$`))
 })

@@ -239,6 +239,7 @@
   "entities.userEntities.edit.errors.restoreFieldFailed": "Feld konnte nicht wiederhergestellt werden",
   "entities.userEntities.edit.errors.saveEntityFailed": "Entität konnte nicht gespeichert werden",
   "entities.userEntities.edit.errors.saveOrderFailed": "Reihenfolge konnte nicht gespeichert werden",
+  "entities.userEntities.edit.errors.systemEntityRegistration": "Systementitäten können nicht als benutzerdefinierte Entitäten registriert werden.",
   "entities.userEntities.edit.errors.validationFailed": "Validierung fehlgeschlagen",
   "entities.userEntities.edit.fieldsetTitle": "Feldgruppe bearbeiten: {{name}}",
   "entities.userEntities.edit.flash.entityDeleted": "Entität gelöscht",

@@ -288,5 +288,8 @@
   "communication_channels.status.error": "Error",
   "communication_channels.status.inactive": "Inactivo",
   "communication_channels.status.requiresReauth": "Necesita volver a conectarse",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "Eliminar diagnósticos",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "Eliminar diagnósticos históricos de correos del sistema finalizados en todo el tenant, incluidos los que no tienen organización. Se conservan las entregas pendientes.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "Diagnósticos históricos de correos del sistema finalizados eliminados.",
   "notifications.categories.communication_channels": "Comunicación"
 }

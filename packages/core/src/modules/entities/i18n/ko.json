@@ -239,6 +239,7 @@
   "entities.userEntities.edit.errors.restoreFieldFailed": "필드를 복원하지 못했습니다.",
   "entities.userEntities.edit.errors.saveEntityFailed": "항목을 저장하지 못했습니다.",
   "entities.userEntities.edit.errors.saveOrderFailed": "주문을 저장하지 못했습니다.",
+  "entities.userEntities.edit.errors.systemEntityRegistration": "시스템 엔터티는 사용자 지정 엔터티로 등록할 수 없습니다.",
   "entities.userEntities.edit.errors.validationFailed": "검증 실패",
   "entities.userEntities.edit.fieldsetTitle": "필드셋 편집: {{name}}",
   "entities.userEntities.edit.flash.entityDeleted": "항목이 삭제되었습니다.",
