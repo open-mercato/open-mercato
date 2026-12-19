@@ -268,3 +268,74 @@ describe('sales.orders.create undo — order lifecycle', () => {
     expect(crudSideEffects()).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted', indexer: { entityType: 'sales.sales_order' } }))
   })
 })
+
+describe('sales.quotes.convert_to_order undo — order lifecycle', () => {
+  const QUOTE_ID = '77777777-7777-4777-8777-777777777777'
+
+  function quoteSnapshot() {
+    return {
+      quote: {
+        id: QUOTE_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        quoteNumber: 'QUOTE-1',
+        status: 'confirmed',
+        currencyCode: 'USD',
+        subtotalNetAmount: '0',
+        subtotalGrossAmount: '0',
+        discountTotalAmount: '0',
+        taxTotalAmount: '0',
+        grandTotalNetAmount: '0',
+        grandTotalGrossAmount: '0',
+        lineItemCount: 0,
+      },
+      lines: [],
+      adjustments: [],
+      addresses: [],
+      notes: [],
+      tags: [],
+    }
+  }
+
+  async function undoConversion(em: FakeEm) {
+    await commandRegistry.get('sales.quotes.convert_to_order')!.undo!({
+      logEntry: { payload: { undo: { quote: quoteSnapshot(), order: orderSnapshot() } } } as never,
+      ctx: buildCtx(em),
+    })
+  }
+
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    emitSalesEventMock.mockImplementation(async () => undefined)
+  })
+
+  it('removes the converted order with the child rows a delete removes and emits one sales.order.deleted after the commit', async () => {
+    const order = existingOrder()
+    const em = createFakeEm(order)
+
+    await undoConversion(em)
+
+    expect(em.remove).toHaveBeenCalledWith(order)
+    expect(em.nativeDelete).toHaveBeenCalledWith(SalesNote, { contextType: 'order', contextId: ORDER_ID })
+    expect(em.nativeDelete).toHaveBeenCalledWith(SalesDocumentTagAssignment, { documentId: ORDER_ID, documentKind: 'order' })
+    expect(emitted()).toEqual([{ id: 'sales.order.deleted', payload: DELETED_PAYLOAD, options: TRUSTED_OPTIONS }])
+    expect(em.committed.mock.invocationCallOrder[0]).toBeLessThan(emitSalesEventMock.mock.invocationCallOrder[0])
+    const index = crudSideEffects().mock.calls.map(([args]) => args as Record<string, unknown>)
+    expect(index).toEqual([expect.objectContaining({ action: 'deleted', indexer: { entityType: 'sales.sales_order' } })])
+    expect(index[0].events).toBeUndefined()
+    expect(emitSalesEventMock.mock.invocationCallOrder[0]).toBeLessThan(crudSideEffects().mock.invocationCallOrder[0])
+  })
+
+  it('emits nothing when the converted order is already gone', async () => {
+    const em = createFakeEm(null)
+
+    await undoConversion(em)
+
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(emitSalesEventMock).not.toHaveBeenCalled()
+  })
+})

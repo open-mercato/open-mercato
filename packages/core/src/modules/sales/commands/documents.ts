@@ -8995,32 +8995,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           ? await findOneWithDecryption(em, SalesOrder, { id: orderId }, undefined, { tenantId: quoteSnapshot.quote.tenantId, organizationId: quoteSnapshot.quote.organizationId })
           : null;
         if (existingOrder) {
-          const shipments = await em.find(SalesShipment, { order: orderId });
-          const shipmentIds = shipments.map((entry) => entry.id);
-          if (shipmentIds.length) {
-            await em.nativeDelete(SalesShipmentItem, {
-              shipment: { $in: shipmentIds },
-            });
-            await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
-          }
-          await retireOrderPaymentOperationKeys(em, {
-            tenantId: existingOrder.tenantId,
-            organizationId: existingOrder.organizationId,
-            orderId,
-          });
-          await em.nativeDelete(SalesPaymentAllocation, { order: orderId });
-          await em.nativeDelete(SalesPayment, { order: orderId });
-          await em.nativeDelete(SalesDocumentAddress, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await em.nativeDelete(SalesDocumentTagAssignment, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await retireOrderRecurrence(em, existingOrder);
-          await em.nativeDelete(SalesOrderAdjustment, { order: orderId });
-          await em.nativeDelete(SalesOrderLine, { order: orderId });
+          await deleteOrderGraphRows(em, existingOrder, { shipments: await em.find(SalesShipment, { order: orderId }) });
           em.remove(existingOrder);
           removedOrder = existingOrder;
         }
@@ -9059,7 +9034,10 @@ const convertQuoteToOrderCommand: CommandHandler<
         },
         revertConversion,
       );
-      if (removedOrder) await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      if (removedOrder) {
+        await emitOrderDeletedEvent(removedOrder);
+        await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      }
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
