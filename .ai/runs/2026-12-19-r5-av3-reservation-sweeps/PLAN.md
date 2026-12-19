@@ -16,8 +16,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec amendments: module-owned upgrade action, drift table (b)-(d), AV3-D1 window, stock_lost leftovers | inline | done | (this commit) |
-| 1 | 1.2 | wms listActiveReservationsBySourceType, availability exports and the shared release helper | inline | todo | — |
+| 1 | 1.1 | Spec amendments: module-owned upgrade action, drift table (b)-(d), AV3-D1 window, stock_lost leftovers | inline | done | 1d240f7cff |
+| 1 | 1.2 | wms listActiveReservationsBySourceType, availability exports and the shared release helper | inline | done | (this commit) |
 | 1 | 1.3 | Events, queues, scheduling, workers, setup and the queue dependency | inline | todo | — |
 | 2 | 2.1 | Expiry sweep with per-hold isolation | inline | todo | — |
 | 2 | 2.2 | Drift check (a)-(d) | inline | todo | — |
