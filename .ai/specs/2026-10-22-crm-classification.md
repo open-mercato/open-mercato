@@ -248,7 +248,7 @@ Baseline drift since 2026-10-22:
   After commit (`deferAfterCommit`), the refresh runs every step even when an earlier one fails:
   - invalidates the definition cache per scope;
   - runs the in-transaction pass again in a new transaction, so a plaintext value written with the old cached definition before invalidation is sealed;
-  - emits `query_index.upsert_one` per record with `rethrowHandlerErrors`. A failed refresh falls back to a persistent `query_index.reindex` for that record's entity type and organization, which is also what scopes past 500 records get;
+  - emits `query_index.upsert_one` per record with `rethrowHandlerErrors`. A failed refresh reports `customers.relationship_health_index_refresh_failed` telemetry with the entity type and no values, then falls back to a persistent `query_index.reindex` for that record's entity type and organization, which is also what scopes past 500 records get;
   - on any failure, reports `customers.relationship_health_encryption_refresh_failed` telemetry with the failure count and no values, then throws an `AggregateError`, which the runner surfaces as a post-commit error.
 
   A plaintext write prepared with the cached definition that commits after the post-commit pass remains possible. Such values stay readable, and the next save encrypts them. The upgrade note documents this window and the reindex recovery command. Reads keep decrypting through the definition overlay, so a value is never shown as ciphertext. Equality and advanced filters on `cf_relationship_health` no longer match encrypted values; the native filter replaces them.
@@ -490,6 +490,7 @@ Reviewed root, core, customers, shared, UI/backend, events/cache/queue/progress,
   - it bounds the refresh list, requires the post-commit hook, and runs a post-commit straggler pass after invalidating the cache;
   - every refresh step runs after a failure, with one telemetry report and a recovery command in the upgrade note.
   Also in this round: invalid filter operands answer a translated 400; person audit snapshots keep the committed health; the company page's legacy alert reports save failures; the stress seed encrypts encrypted custom fields; and the upgrade action's integration test runs on disposable tenants with an organization-admin denial case.
+- 2026-12-19 — Address the PR review: a failed inline index refresh now reports `customers.relationship_health_index_refresh_failed` telemetry before it falls back to a queued reindex.
 
 ## 📋 Phasing and Implementation Plan
 

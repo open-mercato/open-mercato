@@ -229,6 +229,11 @@ export function prepareLegacyRelationshipHealthRefresh(
             organizationId: record.organizationId,
             err,
           })
+          reportTelemetryError(err, {
+            module: 'customers',
+            code: 'customers.relationship_health_index_refresh_failed',
+            attributes: { entityType: record.entityType },
+          })
           reindex.set(coverageKey(record.entityType, record.organizationId), { entityType: record.entityType, organizationId: record.organizationId })
         }
       }

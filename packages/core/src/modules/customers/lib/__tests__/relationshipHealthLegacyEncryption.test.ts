@@ -325,7 +325,12 @@ describe('legacy relationship health refresh after commit', () => {
       ['query_index.upsert_one', 'profile-2'],
       ['query_index.reindex', 'org-a'],
     ])
-    expect(reportTelemetryError).not.toHaveBeenCalled()
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(reportTelemetryError).toHaveBeenCalledWith(expect.objectContaining({ message: 'index down' }), {
+      module: 'customers',
+      code: 'customers.relationship_health_index_refresh_failed',
+      attributes: { entityType: COMPANY },
+    })
   })
 
   it('attempts every remaining step after a failure, then reports and rethrows the failures', async () => {
