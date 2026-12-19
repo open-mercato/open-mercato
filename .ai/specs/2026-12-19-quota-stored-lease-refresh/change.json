@@ -6,7 +6,8 @@
   "branch": "fix/quota-stored-lease-refresh",
   "stages": {
     "diagnose": {
-      "status": "pending"
+      "status": "done",
+      "at": "2026-12-19T00:24:49.538Z"
     },
     "implement": {
       "status": "pending"
@@ -24,6 +25,10 @@
       "state": "e74d74bbfbb1",
       "code": 1,
       "at": "2026-12-19T00:24:32.700Z"
+    },
+    "green": {
+      "state": "808285bf75b8",
+      "at": "2026-12-19T00:25:28.819Z"
     }
   }
 }
