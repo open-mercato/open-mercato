@@ -445,11 +445,15 @@ const deleteExchangeRateCommand: CommandHandler<ExchangeRateDeleteInput, { excha
     if (!before) return
     const manager = (ctx.container.resolve('em') as EntityManager).fork()
     await manager.transactional(async (em) => {
-      const record = await em.findOne(ExchangeRate, buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: before.id }))
+      const where = buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: before.id }, { deletedOnly: true })
+      const record = await findOneWithDecryption(em, ExchangeRate, where, undefined, {
+        organizationId: before.organizationId,
+        tenantId: before.tenantId,
+      })
       if (!record) return
       ensureCurrencyCommandScope(ctx, record)
       await lockCurrencyWriteScope(em, record)
-      if (!await em.refresh(record)) return
+      if (!await em.refresh(record) || !record.deletedAt) return
       ensureCurrencyCommandScope(ctx, record)
       if (before.isActive) {
         await validateCurrenciesExist(em, record.fromCurrencyCode, record.toCurrencyCode, record.organizationId, record.tenantId)

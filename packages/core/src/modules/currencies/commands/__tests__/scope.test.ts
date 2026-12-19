@@ -482,8 +482,19 @@ describe('currency codes referenced by active rates', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('restores a soft-deleted exchange rate within the original scope', async () => {
+    const deleted = { ...rate, deletedAt: new Date() }
+    const em = buildEm(deleted)
+    const { ctx } = buildCtx(em)
+    const command = loadCommand('exchange-rates', 'currencies.exchange_rates.delete')
+    await command.undo({ ctx, logEntry: { commandPayload: { undo: { before: rate } } } })
+    expect(em.findOne.mock.calls[0][1]).toEqual({ ...scope, id: RECORD_ID, deletedAt: { $ne: null } })
+    expect(deleted.deletedAt).toBeNull()
+    expect(em.flush).toHaveBeenCalled()
+  })
+
   it.each(['update', 'delete'])('checks codes before undoing rate %s', async (action) => {
-    const em = buildEm({ ...rate })
+    const em = buildEm({ ...rate, deletedAt: action === 'delete' ? new Date() : null })
     const { ctx } = buildCtx(em)
     const command = loadCommand('exchange-rates', `currencies.exchange_rates.${action}`)
     const before = { ...rate, isActive: true }

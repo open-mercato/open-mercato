@@ -15,13 +15,16 @@ type CurrencyCommandScopedRecord = {
 export function buildCurrencyCommandWhere<T extends object>(
   ctx: CommandRuntimeContext,
   base: FilterQuery<T>,
+  options?: { deletedOnly?: boolean },
 ): FilterQuery<T> {
   const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined
-  return buildScopedWhere(base as Record<string, unknown>, {
+  const where = buildScopedWhere(base as Record<string, unknown>, {
     organizationId,
     organizationIds: ctx.organizationIds ?? undefined,
     tenantId: ctx.auth?.tenantId ?? undefined,
-  }) as FilterQuery<T>
+  })
+  if (options?.deletedOnly) where.deletedAt = { $ne: null }
+  return where as FilterQuery<T>
 }
 
 export function ensureCurrencyCommandScope(
