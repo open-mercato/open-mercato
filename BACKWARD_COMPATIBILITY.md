@@ -769,6 +769,6 @@ STABLE API (§7). Scoped writes validate explicit organization targets. CRM retu
 
 STABLE: AO tool ACL `intersect`, MCP mutation `approval` (on v0.10 this also replaces the previous `direct` default for unset `OM_MCP_MUTATION_MODE`). Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
 
-### 2026-12-19 — Production tenant encryption (#10176)
+## #10176 (2026-12-19)
 
-Proposed security exception for the STABLE default KMS startup behavior. Allowing production to fall back to a no-op provider without a key while encryption is enabled lets deployments with plaintext fallback continue writing sensitive fields unencrypted. A warning period leaves that path open. Configure the existing key or Vault before deployment as described in [Upgrade Notes](UPGRADE_NOTES.md#production-tenant-encryption-10176). Named maintainer acknowledgment is pending and required before merge.
+STABLE KMS startup safety change. Named maintainer approval pending. [Security exception](UPGRADE_NOTES.md#production-tenant-encryption-10176)
