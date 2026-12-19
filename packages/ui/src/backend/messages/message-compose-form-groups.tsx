@@ -307,7 +307,7 @@ function ReplyModeFields({ compose }: ComposeProps) {
 function MessageAttachments({ compose }: ComposeProps) {
   if (!compose.showAttachmentSection) return null
 
-  const noPermissionNotice = compose.attachmentManageDenied ? (
+  const noPermissionNotice = compose.attachmentUploadDenied ? (
     <div
       data-testid="messages-attachments-no-permission"
       className="rounded-md border border-dashed border-border/70 px-4 py-3 text-sm text-muted-foreground"

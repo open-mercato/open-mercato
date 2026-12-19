@@ -94,7 +94,7 @@ export type UseMessageComposeResult = {
   attachmentRecordId: string
   showAttachmentSection: boolean
   canManageAttachments: boolean
-  attachmentManageDenied: boolean
+  attachmentUploadDenied: boolean
   attachmentViewDenied: boolean
   attachmentsModuleEnabled: boolean | null
   recipientIds: string[]
@@ -892,7 +892,7 @@ export function useMessageCompose({
     attachmentRecordId,
     showAttachmentSection,
     canManageAttachments,
-    attachmentManageDenied: attachmentUploadDenied,
+    attachmentUploadDenied,
     attachmentViewDenied,
     attachmentsModuleEnabled,
     recipientIds,

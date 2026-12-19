@@ -100,6 +100,14 @@ type SalesDocumentRow = {
   updatedAt?: string | null
 }
 
+function formatDocumentRowDate(row: Pick<SalesDocumentRow, 'date' | 'dateIsPlacedAt'>, locale: string): string {
+  const { date, dateIsPlacedAt } = row
+  if (!date) return ''
+  return (dateIsPlacedAt
+    ? formatDisplayDate(toUtcDateInputValue(date), locale)
+    : formatDisplayDate(date, locale)) ?? ''
+}
+
 const PAGE_SIZE = 20
 
 // Not a uuid on purpose: the API drops non-uuid entries from channelIds, so a leak of this sentinel
@@ -763,19 +771,10 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       accessorKey: 'date',
       header: t('sales.documents.list.table.date', 'Date'),
       meta: {
-        tooltipContent: (row: SalesDocumentRow) => {
-          const { date, dateIsPlacedAt } = row
-          const formatted = dateIsPlacedAt
-            ? formatDisplayDate(toUtcDateInputValue(date), locale)
-            : date && formatDisplayDate(date, locale)
-          return formatted || undefined
-        },
+        tooltipContent: (row: SalesDocumentRow) => formatDocumentRowDate(row, locale) || undefined,
       },
       cell: ({ row }) => {
-        const { date, dateIsPlacedAt } = row.original
-        const displayDate = dateIsPlacedAt
-          ? formatDisplayDate(toUtcDateInputValue(date), locale)
-          : date && formatDisplayDate(date, locale)
+        const displayDate = formatDocumentRowDate(row.original, locale)
         return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
       },
     },

@@ -65,7 +65,7 @@ test('TC-SALES-11810: sales orders and quotes Date column renders one consistent
 
     // Verify orders list Date column has no time suffix on either placedAt or createdAt rows
     await page.goto('/backend/sales/orders')
-    await page.getByPlaceholder(/Szukaj|Search/i).first().fill(prefix)
+    await page.getByRole('main').getByPlaceholder(/Szukaj|Search/i).first().fill(prefix)
     await expect(page.getByRole('table').getByText(prefix)).toHaveCount(2, { timeout: 20_000 })
 
     const orderDateCells = await page.locator('tbody tr').evaluateAll((rows) =>
@@ -92,7 +92,7 @@ test('TC-SALES-11810: sales orders and quotes Date column renders one consistent
 
     // Verify quotes list Date column uses the exact same date-only format
     await page.goto('/backend/sales/quotes')
-    await page.getByPlaceholder(/Szukaj|Search/i).first().fill(prefix)
+    await page.getByRole('main').getByPlaceholder(/Szukaj|Search/i).first().fill(prefix)
     await expect(page.getByRole('table').getByText(prefix)).toHaveCount(1, { timeout: 20_000 })
 
     const quoteRows = await page.locator('tbody tr').evaluateAll((rows) =>
