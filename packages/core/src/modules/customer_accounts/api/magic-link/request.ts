@@ -16,6 +16,7 @@ import {
   customerMagicLinkIpRateLimitConfig,
 } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
 import { readNormalizedEmailFromJsonRequest } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import { sendCustomerMagicLinkEmail } from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmails'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -60,6 +61,7 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  await requireCustomerPortalEnabled(container, tenantId)
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
 
@@ -92,7 +94,7 @@ const successSchema = z.object({ ok: z.literal(true) })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Request magic link login',
-  description: 'Sends a magic link to the customer email. Always returns 200 to prevent enumeration.',
+  description: 'Sends a magic link to the customer email. When the customer portal is enabled, the response is independent of account existence.',
   tags: ['Customer Authentication'],
   requestBody: {
     schema: magicLinkRequestSchema,
@@ -102,6 +104,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Request accepted', schema: successSchema },
   ],
   errors: [
+    { status: 403, description: 'Customer portal is disabled', schema: z.object({ ok: z.literal(false), error: z.string() }) },
     { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
   ],
 }
