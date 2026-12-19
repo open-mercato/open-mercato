@@ -503,6 +503,16 @@ export function createPasswordHasher(
       const matchingKey = profile ? verificationProfileKey(profile) : null
       let found = false
       let matched = false
+      let busyError: PasswordHasherBusyError | null = null
+      const reportFailure = () => {
+        try {
+          getTelemetryRuntime()?.reportError(new Error('[internal] Scheduled password verification failed'), {
+            module: 'shared', code: 'shared.password_hash_verification_failed',
+          })
+        } catch {
+          return
+        }
+      }
       for (const [index, slot] of schedule.profiles.entries()) {
         const real = matchingKey === verificationProfileKey(slot)
         const encoded = real && storedHash ? storedHash : dummies[index].hash
@@ -512,12 +522,9 @@ export function createPasswordHasher(
             ? await bcryptCompare(password, encoded)
             : await (await getArgon2()).verify(encoded, password)
           if (real) matched = result
-        } catch {
-          try {
-            getTelemetryRuntime()?.reportError(new Error('[internal] Scheduled password verification failed'), {
-              module: 'shared', code: 'shared.password_hash_verification_failed',
-            })
-          } catch {}
+        } catch (error) {
+          if (isPasswordHasherBusyError(error)) busyError ??= error
+          else reportFailure()
         }
       }
       if (!found && profile && storedHash) {
@@ -529,10 +536,13 @@ export function createPasswordHasher(
           matched = profile.algorithm === 'bcrypt'
             ? await bcryptCompare(password, storedHash)
             : await (await getArgon2()).verify(storedHash, password)
-        } catch {
+        } catch (error) {
+          if (isPasswordHasherBusyError(error)) busyError ??= error
+          else reportFailure()
           matched = false
         }
       }
+      if (busyError) throw busyError
       return matched
     })
   }
