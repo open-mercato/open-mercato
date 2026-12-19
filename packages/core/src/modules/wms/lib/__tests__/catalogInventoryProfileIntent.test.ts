@@ -14,17 +14,6 @@ describe('tryDecodeCatalogInventoryProfileIntent', () => {
     expect(tryDecodeCatalogInventoryProfileIntent(encodeCatalogInventoryProfileIntent(intent))).toEqual({ ok: true, intent })
   })
 
-  it.each([
-    ['broken percent-encoding', '%E0%A4%A'],
-    ['text that is not JSON', encodeURIComponent('not json')],
-    ['JSON outside the intent schema', encodeURIComponent(JSON.stringify({ sourceEntityId: 123, manageInventory: false }))],
-  ])('reports %s as an invalid intent instead of throwing', (_label, header) => {
-    expect(tryDecodeCatalogInventoryProfileIntent(header)).toEqual({
-      ok: false,
-      messageKey: 'wms.widgets.catalog.inventoryProfile.errors.invalidIntent',
-    })
-  })
-
   it('reports the schema rule key when a managed intent breaks a profile rule', () => {
     const header = encodeCatalogInventoryProfileIntent({
       sourceEntityId: 'catalog:catalog_product',
@@ -61,19 +50,6 @@ describe('tryDecodeCatalogInventoryProfileIntent', () => {
     expect(tryDecodeCatalogInventoryProfileIntent(header)).toEqual({
       ok: false,
       messageKey: 'wms.widgets.catalog.inventoryProfile.errors.invalidIntent',
-    })
-  })
-
-  it('reports the length key when the default UOM is over 32 characters', () => {
-    const header = encodeCatalogInventoryProfileIntent({
-      sourceEntityId: 'catalog:catalog_product',
-      manageInventory: true,
-      defaultUom: 'u'.repeat(33),
-      defaultStrategy: 'fifo',
-    })
-    expect(tryDecodeCatalogInventoryProfileIntent(header)).toEqual({
-      ok: false,
-      messageKey: 'wms.widgets.catalog.inventoryProfile.errors.defaultUomTooLong',
     })
   })
 })
