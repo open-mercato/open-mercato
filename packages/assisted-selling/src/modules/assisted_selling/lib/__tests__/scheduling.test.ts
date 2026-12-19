@@ -17,7 +17,7 @@ function schedulerContainer(register: jest.Mock, hasScheduler = true) {
   return {
     hasRegistration: (name: string) => name === 'schedulerService' && hasScheduler,
     resolve: (name: string) => {
-      if (name === 'schedulerService') return { register }
+      if (name === 'schedulerService') return { ensureModuleSchedule: register }
       throw new Error(`[internal] unexpected dependency ${name}`)
     },
   } as unknown as AppContainer

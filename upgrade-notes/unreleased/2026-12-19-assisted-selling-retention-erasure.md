@@ -16,7 +16,7 @@ No database migration.
     --tenant <tenantId> \
     --organization <organizationId>
   ```
-  The action is idempotent: it reuses the two schedules when they already exist.
+  The action is idempotent. Running it again, or creating the organization again after a failed setup, keeps a schedule an operator paused or re-timed. It fails, and is not recorded as done, when the scheduler service is missing.
 - **What the sweeps do:** an open conversation with no activity for the store's `idle_close_days` (default 30) is closed with reason `idle`. A conversation closed longer than the store's `conversation_retention_days` (default 365) is erased: messages and participants are deleted, the thread is soft-deleted, and proposal rows stay with `rejection_reason` cleared.
 - **Erasure triggers:** a purged basket (`cart.cart.purged`, `kind: basket`) and a deleted portal user (`customer_accounts.user.deleted`) erase that buyer's conversations; a deleted staff user (`auth.user.deleted`) clears the rep name on that user's participant rows across the tenant and keeps the actor id. A privacy erasure request for a portal user, a customer person or a staff user now runs through the `assisted_selling.conversations` class (`capabilities: ['export', 'erase']`).
 - **Known limit:** `customer_accounts.user.deleted` is not a persistent event. If the app stops between the portal-user delete and the subscriber run, that buyer's conversations stay until the retention sweep erases them (#13309).

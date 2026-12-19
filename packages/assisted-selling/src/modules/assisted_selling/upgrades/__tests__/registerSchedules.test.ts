@@ -22,7 +22,7 @@ function makeContext(options: { hasScheduler?: boolean; register?: jest.Mock } =
   const container = {
     hasRegistration: (name: string) => name === 'schedulerService' && (options.hasScheduler ?? true),
     resolve: (name: string) => {
-      if (name === 'schedulerService') return { register }
+      if (name === 'schedulerService') return { ensureModuleSchedule: register }
       throw new Error(`[internal] unexpected dependency ${name}`)
     },
   }
@@ -66,9 +66,9 @@ describe('assisted_selling.register-schedules upgrade action', () => {
     expect(register).toHaveBeenCalledTimes(2)
   })
 
-  it('does nothing without the scheduler module', async () => {
+  it('fails without the scheduler service so the action is not recorded as done', async () => {
     const { context, register } = makeContext({ hasScheduler: false })
-    await expect(action.run(context)).resolves.toBeUndefined()
+    await expect(action.run(context)).rejects.toThrow('schedulerService is not registered')
     expect(register).not.toHaveBeenCalled()
   })
 

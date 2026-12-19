@@ -56,6 +56,18 @@ describe('eraseAssistedSellingThread', () => {
     expect(store.em.transactional).toHaveBeenCalledTimes(1)
   })
 
+  it('leaves a proposal without a rejection reason untouched so its updated_at does not move', async () => {
+    const store = createConversationStore({
+      threads: [thread(OPEN)],
+      proposals: [proposal('p1', OPEN), proposal('p3', OPEN, { rejectionReason: null, status: 'published' })],
+    })
+    const before = store.rows(AssistedSellingProposal).find((row) => row.id === 'p3')!.updatedAt
+    await eraseAssistedSellingThread(store.em, SCOPE, OPEN)
+    const after = Object.fromEntries(store.rows(AssistedSellingProposal).map((row) => [row.id, row]))
+    expect(after.p1).toMatchObject({ rejectionReason: null })
+    expect(after.p3.updatedAt).toEqual(before)
+  })
+
   it('keeps the closed_at of a thread that was already closed and reports no close', async () => {
     const store = seed()
     expect(await eraseAssistedSellingThread(store.em, SCOPE, CLOSED)).toEqual({ erased: true, closedOpenThread: false })

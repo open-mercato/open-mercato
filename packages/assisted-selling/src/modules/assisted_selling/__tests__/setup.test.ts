@@ -69,7 +69,7 @@ describe('assisted_selling schedule registration in setup (§5.10, #8462)', () =
   function setupContext(register: jest.Mock | null): InitSetupContext {
     const container = {
       hasRegistration: (name: string) => name === 'schedulerService' && register !== null,
-      resolve: () => ({ register }),
+      resolve: () => ({ ensureModuleSchedule: register }),
     } as unknown as AppContainer
     return { ...scope, em: {} as EntityManager, container } as InitSetupContext
   }

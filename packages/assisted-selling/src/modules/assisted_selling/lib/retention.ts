@@ -52,7 +52,7 @@ export async function eraseAssistedSellingThread(
 
     await tx.nativeDelete(AssistedSellingMessage, { ...where, threadId })
     await tx.nativeDelete(AssistedSellingParticipant, { ...where, threadId })
-    await tx.nativeUpdate(AssistedSellingProposal, { ...where, threadId }, { rejectionReason: null, updatedAt: now })
+    await tx.nativeUpdate(AssistedSellingProposal, { ...where, threadId, rejectionReason: { $ne: null } }, { rejectionReason: null, updatedAt: now })
     return { erased: true, closedOpenThread: closedOpen > 0 }
   })
 }

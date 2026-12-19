@@ -32,7 +32,7 @@ export type AssistedSellingScheduleRegistration = {
 }
 
 type SchedulerServiceLike = {
-  register: (registration: AssistedSellingScheduleRegistration, options?: AssistedSellingScheduleTransactionOptions) => Promise<void>
+  ensureModuleSchedule: (registration: AssistedSellingScheduleRegistration, options?: AssistedSellingScheduleTransactionOptions) => Promise<void>
 }
 
 export function idleCloseScheduleId(organizationId: string): string {
@@ -90,8 +90,8 @@ async function registerOnce(
   let lastError: unknown = null
   for (let attempt = 0; attempt <= delays.length; attempt += 1) {
     try {
-      if (options) await scheduler.register(registration, options)
-      else await scheduler.register(registration)
+      if (options) await scheduler.ensureModuleSchedule(registration, options)
+      else await scheduler.ensureModuleSchedule(registration)
       return null
     } catch (error) {
       lastError = error
@@ -104,9 +104,9 @@ async function registerOnce(
 
 /**
  * Registers the idle-close and retention schedules of one organization (spec §5.10, I5). Returns
- * false when the scheduler module is not enabled. Stable ids make every call an upsert. Without a
- * caller transaction each registration is retried with a short backoff; inside one it is tried
- * once. Every registration is attempted, then an AggregateError carries the failures.
+ * false when the scheduler module is not enabled. Stable ids and `ensureModuleSchedule` make a
+ * repeated call keep an operator's pause and cadence. Without a caller transaction each
+ * registration is retried with a short backoff; inside one it is tried once. Every registration is attempted, then an AggregateError carries the failures.
  */
 export async function registerAssistedSellingSchedules(
   container: AppContainer | undefined,

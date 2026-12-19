@@ -36,7 +36,8 @@ export const integrationMeta = {
 /**
  * TC-ASSIST-004: erasure triggers of selling conversations (spec §5.10, step AS6).
  * - Deleting a staff user clears the name on every rep participant row of that user in every
- *   organization of the tenant, keeps the actor id, and leaves another tenant's rows alone.
+ *   organization of the tenant and keeps the actor id. A row with the same actor id in another
+ *   tenant (a DB fixture: the id cannot exist there otherwise) keeps its name.
  * - Deleting a portal user erases the user's threads: the thread is soft-deleted and closed,
  *   messages and participants are gone, a proposal row stays with its rejection reason cleared,
  *   and a thread of another buyer in the same organization is untouched.
@@ -102,15 +103,36 @@ async function listIds(request: APIRequestContext, token: string): Promise<strin
 
 type ParticipantRow = { id: string; thread_id: string; actor_id: string | null; display_name: string | null; organization_id: string };
 
-async function repParticipants(actorId: string): Promise<ParticipantRow[]> {
+async function repParticipants(actorId: string, tenantId: string): Promise<ParticipantRow[]> {
   return withClient(async (client) => {
     const { rows } = await client.query<ParticipantRow>(
       `select id, thread_id, actor_id, display_name, organization_id from assisted_selling_participants
-        where actor_type = 'rep' and actor_id = $1 order by organization_id`,
-      [actorId],
+        where actor_type = 'rep' and actor_id = $1 and tenant_id = $2 order by organization_id`,
+      [actorId, tenantId],
     );
     return rows;
   });
+}
+
+async function insertForeignRepParticipant(threadId: string, actorId: string, displayName: string): Promise<string> {
+  return withClient(async (client) => {
+    const { rows } = await client.query<{ id: string }>(
+      `insert into assisted_selling_participants
+         (id, organization_id, tenant_id, thread_id, actor_type, actor_id, display_name, joined_at, presence_state, created_at, updated_at)
+       select gen_random_uuid(), organization_id, tenant_id, id, 'rep', $2, $3, now(), 'absent', now(), now()
+         from assisted_selling_threads where id = $1
+       returning id`,
+      [threadId, actorId, displayName],
+    );
+    return rows[0].id;
+  });
+}
+
+async function participantName(participantId: string): Promise<string | null | undefined> {
+  return withClient(async (client) => (await client.query<{ display_name: string | null }>(
+    `select display_name from assisted_selling_participants where id = $1`,
+    [participantId],
+  )).rows[0]?.display_name);
 }
 
 async function threadState(threadId: string) {
@@ -265,35 +287,27 @@ test('TC-ASSIST-004: staff and portal user deletion erase selling conversations'
     });
 
     await test.step('deleting a staff user clears the rep name in every organization and keeps the actor id', async () => {
-      const before = await repParticipants(rep!.userId);
+      const foreignName = `QA Other Tenant Rep ${stamp}`;
+      const foreignParticipantId = await insertForeignRepParticipant(homeThreadId!, rep!.userId, foreignName);
+      const before = await repParticipants(rep!.userId, tenantId);
       expect(before.map((row) => row.thread_id).sort()).toEqual([repThreadA, repThreadB, otherBuyerThread].sort());
       expect(new Set(before.map((row) => row.organization_id))).toEqual(new Set([organizationId, otherOrganizationId]));
       for (const row of before) expect(row.display_name).toBeTruthy();
-      const homeBefore = await withClient(async (client) => (await client.query<{ display_name: string | null }>(
-        `select display_name from assisted_selling_participants where thread_id = $1`,
-        [homeThreadId],
-      )).rows);
-      expect(homeBefore[0]?.display_name).toBeTruthy();
 
       await deleteUserIfExists(request, superadminToken, rep!.userId);
       repDeleted = true;
 
       await expect.poll(async () => {
         await drainEvents();
-        return (await repParticipants(rep!.userId)).filter((row) => row.display_name !== null).length;
+        return (await repParticipants(rep!.userId, tenantId)).filter((row) => row.display_name !== null).length;
       }, POLL).toBe(0);
-      const after = await repParticipants(rep!.userId);
+      const after = await repParticipants(rep!.userId, tenantId);
       expect(after.map((row) => row.id).sort()).toEqual(before.map((row) => row.id).sort());
       for (const row of after) expect(row.actor_id).toBe(rep!.userId);
       for (const threadId of [repThreadA, repThreadB]) {
         expect(await threadState(threadId)).toMatchObject({ status: 'open', deleted: false, messages: 1 });
       }
-
-      const homeAfter = await withClient(async (client) => (await client.query<{ display_name: string | null }>(
-        `select display_name from assisted_selling_participants where thread_id = $1`,
-        [homeThreadId],
-      )).rows);
-      expect(homeAfter[0]?.display_name, 'another tenant keeps its rep names').toBe(homeBefore[0]?.display_name);
+      expect(await participantName(foreignParticipantId), 'a row with the same actor id in another tenant keeps its name').toBe(foreignName);
     });
   } finally {
     await deleteConversationRows({ tenantId: tenantActor?.tenantId ?? null, cartIds });

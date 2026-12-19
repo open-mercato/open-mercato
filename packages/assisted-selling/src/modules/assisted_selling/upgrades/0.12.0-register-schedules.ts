@@ -12,6 +12,7 @@ export default defineUpgradeAction({
   async run({ container, em, tenantId, organizationId, deferAfterCommit }) {
     const { registerAssistedSellingSchedules } = await import('../lib/scheduling')
     const options = deferAfterCommit ? { em, afterCommit: deferAfterCommit } : undefined
-    await registerAssistedSellingSchedules(container, { tenantId, organizationId }, options)
+    const registered = await registerAssistedSellingSchedules(container, { tenantId, organizationId }, options)
+    if (!registered) throw new Error('[internal] [assisted_selling] schedulerService is not registered; no schedules were registered')
   },
 })
