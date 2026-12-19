@@ -54,7 +54,7 @@ test.describe('TC-CART-APR-01: requiresApproval follows the goods gross in GET /
       actor = await createSecondTenantCartActor(request, superadminToken, stamp);
       store = await createCartStorefrontFixture(request, actor.token);
       for (const label of ['apr-a', 'apr-b']) {
-        products.push(await createCartProductFixture(request, actor.token, { stamp, label, salesChannelId: store.salesChannelId }));
+        products.push(await createCartProductFixture(request, actor.token, { stamp, label, salesChannelId: store.salesChannelId, grossPrice: { unitPriceGross: 12, taxRate: 20 } }));
       }
       groupId = await createCustomerGroupFixture(request, actor.token, {
         code: `qa-cart-apr-${stamp}`,
@@ -81,7 +81,7 @@ test.describe('TC-CART-APR-01: requiresApproval follows the goods gross in GET /
           cartToken: cart.token,
           body: { productId: product.productId, quantity: '1' },
         });
-        expect(response.status, response.text).toBe(200);
+        expect(response.status, response.text).toBe(201);
         return response.body as CartEnvelope;
       };
 
