@@ -472,6 +472,13 @@ export const asnReceiveLineSchema = scopedSchema
         message: 'target_received_qty_required',
       })
     }
+    if (value.qcStatus === 'failed' && !value.rejectionReason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rejectionReason'],
+        message: 'rejection_reason_required',
+      })
+    }
   })
 
 export const asnCloseSchema = scopedSchema.extend({
@@ -616,6 +623,13 @@ export const scanReceiveSchema = scopedSchema
         code: z.ZodIssueCode.custom,
         path: ['targetReceivedQty'],
         message: 'target_received_qty_required',
+      })
+    }
+    if (value.qcStatus === 'failed' && !value.rejectionReason) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rejectionReason'],
+        message: 'rejection_reason_required',
       })
     }
   })

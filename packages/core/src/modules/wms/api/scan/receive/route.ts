@@ -109,7 +109,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive ASN line from scanned location/lot codes',
       description:
-        'Resolves scanned location and optional lot codes, then executes the same command as POST /api/wms/asns/:id/receive. The authenticated session provides the organization. Both QC outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed.',
+        'Resolves scanned location and optional lot codes, then executes the same command as POST /api/wms/asns/:id/receive. The authenticated session provides the organization. Both QC outcomes require absolute targetReceivedQty, and a QC-failed receipt requires a non-blank rejectionReason. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed.',
       requestBody: { contentType: 'application/json', schema: scanReceiveSchema },
       responses: [{ status: 200, description: 'ASN line received', schema: successSchema }],
       errors: [
