@@ -21,12 +21,12 @@
 | 1 | 1.3 | credit.limit_exceeded notification type and helper with the Credit-tab link | inline | done | `a4cf2a01b4` |
 | 1 | 1.4 | Limit-exceeded subscriber with zod payload, scope check and rethrow | inline | done | `19ce94afbf` |
 | 1 | 1.5 | Credit exposure audit worker with the one-statement drift query | inline | done | `41e4cf33ff` |
-| 2 | 2.1 | Audit schedule registration in the shared helper, seedDefaults and onOrganizationCreated | inline | done | pending |
-| 2 | 2.2 | Organization-scoped upgrade action customer_groups.register-credit-exposure-audit-schedule | inline | done | pending |
-| 2 | 2.3 | Real-Postgres credit exposure audit suite | inline | done | pending |
-| 2 | 2.4 | Playwright TC-CGRP-040 audit schedule per organization | inline | done | pending |
-| 3 | 3.1 | Docs: notification registry row and count, upgrade-notes fragment | inline | done | pending |
-| 3 | 3.2 | Spec changelog: CG5a implemented | inline | done | pending |
+| 2 | 2.1 | Audit schedule registration in the shared helper, seedDefaults and onOrganizationCreated | inline | done | `b1ca3246ce` |
+| 2 | 2.2 | Organization-scoped upgrade action customer_groups.register-credit-exposure-audit-schedule | inline | done | `c8b1edc16e` |
+| 2 | 2.3 | Real-Postgres credit exposure audit suite | inline | done | `f48bd47a29` |
+| 2 | 2.4 | Playwright TC-CGRP-040 audit schedule per organization | inline | done | `0ea37bec84` |
+| 3 | 3.1 | Docs: notification registry row and count, upgrade-notes fragment | inline | done | `28543e5537` |
+| 3 | 3.2 | Spec changelog: CG5a implemented | inline | done | `aa83c3a5ee` |
 
 ## Goal
 

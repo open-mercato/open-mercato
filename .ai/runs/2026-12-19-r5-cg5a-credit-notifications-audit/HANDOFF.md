@@ -1,23 +1,23 @@
 # Handoff — 2026-12-19-r5-cg5a-credit-notifications-audit
 
-**Last updated:** 2026-12-19T18:36:05Z
+**Last updated:** 2026-12-19T19:06:29Z
 **Branch:** feat/r5-cg5a-credit-notifications-audit
 **PR:** https://github.com/open-mercato/open-mercato/pull/13351 (draft)
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** 41e4cf33ff — feat(customer_groups): audit credit exposure against the ledger per organization
+**Current phase/step:** final gate
+**Last commit:** aa83c3a5ee — docs(customer_groups): record CG5a in the spec changelog
 
 ## What just happened
-- Phase 1 landed: spec amendment, shared lookups, notification type + helper, subscriber, audit worker. Checkpoint 1 green.
+- Phases 2 and 3 landed: audit schedule (seedDefaults + onOrganizationCreated), 0.12.0 organization-scoped upgrade action, real-PG audit suite, TC-CGRP-040, docs registry row, upgrade-notes fragment, spec changelog. Checkpoint 2 green.
 
 ## Next concrete action
-- Step 2.1: audit schedule in `lib/scheduling.ts`, `onOrganizationCreated`, `optionalRequires.scheduler` text, scheduling tests.
+- Final gate (validation.commands with --force), TC-CGRP-040 + TC-CGRP-039 one-shot ephemeral, browser QA, then om-auto-review-pr --autofix.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown (not started yet)
-- Browser / UI checks: deferred to final gate
+- Dev runtime runnable: ephemeral integration runtime only (own database); never the shared DB
+- Browser / UI checks: final gate
 - Database/migration state: clean (no migration)
 
 ## Worktree

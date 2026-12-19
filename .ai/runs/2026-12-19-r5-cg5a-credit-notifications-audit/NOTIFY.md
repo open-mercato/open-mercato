@@ -15,3 +15,8 @@
 - Steps 1.1–1.5 done; customer-groups unit 961 pass, typecheck, generate, money, i18n sync green.
 - Decision: amounts are rendered from the parsed `MoneySnapshot.amount` (the `snapshotMoney` string, e.g. `10000`), as CG8 does; the audit renders `snapshotMoney` of its computed exposure and the account limit so both callers show the same form.
 - Decision: the `sourceType: 'order'` rule lives in `createCreditLimitExceededNotification` (the subscriber forwards sourceType/sourceId, f60f629db5), so the subscriber sends nothing for a reinstatement.
+
+## 2026-12-19T19:06:29Z — checkpoint 2
+- Steps 2.1–3.2 done; customer-groups unit 974 + PG 80 pass, core compat/eligibility/decoupling 508 pass, docs registry 7/7, coupling, money, i18n green.
+- Decision: TC-CGRP-040 waits up to 120 s for `onOrganizationCreated` (persistent subscriber), as TC-CHANNEL-API-012 does.
+- Decision: the upgrade action registers with `{ em, afterCommit }` only when the runner supplies `deferAfterCommit`, otherwise plain `register`, mirroring #13242.
