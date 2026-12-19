@@ -20,8 +20,8 @@
 | 1 | 1.2 | ecommerce: optional settings.shipping (validators + mergeStoreSettings + tests) | inline | done | 6362aa63dd |
 | 1 | 1.3 | wms: getPrimaryWarehouseAddress and the wmsWarehouseLookupService DI key | inline | done | 6e4d5bc8dd |
 | 1 | 1.4 | checkout plumbing: @open-mercato/cache dependency, constants, rate-limit config, delivery_unavailable, i18n | inline | done | 0fe1b4208d |
-| 1 | 1.5 | checkout lib/deliveryAddress.ts: §5.3 address mapping and cache hashes | inline | done | (next commit) |
-| 2 | 2.1 | checkout lib/deliveryRateQuote.ts: computeDeliveryOptions; store context on resolveCurrentSession | inline | todo | — |
+| 1 | 1.5 | checkout lib/deliveryAddress.ts: §5.3 address mapping and cache hashes | inline | done | 1c9863513a |
+| 2 | 2.1 | checkout lib/deliveryRateQuote.ts: computeDeliveryOptions; store context on resolveCurrentSession | inline | done | (next commit) |
 | 2 | 2.2 | checkout lib/deliveryRateCache.ts: best-effort 5-minute cache | inline | todo | — |
 | 2 | 2.3 | Route GET /api/checkout/sessions/current/delivery-options with openapi and tests | inline | todo | — |
 | 2 | 2.4 | Integration spec TC-CHKT-057, upgrade-notes fragment, spec changelog v2.4.18 | inline | todo | — |
@@ -61,6 +61,9 @@ POST /sessions/current/delivery, quoted_totals, §5.2 invalidation, delivery pro
 - D12. Link flat-rate columns and their migration leave the card (D-CH2a-2).
 - D13. Upgrade notes are a fragment under `upgrade-notes/unreleased/`.
 - D14. Nothing touches the step machine; no session-status gate on the GET.
+- D15. `computeDeliveryOptions(container, { session, storeContext })` takes no translator: the flat-rate option carries `labelKey`, and the route translates it when the response is built, so the cache never holds a translated label (the prompt lists the translator as an input and also forbids a cached translation; the second wins).
+- D16. `resolveRequestStoreScope` now delegates to a new `resolveRequestStoreContext`, which `resolveCurrentSession` calls once and returns as the additive `storeContext` field; the 404 rule is unchanged.
+- D17. A carrier rate with a negative, non-finite or missing amount or service code is dropped with a warning; providers are deduplicated by `providerKey`; a failed `isEnabled` read skips that provider.
 
 ## Audit findings carried (spec-level audit on main)
 

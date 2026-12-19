@@ -1,0 +1,382 @@
+/** @jest-environment node */
+const mockGetAllIntegrations = jest.fn()
+jest.mock('@open-mercato/shared/modules/integrations/types', () => ({
+  getAllIntegrations: () => mockGetAllIntegrations(),
+}))
+
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
+import type { CheckoutSessionAddress } from '../../data/validators'
+import {
+  CHECKOUT_FLAT_RATE_LABEL_KEY,
+  computeDeliveryOptions,
+  type DeliveryQuoteSession,
+  type QuotedDeliveryOption,
+} from '../deliveryRateQuote'
+
+const TENANT_ID = 'tenant-1'
+const ORG_ID = 'org-1'
+const STORE_ID = 'store-1'
+
+const DECIMAL_PLACES: Record<string, number> = { EUR: 2, USD: 2, PLN: 2, JPY: 0, KWD: 3 }
+
+const shippingAddress: CheckoutSessionAddress = {
+  addressLine1: 'ul. Marszałkowska 10',
+  city: 'Warszawa',
+  postalCode: '00-001',
+  country: 'PL',
+}
+
+const warehouseAddress = { addressLine1: 'ul. Długa 1', city: 'Kraków', postalCode: '31-147', country: 'PL' }
+
+type ContainerOptions = {
+  carrierRates?: Record<string, unknown>
+  shippingCarrierService?: unknown
+  wmsWarehouseLookupService?: unknown
+  integrationStateService?: unknown
+  enabledIntegrations?: string[]
+  currencyPrecisionService?: unknown
+}
+
+function makeContainer(options: ContainerOptions = {}) {
+  const calculateRates = jest.fn(async (input: { providerKey: string }) => {
+    const entry = options.carrierRates?.[input.providerKey]
+    if (entry instanceof Error) throw entry
+    return entry ?? []
+  })
+  const getPrimaryWarehouseAddress = jest.fn(async () => warehouseAddress)
+  const enabled = new Set(options.enabledIntegrations ?? ['carrier_inpost', 'carrier_mock'])
+  const isEnabled = jest.fn(async (integrationId: string) => enabled.has(integrationId))
+  const registrations: Record<string, unknown> = {
+    shippingCarrierService: 'shippingCarrierService' in options ? options.shippingCarrierService : { calculateRates },
+    wmsWarehouseLookupService:
+      'wmsWarehouseLookupService' in options ? options.wmsWarehouseLookupService : { getPrimaryWarehouseAddress },
+    integrationStateService: 'integrationStateService' in options ? options.integrationStateService : { isEnabled },
+    currencyPrecisionService:
+      'currencyPrecisionService' in options
+        ? options.currencyPrecisionService
+        : {
+            getCurrency: async ({ code }: { code: string }) =>
+              code in DECIMAL_PLACES ? { code, decimalPlaces: DECIMAL_PLACES[code], symbol: null } : null,
+            getDecimalPlaces: async ({ code }: { code: string }) => DECIMAL_PLACES[code] ?? null,
+          },
+  }
+  return {
+    calculateRates,
+    getPrimaryWarehouseAddress,
+    isEnabled,
+    container: {
+      resolve: jest.fn((name: string) => {
+        if (registrations[name] === undefined) {
+          const error = new Error(`Could not resolve '${name}'.`)
+          error.name = 'AwilixResolutionError'
+          throw error
+        }
+        return registrations[name]
+      }),
+    },
+  }
+}
+
+function makeSession(overrides: Partial<DeliveryQuoteSession> = {}): DeliveryQuoteSession {
+  return {
+    id: 'session-1',
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    storeId: STORE_ID,
+    currencyCode: 'PLN',
+    shippingAddress,
+    ...overrides,
+  }
+}
+
+function storeContext(shipping: unknown, storeId = STORE_ID) {
+  return { store: { id: storeId, settings: { shipping } }, channel: null, tenantId: TENANT_ID, organizationId: ORG_ID }
+}
+
+const plnFlatRate = storeContext({ flatRate: { amount: '14.90', currencyCode: 'PLN' }, taxRate: '23' })
+
+function rate(overrides: Record<string, unknown> = {}) {
+  return { serviceCode: 'locker', serviceName: 'Paczkomat', amount: 12.99, currencyCode: 'PLN', estimatedDays: 2, ...overrides }
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockGetAllIntegrations.mockReturnValue([
+    { id: 'carrier_inpost', title: 'InPost', hub: 'shipping_carriers', providerKey: 'inpost' },
+    { id: 'carrier_mock', title: 'Mock', hub: 'shipping_carriers', providerKey: 'mock_carrier' },
+    { id: 'gateway_stripe', title: 'Stripe', hub: 'payment_gateways', providerKey: 'stripe' },
+  ])
+})
+
+describe('computeDeliveryOptions (§5.3)', () => {
+  it('returns carrier rates from every enabled shipping integration, quoted with the default parcel', async () => {
+    const { container, calculateRates } = makeContainer({
+      carrierRates: { inpost: [rate()], mock_carrier: [rate({ serviceCode: 'standard', serviceName: 'Mock Standard', amount: 9 })] },
+    })
+
+    const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(options).toEqual<QuotedDeliveryOption[]>([
+      {
+        deliveryMethodCode: 'inpost:locker',
+        providerKey: 'inpost',
+        serviceCode: 'locker',
+        label: 'Paczkomat',
+        labelKey: null,
+        cost: '12.99',
+        currencyCode: 'PLN',
+        estimatedDays: 2,
+        source: 'carrier',
+        taxRate: '23',
+      },
+      {
+        deliveryMethodCode: 'mock_carrier:standard',
+        providerKey: 'mock_carrier',
+        serviceCode: 'standard',
+        label: 'Mock Standard',
+        labelKey: null,
+        cost: '9.00',
+        currencyCode: 'PLN',
+        estimatedDays: 2,
+        source: 'carrier',
+        taxRate: '23',
+      },
+    ])
+    expect(calculateRates).toHaveBeenCalledTimes(2)
+    expect(calculateRates).toHaveBeenCalledWith({
+      providerKey: 'inpost',
+      origin: { line1: 'ul. Długa 1', city: 'Kraków', postalCode: '31-147', countryCode: 'PL' },
+      destination: { line1: 'ul. Marszałkowska 10', city: 'Warszawa', postalCode: '00-001', countryCode: 'PL' },
+      packages: [{ weightKg: 1, lengthCm: 30, widthCm: 20, heightCm: 10 }],
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+    })
+  })
+
+  it('falls back to the store flat rate when no provider is enabled', async () => {
+    const { container, calculateRates } = makeContainer({ enabledIntegrations: [] })
+
+    const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(options).toEqual<QuotedDeliveryOption[]>([
+      {
+        deliveryMethodCode: 'flat_rate',
+        providerKey: null,
+        serviceCode: null,
+        label: CHECKOUT_FLAT_RATE_LABEL_KEY,
+        labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY,
+        cost: '14.90',
+        currencyCode: 'PLN',
+        estimatedDays: null,
+        source: 'flat_rate',
+        taxRate: '23',
+      },
+    ])
+    expect(calculateRates).not.toHaveBeenCalled()
+  })
+
+  it('never calls a provider whose integration is not enabled', async () => {
+    const { container, calculateRates } = makeContainer({
+      enabledIntegrations: ['carrier_mock'],
+      carrierRates: { inpost: [rate()], mock_carrier: [rate({ serviceCode: 'standard' })] },
+    })
+
+    const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(calculateRates).toHaveBeenCalledTimes(1)
+    expect(calculateRates.mock.calls[0][0]).toMatchObject({ providerKey: 'mock_carrier' })
+    expect(options.map((option) => option.deliveryMethodCode)).toEqual(['mock_carrier:standard'])
+  })
+
+  it('calls no carrier without integrationStateService', async () => {
+    const { container, calculateRates } = makeContainer({ integrationStateService: undefined, carrierRates: { inpost: [rate()] } })
+
+    const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(calculateRates).not.toHaveBeenCalled()
+    expect(options.map((option) => option.source)).toEqual(['flat_rate'])
+  })
+
+  it('offers only the flat rate without wms, and when the warehouse lookup throws', async () => {
+    const withoutWms = makeContainer({ wmsWarehouseLookupService: undefined, carrierRates: { inpost: [rate()] } })
+    await expect(computeDeliveryOptions(withoutWms.container, { session: makeSession(), storeContext: plnFlatRate }))
+      .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
+    expect(withoutWms.calculateRates).not.toHaveBeenCalled()
+
+    const throwing = makeContainer({
+      wmsWarehouseLookupService: { getPrimaryWarehouseAddress: jest.fn(async () => { throw new Error('db down') }) },
+      carrierRates: { inpost: [rate()] },
+    })
+    await expect(computeDeliveryOptions(throwing.container, { session: makeSession(), storeContext: plnFlatRate }))
+      .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
+    expect(throwing.calculateRates).not.toHaveBeenCalled()
+  })
+
+  it('offers only the flat rate when the primary warehouse has no full address', async () => {
+    const { container, calculateRates } = makeContainer({
+      wmsWarehouseLookupService: { getPrimaryWarehouseAddress: jest.fn(async () => null) },
+      carrierRates: { inpost: [rate()] },
+    })
+
+    await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate }))
+      .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
+    expect(calculateRates).not.toHaveBeenCalled()
+  })
+
+  it('offers the flat rate without a carrier call or a warehouse read when the session has no complete shipping address', async () => {
+    for (const address of [null, { ...shippingAddress, postalCode: ' ' }]) {
+      const { container, calculateRates, getPrimaryWarehouseAddress } = makeContainer({ carrierRates: { inpost: [rate()] } })
+      await expect(
+        computeDeliveryOptions(container, { session: makeSession({ shippingAddress: address }), storeContext: plnFlatRate }),
+      ).resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
+      expect(calculateRates).not.toHaveBeenCalled()
+      expect(getPrimaryWarehouseAddress).not.toHaveBeenCalled()
+    }
+  })
+
+  it('falls back to the flat rate when every carrier fails, and skips only the failing one otherwise (R10)', async () => {
+    const allFail = makeContainer({ carrierRates: { inpost: new Error('timeout'), mock_carrier: new Error('500') } })
+    await expect(computeDeliveryOptions(allFail.container, { session: makeSession(), storeContext: plnFlatRate }))
+      .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
+
+    const oneFails = makeContainer({ carrierRates: { inpost: new Error('timeout'), mock_carrier: [rate({ serviceCode: 'standard' })] } })
+    const options = await computeDeliveryOptions(oneFails.container, { session: makeSession(), storeContext: plnFlatRate })
+    expect(options.map((option) => option.deliveryMethodCode)).toEqual(['mock_carrier:standard'])
+  })
+
+  it('answers 422 delivery_unavailable when neither a carrier rate nor a flat rate exists', async () => {
+    const { container } = makeContainer({ enabledIntegrations: [] })
+
+    await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: storeContext(undefined) }))
+      .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+  })
+
+  it('answers 422 without shipping_carriers and without a flat rate', async () => {
+    const { container } = makeContainer({ shippingCarrierService: undefined })
+
+    await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: null }))
+      .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+  })
+
+  describe('currency', () => {
+    it('drops a carrier rate in another currency and falls through to the flat rate', async () => {
+      const { container } = makeContainer({ carrierRates: { inpost: [rate({ currencyCode: 'EUR' })] } })
+
+      await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate }))
+        .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
+    })
+
+    it('keeps a matching carrier rate beside a mismatched one from another provider', async () => {
+      const { container } = makeContainer({
+        carrierRates: { inpost: [rate({ currencyCode: 'USD' })], mock_carrier: [rate({ serviceCode: 'standard', amount: 7.5 })] },
+      })
+
+      const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+      expect(options).toEqual([expect.objectContaining({ deliveryMethodCode: 'mock_carrier:standard', cost: '7.50' })])
+    })
+
+    it('answers 422 when every carrier rate is in another currency and there is no flat rate', async () => {
+      const { container } = makeContainer({ carrierRates: { inpost: [rate({ currencyCode: 'EUR' })] } })
+
+      await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: null }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+
+    it('drops a store flat rate in another currency', async () => {
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      await expect(
+        computeDeliveryOptions(container, {
+          session: makeSession(),
+          storeContext: storeContext({ flatRate: { amount: '9.99', currencyCode: 'EUR' } }),
+        }),
+      ).rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+
+    it('answers 422 and reports the error when the session currency cannot be resolved', async () => {
+      const { container, calculateRates } = makeContainer({ carrierRates: { inpost: [rate({ currencyCode: 'XXX' })] } })
+
+      await expect(
+        computeDeliveryOptions(container, { session: makeSession({ currencyCode: 'XXX' }), storeContext: plnFlatRate }),
+      ).rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ module: 'checkout', code: 'checkout.delivery_currency_unresolved' }),
+      )
+      expect(calculateRates).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('amounts', () => {
+    it('rounds a carrier number half-up to the currency places (JPY 0, KWD 3)', async () => {
+      const jpy = makeContainer({ carrierRates: { inpost: [rate({ currencyCode: 'JPY', amount: 1234.5 })] } })
+      await expect(computeDeliveryOptions(jpy.container, { session: makeSession({ currencyCode: 'JPY' }), storeContext: null }))
+        .resolves.toEqual([expect.objectContaining({ cost: '1235', currencyCode: 'JPY' })])
+
+      const kwd = makeContainer({ carrierRates: { inpost: [rate({ currencyCode: 'KWD', amount: 2.0005 })] } })
+      await expect(computeDeliveryOptions(kwd.container, { session: makeSession({ currencyCode: 'KWD' }), storeContext: null }))
+        .resolves.toEqual([expect.objectContaining({ cost: '2.001', currencyCode: 'KWD' })])
+    })
+
+    it('drops a carrier rate with a negative or non-numeric amount', async () => {
+      const { container } = makeContainer({
+        carrierRates: { inpost: [rate({ amount: -1 }), rate({ serviceCode: 'courier', amount: Number.NaN })] },
+      })
+
+      await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate }))
+        .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
+    })
+
+    it('drops a flat rate with more decimal places than its currency allows', async () => {
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      await expect(
+        computeDeliveryOptions(container, {
+          session: makeSession(),
+          storeContext: storeContext({ flatRate: { amount: '9.999', currencyCode: 'PLN' } }),
+        }),
+      ).rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+
+    it('pads a flat rate to the currency places', async () => {
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      await expect(
+        computeDeliveryOptions(container, {
+          session: makeSession(),
+          storeContext: storeContext({ flatRate: { amount: '10', currencyCode: 'PLN' } }),
+        }),
+      ).resolves.toEqual([expect.objectContaining({ cost: '10.00', taxRate: null })])
+    })
+  })
+
+  describe('store flat-rate fallback', () => {
+    it('applies no fallback when the request store is not the session store', async () => {
+      const { container } = makeContainer({ enabledIntegrations: [] })
+      const otherStore = storeContext({ flatRate: { amount: '14.90', currencyCode: 'PLN' } }, 'store-other')
+
+      await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: otherStore }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+
+    it('applies no fallback to a session without a store', async () => {
+      const { container } = makeContainer({ enabledIntegrations: [] })
+
+      await expect(computeDeliveryOptions(container, { session: makeSession({ storeId: null }), storeContext: plnFlatRate }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+
+    it('ignores store settings of an unexpected shape', async () => {
+      const { container } = makeContainer({ enabledIntegrations: [] })
+      const malformed = { store: { id: STORE_ID, settings: { shipping: { flatRate: { amount: 14.9, currencyCode: 'PLN' } } } }, channel: null }
+
+      await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: malformed }))
+        .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
+    })
+  })
+})
