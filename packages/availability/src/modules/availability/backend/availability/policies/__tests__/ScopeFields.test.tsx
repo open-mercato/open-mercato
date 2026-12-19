@@ -162,4 +162,55 @@ describe('ScopeFields (#12079)', () => {
     expect(state.productId).toBe(PRODUCT_ID)
     expect(state.variantId).toBe(VARIANT_ID)
   })
+
+  it('invalidates an in-flight request A immediately when query B is typed before debounce fires', async () => {
+    const STALE_ID = '44444444-4444-4444-8444-444444444444'
+    let resolveA!: (value: unknown) => void
+    const deferredA = new Promise((resolve) => {
+      resolveA = resolve
+    })
+    apiCallMock.mockImplementation((url: string) => {
+      if (url.includes('search=Keyboard')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          result: { items: [{ id: PRODUCT_ID, title: 'Keyboard', sku: 'KB-1' }] },
+        })
+      }
+      return deferredA
+    })
+
+    renderWithProviders(<ControlledScopeFields />, { dict: enDict as Record<string, string> })
+    const productInput = screen.getByLabelText(enDict['availability.policies.form.field.productId'])
+
+    // Start in-flight request A on focus, then type B before A resolves
+    fireEvent.focus(productInput)
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(productInput, { target: { value: 'Keyboard' } })
+
+    // Resolve stale request A during B's 150ms debounce window
+    resolveA({
+      ok: true,
+      status: 200,
+      result: { items: [{ id: STALE_ID, title: 'Stale Product A', sku: 'A-1' }] },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Pressing Enter must NOT select A's UUID, and A's option must not be restored
+    fireEvent.keyDown(productInput, { key: 'Enter' })
+    expect(screen.queryByText('Stale Product A (A-1)')).toBeNull()
+    const stateDuringDebounce = JSON.parse(screen.getByTestId('scope-state').textContent || '{}') as PolicyScope
+    expect(stateDuringDebounce.productId).toBe('Keyboard')
+    expect(stateDuringDebounce.productId).not.toBe(STALE_ID)
+
+    // Once B's debounced search resolves, Enter selects B's UUID
+    await screen.findByText('Keyboard (KB-1)')
+    fireEvent.keyDown(productInput, { key: 'Enter' })
+    await waitFor(() => {
+      const stateAfterB = JSON.parse(screen.getByTestId('scope-state').textContent || '{}') as PolicyScope
+      expect(stateAfterB.productId).toBe(PRODUCT_ID)
+    })
+  })
 })

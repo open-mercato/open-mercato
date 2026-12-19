@@ -137,13 +137,27 @@ function SearchableScopeInput({
     }
   }, [value, lookupEnabled, resolveLabel, selectedLabelById])
 
+  const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancelPendingFetch = React.useCallback(() => {
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
+    requestIdRef.current += 1
+  }, [])
+
   const fetchSuggestions = React.useCallback(
     (query: string) => {
       if (!lookupEnabled) {
+        cancelPendingFetch()
         setOptions([])
         setActiveIndex(-1)
         setLoading(false)
         return
+      }
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current)
+        debounceRef.current = null
       }
       const requestId = ++requestIdRef.current
       setLoading(true)
@@ -154,46 +168,59 @@ function SearchableScopeInput({
         setLoading(false)
       })
     },
-    [lookupEnabled, loadSuggestions],
+    [lookupEnabled, loadSuggestions, cancelPendingFetch],
   )
 
-  const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const scheduleFetch = React.useCallback(
     (query: string) => {
-      if (debounceRef.current) clearTimeout(debounceRef.current)
+      cancelPendingFetch()
+      if (!lookupEnabled) return
       debounceRef.current = setTimeout(() => {
+        debounceRef.current = null
         fetchSuggestions(query)
       }, 150)
     },
-    [fetchSuggestions],
+    [cancelPendingFetch, lookupEnabled, fetchSuggestions],
   )
 
+  React.useEffect(() => {
+    cancelPendingFetch()
+    setOptions([])
+    setActiveIndex(-1)
+    setLoading(false)
+    setOpen(false)
+  }, [loadSuggestions, lookupEnabled, cancelPendingFetch])
+
   React.useEffect(() => () => {
-    if (debounceRef.current) clearTimeout(debounceRef.current)
-  }, [])
+    cancelPendingFetch()
+  }, [cancelPendingFetch])
 
   const selectOption = React.useCallback(
     (option: PickerOption) => {
+      cancelPendingFetch()
       isEditingRef.current = false
       setSelectedLabelById((prev) => ({ ...prev, [option.value]: option.label }))
       setInputText(option.label)
+      setLoading(false)
       setOpen(false)
       setActiveIndex(-1)
       onChange(option.value)
     },
-    [onChange],
+    [cancelPendingFetch, onChange],
   )
 
   const handleClear = React.useCallback(() => {
     if (disabled) return
+    cancelPendingFetch()
     isEditingRef.current = false
     setInputText('')
     setOptions([])
+    setLoading(false)
     setOpen(false)
     setActiveIndex(-1)
     onChange('')
     inputRef.current?.focus()
-  }, [disabled, onChange])
+  }, [cancelPendingFetch, disabled, onChange])
 
   return (
     <Popover open={open && lookupEnabled && !disabled} onOpenChange={setOpen}>
