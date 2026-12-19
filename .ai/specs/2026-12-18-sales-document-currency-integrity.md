@@ -24,3 +24,7 @@ No routes, payload fields, schemas, permissions, entities, import paths or event
 Focused command tests exercise real quote/order create, line upsert and adjustment upsert with the real calculation service. Rejected foreign writes must leave document currency unchanged and must not persist line/adjustment rows. A same-currency shipping write must preserve the existing line and yield the expected persisted document total. Existing discount, exact amount, tax and UOM tests remain applicable.
 
 Dialog tests exercise actual submit handlers: a foreign service price sends no line mutation, and a checked foreign shipping adjustment with missing/invalid Money creates no shipment. A valid explicit PLN charge on a USD carrier quote creates one shipment and one PLN adjustment; the real adjustment command persists the entered PLN amounts and matching document totals. Browser/API integration with self-contained tenant, USD/PLN, catalog/service and shipping fixtures remains a live QA gate; no shared app/database resources are allocated by this source task.
+
+## Changelog
+
+- 2026-12-19: Route computed return create/undo/redo and explicit display recalculation through the document currency guard before persisting totals. Preserve external source-owned totals behavior. Regression coverage includes computed foreign-line refusal, replay refusal and unchanged external headers. Manual shipping tax, provider override, scoped precision and live integration findings remain pending; no money QA approval is claimed.
