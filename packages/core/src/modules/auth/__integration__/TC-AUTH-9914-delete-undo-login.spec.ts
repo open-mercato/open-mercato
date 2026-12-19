@@ -68,9 +68,12 @@ test('TC-AUTH-9914: a restored staff user can sign in without an administrator e
     await signIn.click()
     await expect(page).toHaveURL((url) => url.pathname === '/backend')
     await expect(page.getByText('No widgets are available for your account yet.')).toBeVisible()
-    const profile = await page.request.get('/api/auth/profile')
-    expect(profile.ok()).toBe(true)
-    expect(await profile.json()).toMatchObject({ email, name })
+    const profile = await page.evaluate(async () => {
+      const response = await fetch('/api/auth/profile', { credentials: 'same-origin' })
+      return { ok: response.ok, body: await response.json() }
+    })
+    expect(profile.ok).toBe(true)
+    expect(profile.body).toMatchObject({ email, name })
 
     const hasEmailHash = await withClient(async (client) => {
       const result = await client.query<{ has_email_hash: boolean }>(
