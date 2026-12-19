@@ -355,7 +355,7 @@
   "customer_groups.optionalRequires.customer_accounts": "Portal-Routen für Kaufgenehmigungen von Kundenbenutzern",
   "customer_groups.optionalRequires.customers": "Link vom Kredit-Tab einer Personenseite zur Unternehmensseite",
   "customer_groups.optionalRequires.notifications": "Benachrichtigungen zu Kreditlimit, Kreditwiederherstellung und Kaufgenehmigungen",
-  "customer_groups.optionalRequires.scheduler": "Stündlicher Ablauf offener Kaufgenehmigungen",
+  "customer_groups.optionalRequires.scheduler": "Stündlicher Ablauf offener Kaufgenehmigungen und tägliche Prüfung des Kreditengagements",
   "customer_groups.upgradeActions.approvalExpiry.cta": "Ablauf von Kaufanfragen einplanen",
   "customer_groups.upgradeActions.approvalExpiry.loading": "Ablauf von Kaufanfragen wird eingeplant…",
   "customer_groups.upgradeActions.approvalExpiry.message": "Richten Sie die stündliche Prüfung auf abgelaufene Kaufanfragen ein.",

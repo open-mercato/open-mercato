@@ -355,7 +355,7 @@
   "customer_groups.optionalRequires.customer_accounts": "Rutas del portal de aprobaciones de compra para usuarios clientes",
   "customer_groups.optionalRequires.customers": "Enlace desde la pestaña Crédito de la página de una persona a la página de la empresa",
   "customer_groups.optionalRequires.notifications": "Notificaciones de límite de crédito, restablecimiento de crédito y aprobaciones de compra",
-  "customer_groups.optionalRequires.scheduler": "Caducidad horaria de las aprobaciones de compra pendientes",
+  "customer_groups.optionalRequires.scheduler": "Caducidad horaria de las aprobaciones de compra pendientes y auditoría diaria de la exposición de crédito",
   "customer_groups.upgradeActions.approvalExpiry.cta": "Programar el vencimiento de solicitudes",
   "customer_groups.upgradeActions.approvalExpiry.loading": "Programando el vencimiento de solicitudes…",
   "customer_groups.upgradeActions.approvalExpiry.message": "Programa una comprobación cada hora para cerrar las solicitudes de aprobación de compra vencidas.",
