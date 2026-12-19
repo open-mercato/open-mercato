@@ -1636,7 +1636,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
 
       <div className="flex min-h-svh flex-col min-w-0">
         <div className="sticky top-0 z-sticky flex max-h-svh flex-col" data-testid="appshell-sticky-top">
-          <header className="relative shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
+          <header className="relative z-10 shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div
             data-testid="backend-chrome-ready"
             data-ready={isChromeReady ? 'true' : 'false'}
