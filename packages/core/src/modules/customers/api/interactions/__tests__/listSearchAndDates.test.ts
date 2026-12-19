@@ -314,4 +314,16 @@ describe('includeLinked filter', () => {
     expect(compiled.sql).toContain('"entity_id" =')
     expect(compiled.sql).not.toContain('linked_entities @>')
   })
+
+  test('preserves descendant organizations from scope.filterIds when parent organization is selected (#11959)', async () => {
+    resolveScope.mockReturnValue({ filterIds: [orgId, secondOrgId], selectedId: orgId })
+    const dealId = '55555555-5555-4555-8555-555555555555'
+    const response = await GET(new Request(
+      `https://example.test/api/customers/interactions?dealId=${dealId}`,
+    ))
+    expect(response.status).toBe(200)
+    const compiled = rowsQuery()!
+    expect(compiled.sql).toContain('"organization_id" in')
+    expect(compiled.parameters).toEqual(expect.arrayContaining([tenantId, orgId, secondOrgId, dealId]))
+  })
 })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { after, beforeEach } from 'node:test'
 import { spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1359,4 +1360,40 @@ globalThis.fetch = async (input) => {
   assert.equal(existsSync(join(appDir, 'mercato-template.json')), false)
   assert.equal(readFileSync(join(appDir, 'src', 'modules.ts'), 'utf8'), 'export const enabledModules = []\n')
   assert.equal(existsSync(join(appDir, 'AGENTS.md')), false, 'no agentic setup')
+})
+
+test('CLI template errors exit cleanly with exitCode 1 instead of calling process.exit(1) (#9268)', async () => {
+  const packageRoot = join(__dirname, '..', '..', '..')
+  const binSource = readFileSync(join(packageRoot, 'bin', 'create-mercato-app'), 'utf8')
+  const indexSource = readFileSync(join(packageRoot, 'src', 'index.ts'), 'utf8')
+  assert.doesNotMatch(binSource, /\bprocess\.exit\s*\(/, 'bin/create-mercato-app must use process.exitCode so libuv/undici handles drain cleanly on Windows')
+  assert.doesNotMatch(indexSource, /\bprocess\.exit\s*\(/, 'src/index.ts must use process.exitCode instead of hard process.exit(1)')
+
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
+    res.end(JSON.stringify(FIXTURE))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const templatesUrl = `http://127.0.0.1:${address.port}/templates.json`
+  const root = scratchDir('om-templates-exit-')
+  try {
+    for (const templateSlug of ['unknown-slug', 'held-app']) {
+      const result = spawnSync(
+        process.execPath,
+        ['--import', 'tsx', join(packageRoot, 'src', 'index.ts'), join(root, `app-${templateSlug}`), '--template', templateSlug, '--no-init-git'],
+        {
+          cwd: packageRoot,
+          encoding: 'utf8',
+          env: { ...process.env, GITHUB_TOKEN: '', OM_TEMPLATES_URL: templatesUrl },
+        },
+      )
+      assert.equal(result.status, 1, `expected exit code 1 for --template ${templateSlug}, got ${result.status}\nstderr:\n${result.stderr}`)
+      assert.doesNotMatch(result.stderr, /UV_HANDLE_CLOSING|Assertion failed/i)
+    }
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
 })

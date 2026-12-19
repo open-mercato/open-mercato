@@ -145,4 +145,18 @@ describe('AvailabilityCheckPage', () => {
     expect(result).toHaveTextContent('Stock levels are untracked for this item.')
     expect(result).not.toHaveTextContent('The requested quantity must')
   })
+
+  it('replaces a generic 400 Invalid request with product UUID guidance when a product name is submitted (#12079)', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/availability/check') {
+        return { ok: false, status: 400, result: { error: enDict['availability.errors.invalidCheckRequest'] } }
+      }
+      return { ok: true, status: 200, result: { items: [] } }
+    })
+    renderPage()
+    submitCheck('Wireless Mouse')
+
+    const error = await screen.findByTestId('availability-check-error')
+    expect(error).toHaveTextContent(enDict['availability.policies.form.field.productId.invalidUuid'])
+  })
 })
