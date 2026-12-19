@@ -1067,6 +1067,16 @@ describe('Phase 4a — tenantOverride, requestOverride, allowRuntimeOverride (re
       expect(createSecondaryModel).not.toHaveBeenCalled()
     })
 
+    it('refuses a stored URL scoped to another provider before a runtime adapter is constructed', () => {
+      expect(() => makeScopedFactory().resolveModel({
+        requestOverride: { providerId: 'fixture-secondary' },
+        tenantOverride: request,
+        rejectDisallowedSavedBaseURL: true,
+      })).toThrow('The saved AI endpoint is no longer allowed')
+      expect(createPrimaryModel).not.toHaveBeenCalled()
+      expect(createSecondaryModel).not.toHaveBeenCalled()
+    })
+
     it('checks an inherited stored URL after request-time provider selection', () => {
       const factory = makeScopedFactory()
       expect(factory.resolveModel({ tenantOverride: request }).baseURL).toBe(baseURL)
