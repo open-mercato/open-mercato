@@ -327,7 +327,10 @@ export default function PromotionsListPage() {
     return server ? server.active !== row.active || server.cumulative !== row.cumulative : false
   })
   const isDirty = orderDirty || toggleDirty
-  const visibleIds = React.useMemo(() => serverRows.map(({ id }) => id).sort().join(','), [serverRows])
+  const visibleIds = React.useMemo(
+    () => serverRows.map(({ id }) => id).sort((left, right) => left.localeCompare(right)).join(','),
+    [serverRows],
+  )
   const summaries = usePromotionSummaries(visibleIds, reloadToken)
   const saveLabel = orderDirty
     ? toggleDirty

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { promotionSummariesResponseSchema, type PromotionSummary } from '../data/validators'
 
@@ -24,8 +25,10 @@ export function usePromotionSummaries(ids: string, revision: number) {
         if (response.ok && parsed.success) {
           items = new Map(parsed.data.items.map((summary) => [summary.id, summary]))
         }
-      } catch {
-        // The list and detail remain usable when the summary is unavailable.
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          reportTelemetryError(error, { module: 'promotions', code: 'promotions.summary_load_failed' })
+        }
       }
       if (!controller.signal.aborted) setLoaded({ ids, revision, items })
     }
