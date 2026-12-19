@@ -185,6 +185,10 @@ describe('PlotImportDialog', () => {
     await waitFor(() => {
       expect(screen.getByRole('status')).toHaveTextContent('eudr.plots.import.queuedNoProgress')
     })
+
+    emitAppEvent('progress.job.completed', { jobId: JOB_ID })
+    emitAppEvent('progress.job.cancelled', { jobId: JOB_ID })
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
   })
 
   it('continues to handle an immediate 200 {created, failed} response', async () => {

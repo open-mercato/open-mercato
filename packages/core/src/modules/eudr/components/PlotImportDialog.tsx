@@ -293,8 +293,8 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
       finishCompletedJob(activeJobId, parsedResult)
       return
     }
-    void fetchJobStatus(activeJobId)
-  }, [activeJobId, fetchJobStatus, finishCompletedJob, open])
+    if (!progressUnavailable) void fetchJobStatus(activeJobId)
+  }, [activeJobId, fetchJobStatus, finishCompletedJob, open, progressUnavailable])
 
   useAppEvent('progress.job.failed', (event) => {
     if (!open || !activeJobId) return
@@ -314,8 +314,8 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
       finishCancelledJob(activeJobId, partial)
       return
     }
-    void fetchJobStatus(activeJobId)
-  }, [activeJobId, fetchJobStatus, finishCancelledJob, open])
+    if (!progressUnavailable) void fetchJobStatus(activeJobId)
+  }, [activeJobId, fetchJobStatus, finishCancelledJob, open, progressUnavailable])
 
   useAppEvent(BRIDGE_RECONNECTED_EVENT_ID, () => {
     if (!open || !activeJobId || progressUnavailable) return
