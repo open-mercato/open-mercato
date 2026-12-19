@@ -205,10 +205,18 @@ export class CustomerInvitationService {
     token: string,
     password: string,
     displayName: string,
+    _authorizePrivilegedRoles?: (
+      inviterUserId: string,
+      scope: { tenantId: string; organizationId: string },
+      transactionEm?: EntityManager,
+    ) => Promise<boolean>,
+    beforeConsume?: (tenantId: string) => Promise<void>,
   ): Promise<{ user: CustomerUser; invitation: CustomerUserInvitation } | null> {
     const invitation = await this.findByToken(token)
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
+
+    await beforeConsume?.(invitation.tenantId)
 
     const emailHash = hashForLookup(invitation.email)
 
