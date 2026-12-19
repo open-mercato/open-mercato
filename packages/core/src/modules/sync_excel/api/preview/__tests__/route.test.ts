@@ -147,4 +147,55 @@ describe('sync_excel preview route scope', () => {
     expect(mockOpenScoped).toHaveBeenCalledTimes(1)
     expect(mockRelease).toHaveBeenCalledTimes(1)
   })
+
+  it('handles Object.prototype header names without returning inherited functions', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: '11111111-1111-4111-8111-111111111111',
+      filename: 'Proto.csv',
+      mimeType: 'text/csv',
+      fileSize: 42,
+      entityType: 'customers.person',
+      headers: ['toString', 'constructor', 'Lead Name'],
+      sampleRows: [{ 'Lead Name': 'Ada Lovelace' }],
+      totalRows: 1,
+    })
+
+    const response = await getHandler(new Request('http://localhost/api/sync_excel/preview?uploadId=11111111-1111-4111-8111-111111111111&entityType=customers.person', {
+      headers: {
+        cookie: 'om_selected_org=33333333-3333-4333-8333-333333333333',
+      },
+    }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({
+      sampleRowValues: [[null, null, 'Ada Lovelace']],
+    })
+    expect(mockOpenScoped).not.toHaveBeenCalled()
+  })
+
+  it('returns 500 without leaking internals when streaming duplicate-header preview fails', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: '11111111-1111-4111-8111-111111111111',
+      attachmentId: '22222222-2222-4222-8222-222222222222',
+      filename: 'Dup.csv',
+      mimeType: 'text/csv',
+      fileSize: 42,
+      entityType: 'customers.person',
+      headers: ['Id', 'Email', 'Email'],
+      sampleRows: [{ Id: '1' }],
+      totalRows: 1,
+    })
+    mockOpenScoped.mockRejectedValueOnce(new Error('/secret/storage/path'))
+
+    const response = await getHandler(new Request('http://localhost/api/sync_excel/preview?uploadId=11111111-1111-4111-8111-111111111111&entityType=customers.person', {
+      headers: {
+        cookie: 'om_selected_org=33333333-3333-4333-8333-333333333333',
+      },
+    }))
+
+    expect(response.status).toBe(500)
+    const body = await response.json()
+    expect(body).toEqual({ error: 'Failed to load positional preview rows.' })
+    expect(JSON.stringify(body)).not.toContain('/secret/storage/path')
+  })
 })

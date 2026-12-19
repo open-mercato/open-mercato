@@ -295,6 +295,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   const handleAutoMap = React.useCallback(() => {
     if (!parsedFile) return
     setColumnMappings(detectColumnMappings(parsedFile.headers))
+    setValidation(null)
   }, [parsedFile])
 
   const handleReconcileModeChange = React.useCallback((checked: boolean) => {

@@ -58,4 +58,57 @@ describe('WMS inventory import validate route duplicate headers', () => {
     })
     expect(mockValidateInventoryImport).not.toHaveBeenCalled()
   })
+
+  it('rejects UTF-8 BOM quoted duplicate headers in multipart uploads before validation service runs', async () => {
+    const formData = new FormData()
+    formData.set('tenantId', tenantId)
+    formData.set('organizationId', organizationId)
+    formData.set(
+      'file',
+      new File(
+        ['\uFEFF"quantity",warehouse_code,location_code,sku,"quantity"\n4,WH,A,X,40\n'],
+        'bom-dup.csv',
+        { type: 'text/csv' },
+      ),
+    )
+
+    const response = await POST(new Request('https://example.test/api/wms/inventory/import/validate', {
+      method: 'POST',
+      body: formData,
+    }))
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining('columns 1, 5'),
+      conflicts: [expect.objectContaining({ targetField: 'quantity', positions: [1, 5], reason: 'duplicate_target_field' })],
+    })
+    expect(mockValidateInventoryImport).not.toHaveBeenCalled()
+  })
+
+  it('passes valid unique-header CSV uploads through to validateInventoryImport', async () => {
+    mockValidateInventoryImport.mockResolvedValueOnce({
+      ok: true,
+      importBatchId: '55555555-5555-4555-8555-555555555555',
+      summary: { totalRows: 1, validRows: 1, errorRows: 0, warningRows: 0, skipRows: 0 },
+      rows: [],
+    })
+
+    const response = await POST(new Request('https://example.test/api/wms/inventory/import/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tenantId,
+        organizationId,
+        csv: 'warehouse_code,location_code,sku,quantity\nWH,A,X,4\n',
+      }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mockValidateInventoryImport).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rows: [{ warehouseCode: 'WH', locationCode: 'A', sku: 'X', quantity: '4' }],
+      }),
+    )
+  })
 })

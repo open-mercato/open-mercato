@@ -78,7 +78,8 @@ function trimCell(value: string | undefined): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-function* readCsvRows(text: string, delimiter: ',' | ';'): Generator<string[], void> {
+function* readCsvRows(rawText: string, delimiter: ',' | ';'): Generator<string[], void> {
+  const text = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText
   let currentRow: string[] = []
   let currentCell = ''
   let inQuotes = false
@@ -206,18 +207,20 @@ export class InventoryImportMappingError extends Error {
 }
 
 function formatConflictMessage(conflict: InventoryImportMappingConflict, headers: string[]): string {
-  const positions = conflict.positions.join(', ')
+  const positions = conflict.positions
+    .map((position) => (Number.isInteger(position) ? String(position) : String(position)))
+    .join(', ')
   if (conflict.reason === 'ambiguous_header') {
     return `Ambiguous CSV column mapping for "${conflict.csvColumn}" (columns ${positions}). Select a specific column position before importing.`
   }
   if (conflict.reason === 'duplicate_column_index') {
     const idx = conflict.columnIndices[0]
-    const label = idx !== undefined && idx >= 0 && idx < headers.length ? headers[idx] : conflict.csvColumn
+    const label = idx !== undefined && Number.isInteger(idx) && idx >= 0 && idx < headers.length ? headers[idx] : conflict.csvColumn
     return `Column ${conflict.positions[0]} ("${label}") is mapped more than once. Keep a single mapping per source column.`
   }
   if (conflict.reason === 'header_mismatch') {
     const idx = conflict.columnIndices[0]
-    const actual = idx !== undefined && idx >= 0 && idx < headers.length ? headers[idx] : ''
+    const actual = idx !== undefined && Number.isInteger(idx) && idx >= 0 && idx < headers.length ? headers[idx] : ''
     return `Column ${conflict.positions[0]} has header "${actual}" instead of "${conflict.csvColumn}". Select the column position again before importing.`
   }
   if (conflict.reason === 'duplicate_target_field') {
@@ -281,6 +284,19 @@ function resolveColumnMap(
       }
 
       const label = mapping.csvColumn.trim()
+      if (label.length === 0) {
+        const blankIndices = normalizedHeaders
+          .map((header, index) => (header === `Column ${index + 1}` ? index : -1))
+          .filter((index) => index >= 0)
+        conflicts.push({
+          csvColumn: mapping.csvColumn,
+          targetField: target,
+          columnIndices: blankIndices,
+          positions: blankIndices.map((index) => index + 1),
+          reason: blankIndices.length > 0 ? 'ambiguous_header' : 'invalid_column_index',
+        })
+        continue
+      }
       const matches = positionsByHeader.get(label) ?? []
       if (matches.length > 1) {
         conflicts.push({

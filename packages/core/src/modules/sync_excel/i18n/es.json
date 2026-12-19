@@ -94,7 +94,7 @@
   "sync_excel.widget.upload.fileLabel": "CSV file",
   "sync_excel.widget.upload.selectedFile": "Selected file",
   "sync_excel.widget.upload.title": "Upload CSV",
-  "sync_excel.widget.validation.ambiguousMappingMessage": "Varias columnas CSV comparten el mismo encabezado. Selecciona la posición exacta de columna para: {columns}",
+  "sync_excel.widget.validation.ambiguousMappingMessage": "Varias columnas CSV comparten el mismo encabezado. Seleccione la posición exacta de columna para: {columns}",
   "sync_excel.widget.validation.ambiguousMappingTitle": "Mapeo de columnas ambiguo",
   "sync_excel.widget.validation.duplicateRiskMessage": "Este mapeo no usa la estrategia recomendada de ID externo o correo electrónico. Reimportar el mismo conjunto de datos puede crear personas duplicadas.",
   "sync_excel.widget.validation.duplicateRiskTitle": "Riesgo de duplicados",

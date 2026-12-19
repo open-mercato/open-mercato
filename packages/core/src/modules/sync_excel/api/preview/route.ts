@@ -88,7 +88,7 @@ export async function GET(request: Request) {
     sampleRowValues = []
   } else if (!hasDuplicateCsvHeaders(upload.headers)) {
     sampleRowValues = upload.sampleRows.map((row) =>
-      upload.headers.map((header) => (header in row ? row[header] : null)),
+      upload.headers.map((header) => (Object.prototype.hasOwnProperty.call(row, header) ? row[header] : null)),
     )
   } else {
     const duplicateLabels = findDuplicateHeaderLabels(upload.headers)

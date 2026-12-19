@@ -583,7 +583,7 @@
   "wms.backend.inventory.import.flash.validationErrors": "Corrija los errores de validación antes de aplicar.",
   "wms.backend.inventory.import.mapping.columnPosition": "Columna {index}",
   "wms.backend.inventory.import.mapping.csvColumn": "Columna CSV",
-  "wms.backend.inventory.import.mapping.duplicateTargets": "Varias columnas están asignadas al mismo campo. Omite o reasigna los duplicados antes de continuar: {targets}",
+  "wms.backend.inventory.import.mapping.duplicateTargets": "Varias columnas están asignadas al mismo campo. Omita o reasigne los duplicados antes de continuar: {targets}",
   "wms.backend.inventory.import.mapping.fields.catalogVariantId": "catalog_variant_id",
   "wms.backend.inventory.import.mapping.fields.locationCode": "location_code",
   "wms.backend.inventory.import.mapping.fields.locationId": "location_id",

@@ -241,4 +241,34 @@ describe('inventoryImportCsv', () => {
       ),
     ).toThrow(/columns 2, 3/)
   })
+
+  it('strips a leading UTF-8 BOM before parsing quoted duplicate headers and comment lines', () => {
+    const bomQuotedDup = '\uFEFF"quantity",warehouse_code,location_code,sku,"quantity"\n4,WH,A,X,40\n'
+    const parsed = parseCsvText(bomQuotedDup)
+    expect(parsed.headers).toEqual(['quantity', 'warehouse_code', 'location_code', 'sku', 'quantity'])
+    expect(() => parseInventoryImportCsv(bomQuotedDup)).toThrow(/columns 1, 5/)
+
+    const bomComment = '\uFEFF# header comment\nwarehouse_code,location_code,sku,quantity\nWH,A,X,9\n'
+    expect(parseInventoryImportCsv(bomComment)).toEqual([
+      { warehouseCode: 'WH', locationCode: 'A', sku: 'X', quantity: '9' },
+    ])
+  })
+
+  it('rejects blank legacy names without columnIndex and handles non-integer columnIndex safely', () => {
+    expect(() =>
+      mapCsvRowsWithMappings(
+        ['warehouse_code', '', 'sku', 'quantity'],
+        [['WH', 'lot-1', 'X', '4']],
+        [{ csvColumn: '   ', targetField: 'lotNumber', status: 'mapped' }],
+      ),
+    ).toThrow(/columns 2/)
+
+    expect(() =>
+      mapCsvRowsWithMappings(
+        ['warehouse_code', 'sku'],
+        [['WH', 'X']],
+        [{ csvColumn: 'sku', columnIndex: 1.5, targetField: 'sku', status: 'mapped' }],
+      ),
+    ).toThrow(/Invalid column position 2\.5/)
+  })
 })

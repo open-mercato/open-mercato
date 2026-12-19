@@ -199,17 +199,21 @@ async function createCsvRowStream(input: AsyncIterable<CsvInputChunk>): Promise<
   const delimiter = detectCsvDelimiter(probeText)
 
   async function* decodedChunks(): AsyncIterable<string> {
-    for (const text of prefixTexts) {
-      yield text
-    }
-    while (true) {
-      const next = await iterator.next()
-      if (next.done) break
-      yield typeof next.value === 'string' ? next.value : decoder.decode(next.value, { stream: true })
-    }
-    const finalChunk = decoder.decode()
-    if (finalChunk.length > 0) {
-      yield finalChunk
+    try {
+      for (const text of prefixTexts) {
+        yield text
+      }
+      while (true) {
+        const next = await iterator.next()
+        if (next.done) break
+        yield typeof next.value === 'string' ? next.value : decoder.decode(next.value, { stream: true })
+      }
+      const finalChunk = decoder.decode()
+      if (finalChunk.length > 0) {
+        yield finalChunk
+      }
+    } finally {
+      await iterator.return?.()
     }
   }
 
@@ -240,6 +244,7 @@ async function* parseCsvRowsFromTextChunks(
   }
 
   for await (const chunk of chunks) {
+    if (isFirstChunk && chunk.length === 0) continue
     const text = isFirstChunk ? stripUtf8Bom(chunk) : chunk
     isFirstChunk = false
 

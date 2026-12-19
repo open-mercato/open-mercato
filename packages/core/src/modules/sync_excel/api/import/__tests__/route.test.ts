@@ -535,4 +535,70 @@ describe('sync_excel import route', () => {
       unmappedColumnIndices: [0, 1],
     })
   })
+
+  it.each([
+    [
+      'duplicate localField across distinct duplicate columns',
+      ['Id', 'Email', 'Email'],
+      [
+        { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core' },
+        { externalField: 'Email', externalColumnIndex: 2, localField: 'person.primaryEmail', mappingKind: 'core' },
+      ],
+      'duplicate_target_field',
+    ],
+    [
+      'header mismatch at explicit index',
+      ['Id', 'Phone', 'Email'],
+      [{ externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core' }],
+      'header_mismatch',
+    ],
+    [
+      'out-of-range explicit index',
+      ['Id', 'Email'],
+      [{ externalField: 'Email', externalColumnIndex: 5, localField: 'person.primaryEmail', mappingKind: 'core' }],
+      'invalid_column_index',
+    ],
+    [
+      'duplicate explicit index',
+      ['Id', 'Email'],
+      [
+        { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core' },
+        { externalField: 'Email', externalColumnIndex: 1, localField: 'person.description', mappingKind: 'core' },
+      ],
+      'duplicate_column_index',
+    ],
+    [
+      'whitespace-only legacy externalField',
+      ['Id', '', 'Email'],
+      [{ externalField: '   ', localField: 'person.description', mappingKind: 'core' }],
+      'ambiguous_header',
+    ],
+  ])('rejects %s with 422 before persisting mapping or starting a run', async (_label, headers, fields, expectedReason) => {
+    mockUpload.headers = headers
+    mockReadJsonSafe.mockResolvedValueOnce({
+      uploadId: mockUpload.id,
+      entityType: 'customers.person',
+      mapping: {
+        entityType: 'customers.person',
+        matchStrategy: 'email',
+        matchField: 'person.primaryEmail',
+        fields,
+        unmappedColumns: [],
+      },
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/sync_excel/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }))
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({
+      conflicts: [expect.objectContaining({ reason: expectedReason })],
+    })
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+    expect(mockCredentialsService.save).not.toHaveBeenCalled()
+    expect(mockIntegrationStateService.upsert).not.toHaveBeenCalled()
+  })
 })

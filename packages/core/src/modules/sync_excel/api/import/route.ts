@@ -34,6 +34,13 @@ export const metadata = {
 
 const errorSchema = z.object({
   error: z.string(),
+  conflicts: z.array(z.object({
+    externalField: z.string(),
+    localField: z.string(),
+    columnIndices: z.array(z.number().int()),
+    positions: z.array(z.number().int()),
+    reason: z.enum(['ambiguous_header', 'duplicate_column_index', 'invalid_column_index', 'header_mismatch', 'duplicate_target_field']),
+  })).optional(),
 })
 
 export const openApi = {

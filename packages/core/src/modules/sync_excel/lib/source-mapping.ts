@@ -15,6 +15,7 @@ export type SyncExcelMappingConflictReason =
   | 'duplicate_column_index'
   | 'invalid_column_index'
   | 'header_mismatch'
+  | 'duplicate_target_field'
 
 export type SyncExcelMappingConflict = {
   externalField: string
@@ -108,6 +109,12 @@ function formatConflictMessage(conflict: SyncExcelMappingConflict, headers: stri
       : ''
     return `Column ${conflict.positions[0]} has header "${actual}" instead of "${conflict.externalField}". Select the column position again before importing.`
   }
+  if (conflict.reason === 'duplicate_target_field') {
+    return `Multiple CSV columns map to "${conflict.localField}" (columns ${formatPositions(conflict.positions)}). Keep only one column mapped to each target field before importing.`
+  }
+  if (conflict.positions.length === 0) {
+    return `Blank column mapping for "${conflict.externalField}" requires an explicit column position before importing.`
+  }
   return `Invalid column position ${formatPositions(conflict.positions)} for "${conflict.externalField}". Select a valid column position before importing.`
 }
 
@@ -166,6 +173,20 @@ export function resolveSyncExcelMapping(
     }
 
     const label = field.externalField.trim()
+    if (label.length === 0) {
+      const blankIndices = normalizedHeaders
+        .map((header, index) => (header === `Column ${index + 1}` ? index : -1))
+        .filter((index) => index >= 0)
+      conflicts.push({
+        externalField: field.externalField,
+        localField: field.localField,
+        columnIndices: blankIndices,
+        positions: blankIndices.map((index) => index + 1),
+        reason: blankIndices.length > 0 ? 'ambiguous_header' : 'invalid_column_index',
+      })
+      continue
+    }
+
     const matches = positionsByHeader.get(label) ?? []
     if (matches.length > 1) {
       conflicts.push({
@@ -199,6 +220,28 @@ export function resolveSyncExcelMapping(
     claimedIndices.add(index)
     fields.push({ field, columnIndex: index })
     columnIndexByField.set(field, index)
+  }
+
+  const indicesByTarget = new Map<string, number[]>()
+  for (const entry of fields) {
+    if (entry.field.mappingKind === 'ignore' || entry.columnIndex === null) continue
+    const target = entry.field.localField.trim()
+    if (!target) continue
+    const existing = indicesByTarget.get(target)
+    if (existing) existing.push(entry.columnIndex)
+    else indicesByTarget.set(target, [entry.columnIndex])
+  }
+  for (const [localField, columnIndices] of indicesByTarget.entries()) {
+    if (columnIndices.length > 1) {
+      const sortedIndices = [...columnIndices].sort((a, b) => a - b)
+      conflicts.push({
+        externalField: normalizedHeaders[sortedIndices[0]] ?? localField,
+        localField,
+        columnIndices: sortedIndices,
+        positions: sortedIndices.map((index) => index + 1),
+        reason: 'duplicate_target_field',
+      })
+    }
   }
 
   if (conflicts.length > 0) {

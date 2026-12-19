@@ -27,6 +27,7 @@ import {
 import {
   assertResolvedSyncExcelMapping,
   buildHeaderPositionsMap,
+  normalizeCsvHeaderLabel,
   type ResolvedSyncExcelMapping,
   type SyncExcelDataMapping,
 } from '../source-mapping'
@@ -467,10 +468,11 @@ function mapRowValues(
     }
     if (resolved) {
       if (columnIndex === null) return undefined
-      const header = options?.headers?.[columnIndex]
-      return header ? row[header] : row[field.externalField]
+      const rawHeader = options?.headers?.[columnIndex]
+      const header = rawHeader !== undefined ? normalizeCsvHeaderLabel(rawHeader, columnIndex) : field.externalField
+      return Object.prototype.hasOwnProperty.call(row, header) ? row[header] : undefined
     }
-    return row[field.externalField]
+    return Object.prototype.hasOwnProperty.call(row, field.externalField) ? row[field.externalField] : undefined
   }
 
   let pendingPhoneRaw: string | null = null
@@ -871,7 +873,7 @@ async function resolveExistingPersonId(params: {
 }
 
 function mappingHasEmailField(mapping: DataMapping): boolean {
-  return mapping.fields.some((field) => field.localField === 'person.primaryEmail')
+  return mapping.fields.some((field) => field.mappingKind !== 'ignore' && field.localField === 'person.primaryEmail')
 }
 
 async function buildEmailDedupeIndex(params: {

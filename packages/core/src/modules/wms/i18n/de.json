@@ -583,7 +583,7 @@
   "wms.backend.inventory.import.flash.validationErrors": "Beheben Sie Validierungsfehler vor der Bewerbung.",
   "wms.backend.inventory.import.mapping.columnPosition": "Spalte {index}",
   "wms.backend.inventory.import.mapping.csvColumn": "Spalte CSV",
-  "wms.backend.inventory.import.mapping.duplicateTargets": "Mehrere Spalten sind demselben Feld zugeordnet. Überspringe oder ändere Duplikate, bevor du fortfährst: {targets}",
+  "wms.backend.inventory.import.mapping.duplicateTargets": "Mehrere Spalten sind demselben Feld zugeordnet. Überspringen Sie Duplikate oder ordnen Sie sie neu zu, bevor Sie fortfahren: {targets}",
   "wms.backend.inventory.import.mapping.fields.catalogVariantId": "Katalogvarianten-ID",
   "wms.backend.inventory.import.mapping.fields.locationCode": "Standortcode",
   "wms.backend.inventory.import.mapping.fields.locationId": "location_id",

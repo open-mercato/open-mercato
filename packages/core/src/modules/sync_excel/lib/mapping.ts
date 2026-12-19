@@ -1,4 +1,5 @@
 import type { SyncExcelDataMapping, SyncExcelFieldMapping } from './source-mapping'
+import { normalizeCsvHeaderLabel } from './source-mapping'
 import { detectCustomersPersonMapping } from './column-detector'
 
 export type SuggestedMapping = SyncExcelDataMapping & {
@@ -15,7 +16,7 @@ export function buildSuggestedMapping(entityType: string, headers: string[]): Su
     entityType,
     matchStrategy: 'custom',
     fields: [] as SyncExcelFieldMapping[],
-    unmappedColumns: headers.slice(),
+    unmappedColumns: headers.map((header, index) => normalizeCsvHeaderLabel(header, index)),
     unmappedColumnIndices: headers.map((_, index) => index),
   }
 }

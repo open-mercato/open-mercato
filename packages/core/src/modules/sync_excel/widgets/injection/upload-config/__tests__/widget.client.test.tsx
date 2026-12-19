@@ -464,5 +464,203 @@ describe('SyncExcelUploadConfigWidget', () => {
     expect(screen.getByLabelText('Email (Column 2)')).toHaveValue('')
     expect(screen.getByLabelText('Email (Column 3)')).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
+    expect(screen.queryByText('Ready to import')).toBeNull()
+  })
+
+  it('persists ambiguousMappingColumns across reloads, hides Ready to import for non-identity duplicates, and clears only the edited label', async () => {
+    const dupCityPreview = {
+      uploadId: 'upload-dup-city',
+      filename: 'DupCity.csv',
+      mimeType: 'text/csv',
+      fileSize: 512,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'Email', 'Email', 'City', 'City'],
+      sampleRows: [{ 'Lead Name': 'Ada Lovelace' }],
+      sampleRowValues: [['Ada Lovelace', 'a@example.test', 'b@example.test', 'Warsaw', 'Krakow']],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: ['Email', 'City', 'City'],
+        unmappedColumnIndices: [2, 3, 4],
+      },
+    }
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-dup-city',
+      filename: 'DupCity.csv',
+      preview: dupCityPreview,
+      mappingRows: [
+        { sourceColumn: 'Lead Name', targetField: 'person.displayName' },
+        { sourceColumn: 'Email', targetField: 'person.primaryEmail' },
+        { sourceColumn: 'City', targetField: 'address.city' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-city')
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?')) {
+        return { ok: true, result: dupCityPreview } as any
+      }
+      return { ok: false, result: null } as any
+    })
+
+    const { unmount } = render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Ambiguous column mapping')).toBeTruthy())
+    expect(screen.queryByText('Ready to import')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
+
+    // Editing Email resolves only Email; City stays ambiguous.
+    fireEvent.change(screen.getByLabelText('Email (Column 2)'), { target: { value: 'person.primaryEmail' } })
+    expect(screen.getByText('Ambiguous column mapping')).toBeTruthy()
+    expect(screen.getByText('Multiple CSV columns share a header label. Select the exact column position for: City')).toBeTruthy()
+    expect(screen.queryByText('Ready to import')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
+
+    // Reloading again preserves the unresolved City ambiguity.
+    unmount()
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Ambiguous column mapping')).toBeTruthy())
+    expect(screen.getByText('Multiple CSV columns share a header label. Select the exact column position for: City')).toBeTruthy()
+    expect(screen.queryByText('Ready to import')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
+  })
+
+  it('refreshes legacy cached previews without sampleRowValues instead of cancelling the preview request', async () => {
+    const legacyCachedPreview = {
+      uploadId: 'upload-dup-nosamples',
+      filename: 'Dup.csv',
+      mimeType: 'text/csv',
+      fileSize: 512,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'Email', 'Email'],
+      sampleRows: [{ 'Lead Name': 'Ada Lovelace' }],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: ['Email'],
+      },
+    }
+    const freshServerPreview = {
+      ...legacyCachedPreview,
+      sampleRowValues: [['Ada Lovelace', 'first@example.test', 'second@example.test']],
+    }
+    let resolvePreview: ((value: any) => void) | null = null
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-dup-nosamples',
+      filename: 'Dup.csv',
+      preview: legacyCachedPreview,
+      mappingRows: [
+        { sourceColumn: 'Lead Name', columnIndex: 0, targetField: 'person.displayName' },
+        { sourceColumn: 'Email', columnIndex: 1, targetField: 'person.primaryEmail' },
+        { sourceColumn: 'Email', columnIndex: 2, targetField: '' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-nosamples')
+    mockApiCall.mockImplementation((async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?')) {
+        return await new Promise((resolve) => {
+          resolvePreview = resolve
+        })
+      }
+      return { ok: false, result: null } as any
+    }) as any)
+
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Preview and mapping')).toBeTruthy())
+    expect(resolvePreview).toBeTruthy()
+    resolvePreview?.({ ok: true, result: freshServerPreview })
+
+    await waitFor(() => expect(screen.getByText('first@example.test')).toBeTruthy())
+    expect(screen.getByText('second@example.test')).toBeTruthy()
+  })
+
+  it('flags duplicate, out-of-range, invalid, and mixed explicit columnIndex snapshots instead of silently dropping them', async () => {
+    const dupPreview = {
+      uploadId: 'upload-dup-mixed',
+      filename: 'Dup.csv',
+      mimeType: 'text/csv',
+      fileSize: 512,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'Email', 'Email'],
+      sampleRows: [{ 'Lead Name': 'Ada Lovelace' }],
+      sampleRowValues: [['Ada Lovelace', 'first@example.test', 'second@example.test']],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: ['Email'],
+      },
+    }
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-dup-mixed',
+      filename: 'Dup.csv',
+      preview: dupPreview,
+      mappingRows: [
+        { sourceColumn: 'Lead Name', columnIndex: 0, targetField: 'person.displayName' },
+        { sourceColumn: 'Email', columnIndex: 1, targetField: 'person.primaryEmail' },
+        { sourceColumn: 'Email', columnIndex: 1, targetField: 'person.description' },
+        { sourceColumn: 'Notes', columnIndex: 9, targetField: 'person.description' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-mixed')
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?')) {
+        return { ok: true, result: dupPreview } as any
+      }
+      return { ok: false, result: null } as any
+    })
+
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Ambiguous column mapping')).toBeTruthy())
+    expect(screen.getByText('Multiple CSV columns share a header label. Select the exact column position for: Notes, Email')).toBeTruthy()
+    expect(screen.getByLabelText('Email (Column 2)')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
   })
 })

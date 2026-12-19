@@ -116,4 +116,42 @@ describe('sync_excel source-mapping', () => {
       expect(mismatch.error).toContain('header "Phone" instead of "Email"')
     }
   })
+
+  it('rejects duplicate localField targets across distinct column positions and blank legacy names', () => {
+    const duplicateTarget = resolveSyncExcelMapping(['Id', 'Email', 'Email'], {
+      fields: [
+        { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core' },
+        { externalField: 'Email', externalColumnIndex: 2, localField: 'person.primaryEmail', mappingKind: 'core' },
+      ],
+    })
+    expect(duplicateTarget.ok).toBe(false)
+    if (!duplicateTarget.ok) {
+      expect(duplicateTarget.conflicts[0]).toMatchObject({
+        localField: 'person.primaryEmail',
+        columnIndices: [1, 2],
+        positions: [2, 3],
+        reason: 'duplicate_target_field',
+      })
+    }
+
+    const blankLegacyWithBlankHeader = resolveSyncExcelMapping(['Id', '', 'Notes'], {
+      fields: [{ externalField: '   ', localField: 'person.description', mappingKind: 'core' }],
+    })
+    expect(blankLegacyWithBlankHeader.ok).toBe(false)
+    if (!blankLegacyWithBlankHeader.ok) {
+      expect(blankLegacyWithBlankHeader.conflicts[0]).toMatchObject({
+        columnIndices: [1],
+        positions: [2],
+        reason: 'ambiguous_header',
+      })
+    }
+
+    const blankLegacyWithoutBlankHeader = resolveSyncExcelMapping(['Id', 'Email'], {
+      fields: [{ externalField: '   ', localField: 'person.description', mappingKind: 'core' }],
+    })
+    expect(blankLegacyWithoutBlankHeader.ok).toBe(false)
+    if (!blankLegacyWithoutBlankHeader.ok) {
+      expect(blankLegacyWithoutBlankHeader.error).toContain('requires an explicit column position')
+    }
+  })
 })

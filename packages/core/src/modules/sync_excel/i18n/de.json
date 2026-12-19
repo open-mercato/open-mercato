@@ -94,7 +94,7 @@
   "sync_excel.widget.upload.fileLabel": "CSV file",
   "sync_excel.widget.upload.selectedFile": "Selected file",
   "sync_excel.widget.upload.title": "Upload CSV",
-  "sync_excel.widget.validation.ambiguousMappingMessage": "Mehrere CSV-Spalten teilen sich dieselbe Überschrift. Wähle die genaue Spaltenposition für: {columns}",
+  "sync_excel.widget.validation.ambiguousMappingMessage": "Mehrere CSV-Spalten teilen sich dieselbe Überschrift. Wählen Sie die genaue Spaltenposition für: {columns}",
   "sync_excel.widget.validation.ambiguousMappingTitle": "Mehrdeutige Spaltenzuordnung",
   "sync_excel.widget.validation.duplicateRiskMessage": "Diese Zuordnung verwendet nicht die empfohlene Strategie Externe ID oder E-Mail. Ein erneuter Import desselben Datensatzes kann doppelte Personen erzeugen.",
   "sync_excel.widget.validation.duplicateRiskTitle": "Risiko von Duplikaten",

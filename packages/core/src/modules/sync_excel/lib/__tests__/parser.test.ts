@@ -167,4 +167,25 @@ describe('sync_excel parser', () => {
       totalRows: 1,
     })
   })
+
+  it('closes the underlying iterator on early break and strips BOM after an empty leading chunk', async () => {
+    let closed = false
+    async function* chunks() {
+      try {
+        yield ''
+        yield '\uFEFFId,Email,Email\n1,a@example.test,b@example.test\n'
+        yield '2,c@example.test,d@example.test\n'
+      } finally {
+        closed = true
+      }
+    }
+
+    for await (const batch of parseCsvDocumentBatches(chunks(), { batchSize: 1, startOffset: 0 })) {
+      expect(batch.headers).toEqual(['Id', 'Email', 'Email'])
+      expect(batch.rowValues).toEqual([['1', 'a@example.test', 'b@example.test']])
+      break
+    }
+
+    expect(closed).toBe(true)
+  })
 })
