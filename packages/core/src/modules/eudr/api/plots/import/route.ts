@@ -16,9 +16,20 @@ import {
   type MutationGuardInput,
 } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
-import { E } from '#generated/entities.ids.generated'
 import { collectFeatures } from '../../../lib/geometry'
-import { plotCreateSchema } from '../../../data/validators'
+import {
+  EUDR_PLOT_IMPORT_PROGRESS_JOB_TYPE,
+  EUDR_PLOT_IMPORT_SYNC_LIMIT,
+  buildPlotCreateInput,
+  buildPlotCreateMetadata,
+  enqueuePlotImportJob,
+  errorKeyFromError,
+  featureProperties,
+  loadSupplierDisplayName,
+  resolveEudrProgressService,
+  resolveFeatureName,
+  type PlotImportFailure,
+} from '../../../lib/plotImport'
 
 const logger = createLogger('eudr').child({ component: 'api/plots/import' })
 
@@ -30,24 +41,11 @@ const importSchema = z.object({
   supplierEntityId: z.string().uuid(),
   defaultCountry: z.string().regex(/^[A-Za-z]{2}$/).transform((value) => value.toUpperCase()).optional(),
   featureCollection: z.unknown(),
+  async: z.boolean().optional(),
 })
 
-type PlotImportInput = z.infer<typeof importSchema>
-type PlotImportFailure = { index: number; name: string; errorKey: string }
 type RequestContext = { ctx: CommandRuntimeContext; organizationId: string; tenantId: string }
 type CommandCreateResult = { entityId?: string; id?: string }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function optionalString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
-function optionalNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
 
 function resolveUserFeatures(auth: unknown): string[] {
   const features = (auth as { features?: unknown })?.features
@@ -129,114 +127,50 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   }
 }
 
-function featureProperties(feature: unknown): Record<string, unknown> {
-  if (!isRecord(feature)) return {}
-  const properties = feature.properties
-  return isRecord(properties) ? properties : {}
-}
-
-function featureGeometryType(feature: unknown): string | null {
-  if (!isRecord(feature)) return null
-  if (feature.type === 'Feature' && isRecord(feature.geometry) && typeof feature.geometry.type === 'string') {
-    return feature.geometry.type
-  }
-  return typeof feature.type === 'string' ? feature.type : null
-}
-
-function resolveFeatureName(properties: Record<string, unknown>, index: number): string {
-  return optionalString(properties.name)
-    ?? optionalString(properties.ProductionPlace)
-    ?? `Plot ${index + 1}`
-}
-
-function errorKeyFromError(error: unknown): string {
-  if (isCrudHttpError(error)) {
-    const bodyError = error.body?.error
-    return typeof bodyError === 'string' && bodyError.length > 0 ? bodyError : 'eudr.errors.plot_import_failed'
-  }
-  if (error instanceof z.ZodError) {
-    const firstMessage = error.issues[0]?.message
-    return typeof firstMessage === 'string' && firstMessage.length > 0 ? firstMessage : 'eudr.errors.plot_import_failed'
-  }
-  return 'eudr.errors.plot_import_failed'
-}
-
-async function loadSupplierDisplayName(
-  queryEngine: QueryEngine,
-  scope: { tenantId: string; organizationId: string },
-  supplierEntityId: string,
-): Promise<string | null> {
-  // Soft cross-module read (FK-id convention) via the query engine — no direct
-  // customers entity import; degrades to null when the peer is absent so the
-  // import still succeeds without a snapshot.
-  try {
-    const customersEntityId = (E as Record<string, Record<string, string>>).customers?.customer_entity
-    if (!customersEntityId) return null
-    const result = await queryEngine.query<Record<string, unknown>>(customersEntityId, {
-      fields: ['id', 'display_name'],
-      filters: { id: { $in: [supplierEntityId] } },
-      page: { page: 1, pageSize: 1 },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-    const rawName = result.items[0]?.display_name ?? result.items[0]?.displayName
-    return typeof rawName === 'string' && rawName.length ? rawName : null
-  } catch {
-    return null
-  }
-}
-
-async function createPlotFromFeature(args: {
-  commandBus: CommandBus
-  ctx: CommandRuntimeContext
-  scope: { tenantId: string; organizationId: string }
-  input: PlotImportInput
-  feature: unknown
-  index: number
-  supplierDisplayName: string | null
-}): Promise<{ id: string | null }> {
-  const properties = featureProperties(args.feature)
-  const name = resolveFeatureName(properties, args.index)
-  const originCountry = optionalString(properties.ProducerCountry) ?? args.input.defaultCountry ?? null
-  if (!originCountry) throw new CrudHttpError(400, { error: 'eudr.errors.importCountryMissing' })
-
-  const area = optionalNumber(properties.Area)
-  const base = {
-    supplierEntityId: args.input.supplierEntityId,
-    name,
-    originCountry,
-    geometry: args.feature,
-    producerName: optionalString(properties.ProducerName),
-    areaHa: featureGeometryType(args.feature) === 'Point' && area !== null ? area : undefined,
-    supplierSnapshot: args.supplierDisplayName ? { displayName: args.supplierDisplayName } : undefined,
-  }
-  const parsed = plotCreateSchema.parse(base)
-  const { result } = await args.commandBus.execute<typeof parsed & { tenantId: string; organizationId: string }, CommandCreateResult>(
-    'eudr.plots.create',
-    {
-      input: {
-        ...parsed,
-        tenantId: args.scope.tenantId,
-        organizationId: args.scope.organizationId,
-      },
-      ctx: args.ctx,
-      metadata: {
-        tenantId: args.scope.tenantId,
-        organizationId: args.scope.organizationId,
-        resourceKind: 'eudr.plot',
-        context: { cacheAliases: ['eudr.plot'] },
-      },
-    },
-  )
-  return { id: result?.entityId ?? result?.id ?? null }
-}
-
 export async function POST(req: Request) {
   try {
     const requestContext = await resolveRequestContext(req)
     const { translate } = await resolveTranslations()
     const payload = await req.json().catch(() => ({}))
     const input = importSchema.parse(payload)
+
+    const featureResult = collectFeatures(input.featureCollection)
+    if (!featureResult.ok) {
+      return Response.json({ errorKey: featureResult.errorKey }, { status: 400 })
+    }
+
+    const features = featureResult.features
+    if (input.async === false && features.length > EUDR_PLOT_IMPORT_SYNC_LIMIT) {
+      return Response.json(
+        {
+          error: translate(
+            'eudr.errors.plot_import_async_required',
+            'Collections with more than {limit} features must be imported as a background job.',
+            { limit: EUDR_PLOT_IMPORT_SYNC_LIMIT },
+          ),
+        },
+        { status: 400 },
+      )
+    }
+
+    if (features.length === 0) {
+      return Response.json({ created: 0, failed: [] })
+    }
+
+    const shouldRunAsync = input.async === true || features.length > EUDR_PLOT_IMPORT_SYNC_LIMIT
+    const progressService = shouldRunAsync ? resolveEudrProgressService(requestContext.ctx.container) : undefined
+    if (shouldRunAsync && !progressService) {
+      return Response.json(
+        {
+          error: translate(
+            'eudr.errors.plot_import_progress_unavailable',
+            'Background plot import is unavailable because the progress module is not enabled.',
+          ),
+        },
+        { status: 503 },
+      )
+    }
+
     const guardResult = await runGuards(requestContext.ctx, {
       tenantId: requestContext.tenantId,
       organizationId: requestContext.organizationId,
@@ -249,6 +183,7 @@ export async function POST(req: Request) {
       mutationPayload: {
         supplierEntityId: input.supplierEntityId,
         defaultCountry: input.defaultCountry ?? null,
+        ...(shouldRunAsync ? { bulk: true, itemCount: features.length } : {}),
       },
     })
     if (!guardResult.ok) {
@@ -257,6 +192,7 @@ export async function POST(req: Request) {
         { status: guardResult.errorStatus ?? 422 },
       )
     }
+
     const guardPatch = guardResult.modifiedPayload ?? null
     const effectiveSupplierEntityId = typeof guardPatch?.supplierEntityId === 'string' && guardPatch.supplierEntityId.length
       ? guardPatch.supplierEntityId
@@ -265,40 +201,107 @@ export async function POST(req: Request) {
       ? guardPatch.defaultCountry
       : input.defaultCountry
 
-    const featureResult = collectFeatures(input.featureCollection)
-    if (!featureResult.ok) {
-      return Response.json({ errorKey: featureResult.errorKey }, { status: 400 })
+    if (shouldRunAsync && progressService) {
+      // Async imports guard the batch envelope up front, matching catalog bulk-create:
+      // per-record `afterSuccess` callbacks cannot run before the worker creates plots
+      // (subscribe to `eudr.plot.created` for post-create hooks on background imports).
+      const progressContext = {
+        tenantId: requestContext.tenantId,
+        organizationId: requestContext.organizationId,
+        userId: requestContext.ctx.auth?.sub ?? null,
+      }
+      const progressJob = await progressService.createJob(
+        {
+          jobType: EUDR_PLOT_IMPORT_PROGRESS_JOB_TYPE,
+          name: translate('eudr.plots.import.jobName', 'Import plots'),
+          description: translate(
+            'eudr.plots.import.jobDescription',
+            '{count} plots queued for import',
+            { count: features.length },
+          ),
+          totalCount: features.length,
+          cancellable: true,
+          meta: {
+            source: EUDR_PLOT_IMPORT_PROGRESS_JOB_TYPE,
+            lastCompletedIndex: -1,
+          },
+        },
+        progressContext,
+      )
+
+      const enqueueResult = await enqueuePlotImportJob({
+        payload: {
+          progressJobId: progressJob.id,
+          supplierEntityId: effectiveSupplierEntityId,
+          defaultCountry: effectiveDefaultCountry ?? null,
+          features,
+          scope: progressContext,
+        },
+        progressService,
+        progressContext,
+        failureMessage: translate(
+          'eudr.plots.import.enqueueFailed',
+          'Could not queue the plot import job. Please try again.',
+        ),
+        uncertainFailureMessage: translate(
+          'eudr.plots.import.enqueueOutcomeUncertain',
+          'Could not confirm the plot import job was queued in time. It will not run — please try again.',
+        ),
+      })
+      if (!enqueueResult.ok) {
+        return Response.json(
+          {
+            ok: false,
+            progressJobId: progressJob.id,
+            error: enqueueResult.message,
+            message: enqueueResult.message,
+          },
+          { status: 500 },
+        )
+      }
+
+      return Response.json(
+        {
+          ok: true,
+          progressJobId: progressJob.id,
+          message: translate('eudr.plots.import.queued', 'Plot import started in the background.'),
+        },
+        { status: 202 },
+      )
     }
 
     const commandBus = requestContext.ctx.container.resolve('commandBus') as CommandBus
     const failed: PlotImportFailure[] = []
     const createdIds: string[] = []
-    const effectiveInput: PlotImportInput = {
-      ...input,
-      supplierEntityId: effectiveSupplierEntityId,
-      defaultCountry: effectiveDefaultCountry,
-    }
-
     const importScope = { tenantId: requestContext.tenantId, organizationId: requestContext.organizationId }
     const supplierDisplayName = await loadSupplierDisplayName(
       requestContext.ctx.container.resolve('queryEngine') as QueryEngine,
       importScope,
       effectiveSupplierEntityId,
     )
+    const commandMetadata = buildPlotCreateMetadata(importScope)
 
-    for (const [index, feature] of featureResult.features.entries()) {
+    for (const [index, feature] of features.entries()) {
       const name = resolveFeatureName(featureProperties(feature), index)
       try {
-        const created = await createPlotFromFeature({
-          commandBus,
-          ctx: requestContext.ctx,
-          scope: importScope,
-          input: effectiveInput,
+        const commandInput = buildPlotCreateInput({
+          supplierEntityId: effectiveSupplierEntityId,
+          defaultCountry: effectiveDefaultCountry,
           feature,
           index,
           supplierDisplayName,
+          scope: importScope,
         })
-        if (created.id) createdIds.push(created.id)
+        const { result } = await commandBus.execute<typeof commandInput, CommandCreateResult>(
+          'eudr.plots.create',
+          {
+            input: commandInput,
+            ctx: requestContext.ctx,
+            metadata: commandMetadata,
+          },
+        )
+        const createdId = result?.entityId ?? result?.id ?? null
+        if (createdId) createdIds.push(createdId)
       } catch (error) {
         failed.push({ index, name, errorKey: errorKeyFromError(error) })
       }
@@ -324,11 +327,12 @@ export async function POST(req: Request) {
     if (isCrudHttpError(error)) {
       return Response.json(error.body, { status: error.status })
     }
-    // No command-interceptor mapping here (issue #5097): every `commandBus.execute`
-    // in this route runs inside the per-item loop above, whose catch records the
-    // failure in `failed[]` and continues, so an interceptor rejection can never
-    // reach this handler. The batch contract — HTTP 200 with a per-item failure
-    // list — is deliberately unchanged; the route is listed in
+    // No command-interceptor mapping here (issue #5097): on the synchronous path
+    // (small collections without `async: true`), every `commandBus.execute` runs
+    // inside the per-item loop above whose catch records the failure in `failed[]`
+    // and continues, so an interceptor rejection can never reach this handler.
+    // Larger or `async: true` imports enqueue the `eudr-plot-import` worker, which
+    // records per-item failures the same way. The route remains listed in
     // `ROUTES_WITH_BATCH_ITEM_ERROR_HANDLING` in
     // `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts`.
     const { translate } = await resolveTranslations()
@@ -355,6 +359,12 @@ const importResponseSchema = z.object({
   })),
 })
 
+const importQueuedResponseSchema = z.object({
+  ok: z.boolean(),
+  progressJobId: z.string().uuid(),
+  message: z.string(),
+})
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'EUDR',
   summary: 'Import EUDR plots from GeoJSON',
@@ -366,11 +376,14 @@ export const openApi: OpenApiRouteDoc = {
         schema: importSchema,
       },
       responses: [
-        { status: 200, description: 'Import result', schema: importResponseSchema },
+        { status: 200, description: 'Synchronous import result (small collections without async=true)', schema: importResponseSchema },
+        { status: 202, description: 'Background import job accepted', schema: importQueuedResponseSchema },
         { status: 400, description: 'Invalid import payload', schema: z.object({ error: z.string().optional(), errorKey: z.string().optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
-        { status: 500, description: 'Plot import failed', schema: z.object({ error: z.string() }) },
+        { status: 422, description: 'Operation blocked by mutation guard', schema: z.object({ error: z.string().optional() }).passthrough() },
+        { status: 500, description: 'Plot import failed or could not be queued', schema: z.object({ error: z.string(), ok: z.boolean().optional(), progressJobId: z.string().uuid().optional(), message: z.string().optional() }) },
+        { status: 503, description: 'Progress module unavailable for background import', schema: z.object({ error: z.string() }) },
       ],
     },
   },

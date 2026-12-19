@@ -1,11 +1,12 @@
 "use client"
 
 import * as React from 'react'
-import { FileJson, Upload } from 'lucide-react'
+import { FileJson, Loader2, Upload } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -19,9 +20,33 @@ import { CompanySelectField, type CompanySnapshot } from './formConfig'
 import { CountrySelectField } from './CountrySelectField'
 import { readJsonFileText } from './GeometryInput'
 
+type ImportFailure = { index: number; name: string; errorKey: string }
+
 type ImportResult = {
   created: number
-  failed: Array<{ index: number; name: string; errorKey: string }>
+  failed: ImportFailure[]
+}
+
+type QueuedImportResponse = {
+  ok: true
+  progressJobId: string
+  message?: string
+}
+
+type ImportApiResponse = ImportResult | QueuedImportResponse
+
+type ProgressJobPayload = {
+  status?: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+  processedCount?: number
+  totalCount?: number | null
+  resultSummary?: unknown
+  meta?: Record<string, unknown> | null
+  errorMessage?: string | null
+}
+
+type JobProgress = {
+  processedCount: number
+  totalCount: number
 }
 
 type ParsedImportInput =
@@ -32,6 +57,32 @@ export type PlotImportDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   onImported?: () => void
+}
+
+const PROGRESS_POLL_INTERVAL_MS = 2000
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isQueuedImportResponse(value: unknown): value is QueuedImportResponse {
+  return isRecord(value) && typeof value.progressJobId === 'string' && value.progressJobId.length > 0
+}
+
+function parseImportResult(value: unknown): ImportResult | null {
+  if (!isRecord(value)) return null
+  if (typeof value.created !== 'number' || !Number.isFinite(value.created)) return null
+  const rawFailed = Array.isArray(value.failed) ? value.failed : []
+  const failed: ImportFailure[] = rawFailed
+    .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+    .map((entry, idx) => ({
+      index: typeof entry.index === 'number' && Number.isInteger(entry.index) ? entry.index : idx,
+      name: typeof entry.name === 'string' ? entry.name : `Plot ${idx + 1}`,
+      errorKey: typeof entry.errorKey === 'string' && entry.errorKey.length > 0
+        ? entry.errorKey
+        : 'eudr.errors.plot_import_failed',
+    }))
+  return { created: value.created, failed }
 }
 
 function parseImportInput(raw: string): ParsedImportInput {
@@ -62,12 +113,18 @@ function translateErrorKey(translate: ReturnType<typeof useT>, errorKey: string)
 export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportDialogProps) {
   const translate = useT()
   const fileInputRef = React.useRef<HTMLInputElement | null>(null)
+  const handledJobIdRef = React.useRef<string | null>(null)
+  const notifiedImportRef = React.useRef(false)
   const [supplierEntityId, setSupplierEntityId] = React.useState('')
   const [, setSupplierSnapshot] = React.useState<CompanySnapshot | null>(null)
   const [defaultCountry, setDefaultCountry] = React.useState<string | null>(null)
   const [geoJsonText, setGeoJsonText] = React.useState('')
   const [result, setResult] = React.useState<ImportResult | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
+  const [activeJobId, setActiveJobId] = React.useState<string | null>(null)
+  const [jobProgress, setJobProgress] = React.useState<JobProgress | null>(null)
+  const [jobError, setJobError] = React.useState<string | null>(null)
+  const [progressUnavailable, setProgressUnavailable] = React.useState(false)
   const parsedInput = React.useMemo(() => parseImportInput(geoJsonText), [geoJsonText])
   const mutationContextId = 'eudr-plots-import'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -82,17 +139,175 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
 
   React.useEffect(() => {
     if (!open) return
+    handledJobIdRef.current = null
+    notifiedImportRef.current = false
     setSupplierEntityId('')
     setSupplierSnapshot(null)
     setDefaultCountry(null)
     setGeoJsonText('')
     setResult(null)
     setSubmitting(false)
+    setActiveJobId(null)
+    setJobProgress(null)
+    setJobError(null)
+    setProgressUnavailable(false)
   }, [open])
+
+  const applyCompletedResult = React.useCallback((nextResult: ImportResult, notifyImmediately: boolean) => {
+    setResult(nextResult)
+    setJobError(null)
+    setProgressUnavailable(false)
+    if (nextResult.failed.length === 0) {
+      flash(translate('eudr.plots.import.success'), 'success')
+    } else {
+      flash(translate('eudr.plots.import.partialResult', {
+        created: nextResult.created,
+        failed: nextResult.failed.length,
+      }), nextResult.created > 0 ? 'warning' : 'error')
+    }
+    if (notifyImmediately && nextResult.created > 0 && !notifiedImportRef.current) {
+      notifiedImportRef.current = true
+      onImported?.()
+    }
+  }, [onImported, translate])
+
+  const finishCompletedJob = React.useCallback((jobId: string, nextResult: ImportResult) => {
+    if (handledJobIdRef.current === jobId) return
+    handledJobIdRef.current = jobId
+    setActiveJobId(null)
+    setJobProgress(null)
+    applyCompletedResult(nextResult, true)
+  }, [applyCompletedResult])
+
+  const finishFailedJob = React.useCallback((jobId: string, message?: string | null) => {
+    if (handledJobIdRef.current === jobId) return
+    handledJobIdRef.current = jobId
+    const resolvedMessage = message && message.trim().length > 0
+      ? message
+      : translate('eudr.plots.import.error')
+    setActiveJobId(null)
+    setJobProgress(null)
+    setProgressUnavailable(false)
+    setJobError(resolvedMessage)
+    flash(resolvedMessage, 'error')
+  }, [translate])
+
+  const finishCancelledJob = React.useCallback((jobId: string, partialResult: ImportResult | null) => {
+    if (handledJobIdRef.current === jobId) return
+    handledJobIdRef.current = jobId
+    setActiveJobId(null)
+    setJobProgress(null)
+    setProgressUnavailable(false)
+    if (partialResult) {
+      setResult(partialResult)
+      flash(translate('eudr.plots.import.cancelled', {
+        created: partialResult.created,
+        failed: partialResult.failed.length,
+      }), 'warning')
+      if (partialResult.created > 0 && !notifiedImportRef.current) {
+        notifiedImportRef.current = true
+        onImported?.()
+      }
+      return
+    }
+    flash(translate('eudr.plots.import.cancelledNoSummary'), 'warning')
+  }, [onImported, translate])
+
+  const fetchJobStatus = React.useCallback(async (jobId: string) => {
+    const response = await apiCall<ProgressJobPayload>(`/api/progress/jobs/${encodeURIComponent(jobId)}`)
+    if (handledJobIdRef.current === jobId) return
+    if (!response.ok) {
+      if (response.status === 403 || response.status === 404) {
+        setProgressUnavailable(true)
+      }
+      return
+    }
+    const job = response.result
+    if (!job) return
+    if (typeof job.processedCount === 'number' && typeof job.totalCount === 'number' && job.totalCount > 0) {
+      setJobProgress({ processedCount: job.processedCount, totalCount: job.totalCount })
+    }
+    if (job.status === 'completed') {
+      const parsedResult = parseImportResult(job.resultSummary)
+      if (parsedResult) finishCompletedJob(jobId, parsedResult)
+      return
+    }
+    if (job.status === 'failed') {
+      finishFailedJob(jobId, job.errorMessage)
+      return
+    }
+    if (job.status === 'cancelled') {
+      const partial = parseImportResult(job.resultSummary)
+        ?? parseImportResult(job.meta?.resultSummary)
+        ?? parseImportResult(job.meta?.checkpointSummary)
+      finishCancelledJob(jobId, partial)
+    }
+  }, [finishCancelledJob, finishCompletedJob, finishFailedJob])
+
+  // Keep polling alongside SSE while the dialog is open: Postgres LISTEN/NOTIFY
+  // broadcasts have no replay across reconnect windows.
+  React.useEffect(() => {
+    if (!open || !activeJobId || progressUnavailable) return
+    void fetchJobStatus(activeJobId)
+    const timer = window.setInterval(() => {
+      void fetchJobStatus(activeJobId)
+    }, PROGRESS_POLL_INTERVAL_MS)
+    return () => window.clearInterval(timer)
+  }, [activeJobId, fetchJobStatus, open, progressUnavailable])
+
+  useAppEvent('progress.job.updated', (event) => {
+    if (!open || !activeJobId) return
+    const payload = event.payload as (ProgressJobPayload & { jobId?: string }) | undefined
+    if (payload?.jobId !== activeJobId) return
+    if (typeof payload.processedCount === 'number' && typeof payload.totalCount === 'number' && payload.totalCount > 0) {
+      setJobProgress({ processedCount: payload.processedCount, totalCount: payload.totalCount })
+    }
+  }, [activeJobId, open])
+
+  useAppEvent('progress.job.completed', (event) => {
+    if (!open || !activeJobId) return
+    const payload = event.payload as (ProgressJobPayload & { jobId?: string }) | undefined
+    if (payload?.jobId !== activeJobId) return
+    const parsedResult = parseImportResult(payload.resultSummary)
+    if (parsedResult) {
+      finishCompletedJob(activeJobId, parsedResult)
+      return
+    }
+    void fetchJobStatus(activeJobId)
+  }, [activeJobId, fetchJobStatus, finishCompletedJob, open])
+
+  useAppEvent('progress.job.failed', (event) => {
+    if (!open || !activeJobId) return
+    const payload = event.payload as (ProgressJobPayload & { jobId?: string }) | undefined
+    if (payload?.jobId !== activeJobId) return
+    finishFailedJob(activeJobId, payload.errorMessage)
+  }, [activeJobId, finishFailedJob, open])
+
+  useAppEvent('progress.job.cancelled', (event) => {
+    if (!open || !activeJobId) return
+    const payload = event.payload as (ProgressJobPayload & { jobId?: string }) | undefined
+    if (payload?.jobId !== activeJobId) return
+    const partial = parseImportResult(payload.resultSummary)
+      ?? parseImportResult(payload.meta?.resultSummary)
+      ?? parseImportResult(payload.meta?.checkpointSummary)
+    if (partial) {
+      finishCancelledJob(activeJobId, partial)
+      return
+    }
+    void fetchJobStatus(activeJobId)
+  }, [activeJobId, fetchJobStatus, finishCancelledJob, open])
+
+  useAppEvent(BRIDGE_RECONNECTED_EVENT_ID, () => {
+    if (!open || !activeJobId || progressUnavailable) return
+    void fetchJobStatus(activeJobId)
+  }, [activeJobId, fetchJobStatus, open, progressUnavailable])
 
   const handleOpenChange = React.useCallback((nextOpen: boolean) => {
     onOpenChange(nextOpen)
-    if (!nextOpen && result) onImported?.()
+    if (!nextOpen && result && !notifiedImportRef.current) {
+      notifiedImportRef.current = true
+      onImported?.()
+    }
   }, [onImported, onOpenChange, result])
 
   const handleFile = React.useCallback(async (files: FileList | null) => {
@@ -102,15 +317,19 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
   }, [])
 
   const handleSubmit = React.useCallback(async () => {
-    if (submitting) return
+    if (submitting || activeJobId !== null) return
     if (!supplierEntityId || !parsedInput.ok) {
       flash(translate('eudr.plots.import.invalid'), 'error')
       return
     }
     setSubmitting(true)
+    setJobError(null)
+    setProgressUnavailable(false)
+    handledJobIdRef.current = null
+    notifiedImportRef.current = false
     try {
       const response = await runMutation({
-        operation: async () => apiCallOrThrow<ImportResult>(
+        operation: async () => apiCallOrThrow<ImportApiResponse>(
           '/api/eudr/plots/import',
           {
             method: 'POST',
@@ -119,6 +338,7 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
               supplierEntityId,
               ...(defaultCountry ? { defaultCountry } : {}),
               featureCollection: parsedInput.value,
+              async: true,
             }),
           },
           { fallback: { created: 0, failed: [] }, errorMessage: translate('eudr.plots.import.error') },
@@ -134,22 +354,36 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
           defaultCountry,
         },
       })
-      const result = response.result ?? { created: 0, failed: [] }
-      setResult(result)
-      if (result.failed.length === 0) {
-        flash(translate('eudr.plots.import.success'), 'success')
-      } else {
-        flash(translate('eudr.plots.import.partialResult', {
-          created: result.created,
-          failed: result.failed.length,
-        }), result.created > 0 ? 'warning' : 'error')
+      const payload = response.result
+      if (isQueuedImportResponse(payload)) {
+        setResult(null)
+        setActiveJobId(payload.progressJobId)
+        setJobProgress({ processedCount: 0, totalCount: parsedInput.featureCount })
+        flash(translate('eudr.plots.import.queued'), 'info')
+        return
       }
-    } catch {
-      flash(translate('eudr.plots.import.error'), 'error')
+      const nextResult = parseImportResult(payload) ?? { created: 0, failed: [] }
+      applyCompletedResult(nextResult, false)
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim().length > 0
+        ? error.message
+        : translate('eudr.plots.import.error')
+      flash(message, 'error')
     } finally {
       setSubmitting(false)
     }
-  }, [defaultCountry, mutationContextId, parsedInput, retryLastMutation, runMutation, submitting, supplierEntityId, translate])
+  }, [
+    activeJobId,
+    applyCompletedResult,
+    defaultCountry,
+    mutationContextId,
+    parsedInput,
+    retryLastMutation,
+    runMutation,
+    submitting,
+    supplierEntityId,
+    translate,
+  ])
 
   const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -231,6 +465,30 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
             ) : null}
           </div>
 
+          {activeJobId ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2 rounded-md border border-border bg-muted/30 p-3 text-sm text-foreground"
+            >
+              <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+              <span>
+                {progressUnavailable
+                  ? translate('eudr.plots.import.queuedNoProgress')
+                  : translate('eudr.plots.import.inProgress', {
+                    processed: jobProgress?.processedCount ?? 0,
+                    total: jobProgress?.totalCount ?? (parsedInput.ok ? parsedInput.featureCount : 0),
+                  })}
+              </span>
+            </div>
+          ) : null}
+
+          {jobError ? (
+            <p role="alert" className="text-sm text-status-error-text">
+              {jobError}
+            </p>
+          ) : null}
+
           {result ? (
             <div className="space-y-3 rounded-md border border-border bg-muted/30 p-3">
               <div className="flex items-center gap-2 text-sm font-medium text-foreground">
@@ -264,7 +522,7 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
           <Button
             type="button"
             onClick={() => void handleSubmit()}
-            disabled={submitting || !supplierEntityId || !parsedInput.ok}
+            disabled={submitting || activeJobId !== null || !supplierEntityId || !parsedInput.ok}
           >
             {translate('eudr.plots.import.submit')}
           </Button>

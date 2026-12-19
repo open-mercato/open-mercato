@@ -99,7 +99,10 @@ const ROUTES_WITH_UNCAUGHT_COMMAND_BUS_CALLS = [
  * They are exempt rather than "covered": a route-level mapper branch here would
  * be unreachable for bus rejections and would make both the code and this guard
  * claim a coverage that does not exist behaviourally. `eudr/api/plots/import`'s
- * behavioural test pins what these routes actually do.
+ * synchronous path (small collections without `async: true`) keeps the per-item
+ * catch in the route handler and its behavioural test pins what it does; larger
+ * or `async: true` imports enqueue the `eudr-plot-import` worker, which handles
+ * per-item failures inside the worker loop.
  *
  * The test below re-derives the property from the AST — every bus call must sit
  * behind at least one `catch` nested inside the route-level one — so a route that
