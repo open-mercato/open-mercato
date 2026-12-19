@@ -1,4 +1,5 @@
 {
+  "agent_orchestrator.facts.deal": "Szansa sprzedaży",
   "agent_orchestrator.agentDetail.actions.codeOnly": "Ten agent jest definiowany przez plik definicji w repozytorium — jego prompt, narzędzia, model i schemat wyniku pochodzą z tego pliku, który jest jedynym źródłem prawdy. Konfigurowanie i wstrzymywanie agenta z poziomu UI jest planowane w kolejnej wersji Agent Orchestratora; na razie zmień definicję w kodzie i wdróż ponownie.",
   "agent_orchestrator.agentDetail.actions.configure": "Konfiguruj",
   "agent_orchestrator.agentDetail.actions.pause": "Wstrzymaj",

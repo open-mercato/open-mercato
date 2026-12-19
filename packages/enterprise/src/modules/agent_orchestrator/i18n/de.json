@@ -1,4 +1,5 @@
 {
+  "agent_orchestrator.facts.deal": "Verkaufschance",
   "agent_orchestrator.agentDetail.actions.codeOnly": "Dieser Agent wird durch seine Definitionsdatei im Repository bestimmt — Prompt, Werkzeuge, Modell und Ergebnisschema stammen alle aus dieser Datei, die die einzige Quelle der Wahrheit ist. Das Konfigurieren oder Pausieren eines Agenten über die UI ist für die nächste Version des Agent Orchestrator geplant; bearbeiten Sie vorerst die Definition im Code und deployen Sie erneut.",
   "agent_orchestrator.agentDetail.actions.configure": "Konfigurieren",
   "agent_orchestrator.agentDetail.actions.pause": "Pausieren",
