@@ -1262,8 +1262,7 @@ function resolveAgentModel(
 }
 
 /**
- * Concatenates the text parts of the most recent user message. Only the new
- * user turn is moderated (prior history was screened on its own turn). Returns
+ * Concatenates the text parts of the most recent user message for run recording. Returns
  * an empty string when there is no user message or no text content.
  */
 export function extractLatestUserText(messages: UIMessage[]): string {
@@ -1283,6 +1282,26 @@ export function extractLatestUserText(messages: UIMessage[]): string {
     return typeof raw.content === 'string' ? raw.content : ''
   }
   return ''
+}
+
+const MAX_MODERATION_TEXT_LENGTH = 128 * 1024
+
+function collectModerationText(messages: UIMessage[], attachmentSummary: string | null): string {
+  const texts: string[] = []
+  let length = 0
+  function append(text: string) {
+    if (!text) return
+    length += text.length + (texts.length ? 1 : 0)
+    if (length > MAX_MODERATION_TEXT_LENGTH) throw new AiModerationBlockedError({})
+    texts.push(text)
+  }
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === 'text') append(part.text)
+    }
+  }
+  if (attachmentSummary) append(attachmentSummary)
+  return texts.join('\n')
 }
 
 export interface InputModerationGateParams {
@@ -1312,8 +1331,8 @@ export interface InputModerationGateParams {
 }
 
 /**
- * Pre-loop input moderation gate. Runs the moderation check for the current
- * user turn before the model call. Decoupled from the registry/container so it
+ * Pre-loop input moderation gate. Screens caller-supplied chat text before
+ * the model call. Decoupled from the registry/container so it
  * is unit-testable: the caller resolves the {@link ModerationService} and API
  * key. Throws {@link AiModerationBlockedError} when flagged; honors
  * fail-closed (enforced) vs fail-open (opt-in) on endpoint unavailability.
@@ -1760,11 +1779,7 @@ function attachAttachmentsToMessages(
   return next
 }
 
-function appendAttachmentSummary(
-  systemPrompt: string,
-  parts: readonly AiResolvedAttachmentPart[],
-): string {
-  const summary = summarizeAttachmentPartsForPrompt(parts)
+function appendAttachmentSummary(systemPrompt: string, summary: string | null): string {
   if (!summary) return systemPrompt
   return `${systemPrompt}\n\n${summary}`
 }
@@ -1991,9 +2006,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     input.authContext.organizationId,
     input.authContext.userId,
   )
+  const attachmentSummary = summarizeAttachmentPartsForPrompt(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
     appendRuntimeCitationPrompt(
-      appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+      appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, attachmentSummary), agent),
       citationsEnabled,
     ),
     agent,
@@ -2082,7 +2098,9 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     supportsInputModeration: resolvedModel.supportsInputModeration,
     perAgentOverride: moderationOverrides.perAgentOverride,
     tenantWideOverride: moderationOverrides.tenantWideOverride,
-    userText: extractLatestUserText(normalizedMessages),
+    get userText() {
+      return collectModerationText(normalizedMessages, attachmentSummary)
+    },
     service: moderationService,
     resolveApiKey: () => llmProviderRegistry.get(resolvedModel.providerId)?.resolveApiKey() ?? null,
     baseURL: resolvedModel.baseURL,
@@ -2687,8 +2705,9 @@ export async function runAiAgentObject<TSchema = unknown>(
     input.authContext.organizationId,
     input.authContext.userId,
   )
+  const attachmentSummary = summarizeAttachmentPartsForPrompt(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
-    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, attachmentSummary), agent),
     agent,
     runMutationPolicyOverride,
     input.channel,
