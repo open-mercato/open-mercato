@@ -72,7 +72,10 @@ export interface ResumeBranchOptions {
  * branch and, if it is the last to arrive, fires the JOIN.
  *
  * Idempotent: a re-delivered signal/timer/task on an already-ACTIVE or terminal
- * branch is a no-op. Returns false when there is nothing to resume.
+ * branch is a no-op. Overlapping deliveries all read the same PAUSED snapshot,
+ * so the branch leaves its wait through a conditional UPDATE pinned to the
+ * observed status and step: exactly one caller wins it. Returns false when
+ * there is nothing to resume or another delivery already claimed the wait.
  */
 export async function resumeBranch(
   em: EntityManager,
@@ -92,6 +95,23 @@ export async function resumeBranch(
   }
 
   const now = new Date()
+  const claimed = await em.nativeUpdate(
+    WorkflowBranchInstance,
+    {
+      id: branch.id,
+      workflowInstanceId: options.instanceId,
+      tenantId: options.tenantId,
+      organizationId: options.organizationId,
+      status: branch.status,
+      currentStepId: branch.currentStepId,
+    },
+    { status: 'ACTIVE', pendingTransition: null, updatedAt: now },
+  )
+  if (claimed === 0) return false
+  branch.status = 'ACTIVE'
+  branch.pendingTransition = null
+  branch.updatedAt = now
+
   if (options.contextMerge) {
     branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
   }
@@ -107,9 +127,6 @@ export async function resumeBranch(
     }
   }
 
-  branch.status = 'ACTIVE'
-  branch.pendingTransition = null
-  branch.updatedAt = now
   await em.flush()
 
   return true
