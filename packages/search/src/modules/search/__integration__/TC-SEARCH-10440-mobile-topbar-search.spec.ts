@@ -24,7 +24,7 @@ test.describe('TC-SEARCH-10440: Expanded global search stays clear of mobile top
     await openSearchButton.click()
 
     const expanded = page.locator('[data-search-expanded="true"]')
-    const input = expanded.locator('input[role="combobox"]')
+    const input = expanded.locator('input[type="text"]')
     await expect(expanded).toBeVisible({ timeout: 5_000 })
     await expect(input).toBeVisible({ timeout: 5_000 })
     await input.fill('message')
@@ -39,7 +39,7 @@ test.describe('TC-SEARCH-10440: Expanded global search stays clear of mobile top
         height: rect.height,
       })
       const expandedEl = document.querySelector<HTMLElement>('[data-search-expanded="true"]')
-      const inputEl = expandedEl?.querySelector<HTMLElement>('input[role="combobox"]') ?? null
+      const inputEl = expandedEl?.querySelector<HTMLElement>('input[type="text"]') ?? null
       const headerEl = document.querySelector('header')
       const headerControls = Array.from(headerEl?.querySelectorAll<HTMLElement>('button, a, [role="button"]') ?? [])
         .filter((el) => !expandedEl?.contains(el))
@@ -99,7 +99,7 @@ test.describe('TC-SEARCH-10440: Expanded global search stays clear of mobile top
     await expect(page.getByRole('button', { name: 'Open global search' })).toBeVisible({ timeout: 10_000 })
 
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
-    const input = page.locator('[data-search-expanded="true"] input[role="combobox"]')
+    const input = page.locator('[data-search-expanded="true"] input[type="text"]')
     await expect(input).toBeVisible({ timeout: 5_000 })
     await expect(input).toBeFocused()
 

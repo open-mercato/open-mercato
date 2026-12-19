@@ -147,7 +147,7 @@ describe('TopbarSearchInline search feedback', () => {
 
     const closeToggle = screen.getByRole('button', { name: 'Cancel (Esc)' })
     fireEvent.click(closeToggle)
-    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.getByRole('button', { name: 'Open global search' })).toBeTruthy()
   })
 })
