@@ -12,7 +12,7 @@ import {
   registerEnabledModuleIds,
 } from '../injection-loader'
 
-function makeWidgetModule(id: string): InjectionWidgetModule<any, any> {
+function makeWidgetModule(id: string): InjectionWidgetModule<unknown, unknown> {
   return {
     metadata: {
       id,
@@ -143,7 +143,7 @@ describe('injection widget loader transient failure recovery (#11112)', () => {
 
   it('leaves a new registration and its cache entry intact when an older in-flight load rejects', async () => {
     let rejectOlder!: (reason?: unknown) => void
-    const olderLoader = jest.fn(() => new Promise<InjectionWidgetModule<any, any>>((_, reject) => { rejectOlder = reject }))
+    const olderLoader = jest.fn(() => new Promise<ReturnType<typeof makeWidgetModule>>((_, reject) => { rejectOlder = reject }))
     const freshLoader = jest.fn().mockResolvedValue(makeWidgetModule('example.reregistered'))
 
     registerCoreInjectionWidgets([

@@ -522,7 +522,7 @@ async function loadWidgetLookupIndex(skipKeys?: ReadonlySet<string>): Promise<Wi
     const settled = await Promise.allSettled(
       widgetEntries.map((entry) => {
         if (skipKeys?.has(entry.key)) {
-          return Promise.reject(new Error(`Skipped failed widget entry "${entry.key}" in fallback lookup`))
+          return Promise.reject(new Error(`[internal] Skipped failed widget entry "${entry.key}" in fallback lookup`))
         }
         return loadEntry(entry)
       }),
@@ -594,7 +594,7 @@ async function tryLoadHintedWidgetById<T extends LoadedInjectionWidget | LoadedI
   const entry = widgetEntries.find((candidate) => candidate.widgetId === widgetId)
   if (!entry) return { resolved: false }
 
-  let module: (InjectionAnyWidgetModule<any, any> & { metadata: InjectionWidgetMetadata }) | null
+  let module: Awaited<ReturnType<typeof loadEntry>>
   try {
     module = await loadEntry(entry)
   } catch {
