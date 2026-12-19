@@ -230,6 +230,13 @@ test.describe('TC-AI-CONVERSATIONS-001: Conversation CRUD lifecycle + org scopin
       });
       expect(createRes.status()).toBe(201);
 
+      const foreignList = await apiRequest(request, 'GET', `${CONVERSATIONS}?agent=${agentId}`, {
+        token: otherToken,
+      });
+      expect(foreignList.status()).toBe(200);
+      const listed = await readJsonSafe<{ items: SerializedConversation[] }>(foreignList);
+      expect(listed?.items).toEqual([]);
+
       const getRes = await apiRequest(
         request,
         'GET',
