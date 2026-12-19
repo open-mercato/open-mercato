@@ -36,7 +36,16 @@ export type AssignmentWindow = {
 export type ProjectAccess = {
   canManageAll: boolean
   projectIds: string[]
+  /** The caller's primary staff member in the organization (the oldest of their own). */
   staffMemberId: string | null
+  /**
+   * Every staff member linked to the caller in the organization, primary first,
+   * when there is more than one. A user can have several (staff-member create and
+   * update allow it), and all of them are the caller's own: their memberships
+   * grant projects and their project-less entries belong to the caller. Absent
+   * means `[staffMemberId]`.
+   */
+  staffMemberIds?: string[]
   /**
    * The windows (day indexes, end already extended by the grace days) of the
    * memberships that granted each project in `projectIds`. Absent on a hand-built
@@ -76,22 +85,45 @@ export async function resolveProjectAccess(ctx: ProjectAccessContext): Promise<P
   }
 
   const scope = { tenantId, organizationId }
-  const staffMember = await findOneWithDecryption(
-    ctx.em,
-    StaffTeamMember,
-    { userId, tenantId, organizationId, deletedAt: null },
-    {},
-    scope,
-  )
+  // An API key's `api_key:<id>` subject is not a user and cannot own a staff
+  // member; binding it to the uuid `user_id` column fails the whole lookup (#10188).
+  // Oldest first, so the primary member is the one `getStaffMemberByUserId` picks.
+  const staffMember = userId.startsWith('api_key:')
+    ? null
+    : await findOneWithDecryption(
+      ctx.em,
+      StaffTeamMember,
+      { userId, tenantId, organizationId, deletedAt: null },
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      scope,
+    )
   const staffMemberId = staffMember?.id ?? null
 
   if (canManageAll) return { canManageAll: true, projectIds: [], staffMemberId }
   if (!staffMemberId) return { ...DENIED }
 
+  // Staff-member create and update allow several rows of one organization to be
+  // linked to the same user, and every one of them is the caller's own: their
+  // memberships grant projects and their project-less entries are the caller's.
+  const otherStaffMembers = await findWithDecryption(
+    ctx.em,
+    StaffTeamMember,
+    { userId, tenantId, organizationId, deletedAt: null, id: { $ne: staffMemberId } },
+    { orderBy: { createdAt: 'asc', id: 'asc' } },
+    scope,
+  )
+  const staffMemberIds = [staffMemberId, ...otherStaffMembers.map((member) => member.id)]
+
   const memberships = await findWithDecryption(
     ctx.em,
     StaffTimeProjectMember,
-    { staffMemberId, tenantId, organizationId, status: 'active', deletedAt: null },
+    {
+      staffMemberId: staffMemberIds.length === 1 ? staffMemberId : { $in: staffMemberIds },
+      tenantId,
+      organizationId,
+      status: 'active',
+      deletedAt: null,
+    },
     {},
     scope,
   )
@@ -119,7 +151,13 @@ export async function resolveProjectAccess(ctx: ProjectAccessContext): Promise<P
     projectIds.push(projectId)
   }
 
-  return { canManageAll: false, projectIds, staffMemberId, assignmentWindows }
+  return {
+    canManageAll: false,
+    projectIds,
+    staffMemberId,
+    ...(staffMemberIds.length > 1 ? { staffMemberIds } : {}),
+    assignmentWindows,
+  }
 }
 
 /**
