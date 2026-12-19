@@ -326,6 +326,7 @@
   "agent_orchestrator.audit.webSearchSettings.update": "Actualizar la configuración de búsqueda web",
   "agent_orchestrator.caseload.actions.approveAria": "Aprobar propuesta",
   "agent_orchestrator.caseload.actions.rejectAria": "Rechazar propuesta",
+  "agent_orchestrator.caseload.agentNameUnavailable": "Nombre del agente no disponible",
   "agent_orchestrator.caseload.bulk.clear": "Limpiar",
   "agent_orchestrator.caseload.bulk.needsOption": "{count} necesitan que se elija una opción antes de aprobarse.",
   "agent_orchestrator.caseload.bulk.selectAll": "Seleccionar todo",
