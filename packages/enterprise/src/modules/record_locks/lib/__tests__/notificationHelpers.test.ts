@@ -1,12 +1,15 @@
 import { resolveRecordResourceLink } from '../notificationHelpers'
 
 describe('resolveRecordResourceLink', () => {
-  it('links staff.timesheets.time_entry to the filtered time entries list', () => {
-    const entryId = '20000000-0000-4000-8000-000000000001'
-    expect(resolveRecordResourceLink('staff.timesheets.time_entry', entryId)).toBe(
-      `/backend/staff/time-tracking/entries?ids=${entryId}`,
-    )
-  })
+  it.each(['staff.timesheets.time_entry', 'staff.timesheets.time.entry'])(
+    'links %s to the filtered time entries list',
+    (resourceKind) => {
+      const entryId = '20000000-0000-4000-8000-000000000001'
+      expect(resolveRecordResourceLink(resourceKind, entryId)).toBe(
+        `/backend/staff/time-tracking/entries?ids=${entryId}`,
+      )
+    },
+  )
 
   it('URL-encodes resource ids for query and path links', () => {
     expect(resolveRecordResourceLink('staff.timesheets.time_entry', 'id with&space=1')).toBe(

@@ -30,6 +30,8 @@ const RESOURCE_PATHS: Record<string, string> = {
 const RESOURCE_LINK_BUILDERS: Record<string, (resourceId: string) => string> = {
   'staff.timesheets.time_entry': (resourceId) =>
     `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(resourceId)}`,
+  'staff.timesheets.time.entry': (resourceId) =>
+    `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(resourceId)}`,
 }
 
 export function resolveRecordResourceLink(resourceKind: string, resourceId: string): string | undefined {

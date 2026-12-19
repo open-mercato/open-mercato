@@ -114,6 +114,7 @@ test.describe('TC-LOCK-STAFF-time-entry-notification: time entry conflict notifi
       )) as NotificationItem & { linkHref?: string | null }
 
       expect(notification.linkHref).toBe(`/backend/staff/time-tracking/entries?ids=${entryId}`)
+      expect(notification.bodyVariables?.changedFields).toContain('Notes')
 
       const filtered = await apiRequest(
         request,

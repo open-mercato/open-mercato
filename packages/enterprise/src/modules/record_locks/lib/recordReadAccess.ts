@@ -106,6 +106,7 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'staff.team_role': { entity: 'StaffTeamRole', feature: 'staff.view' },
   'staff.team': { entity: 'StaffTeam', feature: 'staff.view' },
   'staff.timesheets.time_entry': timeEntryPolicy,
+  'staff.timesheets.time.entry': timeEntryPolicy,
   'webhooks.endpoint': { entity: 'WebhookEntity', feature: 'webhooks.view' },
   'workflows.definition': { entity: 'WorkflowDefinition', feature: 'workflows.definitions.view' },
 }))
