@@ -34,15 +34,14 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
         waitUntil: 'domcontentloaded',
       })
       await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 })
-      await expect(page.getByRole('button', { name: 'New stage', exact: true }).first()).toBeEnabled({ timeout: 15_000 })
+      const newStageButton = page.getByRole('button', { name: 'New stage', exact: true }).first()
+      await expect(newStageButton).toBeEnabled({ timeout: 15_000 })
       const pipelineSwitcher = page.getByRole('combobox').first()
       if (await pipelineSwitcher.isVisible().catch(() => false)) {
         await pipelineSwitcher.click()
         await page.getByRole('option', { name: pipelineName, exact: true }).click()
       }
       await expect(page.getByText(`Initial Stage ${stamp}`)).toBeVisible({ timeout: 15_000 })
-
-      const newStageButton = page.getByRole('button', { name: 'New stage' }).first()
       await expect(newStageButton).toBeVisible({ timeout: 10_000 })
 
       // Verify Escape cancels without sending a create request
@@ -62,7 +61,7 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
       await newStageButton.click()
       const dialog = page.getByRole('dialog')
       await expect(dialog).toBeVisible({ timeout: 5_000 })
-      await dialog.getByLabel('Stage name').fill(`Cancelled Stage ${stamp}`)
+      await dialog.locator('[data-crud-field-id="label"] input').fill(`Cancelled Stage ${stamp}`)
       await dialog.getByRole('button', { name: 'Pink', exact: true }).click()
       await page.keyboard.press('Escape')
       await expect(dialog).toHaveCount(0)
@@ -72,7 +71,7 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
       const createdStageName = `Pink Swatch Stage ${stamp}`
       await newStageButton.click()
       await expect(dialog).toBeVisible({ timeout: 5_000 })
-      await dialog.getByLabel('Stage name').fill(createdStageName)
+      await dialog.locator('[data-crud-field-id="label"] input').fill(createdStageName)
 
       const greenSwatch = dialog.getByRole('button', { name: 'Green', exact: true })
       const pinkSwatch = dialog.getByRole('button', { name: 'Pink', exact: true })
