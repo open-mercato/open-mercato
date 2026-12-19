@@ -497,4 +497,35 @@ describe('GET /api/customers/deals/aggregate — deals list before interceptors 
     expect(String(aggregateCall?.[0])).toContain('customer_deals.deleted_at IS NULL')
     expect(aggregateCall?.[1]).toEqual([tenantId, organizationId, pipelineId, 'open'])
   })
+
+  it('ignores untouched caller-supplied list-only params when an interceptor only defaults status', async () => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    const { GET } = await loadRoute()
+    registerDealInterceptors([{
+      id: 'app.default-open-only',
+      targetRoute: 'customers/deals',
+      methods: ['GET'],
+      before: async (request) => ({ ok: true, query: { ...request.query, status: 'open' } }),
+    }])
+    executeMock.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT DISTINCT pipeline_stage_id')) return stageQueryRows([stageOneId])
+      return [aggregateRow(stageOneId, '300', 2, 2)]
+    })
+
+    const response = await GET(
+      new Request(
+        `http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}&valueCurrency=USD&exactOrganizationId=not-a-uuid`,
+      ),
+    )
+
+    expect(response.status).toBe(200)
+    expect(queryMock).not.toHaveBeenCalled()
+    expect(cache.set).toHaveBeenCalledTimes(1)
+    const aggregateCall = executeMock.mock.calls.find(([sql]) => String(sql).includes('GROUP BY pipeline_stage_id'))
+    const aggregateSql = String(aggregateCall?.[0])
+    const whereClause = aggregateSql.slice(aggregateSql.indexOf('WHERE '), aggregateSql.indexOf('GROUP BY '))
+    expect(whereClause).toContain('status IN (?)')
+    expect(whereClause).not.toContain('value_currency')
+    expect(aggregateCall?.[1]).toEqual([tenantId, organizationId, pipelineId, 'open'])
+  })
 })

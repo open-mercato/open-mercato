@@ -14,6 +14,17 @@ const DEAL_LIST_ROUTE_PATH = 'customers/deals'
 const DEAL_LIST_API_PATHNAME = '/api/customers/deals'
 const UNASSIGNED_STAGE_ID = '__unassigned'
 const NON_AGGREGATE_QUERY_KEYS = new Set(['page', 'pageSize', 'sortField', 'sortDir'])
+const CALLER_IGNORED_LIST_ONLY_KEYS = new Set([
+  'valueCurrency',
+  'hasExpectedCloseAt',
+  'pipelineStage',
+  'id',
+  'ids',
+  'personEntityId',
+  'companyEntityId',
+  'exactOrganizationId',
+  'exactTenantId',
+])
 
 type RbacServiceLike = {
   getGrantedFeatures?: (
@@ -80,12 +91,18 @@ function canonicalize(value: unknown): string {
 function stripNonAggregateKeys(
   query: Record<string, unknown>,
   unchangedStageId?: string,
+  baseQuery?: Record<string, unknown>,
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue
     if (NON_AGGREGATE_QUERY_KEYS.has(key)) continue
     if (key === 'pipelineStageId' && unchangedStageId !== undefined && value === unchangedStageId) continue
+    if (
+      CALLER_IGNORED_LIST_ONLY_KEYS.has(key)
+      && baseQuery
+      && canonicalize(value) === canonicalize(baseQuery[key])
+    ) continue
     result[key] = value
   }
   return result
@@ -214,13 +231,14 @@ export async function resolveDealBoardBeforeInterceptors(params: {
     extensionHeaders: parseExtensionHeaders(headers),
   }
 
-  const baseComparable = canonicalize(stripNonAggregateKeys(cleanObject(params.baseListQuery)))
+  const cleanBaseQuery = cleanObject(params.baseListQuery)
+  const baseComparable = canonicalize(stripNonAggregateKeys(cleanBaseQuery, undefined, cleanBaseQuery))
 
   const evaluateOnce = async (stageId: string | null | undefined): Promise<
     | { ok: true; evaluation: DealBoardStageEvaluation }
     | { ok: false; statusCode: number; body: Record<string, unknown> }
   > => {
-    const query = cloneQuery(cleanObject(params.baseListQuery))
+    const query = cloneQuery(cleanBaseQuery)
     const url = new URL(params.request.url)
     url.pathname = DEAL_LIST_API_PATHNAME
     let stageToken: string | undefined
@@ -248,7 +266,7 @@ export async function resolveDealBoardBeforeInterceptors(params: {
       return { ok: false, statusCode: result.statusCode, body: result.body }
     }
 
-    const rewritten = stripNonAggregateKeys(cleanObject(result.request.query ?? query), stageToken)
+    const rewritten = stripNonAggregateKeys(cleanObject(result.request.query ?? query), stageToken, cleanBaseQuery)
     const accessTerms = result.accessTerms ?? []
     const queryChanged = canonicalize(rewritten) !== baseComparable
     return {
