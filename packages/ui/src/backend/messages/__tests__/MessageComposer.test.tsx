@@ -911,6 +911,24 @@ describe('MessageComposer draft flow', () => {
     expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).startsWith('/api/attachments'))).toEqual([])
   })
 
+  it('shows the permission notice when user has attachments.manage without attachments.view (#11809)', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready',
+      features: ['messages.compose', 'attachments.manage'],
+    })
+
+    renderWithProviders(
+      <MessageComposer inline variant="compose" />,
+      { dict: {} },
+    )
+
+    expect(await screen.findByTestId('messages-attachments-no-permission')).toHaveTextContent(
+      'You do not have permission to attach files.',
+    )
+    expect(screen.queryByTestId('mock-attachments-section')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Choose files' })).not.toBeInTheDocument()
+  })
+
   it('allows uploading attachments when user has attachments.manage (#11809)', async () => {
     jest.mocked(useBackendChromePolicy).mockReturnValue({
       state: 'ready',

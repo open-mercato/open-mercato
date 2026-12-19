@@ -378,7 +378,7 @@ function AttachmentsSectionImpl({
             )
           })}
         </div>
-      ) : (
+      ) : readOnly && readOnlyNotice ? null : (
         <div className="text-sm text-muted-foreground">
           {t('attachments.library.table.empty', 'No attachments found.')}
         </div>

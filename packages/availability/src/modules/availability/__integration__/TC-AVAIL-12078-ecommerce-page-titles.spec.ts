@@ -29,7 +29,7 @@ test('TC-AVAIL-12078: e-commerce backend screens share one PageHeader h1 title s
   }
 
   const [first, ...rest] = measured
-  expect(first.fontSize).toBeTruthy()
+  expect(Number.parseFloat(first.fontSize)).toBeGreaterThanOrEqual(20)
   for (const entry of rest) {
     expect(entry.fontSize, `${entry.route} h1 fontSize matches ${first.route}`).toBe(first.fontSize)
     expect(entry.fontWeight, `${entry.route} h1 fontWeight matches ${first.route}`).toBe(first.fontWeight)

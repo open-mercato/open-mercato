@@ -762,6 +762,15 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       id: 'createdAt',
       accessorKey: 'date',
       header: t('sales.documents.list.table.date', 'Date'),
+      meta: {
+        tooltipContent: (row: SalesDocumentRow) => {
+          const { date, dateIsPlacedAt } = row
+          const formatted = dateIsPlacedAt
+            ? formatDisplayDate(toUtcDateInputValue(date), locale)
+            : date && formatDisplayDate(date, locale)
+          return formatted || undefined
+        },
+      },
       cell: ({ row }) => {
         const { date, dateIsPlacedAt } = row.original
         const displayDate = dateIsPlacedAt

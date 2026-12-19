@@ -253,17 +253,18 @@ export function useMessageCompose({
     && !hasFeature(chromePolicy.features, 'attachments.view')
   const attachmentManageDenied = chromePolicy.features !== undefined
     && !hasFeature(chromePolicy.features, 'attachments.manage')
-  const canManageAttachments = !attachmentPolicyPending && !attachmentManageDenied
+  const attachmentUploadDenied = attachmentViewDenied || attachmentManageDenied
+  const canManageAttachments = !attachmentPolicyPending && !attachmentUploadDenied
   const replyAttachmentAccessDenied = variant === 'reply' && attachmentViewDenied
   const showAttachmentSection = !attachmentPolicyPending
     && (variant !== 'reply' || !replyAttachmentAccessDenied)
-  const exposedReplyAttachmentRecordRef = React.useRef<string | null>(null)
+  const exposedAttachmentRecordRef = React.useRef<string | null>(null)
 
   React.useLayoutEffect(() => {
-    if (isOpen && variant === 'reply' && showAttachmentSection) {
-      exposedReplyAttachmentRecordRef.current = attachmentRecordId
+    if (isOpen && (variant === 'reply' || variant === 'compose') && showAttachmentSection && !attachmentViewDenied) {
+      exposedAttachmentRecordRef.current = attachmentRecordId
     }
-  }, [attachmentRecordId, isOpen, showAttachmentSection, variant])
+  }, [attachmentRecordId, attachmentViewDenied, isOpen, showAttachmentSection, variant])
 
   const loadAttachmentIds = React.useCallback(async (): Promise<string[]> => {
     const collectedIds = new Set<string>()
@@ -705,10 +706,11 @@ export function useMessageCompose({
       const replyWithoutAttachmentAccess = variant === 'reply'
         && !showAttachmentSection
         && attachmentIds.length === 0
-        && exposedReplyAttachmentRecordRef.current !== attachmentRecordId
+        && exposedAttachmentRecordRef.current !== attachmentRecordId
       const composeWithoutAttachmentView = variant === 'compose'
         && (attachmentPolicyPending || attachmentViewDenied)
         && attachmentIds.length === 0
+        && exposedAttachmentRecordRef.current !== attachmentRecordId
       if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess && !composeWithoutAttachmentView) {
         try {
           nextAttachmentIds = await loadAttachmentIds()
@@ -890,7 +892,7 @@ export function useMessageCompose({
     attachmentRecordId,
     showAttachmentSection,
     canManageAttachments,
-    attachmentManageDenied,
+    attachmentManageDenied: attachmentUploadDenied,
     attachmentViewDenied,
     attachmentsModuleEnabled,
     recipientIds,

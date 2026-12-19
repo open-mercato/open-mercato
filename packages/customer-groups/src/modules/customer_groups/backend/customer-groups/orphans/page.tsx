@@ -111,26 +111,6 @@ export default function CustomerGroupOrphansPage() {
     }
   }, [confirmDialog, mutationContextId, orphans.length, retryLastMutation, runMutation, t])
 
-  if (isLoading) {
-    return (
-      <Page>
-        <PageBody>
-          <LoadingMessage label={t('customer_groups.groups.orphans.loading', 'Loading orphaned references...')} />
-        </PageBody>
-      </Page>
-    )
-  }
-
-  if (error) {
-    return (
-      <Page>
-        <PageBody>
-          <ErrorMessage label={error} />
-        </PageBody>
-      </Page>
-    )
-  }
-
   return (
     <Page>
       <PageHeader
@@ -139,14 +119,18 @@ export default function CustomerGroupOrphansPage() {
           'customer_groups.groups.orphans.description',
           'Catalog prices and sales tax rates that reference a customer group id with no matching row.',
         )}
-        actions={orphans.length > 0 ? (
+        actions={!isLoading && !error && orphans.length > 0 ? (
           <Button type="button" onClick={handleAdoptAll}>
             {t('customer_groups.groups.orphans.actions.adoptAll', 'Adopt all')}
           </Button>
         ) : undefined}
       />
       <PageBody>
-        {orphans.length === 0 ? (
+        {isLoading ? (
+          <LoadingMessage label={t('customer_groups.groups.orphans.loading', 'Loading orphaned references...')} />
+        ) : error ? (
+          <ErrorMessage label={error} />
+        ) : orphans.length === 0 ? (
           <EmptyState
             size="sm"
             variant="subtle"

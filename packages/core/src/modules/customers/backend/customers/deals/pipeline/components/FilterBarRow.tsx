@@ -37,9 +37,9 @@ export function FilterBarRow({
   // That picker is not wired up in this slice (it would need AdvancedFilterPanel integration),
   // so the affordance is intentionally omitted instead of shipping a "coming next" toast.
   return (
-    <div className="flex items-center gap-2 rounded-lg bg-muted/40 py-2 pr-3.5">
+    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/40 py-2 pr-3.5 sm:flex-nowrap">
       <HorizontalScrollRow
-        className="min-w-0 flex-1"
+        className="min-w-0 basis-full sm:basis-auto sm:flex-1"
         contentClassName="flex-nowrap p-1"
         arrowSize="sm"
         edgeFade={false}
@@ -63,7 +63,7 @@ export function FilterBarRow({
           />
         ))}
       </HorizontalScrollRow>
-      <div className="shrink-0">{sortNode}</div>
+      <div className="shrink-0 pl-1 sm:pl-0">{sortNode}</div>
       {clearAction ? <div className="shrink-0">{clearAction}</div> : null}
     </div>
   )
