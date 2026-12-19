@@ -155,7 +155,7 @@ import {
   ProductVariantsDataTable,
   type ProductVariantPriceSummary,
   type ProductVariantTableRow,
-} from "../../../../components/products/ProductVariantsDataTable";
+} from "@open-mercato/core/modules/catalog/components/products/ProductVariantsDataTable";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 

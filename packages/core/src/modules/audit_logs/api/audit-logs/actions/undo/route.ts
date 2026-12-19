@@ -13,6 +13,7 @@ import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeAuditReplayWithEntityManager, isAuditReplayOrganizationAllowed } from '@open-mercato/core/modules/audit_logs/lib/replayAuthorization'
 import {
@@ -48,7 +49,8 @@ async function translateUndoError(key: string, fallback: string): Promise<string
   try {
     const { translate } = await resolveTranslations()
     return translate(key, fallback)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'audit_logs', code: 'audit_logs.undo_error_translation_failed' })
     return fallback
   }
 }
