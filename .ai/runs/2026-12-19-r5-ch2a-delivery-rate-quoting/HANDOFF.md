@@ -1,23 +1,23 @@
 # Handoff — 2026-12-19-r5-ch2a-delivery-rate-quoting
 
-**Last updated:** 2026-12-19T17:40:00Z
+**Last updated:** 2026-12-19T17:51:19Z
 **Branch:** feat/r5-ch2a-delivery-rate-quoting
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** — (run folder commit)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13341 (draft)
+**Current phase/step:** Phase 2 Step 2.1
+**Last commit:** 1c9863513a — feat(checkout): map the session address onto the carrier address and hash it for the delivery cache
 
 ## What just happened
-- Run folder created; prerequisites on main verified (CH1b symbols, cartService.getCheckoutView, shippingCarrierService.calculateRates, wms primary policy, integrations registry, ecommerce store settings, money and cache helpers).
+- Steps 1.1–1.5 landed; checkpoint 1 green (checkout, ecommerce, wms tests; checkout, core typecheck).
 
 ## Next concrete action
-- Step 1.1: spec text (wave-7 pack CH2a "Docs prerequisites").
+- Step 2.1: lib/deliveryRateQuote.ts computeDeliveryOptions and the store context on resolveCurrentSession.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
 - Dev runtime runnable: unknown
-- Browser / UI checks: not needed (no UI in this step)
+- Browser / UI checks: skipped (no UI)
 - Database/migration state: clean (no schema change)
 
 ## Worktree

@@ -6,3 +6,7 @@
 - Brief: CH2a — GET /api/checkout/sessions/current/delivery-options returns carrier rates or the store flat rate (wave-7 pack part CH2a).
 - External skill URLs: none
 - Owner decisions applied: D-CH2a-1 A, D-CH2a-2 A, D-CH2a-3 A, RL-9 declare @open-mercato/cache.
+
+## 2026-12-19T17:51:19Z — checkpoint 1
+- Steps 1.1–1.5 (f9e717a67b..1c9863513a): spec text, ecommerce settings.shipping, wms lookup service, checkout plumbing, address mapping.
+- All targeted checks pass. Decision: the shipping tax-rate range message is a new ecommerce key (`ecommerce.validation.shippingTaxRateInvalid`, 5 locales, mirrored into core compat locales); the flat-rate amount reuses the shared decimal codes (`invalidDecimal`, `decimalMustBeNonNegative`) as `moneyInputSchema` does.
