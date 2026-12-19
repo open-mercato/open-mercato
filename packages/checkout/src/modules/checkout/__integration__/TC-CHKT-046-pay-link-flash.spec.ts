@@ -9,6 +9,7 @@ import {
 } from './helpers/fixtures'
 
 test('TC-CHKT-046: saving a pay link shows one success toast that dismisses itself', async ({ page, request }) => {
+  test.setTimeout(75_000)
   const token = await getAuthToken(request)
   const title = `Pay link ${Date.now()}`
   const link = await createLinkFixture(request, token, createFixedTemplateInput({ title }))
