@@ -7,7 +7,6 @@ const mockEmit = jest.fn()
 const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 
-<<<<<<< HEAD
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'customerUserService') return { findByEmail: mockFindByEmail }
@@ -18,14 +17,6 @@ const mockContainer = {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
-=======
-jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => undefined }),
-}))
-
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/authLinkQueue', () => ({
-  getMagicLinkDeliveryQueue: () => ({ enqueue: (...args: unknown[]) => mockEnqueue(...args) }),
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => ({

@@ -249,13 +249,9 @@ export class CustomerInvitationService {
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
 
-<<<<<<< HEAD
-    const passwordHash = await hash(password, BCRYPT_COST)
-=======
     await beforeConsume?.(invitation.tenantId)
 
-    const passwordHash = await getPasswordHasher().hash(password)
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
+    const passwordHash = await hash(password, BCRYPT_COST)
     try {
       const result = await this.em.transactional(async (transactionEm) => {
         const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }

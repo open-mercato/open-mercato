@@ -153,12 +153,8 @@ beforeEach(() => {
   })
   mockCreateSession.mockResolvedValue({ rawToken: 'raw-token', jwt: 'jwt', session })
   mockResolve.mockImplementation((name: string) => {
-<<<<<<< HEAD
-    if (name === 'em') return em
-=======
     if (name === 'featureTogglesService') return { getBoolConfig: mockGetBoolConfig }
     if (name === 'em') return { ...em, transactional: (operation: (tx: EntityManager) => unknown) => operation(em) }
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
     if (name === 'customerUserService') return {
       findByEmail: async () => user,
       checkLockout: () => false,

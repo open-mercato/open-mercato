@@ -28,12 +28,8 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-<<<<<<< HEAD
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-=======
 import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
-import { pendingSignup, signupExpiryCutoff } from '../lib/pendingSignup'
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 import { provisionDefaultCustomerRoles } from '../lib/defaultCustomerRoles'
 import { organizationCustomerRoleSlug } from '../lib/customerRoleSlugs'
 
@@ -112,20 +108,14 @@ export async function POST(req: Request) {
     throw error
   }
 
-<<<<<<< HEAD
   const container = await createRequestContainer()
+  await requireCustomerPortalEnabled(container, tenantId)
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const { translate } = await resolveTranslations()
 
   const orgRow = await findOrganizationInTenant(em, organizationId, tenantId)
-=======
-  const bootstrapContainer = await createRequestContainer()
-  await requireCustomerPortalEnabled(bootstrapContainer, tenantId)
-  const bootstrapEm = bootstrapContainer.resolve('em') as import('@mikro-orm/postgresql').EntityManager
-  const orgRow = await findOrganizationInTenant(bootstrapEm, organizationId, tenantId)
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
   if (!orgRow) {
     return NextResponse.json({ ok: false, error: 'Registration could not be completed' }, { status: 400 })
   }

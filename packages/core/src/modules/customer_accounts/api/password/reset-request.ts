@@ -16,18 +16,12 @@ import {
   customerPasswordResetIpRateLimitConfig,
 } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
 import { readNormalizedEmailFromJsonRequest } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
-<<<<<<< HEAD
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import { sendCustomerPasswordResetEmail } from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmails'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customer_accounts').child({ component: 'password-reset-request' })
-=======
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
-import { getPasswordResetDeliveryQueue } from '@open-mercato/core/modules/customer_accounts/lib/authLinkQueue'
-import { detectLocale } from '@open-mercato/shared/lib/i18n/server'
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -68,7 +62,7 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-<<<<<<< HEAD
+  await requireCustomerPortalEnabled(container, tenantId)
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
 
@@ -92,19 +86,6 @@ export async function POST(req: Request) {
       })
     ).catch(() => undefined)
   }
-=======
-  await requireCustomerPortalEnabled(container, tenantId)
-
-  // Lookup, token minting and email delivery all happen inside a queue worker
-  // (see workers/passwordResetDelivery.ts) so the response never depends on
-  // whether the account exists — known and unknown emails return identically,
-  // without waiting on a DB write or outbound email transport latency (#8889).
-  // `detectLocale()` only reads the request's cookie/Accept-Language — it runs
-  // identically regardless of whether the account exists, so capturing it here
-  // preserves the recovery-email language once delivery moves to the worker.
-  const locale = await detectLocale()
-  await getPasswordResetDeliveryQueue().enqueue({ email, tenantId, locale })
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 
   // Always return 200 to prevent email enumeration
   return NextResponse.json({ ok: true })
