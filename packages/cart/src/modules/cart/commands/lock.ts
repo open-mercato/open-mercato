@@ -11,6 +11,8 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { serializeMoney } from '@open-mercato/shared/lib/money/serialization'
 import type { PromotionsService } from '@open-mercato/promotions/modules/promotions/lib/types'
 import { E } from '#generated/entities.ids.generated'
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
@@ -21,6 +23,7 @@ import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { warnMissingSessionBinding } from '../lib/sessionBinding'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { approvalQualifies, computeGoodsGrossExact, tryResolveTransactionBoundApprovalService } from '../lib/approvalGate'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveCartLockTimeoutMs } from '../lib/sweepConfig'
 import { assertCartNotLocked } from '../lib/lockGuard'
@@ -314,6 +317,47 @@ async function extendLiveLock(
   return true
 }
 
+/**
+ * §9a.3 on a fresh `purpose: 'order'` lock, judged on the totals and `requiresApproval` just
+ * recomputed under the cart lock and on the buyer after the stored-buyer refresh. The approval
+ * is read on the lock's `em` (#8414); without the factory no approval qualifies. Returns the
+ * refusal, or `null` when the cart may lock.
+ */
+async function findApprovalGateRefusal(
+  container: SoftResolver,
+  em: EntityManager,
+  cart: Cart,
+  scope: CartLockScope,
+): Promise<CrudHttpError | null> {
+  if (!cart.requiresApproval) return null
+  if (!cart.customerUserId) {
+    return new CrudHttpError(409, {
+      error: '[internal] approval_requires_identified_buyer',
+      code: 'approval_requires_identified_buyer',
+    })
+  }
+  const goodsGrossExact = computeGoodsGrossExact(cart.totals)
+  const approvalService = tryResolveTransactionBoundApprovalService(container, em)
+  const approval = cart.approvalId && approvalService
+    ? await approvalService.getApproval({ scope, approvalId: cart.approvalId })
+    : null
+  if (approvalQualifies({ approval, cartCurrencyCode: cart.currencyCode, goodsGrossExact })) return null
+  return new CrudHttpError(409, {
+    error: '[internal] cart_requires_approval',
+    code: 'cart_requires_approval',
+    approval: approval
+      ? {
+          id: approval.id,
+          status: approval.status,
+          amountGross: serializeMoney(approval.amountGross).amount,
+          currencyCode: approval.amountGross.currency.code,
+        }
+      : null,
+    amountGross: goodsGrossExact,
+    currencyCode: cart.currencyCode,
+  })
+}
+
 function extendedLockResult(cart: Cart): CartLockResult {
   return { cart: toCartSummary(cart), priceChanges: [], extended: true }
 }
@@ -364,7 +408,10 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     // Taken again once the lock is held, so a wait for the lock never shortens the lock's TTL.
     let now = new Date()
     let lockedFrom: LockAcquisitionSource = { status: 'active' }
-    const locked: { plan?: CartRepricePlan; hasUnavailableLines: boolean } = { hasUnavailableLines: false }
+    const locked: { plan?: CartRepricePlan; hasUnavailableLines: boolean; approvalRefusal: CrudHttpError | null } = {
+      hasUnavailableLines: false,
+      approvalRefusal: null,
+    }
 
     // §8.1 (rev 10.1 — I1): the re-price, the flagged-line check and the transition all run
     // from one read taken under the `cart:lines:<cartId>` lock every line write, merge and
@@ -404,6 +451,11 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
             locked.hasUnavailableLines = true
             return
           }
+          // §9a.3: refused like a flagged line, so the re-price and `requiresApproval` commit.
+          if (purpose === 'order') {
+            locked.approvalRefusal = await findApprovalGateRefusal(ctx.container, em, cart, scope)
+            if (locked.approvalRefusal) return
+          }
           // Compare-and-set on the status read under the lock (`active`, or this holder's lapsed
           // lock): a writer that changes status without this lock still cannot be overwritten.
           // A lost race rolls the whole attempt back, re-price included, and emits nothing.
@@ -433,6 +485,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     if (locked.hasUnavailableLines) {
       throw new CrudHttpError(409, { error: '[internal] cart_has_unavailable_lines', code: 'cart_has_unavailable_lines' })
     }
+    if (locked.approvalRefusal) throw locked.approvalRefusal
     await emitCartEvent('cart.lock.acquired', {
       cartId: cart.id,
       tenantId: cart.tenantId,

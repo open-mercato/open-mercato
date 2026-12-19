@@ -65,6 +65,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createMoney, restoreMoney } from '@open-mercato/shared/lib/money'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 import type { ResolvedCartRouteContext } from '../../lib/routeContext'
 import { resolveCartLockTimeoutMs } from '../../lib/sweepConfig'
@@ -1946,5 +1947,290 @@ describe('cart.markConverted code release (§9.1 "Codes on conversion", V9)', ()
     expect(result.alreadyConverted).toBe(true)
     await expect(convertWith(promotionsService, { salesOrderId: '00000000-0000-4000-8000-00000000a002' })).rejects.toMatchObject({ status: 404 })
     expect(promotionsService.releaseCode).not.toHaveBeenCalled()
+  })
+})
+
+describe('cart.lock — approval gate (§9a.3)', () => {
+  const USD = restoreMoney({ amount: '0', currencyCode: 'USD', currencyDecimalPlaces: 2 }).currency
+  const EUR = restoreMoney({ amount: '0', currencyCode: 'EUR', currencyDecimalPlaces: 2 }).currency
+  const APPROVAL_ID = 'approval-1'
+
+  type GateOptions = {
+    input?: Partial<CartLockInput>
+    cart?: FakeRow
+    threshold?: number | null
+    approval?: { status: string; amount: string; currency?: typeof USD } | null
+    withFactory?: boolean
+    em?: ReturnType<typeof makeEm>
+    trace?: string[]
+  }
+
+  function seedGatedCart(overrides: FakeRow = {}): FakeRow {
+    const row = makeCartFixture({
+      customerId: 'customer-1',
+      customerIds: ['customer-1'],
+      customerUserId: 'customer-user-1',
+      approvalId: APPROVAL_ID,
+      ...overrides,
+    })
+    seededCarts = [row]
+    seededCartLines = [makeLineFixture()]
+    return row
+  }
+
+  beforeEach(() => {
+    seedGatedCart()
+  })
+
+  async function attemptGatedLock(options: GateOptions = {}) {
+    const row = options.cart ? seedGatedCart(options.cart) : seededCarts[0]
+    const trace = options.trace ?? []
+    const em = options.em ?? makeEm()
+    const customerGroupsService = {
+      resolveTerms: jest.fn(async () => {
+        trace.push('terms')
+        return { approvalRequiredAbove: options.threshold === undefined ? 20 : options.threshold, termsCurrencyCode: 'USD' }
+      }),
+    }
+    const approvalView = options.approval === undefined
+      ? null
+      : options.approval && {
+          id: APPROVAL_ID,
+          status: options.approval.status,
+          amountGross: createMoney(options.approval.amount, options.approval.currency ?? USD),
+        }
+    const approvalReader = {
+      getApproval: jest.fn(async () => {
+        trace.push('approval')
+        return approvalView
+      }),
+    }
+    const approvalFactory = jest.fn(() => approvalReader)
+    const ctx = makeCtx({
+      em,
+      customerGroupsService,
+      customerPurchaseApprovalServiceFactory: options.withFactory === false ? undefined : approvalFactory,
+    })
+    const handler = getHandler<CartLockInput, CartLockResult>('cart.lock')
+    let result: CartLockResult | undefined
+    let error: { status: number; body: Record<string, unknown> } | undefined
+    try {
+      result = await handler.execute(
+        { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: 'checkout-session-1', ...options.input },
+        ctx,
+      )
+    } catch (err) {
+      if (!isCrudHttpError(err)) throw err
+      error = err as unknown as { status: number; body: Record<string, unknown> }
+    }
+    return { row, em, result, error, customerGroupsService, approvalReader, approvalFactory, ctx }
+  }
+
+  function lockAcquiredEmits(): unknown[][] {
+    return emitCartEventMock.mock.calls.filter(([id]) => id === 'cart.lock.acquired')
+  }
+
+  it('locks an under-threshold cart without reading the approval', async () => {
+    const attempt = await attemptGatedLock({ threshold: 100 })
+    expect(attempt.result!.cart.status).toBe('locked')
+    expect(attempt.row.requiresApproval).toBe(false)
+    expect(attempt.approvalReader.getApproval).not.toHaveBeenCalled()
+  })
+
+  it('refuses a guest cart over the threshold with approval_requires_identified_buyer', async () => {
+    seedGatedCart({ customerId: null, customerIds: [], customerUserId: null })
+    const attempt = await attemptGatedLock({ approval: { status: 'approved', amount: '1000' } })
+    expect(attempt.error).toMatchObject({
+      status: 409,
+      body: { error: '[internal] approval_requires_identified_buyer', code: 'approval_requires_identified_buyer' },
+    })
+    expect(attempt.approvalReader.getApproval).not.toHaveBeenCalled()
+    expect(attempt.row.status).toBe('active')
+  })
+
+  it('refuses with approval null and the goods gross when the cart has no approval', async () => {
+    seedGatedCart({ approvalId: null })
+    const attempt = await attemptGatedLock()
+    expect(attempt.error).toEqual(
+      expect.objectContaining({
+        status: 409,
+        body: {
+          error: '[internal] cart_requires_approval',
+          code: 'cart_requires_approval',
+          approval: null,
+          amountGross: '24',
+          currencyCode: 'USD',
+        },
+      }),
+    )
+    expect(attempt.approvalReader.getApproval).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['pending', { status: 'pending', amount: '1000' }],
+    ['rejected', { status: 'rejected', amount: '1000' }],
+    ['in another currency', { status: 'approved', amount: '1000', currency: EUR }],
+    ['too small', { status: 'approved', amount: '23.99' }],
+  ])('refuses with cart_requires_approval when the approval is %s', async (_label, approval) => {
+    const attempt = await attemptGatedLock({ approval })
+    expect(attempt.error?.status).toBe(409)
+    expect(attempt.error?.body).toEqual({
+      error: '[internal] cart_requires_approval',
+      code: 'cart_requires_approval',
+      approval: {
+        id: APPROVAL_ID,
+        status: approval.status,
+        amountGross: approval.amount,
+        currencyCode: approval.currency?.code ?? 'USD',
+      },
+      amountGross: '24',
+      currencyCode: 'USD',
+    })
+    expect(attempt.approvalReader.getApproval).toHaveBeenCalledWith({
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      approvalId: APPROVAL_ID,
+    })
+  })
+
+  it('locks when the approval is approved for at least the goods gross', async () => {
+    const attempt = await attemptGatedLock({ approval: { status: 'approved', amount: '24.00' } })
+    expect(attempt.result!.cart.status).toBe('locked')
+    expect(attempt.row.requiresApproval).toBe(true)
+    expect(lockAcquiredEmits()).toHaveLength(1)
+  })
+
+  it('refuses an over-threshold cart when no approval factory is registered (fail closed)', async () => {
+    const attempt = await attemptGatedLock({ approval: { status: 'approved', amount: '1000' }, withFactory: false })
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_requires_approval', approval: null })
+  })
+
+  it('locks a quote over the threshold without the gate, after the re-price', async () => {
+    const attempt = await attemptGatedLock({ input: { purpose: 'quote' } })
+    expect(attempt.result!.cart.status).toBe('locked')
+    expect(attempt.row.lockPurpose).toBe('quote')
+    expect(attempt.row.requiresApproval).toBe(true)
+    expect(attempt.customerGroupsService.resolveTerms).toHaveBeenCalled()
+    expect(attempt.approvalReader.getApproval).not.toHaveBeenCalled()
+  })
+
+  it('commits the re-price on a refusal: requiresApproval stored, cart active, no cart.lock.acquired', async () => {
+    seedGatedCart({ approvalId: null, requiresApproval: false })
+    const attempt = await attemptGatedLock()
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_requires_approval' })
+    expect(attempt.row.requiresApproval).toBe(true)
+    expect(attempt.row.status).toBe('active')
+    expect(attempt.row.totals).toMatchObject({ grandTotalGrossAmount: 24 })
+    expect(attempt.em.commit).toHaveBeenCalled()
+    expect(attempt.em.rollback).not.toHaveBeenCalled()
+    expect(attempt.em.nativeUpdate.mock.calls.filter(([, , data]: [unknown, unknown, FakeRow]) => data?.status === 'locked')).toHaveLength(0)
+    expect(lockAcquiredEmits()).toHaveLength(0)
+  })
+
+  it('judges the requiresApproval recomputed under the lock, never the stored flag', async () => {
+    seedGatedCart({ approvalId: null, requiresApproval: true })
+    const attempt = await attemptGatedLock({ threshold: 100 })
+    expect(attempt.result!.cart.status).toBe('locked')
+    expect(attempt.row.requiresApproval).toBe(false)
+  })
+
+  it('does not run the gate on extendOnly or a live same-holder extend', async () => {
+    seedLockedCart({ customerUserId: 'customer-user-1', approvalId: null, requiresApproval: true })
+    const extendOnly = await attemptGatedLock({ input: { extendOnly: true } })
+    expect(extendOnly.result!.extended).toBe(true)
+    expect(extendOnly.customerGroupsService.resolveTerms).not.toHaveBeenCalled()
+
+    seedLockedCart({ customerUserId: 'customer-user-1', approvalId: null, requiresApproval: true })
+    const liveExtend = await attemptGatedLock()
+    expect(liveExtend.result!.extended).toBe(true)
+    expect(liveExtend.customerGroupsService.resolveTerms).not.toHaveBeenCalled()
+    expect(liveExtend.approvalReader.getApproval).not.toHaveBeenCalled()
+  })
+
+  it('runs the gate on a lapsed lock of the same holder', async () => {
+    seedLockedCart({
+      customerId: 'customer-1',
+      customerIds: ['customer-1'],
+      customerUserId: 'customer-user-1',
+      approvalId: null,
+      lockExpiresAt: new Date(Date.now() - 1_000),
+    })
+    const attempt = await attemptGatedLock()
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_requires_approval' })
+    expect(seededCarts[0].status).toBe('locked')
+    expect(seededCarts[0].lockExpiresAt.getTime()).toBeLessThan(Date.now())
+  })
+
+  it('TC-CART-LOCK-07: unlock, then a lock with purpose order runs the gate', async () => {
+    seedLockedCart({
+      customerId: 'customer-1',
+      customerIds: ['customer-1'],
+      customerUserId: 'customer-user-1',
+      approvalId: null,
+      lockPurpose: 'quote',
+    })
+    const unlock = getHandler<CartUnlockInput, CartUnlockResult>('cart.unlock')
+    await unlock.execute(
+      { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: 'checkout-session-1' },
+      makeCtx({ em: makeEm() }),
+    )
+    expect(seededCarts[0].status).toBe('active')
+
+    const attempt = await attemptGatedLock({ input: { purpose: 'order' } })
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_requires_approval' })
+  })
+
+  it('re-reads approval inputs inside the advisory lock, on the lock em', async () => {
+    const trace: string[] = []
+    const em = makeEm()
+    em.execute.mockImplementation(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) trace.push('lock')
+      return [{ locked: true }]
+    })
+    const scopeEms: unknown[] = []
+    seedGatedCart()
+    const customerGroupsService = {
+      resolveTerms: jest.fn(async () => {
+        trace.push('terms')
+        return { approvalRequiredAbove: 20, termsCurrencyCode: 'USD' }
+      }),
+    }
+    const approvalReader = {
+      getApproval: jest.fn(async () => {
+        trace.push('approval')
+        return { id: APPROVAL_ID, status: 'approved', amountGross: createMoney('30', USD) }
+      }),
+    }
+    const approvalFactory = jest.fn(() => approvalReader)
+    const ctx = makeCtx({ em, customerPurchaseApprovalServiceFactory: approvalFactory })
+    const baseResolve = ctx.container.resolve.bind(ctx.container)
+    const scoped = (scopeEm: unknown) => ({
+      resolve: (token: string, options?: unknown) => {
+        if (token === 'customerGroupsService') {
+          scopeEms.push(scopeEm)
+          return customerGroupsService
+        }
+        return baseResolve(token, options)
+      },
+      register: (registrations: Record<string, { resolve: () => unknown }>) => {
+        scopeEm = registrations.em.resolve()
+      },
+      dispose: jest.fn(async () => undefined),
+    })
+    Object.assign(ctx.container, {
+      createScope: () => {
+        const scope = scoped(undefined)
+        return scope
+      },
+    })
+
+    const result = await getHandler<CartLockInput, CartLockResult>('cart.lock').execute(
+      { cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: 'checkout-session-1' },
+      ctx,
+    )
+
+    expect(result.cart.status).toBe('locked')
+    expect(trace).toEqual(['lock', 'terms', 'approval'])
+    expect(scopeEms).toEqual([em])
+    expect(approvalFactory).toHaveBeenCalledWith(em)
   })
 })
