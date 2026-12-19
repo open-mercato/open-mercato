@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
-import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   buildMinimalDefinitionPayload,
   createWorkflowDefinitionFixture,
@@ -61,7 +61,8 @@ test('TC-AGENT-12362: create and edit forms offer existing workflows', async ({ 
       page.getByRole('button', { name: en['agent_orchestrator.processDefinitions.form.submit'], exact: true }).first().click(),
     ])
     expect(created.status()).toBe(201)
-    processId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'Created process definition ID')
+    const savedProcess: { id?: string } = await created.json()
+    processId = expectId(savedProcess.id, 'Created process definition ID')
 
     const row = page.getByRole('row').filter({ hasText: name })
     await row.getByRole('button', { name: 'Open actions', exact: true }).click()
