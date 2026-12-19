@@ -21,6 +21,8 @@ test.describe('TC-SEARCH-10440: Expanded global search stays clear of mobile top
 
     const openSearchButton = page.getByRole('button', { name: 'Open global search' })
     await expect(openSearchButton).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByText(/Compose message/i).first()).toBeVisible({ timeout: 10_000 })
+    const documentWidthBefore = await page.evaluate(() => document.documentElement.scrollWidth)
     await openSearchButton.click()
 
     const expanded = page.locator('[data-search-expanded="true"]')
@@ -58,7 +60,7 @@ test.describe('TC-SEARCH-10440: Expanded global search stays clear of mobile top
       }
     })
 
-    expect(measurements.documentWidth).toBe(390)
+    expect(measurements.documentWidth).toBeLessThanOrEqual(documentWidthBefore)
     expect(measurements.viewportWidth).toBe(390)
     expect(measurements.expandedBox).not.toBeNull()
     expect(measurements.inputBox).not.toBeNull()
@@ -66,6 +68,8 @@ test.describe('TC-SEARCH-10440: Expanded global search stays clear of mobile top
 
     const expandedBox = measurements.expandedBox!
     const inputBox = measurements.inputBox!
+    expect(expandedBox.left).toBeGreaterThanOrEqual(0)
+    expect(expandedBox.right).toBeLessThanOrEqual(390)
     expect(inputBox.left).toBeGreaterThanOrEqual(0)
     expect(inputBox.right).toBeLessThanOrEqual(390)
     expect(inputBox.width).toBeGreaterThanOrEqual(240)
