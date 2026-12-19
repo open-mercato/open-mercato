@@ -190,7 +190,11 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
           typeof extraPendingAction === 'object' &&
           'status' in extraPendingAction
         ) {
-          setConfirmSnapshot(extraPendingAction as AiPendingActionCardAction)
+          const nextAction = extraPendingAction as AiPendingActionCardAction
+          setConfirmSnapshot(nextAction)
+          if (nextAction.status === 'executing') {
+            setPhase('confirming')
+          }
         }
         setConfirmError(result.error)
       }

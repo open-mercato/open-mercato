@@ -605,4 +605,29 @@ describe('MutationPreviewCard', () => {
     })
     expect(screen.queryByText(/Illegal AiPendingAction/)).toBeNull()
   })
+
+  it('switches to ConfirmationCard with disabled Cancel when preview cancel loses to executing', async () => {
+    installPollingMock(makeAction({ status: 'pending' }))
+    jest.mocked(cancelPendingAction).mockResolvedValueOnce({
+      ok: false,
+      error: {
+        status: 409,
+        code: 'invalid_status',
+        message: 'Pending action is in status "executing"; expected "pending".',
+        extra: { pendingAction: makeAction({ status: 'executing' }) },
+      },
+    })
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-ai-confirmation-status="executing"]')).not.toBeNull()
+    })
+    expect(document.querySelector('[data-ai-confirmation-error="invalid_status"]')).not.toBeNull()
+    const cancelButton = document.querySelector('[data-ai-confirmation-cancel]') as HTMLButtonElement
+    expect(cancelButton.disabled).toBe(true)
+  })
 })
