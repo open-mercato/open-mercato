@@ -1,7 +1,12 @@
+import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CatalogPriceKind } from '../../data/entities'
 import { priceKindCreateSchema, priceKindUpdateSchema } from '../../data/validators'
 import { parseScopedCommandInput, resolveCrudRecordId } from '../utils'
@@ -15,8 +20,16 @@ import {
   defaultOkResponseSchema,
 } from '../openapi'
 
+const PRICE_KINDS_READ_FEATURES = [
+  'catalog.products.view',
+  'catalog.variants.manage',
+  'catalog.pricing.manage',
+  'catalog.settings.view',
+  'catalog.settings.manage',
+] as const
+
 const routeMetadata = {
-  GET: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
+  GET: { requireAuth: true },
   POST: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
@@ -124,7 +137,37 @@ const crud = makeCrudRoute({
   },
 })
 
-export const GET = crud.GET
+export async function GET(req: Request) {
+  const auth = await getAuthFromRequest(req)
+  if (!auth || !auth.tenantId) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  const container = await createRequestContainer()
+  const rbacService = container.resolve<RbacService>('rbacService')
+  let canRead = false
+  for (const feature of PRICE_KINDS_READ_FEATURES) {
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth,
+      request: req,
+      requiredFeatures: [feature],
+    })
+    if (
+      !featureContext.outsideScope
+      && await rbacService.userHasAllFeatures(auth.sub, [feature], {
+        tenantId: auth.tenantId,
+        organizationId: featureContext.organizationId,
+      })
+    ) {
+      canRead = true
+      break
+    }
+  }
+  if (!canRead) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  return crud.GET(req)
+}
 export const POST = crud.POST
 export const PUT = crud.PUT
 export const DELETE = crud.DELETE
