@@ -116,3 +116,9 @@ export function resolveStandaloneDevSuperadminWarning(
   if (variables.length === 0) return null
   return createInitTranslator(env)('cli.init.messages.standaloneDevSuperadminConfig', { variables: variables.join(', ') })
 }
+
+export function resolveInitSuperadminDisplayPassword(password: string, env: NodeJS.ProcessEnv = process.env): string {
+  return (env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    ? createInitTranslator(env)('cli.init.passwordProvided')
+    : password
+}

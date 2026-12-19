@@ -31,7 +31,7 @@ import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
+import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveInitSuperadminDisplayPassword, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
   decideExistingDatabase,
@@ -1734,7 +1734,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           password: integrationMode
             ? '[redacted]'
             : isProduction
-              ? entry.email.toLowerCase() === email.toLowerCase() ? 'as provided' : '****'
+              ? entry.email.toLowerCase() === email.toLowerCase() ? resolveInitSuperadminDisplayPassword(entry.password) : '****'
               : entry.password,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
