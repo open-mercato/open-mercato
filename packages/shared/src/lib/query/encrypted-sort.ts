@@ -127,27 +127,106 @@ function compareValues(left: unknown, right: unknown, collator: Intl.Collator): 
   return collator.compare(String(left), String(right))
 }
 
-export function sortRowsInMemory<T extends Record<string, unknown>>(
+type DecoratedSortRow<T> = { row: T; values: unknown[]; id: unknown; index: number }
+
+function buildSortComparator<T extends Record<string, unknown>>(
   rows: readonly T[],
   sorts: readonly Sort[],
-): T[] {
+): { decorated: DecoratedSortRow<T>[]; compare: (left: DecoratedSortRow<T>, right: DecoratedSortRow<T>) => number } {
   const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
   const sortCandidates = sorts.map((sort) =>
     [sort.field, ...(sort.fallbackFields ?? [])].map(fieldNameCandidates),
   )
   const directions = sorts.map((sort) => (sort.dir === SortDir.Desc ? -1 : 1))
   const idCandidates = fieldNameCandidates('id')
-  const decorated = rows.map((row) => ({
+  const decorated = rows.map((row, index) => ({
     row,
     values: sortCandidates.map((candidates) => readSortValue(row, candidates)),
     id: readField(row, idCandidates),
+    index,
   }))
-  decorated.sort((left, right) => {
+  const compare = (left: DecoratedSortRow<T>, right: DecoratedSortRow<T>): number => {
     for (let index = 0; index < directions.length; index += 1) {
       const compared = compareValues(left.values[index], right.values[index], collator)
       if (compared !== 0) return compared * directions[index]
     }
     return compareValues(left.id, right.id, collator)
-  })
+  }
+  return { decorated, compare }
+}
+
+export function sortRowsInMemory<T extends Record<string, unknown>>(
+  rows: readonly T[],
+  sorts: readonly Sort[],
+): T[] {
+  const { decorated, compare } = buildSortComparator(rows, sorts)
+  decorated.sort(compare)
   return decorated.map((entry) => entry.row)
+}
+
+export const TOP_K_MAX_ROWS = 10_000
+
+export function shouldUseTopK(limit: number, total: number): boolean {
+  return limit > 0 && limit <= TOP_K_MAX_ROWS && limit * 4 <= total
+}
+
+/**
+ * The rows of one page in `sortRowsInMemory` order. A bounded max-heap keeps the best
+ * `page * pageSize` rows when that is small against the candidate set; otherwise a full sort.
+ * The heap breaks a full tie (the collator can rank two distinct ids equal) by input position,
+ * which is what the stable `Array.prototype.sort` in `sortRowsInMemory` does.
+ */
+export function selectSortedPage<T extends Record<string, unknown>>(
+  rows: readonly T[],
+  sorts: readonly Sort[],
+  page: number,
+  pageSize: number,
+): T[] {
+  if (page <= 0 || pageSize <= 0) return []
+  const start = (page - 1) * pageSize
+  if (start >= rows.length) return []
+  const limit = start + pageSize
+  if (!shouldUseTopK(limit, rows.length)) return sortRowsInMemory(rows, sorts).slice(start, limit)
+  const { decorated, compare: compareValuesAndId } = buildSortComparator(rows, sorts)
+  const compare = (left: DecoratedSortRow<T>, right: DecoratedSortRow<T>): number =>
+    compareValuesAndId(left, right) || left.index - right.index
+  const heap: DecoratedSortRow<T>[] = []
+  const swap = (first: number, second: number) => {
+    const held = heap[first]
+    heap[first] = heap[second]
+    heap[second] = held
+  }
+  const siftUp = (startIndex: number) => {
+    let index = startIndex
+    while (index > 0) {
+      const parent = (index - 1) >> 1
+      if (compare(heap[index], heap[parent]) <= 0) return
+      swap(index, parent)
+      index = parent
+    }
+  }
+  const siftDown = (startIndex: number) => {
+    let index = startIndex
+    for (;;) {
+      const left = 2 * index + 1
+      const right = left + 1
+      let largest = index
+      if (left < heap.length && compare(heap[left], heap[largest]) > 0) largest = left
+      if (right < heap.length && compare(heap[right], heap[largest]) > 0) largest = right
+      if (largest === index) return
+      swap(index, largest)
+      index = largest
+    }
+  }
+  for (const entry of decorated) {
+    if (heap.length < limit) {
+      heap.push(entry)
+      siftUp(heap.length - 1)
+    } else if (compare(entry, heap[0]) < 0) {
+      heap[0] = entry
+      siftDown(0)
+    }
+  }
+  heap.sort(compare)
+  return heap.slice(start, limit).map((entry) => entry.row)
 }
