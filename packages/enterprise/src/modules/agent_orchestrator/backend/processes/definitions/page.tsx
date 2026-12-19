@@ -28,6 +28,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatRelativeAge } from '../../../components/types'
@@ -361,6 +362,11 @@ function TriggerSummary({ triggers, t }: { triggers: ProcessTrigger[]; t: Return
 }
 
 export default function ProcessDefinitionsPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedProcessDefinitionsPage key={scopeVersion} />
+}
+
+function ScopedProcessDefinitionsPage() {
   const t = useT()
   const router = useRouter()
   const [rows, setRows] = React.useState<ProcessDefinitionRow[]>([])
