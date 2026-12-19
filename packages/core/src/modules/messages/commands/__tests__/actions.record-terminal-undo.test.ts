@@ -5,11 +5,16 @@ import { Message, MessageObject, MessageRecipient } from '@open-mercato/core/mod
 import { registerMessageTypes } from '@open-mercato/core/modules/messages/lib/message-types-registry'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import enTranslations from '../../i18n/en.json'
 import plTranslations from '../../i18n/pl.json'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: jest.fn(() => null),
 }))
 
 const TENANT_ID = '55555555-5555-4555-8555-555555555555'
@@ -139,6 +144,7 @@ describe('messages.actions.record_terminal replay and undo safety (#7347)', () =
   })
 
   beforeEach(() => {
+    jest.mocked(getTelemetryRuntime).mockReturnValue(null)
     jest.mocked(resolveTranslations).mockResolvedValue({
       locale: 'en',
       dict: enTranslations,
@@ -286,7 +292,7 @@ describe('messages.actions.record_terminal replay and undo safety (#7347)', () =
     expect(emFork.flush).not.toHaveBeenCalled()
   })
 
-  it('rejects a legacy undo token that only carries snapshotBefore/snapshotAfter or __redoInput', async () => {
+  it('rejects a legacy undo token that only carries snapshotBefore/snapshotAfter', async () => {
     const command = commandRegistry.get('messages.actions.record_terminal')!
     const message = makeMessage({ type: NO_UNDO_HANDLER_TYPE, actionTaken: 'dispatch' })
     const { ctx, emFork } = makeCtx(message)
@@ -321,7 +327,138 @@ describe('messages.actions.record_terminal replay and undo safety (#7347)', () =
     expect(emFork.flush).not.toHaveBeenCalled()
   })
 
-  it('rejects cross-tenant, wrong-organization, unknown-actionId, and mismatched-action undo attempts', async () => {
+  it('rejects a legacy undo token that only carries __redoInput actionId', async () => {
+    const command = commandRegistry.get('messages.actions.record_terminal')!
+    const message = makeMessage({ type: NO_UNDO_HANDLER_TYPE, actionTaken: 'dispatch' })
+    const { ctx, emFork } = makeCtx(message)
+
+    await expect(
+      command.undo!({
+        input: undefined,
+        ctx,
+        logEntry: {
+          resourceKind: 'messages.message',
+          resourceId: MESSAGE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          commandPayload: {
+            __redoInput: { messageId: MESSAGE_ID, actionId: 'dispatch' },
+            undo: {
+              before: {
+                actionTaken: null,
+                actionTakenByUserId: null,
+                actionTakenAt: null,
+                actionResult: null,
+              },
+              after: null,
+            },
+          },
+          snapshotAfter: null,
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409 })
+
+    expect(message.actionTaken).toBe('dispatch')
+    expect(emFork.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects a malformed legacy row with null snapshotBefore and non-undoable snapshotAfter', async () => {
+    const command = commandRegistry.get('messages.actions.record_terminal')!
+    const message = makeMessage({ type: NON_UNDOABLE_TYPE, actionTaken: 'approve_send' })
+    const { ctx, emFork } = makeCtx(message)
+
+    await expect(
+      command.undo!({
+        input: undefined,
+        ctx,
+        logEntry: {
+          resourceKind: 'messages.message',
+          resourceId: MESSAGE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          commandPayload: null,
+          snapshotBefore: null,
+          snapshotAfter: {
+            actionTaken: 'approve_send',
+            actionTakenByUserId: USER_ID,
+            actionTakenAt: '2026-12-19T12:00:00.000Z',
+            actionResult: { ok: true },
+          },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409 })
+
+    expect(message.actionTaken).toBe('approve_send')
+    expect(emFork.flush).not.toHaveBeenCalled()
+  })
+
+  it('fails closed and reports telemetry when commandRegistry.load throws', async () => {
+    const reportError = jest.fn()
+    jest.mocked(getTelemetryRuntime).mockReturnValue({ reportError } as never)
+    const loadError = new Error('loader exploded')
+    const getSpy = jest.spyOn(commandRegistry, 'get').mockImplementation((id: string) => {
+      if (id === REVERSIBLE_CMD) return null
+      return Object.getPrototypeOf(commandRegistry).get.call(commandRegistry, id)
+    })
+    const loadSpy = jest.spyOn(commandRegistry, 'load').mockRejectedValueOnce(loadError)
+
+    try {
+      const command = commandRegistry.get('messages.actions.record_terminal')!
+      const message = makeMessage({ type: REVERSIBLE_TYPE, actionTaken: 'confirm' })
+      const { ctx, emFork } = makeCtx(message)
+
+      const logMeta = await command.buildLog!({
+        input: {
+          messageId: MESSAGE_ID,
+          actionId: 'confirm',
+          result: { ok: true },
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          userId: USER_ID,
+        },
+        result: { ok: true },
+        ctx,
+        snapshots: {},
+      })
+      expect(logMeta).toMatchObject({ replayable: false })
+      expect(reportError).toHaveBeenCalledWith(loadError, {
+        module: 'messages',
+        code: 'messages.terminal_action_undoability_lookup_failed',
+        attributes: { commandId: REVERSIBLE_CMD },
+      })
+
+      reportError.mockClear()
+      loadSpy.mockRejectedValueOnce(loadError)
+      await expect(
+        command.undo!({
+          input: undefined,
+          ctx,
+          logEntry: {
+            resourceId: MESSAGE_ID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            commandPayload: {
+              undo: {
+                before: { actionTaken: null, actionTakenByUserId: null, actionTakenAt: null, actionResult: null },
+                after: { actionTaken: 'confirm', actionTakenByUserId: USER_ID, actionTakenAt: '2026-12-19T12:00:00.000Z', actionResult: { ok: true } },
+              },
+            },
+          },
+        }),
+      ).rejects.toMatchObject({ status: 409 })
+      expect(emFork.flush).not.toHaveBeenCalled()
+      expect(reportError).toHaveBeenCalledWith(loadError, {
+        module: 'messages',
+        code: 'messages.terminal_action_undoability_lookup_failed',
+        attributes: { commandId: REVERSIBLE_CMD },
+      })
+    } finally {
+      getSpy.mockRestore()
+      loadSpy.mockRestore()
+    }
+  })
+
+  it('rejects cross-tenant, wrong-organization, omitted-organization, unknown-actionId, and mismatched-action undo attempts', async () => {
     const command = commandRegistry.get('messages.actions.record_terminal')!
     const baseBefore = {
       actionTaken: null,
@@ -367,6 +504,19 @@ describe('messages.actions.record_terminal replay and undo safety (#7347)', () =
           resourceId: MESSAGE_ID,
           tenantId: TENANT_ID,
           organizationId: OTHER_ORG_ID,
+          commandPayload: { undo: { before: baseBefore, after: { ...baseBefore, actionTaken: 'confirm' } } },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409 })
+
+    const omittedOrgMsg = makeMessage({ type: REVERSIBLE_TYPE, actionTaken: 'confirm' })
+    await expect(
+      command.undo!({
+        input: undefined,
+        ctx: makeCtx(omittedOrgMsg).ctx,
+        logEntry: {
+          resourceId: MESSAGE_ID,
+          tenantId: TENANT_ID,
           commandPayload: { undo: { before: baseBefore, after: { ...baseBefore, actionTaken: 'confirm' } } },
         },
       }),

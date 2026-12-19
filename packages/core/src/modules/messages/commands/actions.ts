@@ -142,6 +142,14 @@ async function isTargetCommandUndoable(commandId: string): Promise<boolean> {
       commandId: trimmed,
       err,
     })
+    getTelemetryRuntime()?.reportError(
+      err instanceof Error ? err : new Error('[internal] Failed to resolve terminal action command handler'),
+      {
+        module: 'messages',
+        code: 'messages.terminal_action_undoability_lookup_failed',
+        attributes: { commandId: trimmed },
+      },
+    )
     return false
   }
 }
@@ -270,8 +278,6 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
   },
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<ActionStateSnapshot>>(logEntry)
-    const before = undo?.before
-    if (!before) return
     const messageId = logEntry?.resourceId as string | null
     if (!messageId) return
     const tenantId = logEntry?.tenantId ?? null
@@ -289,7 +295,7 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
       { tenantId, organizationId },
     )
     if (!message) return
-    if (logEntry?.organizationId !== undefined && (message.organizationId ?? null) !== logEntry.organizationId) {
+    if ((message.organizationId ?? null) !== organizationId) {
       throw await terminalActionNotUndoableError()
     }
     const actionId = readRecordedActionId(logEntry, undo)
@@ -300,6 +306,8 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
     if (currentActionTaken !== null && currentActionTaken !== actionId) {
       throw await terminalActionNotUndoableError()
     }
+    const before = undo?.before
+    if (!before) return
     message.actionTaken = before.actionTaken
     message.actionTakenByUserId = before.actionTakenByUserId
     message.actionTakenAt = toDate(before.actionTakenAt)
