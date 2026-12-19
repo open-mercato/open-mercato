@@ -34,7 +34,7 @@ function pickString(item: RemoteItem, ...keys: string[]): string {
 
 function buildLookupParams(query: string | undefined, pageSize: string): Record<string, string> {
   const trimmed = (query ?? '').trim()
-  if (isUuid(trimmed)) return { ids: trimmed, pageSize: '1' }
+  if (isUuid(trimmed)) return { id: trimmed, pageSize: '1' }
   return { search: trimmed, pageSize }
 }
 

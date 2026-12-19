@@ -73,4 +73,24 @@ describe('ScopeFields (#12079)', () => {
       enDict['availability.policies.form.field.productId.invalidUuid'],
     )
   })
+
+  it('queries /api/catalog/products with ?id=<uuid> when a raw product UUID is pasted', async () => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { items: [{ id: PRODUCT_ID, title: 'Pasted Product', sku: 'PP-1' }] },
+    })
+
+    renderWithProviders(<ControlledScopeFields />, { dict: enDict as Record<string, string> })
+    const productInput = screen.getByLabelText(enDict['availability.policies.form.field.productId'])
+    fireEvent.change(productInput, { target: { value: PRODUCT_ID } })
+
+    await waitFor(() => {
+      expect(apiCallMock).toHaveBeenCalledWith(
+        expect.stringContaining(`/api/catalog/products?id=${PRODUCT_ID}`),
+        undefined,
+        expect.any(Object),
+      )
+    })
+  })
 })

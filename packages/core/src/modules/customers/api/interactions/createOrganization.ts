@@ -1,14 +1,34 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerDeal, CustomerEntity } from '../../data/entities'
 
 const UUID_STRING_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type InteractionCreateScopeContext = {
-  auth?: { tenantId?: string | null; isSuperAdmin?: boolean } | null
+  auth?: { sub?: string | null; tenantId?: string | null; isSuperAdmin?: boolean } | null
   container: { resolve: (key: string) => unknown }
   organizationScope?: { allowedIds?: string[] | null; filterIds?: string[] | null } | null
   organizationIds?: string[] | null
   selectedOrganizationId?: string | null
+}
+
+async function canManageInteractionsInOrganization(
+  ctx: InteractionCreateScopeContext,
+  tenantId: string,
+  organizationId: string,
+): Promise<boolean> {
+  if (ctx.auth?.isSuperAdmin === true) return true
+  if (ctx.selectedOrganizationId && ctx.selectedOrganizationId === organizationId) return true
+  const actorSub = typeof ctx.auth?.sub === 'string' && ctx.auth.sub.trim().length > 0 ? ctx.auth.sub : null
+  if (!actorSub) return true
+  let rbac: RbacService | null = null
+  try {
+    rbac = (ctx.container.resolve('rbacService') as RbacService | undefined) ?? null
+  } catch {
+    rbac = null
+  }
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') return true
+  return rbac.userHasAllFeatures(actorSub, ['customers.interactions.manage'], { tenantId, organizationId })
 }
 
 /**
@@ -66,7 +86,7 @@ export async function resolveInteractionCreateOrganization(
       { id: dealId, tenantId, deletedAt: null, ...scopeWhere },
       { fields: ['id', 'organizationId'] },
     )
-    if (deal?.organizationId) {
+    if (deal?.organizationId && (await canManageInteractionsInOrganization(ctx, tenantId, deal.organizationId))) {
       return { ...raw, organizationId: deal.organizationId }
     }
   }
@@ -77,7 +97,7 @@ export async function resolveInteractionCreateOrganization(
       { id: entityId, tenantId, deletedAt: null, ...scopeWhere },
       { fields: ['id', 'organizationId'] },
     )
-    if (entity?.organizationId) {
+    if (entity?.organizationId && (await canManageInteractionsInOrganization(ctx, tenantId, entity.organizationId))) {
       return { ...raw, organizationId: entity.organizationId }
     }
   }

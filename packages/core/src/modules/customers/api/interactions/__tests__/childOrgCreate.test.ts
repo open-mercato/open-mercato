@@ -126,4 +126,30 @@ describe('resolveInteractionCreateOrganization (#11959)', () => {
       { fields: ['id', 'organizationId'] },
     )
   })
+
+  it('refuses to route write to descendant organization when actor lacks customers.interactions.manage there', async () => {
+    const forkedEm = {
+      findOne: jest.fn().mockResolvedValue({ id: DEAL_ID, organizationId: CHILD_ORG_ID }),
+    }
+    const em = { fork: jest.fn().mockReturnValue(forkedEm) }
+    const userHasAllFeatures = jest.fn().mockResolvedValue(false)
+
+    const result = await resolveInteractionCreateOrganization(
+      { dealId: DEAL_ID, interactionType: 'task', title: 'Unauthorized child write' },
+      {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, isSuperAdmin: false },
+        container: {
+          resolve: (key: string) => (key === 'rbacService' ? { userHasAllFeatures } : em),
+        },
+        organizationScope: { allowedIds: [PARENT_ORG_ID, CHILD_ORG_ID], filterIds: [PARENT_ORG_ID, CHILD_ORG_ID] },
+        selectedOrganizationId: PARENT_ORG_ID,
+      },
+    )
+
+    expect(result.organizationId).toBeUndefined()
+    expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['customers.interactions.manage'], {
+      tenantId: TENANT_ID,
+      organizationId: CHILD_ORG_ID,
+    })
+  })
 })
