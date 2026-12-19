@@ -1067,58 +1067,73 @@ export class RbacService {
     userIds: readonly string[],
     scope: { tenantId: string; organizationId: string | null },
   ): Promise<Map<string, AclData>> {
-    const principalIds = [...new Set(userIds)].filter((id) => !id.startsWith(API_KEY_SUBJECT_PREFIX) && canResolveSubjectAcl(id))
+    const principalIds = [...new Set(userIds)].filter((id) => typeof id === 'string' && id.trim().length > 0 && !id.includes(':'))
     if (!principalIds.length) return new Map()
-    return runOnPrimary(() => runWithSealedReadsKept(async () => {
-      const users = await findWithDecryption(em, User, {
-        id: { $in: principalIds }, tenantId: scope.tenantId, deletedAt: null,
-      }, { disableIdentityMap: true }, scope)
-      if (!users.length) return new Map()
-      const ownedIds = users.map((user) => user.id)
-      const [overrides, memberships, roleScope] = await Promise.all([
-        em.find(UserAcl, { user: { $in: ownedIds }, tenantId: scope.tenantId, deletedAt: null }, {
-          orderBy: { createdAt: 'desc', id: 'desc' },
-        }),
-        findWithDecryption(em, UserRole, {
-          user: { $in: ownedIds }, deletedAt: null, role: { tenantId: scope.tenantId, deletedAt: null },
-        }, { populate: ['role'] }, scope),
-        resolveRoleOrganizationScopeWithEntityManager(em, scope.tenantId, scope.organizationId),
-      ])
-      const roleIds = [...new Set(memberships.map((membership) => membership.role.id))]
-      const roleAcls = roleIds.length ? await em.find(RoleAcl, {
-        tenantId: scope.tenantId, deletedAt: null, role: { $in: roleIds, deletedAt: null },
-      }) : []
-      const directAcls = new Map<string, UserAcl>()
-      const globalUsers = new Set<string>()
-      for (const acl of overrides) {
-        if (!directAcls.has(acl.user.id)) directAcls.set(acl.user.id, acl)
-        if (acl.isSuperAdmin && userAclHasGlobalOrganizationScope(acl)) globalUsers.add(acl.user.id)
+    const users = await findWithDecryption(em, User, {
+      id: { $in: principalIds }, tenantId: scope.tenantId, deletedAt: null,
+    }, { disableIdentityMap: true }, scope)
+    if (!users.length) return new Map()
+    const ownedIds = users.map((user) => user.id)
+    const [overrides, memberships, roleScope] = await Promise.all([
+      em.find(UserAcl, { user: { $in: ownedIds }, tenantId: scope.tenantId, deletedAt: null }, {
+        orderBy: { createdAt: 'desc', id: 'desc' },
+      }),
+      findWithDecryption(em, UserRole, {
+        user: { $in: ownedIds }, deletedAt: null, role: { tenantId: scope.tenantId, deletedAt: null },
+      }, { populate: ['role'] }, scope),
+      resolveRoleOrganizationScopeWithEntityManager(em, scope.tenantId, scope.organizationId),
+    ])
+    const roleIds = [...new Set(memberships.map((membership) => membership.role.id))]
+    const roleAcls = roleIds.length ? await em.find(RoleAcl, {
+      tenantId: scope.tenantId, deletedAt: null, role: { $in: roleIds, deletedAt: null },
+    }) : []
+    const directAcls = new Map<string, UserAcl>()
+    const globalUsers = new Set<string>()
+    for (const acl of overrides) {
+      if (!directAcls.has(acl.user.id)) directAcls.set(acl.user.id, acl)
+      if (acl.isSuperAdmin && userAclHasGlobalOrganizationScope(acl)) globalUsers.add(acl.user.id)
+    }
+    const aclsByRole = new Map<string, RoleAcl[]>()
+    for (const acl of roleAcls) {
+      const existing = aclsByRole.get(acl.role.id) ?? []
+      existing.push(acl)
+      aclsByRole.set(acl.role.id, existing)
+    }
+    const aclsByUser = new Map<string, RoleAcl[]>()
+    for (const membership of memberships) {
+      const acls = aclsByRole.get(membership.role.id) ?? []
+      if (acls.some((acl) => acl.isSuperAdmin && roleAclHasGlobalOrganizationScope(acl))) {
+        globalUsers.add(membership.user.id)
       }
-      const aclsByRole = new Map<string, RoleAcl[]>()
-      for (const acl of roleAcls) {
-        const existing = aclsByRole.get(acl.role.id) ?? []
-        existing.push(acl)
-        aclsByRole.set(acl.role.id, existing)
-      }
-      const aclsByUser = new Map<string, RoleAcl[]>()
-      for (const membership of memberships) {
-        const acls = aclsByRole.get(membership.role.id) ?? []
-        if (acls.some((acl) => acl.isSuperAdmin && roleAclHasGlobalOrganizationScope(acl))) {
-          globalUsers.add(membership.user.id)
-        }
-        const existing = aclsByUser.get(membership.user.id) ?? []
-        existing.push(...acls)
-        aclsByUser.set(membership.user.id, existing)
-      }
-      return new Map(users.map((user) => {
-        const direct = directAcls.get(user.id)
-        const acl: AclData = globalUsers.has(user.id)
-          ? { isSuperAdmin: true, features: ['*'], organizations: null }
-          : direct ? projectUserAcl(direct, scope.organizationId, true)
-            : projectRoleAcls(aclsByUser.get(user.id) ?? [], roleScope, scope.organizationId, true)
-        return [user.id, acl]
-      }))
-    }, { driverOutage: true }))
+      const existing = aclsByUser.get(membership.user.id) ?? []
+      existing.push(...acls)
+      aclsByUser.set(membership.user.id, existing)
+    }
+    return new Map(users.map((user) => {
+      const direct = directAcls.get(user.id)
+      const acl: AclData = globalUsers.has(user.id)
+        ? { isSuperAdmin: true, features: ['*'], organizations: null }
+        : direct ? projectUserAcl(direct, scope.organizationId, true)
+          : projectRoleAcls(aclsByUser.get(user.id) ?? [], roleScope, scope.organizationId, true)
+      return [user.id, acl]
+    }))
+  }
+
+  async filterUsersByOrganizationFeatures(
+    userIds: string[],
+    scope: { tenantId: string; organizationId: string | null },
+    requiredFeatures: readonly string[],
+  ): Promise<string[]> {
+    if (userIds.length === 0) return []
+    const acls = await this.loadAclsForUsersWithEntityManager(this.em.fork(), userIds, scope)
+    return userIds.filter((userId) => {
+      const acl = acls.get(userId)
+      return acl !== undefined && authorizeFeatures(requiredFeatures, {
+        grantedFeatures: acl.features,
+        unrestricted: acl.isSuperAdmin,
+        scopeAllowed: aclAllowsOrganizationScope(acl, scope.organizationId),
+      })
+    })
   }
 
   async filterUsersByOrganizationAccess(
@@ -1128,33 +1143,6 @@ export class RbacService {
     const candidates = [...new Set(userIds)]
     if (candidates.length === 0) return []
 
-<<<<<<< HEAD
-=======
-  async filterUsersByOrganizationFeatures(
-    userIds: string[],
-    scope: { tenantId: string; organizationId: string | null },
-    requiredFeatures: readonly string[],
-  ): Promise<string[]> {
-    if (scope.organizationId === null) {
-      const acls = await this.loadAclsForUsersWithEntityManager(this.em.fork(), userIds, scope)
-      return userIds.filter((userId) => {
-        const acl = acls.get(userId)
-        return acl !== undefined && authorizeFeatures(requiredFeatures, {
-          grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin,
-          scopeAllowed: aclAllowsOrganizationScope(acl, null),
-        })
-      })
-    }
-    return this.filterUsersByScopedAcl(userIds, { ...scope, organizationId: scope.organizationId }, requiredFeatures)
-  }
-
-  private async filterUsersByScopedAcl(
-    userIds: string[],
-    scope: { tenantId: string; organizationId: string },
-    requiredFeatures: readonly string[],
-  ): Promise<string[]> {
-    if (userIds.length === 0) return []
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
     const { tenantId, organizationId } = scope
     const organizationScope = await resolveRoleOrganizationScope(
       this.organizationHierarchyService, tenantId, organizationId,

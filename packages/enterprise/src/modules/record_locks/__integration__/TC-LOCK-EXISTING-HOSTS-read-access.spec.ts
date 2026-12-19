@@ -1,6 +1,5 @@
 import { createOrganizationFixture, createRoleFixture, createUserFixture, setRoleAclFeatures, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createQueue } from '@open-mercato/queue'
-import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { getRecordLockSettings, saveRecordLockSettings } from './helpers/recordLocks'
@@ -104,7 +103,7 @@ test('existing lock hosts retain read access and staff self-service remains owne
         event: 'record_locks.incoming_changes.available',
         payload: { tenantId: scope.tenantId, organizationId: scope.organizationId, resourceKind, resourceId,
           recipientUserIds: [manager.userId, lockOnly.userId], incomingActionLogId: marker },
-        options: scope, scopeProvenance: eventScopeProvenanceVersion,
+        options: scope,
         targetSubscriberIds: ['record_locks:incoming-changes-notification'],
       })
       await drainIntegrationQueue('events')
@@ -141,7 +140,7 @@ test('existing lock hosts retain read access and staff self-service remains owne
         event: 'record_locks.incoming_changes.available',
         payload: { tenantId: scope.tenantId, organizationId: childOrganizationId, resourceKind: 'dictionaries.dictionary', resourceId: dictionaryId,
           recipientUserIds: [childUserId, lockOnly.userId], incomingActionLogId: marker },
-        options: { tenantId: scope.tenantId, organizationId: childOrganizationId }, scopeProvenance: eventScopeProvenanceVersion,
+        options: { tenantId: scope.tenantId, organizationId: childOrganizationId },
         targetSubscriberIds: ['record_locks:incoming-changes-notification'],
       })
       await drainIntegrationQueue('events')

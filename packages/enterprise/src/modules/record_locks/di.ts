@@ -1,6 +1,5 @@
 import { asFunction } from 'awilix'
-import { createRecordAccess, createKyselyIdQueryRunner, getRecordAccess } from '@open-mercato/shared/lib/access/facade'
-import type { RecordLockReadAccessFactory } from './lib/recordReadAccess'
+import { createRecordAccess, type RecordLockReadAccessFactory } from './lib/recordReadAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -20,29 +19,16 @@ export function register(container: AppContainer) {
       moduleConfigService?: ModuleConfigService | null
       actionLogService?: ActionLogService | null
       rbacService?: RbacService | null
-      resolveRecordAccess: RecordLockReadAccessFactory
+      resolveRecordAccess?: RecordLockReadAccessFactory
     }) =>
       createRecordLockService({
         em: cradle.em,
         moduleConfigService: cradle.moduleConfigService ?? null,
         actionLogService: cradle.actionLogService ?? null,
         rbacService: cradle.rbacService ?? null,
-        resolveRecordAccess: cradle.resolveRecordAccess,
+        resolveRecordAccess: cradle.resolveRecordAccess ?? (() => createRecordAccess()),
       }),
-<<<<<<< HEAD
     ).scoped().proxy(),
-=======
-    ).scoped().proxy()
-      .inject((scope) => ({
-        resolveRecordAccess: (em: EntityManager) => createRecordAccess({
-          queryHook: getRecordAccess(scope).queryHook,
-          fieldHook: getRecordAccess(scope).fieldHook,
-          runIdQuery: createKyselyIdQueryRunner(() => em),
-        }),
-        moduleConfigService: scope.resolve('moduleConfigService', { allowUnregistered: true }) ?? null,
-        resolveAuditHistory: () => scope.resolve<ActionLogHistoryService>('actionLogHistoryService', { allowUnregistered: true }),
-      })),
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
     // CRUD guard decorator: chains the OSS `updated_at` floor first (built here
     // because this DI key overrides the platform default), then adds the
     // record_locks enrichment. record_locks can only ADD a 409, never skip the

@@ -2,10 +2,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import type { EntityName } from '@mikro-orm/core'
 import { z } from 'zod'
-import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
-import { createRecordAccess, type RecordAccess } from '@open-mercato/shared/lib/access/facade'
-import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
-import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import type { ConversationVisibilityInputs } from '@open-mercato/core/modules/customers/lib/conversationShares'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { RoleAcl, User } from '@open-mercato/core/modules/auth/data/entities'
@@ -18,6 +14,86 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+export type AccessSubject = {
+  kind: 'principal'
+  userId: string
+  tenantId: string
+  apiKeyId: string | null
+  effectiveOrganizationId: string | null
+  requiredFeatures: readonly string[]
+}
+
+export type RecordAccessFieldHook = {
+  entityIds?: readonly string[]
+  governs?: (entityId: string) => boolean
+  validateQuery?: (...args: unknown[]) => Promise<void> | void
+  projectRows?: <T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]) => Promise<T[]> | T[]
+}
+
+export type AccessScopeQueryHook = {
+  governs: (entityId: string) => boolean
+  decide: (entityId: string, subject: AccessSubject) => Promise<{ kind: string; terms?: unknown[]; [key: string]: unknown }> | { kind: string; terms?: unknown[]; [key: string]: unknown }
+}
+
+export type RecordAccess = {
+  queryHook?: AccessScopeQueryHook | null
+  fieldHook?: RecordAccessFieldHook | null
+  assertReadable: (entityId: string, subject: AccessSubject, ids: readonly string[]) => Promise<boolean>
+  projectRows: <T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]) => Promise<T[]>
+}
+
+export function createRecordAccess(options?: {
+  queryHook?: AccessScopeQueryHook | null
+  fieldHook?: RecordAccessFieldHook | null
+  runIdQuery?: (entityId: string, subject: AccessSubject, terms: unknown[], ids: readonly string[]) => Promise<string[]>
+}): RecordAccess {
+  const queryHook = options?.queryHook ?? null
+  const fieldHook = options?.fieldHook ?? null
+  const runIdQuery = options?.runIdQuery
+  return {
+    queryHook,
+    fieldHook,
+    async assertReadable(entityId: string, subject: AccessSubject, ids: readonly string[]): Promise<boolean> {
+      if (!ids.length) return false
+      if (!queryHook || !queryHook.governs(entityId)) return true
+      const decision = await queryHook.decide(entityId, subject)
+      if (decision.kind === 'unrestricted' || decision.kind === 'allow') return true
+      if (decision.kind === 'deny') return false
+      if (decision.kind === 'terms') {
+        if (typeof runIdQuery !== 'function') return false
+        const matched = await runIdQuery(entityId, subject, decision.terms ?? [], ids)
+        return ids.every((id) => matched.includes(id))
+      }
+      return false
+    },
+    async projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]> {
+      if (!fieldHook || !fieldHookAppliesTo(fieldHook, entityId) || !fieldHook.projectRows) return rows
+      return await fieldHook.projectRows(entityId, subject, rows)
+    },
+  }
+}
+
+export function fieldHookAppliesTo(fieldHook: RecordAccessFieldHook, entityId: string): boolean {
+  if (typeof fieldHook.governs === 'function') return fieldHook.governs(entityId)
+  if (Array.isArray(fieldHook.entityIds)) return fieldHook.entityIds.includes(entityId)
+  return true
+}
+
+function buildAccessSubject(input: {
+  auth: { sub: string; tenantId: string; orgId: string | null }
+  effectiveOrganizationId: string | null
+  requiredFeatures: readonly string[]
+}): AccessSubject {
+  return {
+    kind: 'principal',
+    userId: input.auth.sub,
+    tenantId: input.auth.tenantId,
+    apiKeyId: null,
+    effectiveOrganizationId: input.effectiveOrganizationId,
+    requiredFeatures: [...input.requiredFeatures],
+  }
+}
 
 export type ReadTarget = {
   resourceKind: string
@@ -209,7 +285,7 @@ export function filterRecordLockTargetReaders(
   userIds: readonly string[],
   resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
 ): Promise<string[]> {
-  return runOnPrimary(() => filterTargetReaders(em, rbac, input, userIds, resolveRecordAccess))
+  return filterTargetReaders(em, rbac, input, userIds, resolveRecordAccess)
 }
 
 async function filterTargetReaders(
@@ -295,7 +371,7 @@ export async function canReadRecordLockTarget(
   input: ReadTarget,
   resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
 ): Promise<boolean> {
-  return runOnPrimary(() => canReadTarget(em, rbac, input, resolveRecordAccess))
+  return canReadTarget(em, rbac, input, resolveRecordAccess)
 }
 
 async function canReadTarget(
@@ -511,7 +587,7 @@ export function projectRecordLockNotificationChanges(
   changes: RecordLockNotificationChanges,
   resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
 ): Promise<Map<string, RecordLockNotificationChanges>> {
-  return runOnPrimary(() => projectNotificationChanges(em, input, userIds, changes, resolveRecordAccess))
+  return projectNotificationChanges(em, input, userIds, changes, resolveRecordAccess)
 }
 
 async function projectNotificationChanges(

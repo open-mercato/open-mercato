@@ -1,10 +1,6 @@
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
-<<<<<<< HEAD
-=======
-import { isNotificationsModuleAvailable } from '../lib/notificationsAvailability'
 import type { RecordLockService } from '../lib/recordLockService'
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 import {
   resolveRecordLockNotificationType,
   resolveRecordResourceLink,
@@ -38,11 +34,7 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
     : []
   if (!recipientUserIds.length) return
 
-<<<<<<< HEAD
-=======
-  if (!(await isNotificationsModuleAvailable(ctx))) return
   const recordLockService = ctx.resolve<RecordLockService>('recordLockService')
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
   const notificationService = resolveNotificationService(ctx)
   const typeDef = resolveRecordLockNotificationType('record_locks.incoming_changes.available')
   if (!typeDef) return

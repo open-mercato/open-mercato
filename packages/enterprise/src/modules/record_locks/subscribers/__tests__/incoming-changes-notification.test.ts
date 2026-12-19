@@ -6,10 +6,6 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
   resolveNotificationService: () => ({ create: mockCreateNotification }),
 }))
 
-jest.mock('../../lib/notificationsAvailability', () => ({
-  isNotificationsModuleAvailable: () => Promise.resolve(true),
-}))
-
 test('rechecks each distinct recipient before persisting queued field changes', async () => {
   const filterTargetReaders = jest.fn().mockResolvedValue(['reader-current'])
   const projectTargetNotificationChanges = jest.fn(async (_input, ids: string[], changes) => new Map(ids.map((id) => [id, changes])))

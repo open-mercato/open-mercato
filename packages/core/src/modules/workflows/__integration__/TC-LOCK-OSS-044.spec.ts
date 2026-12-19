@@ -324,26 +324,6 @@ test.describe('TC-LOCK-OSS-044: workflows definition + custom-entity optimistic-
       if (entityCreated) {
         await apiRequest(page.request, 'DELETE', '/api/entities/entities', { token, data: { entityId } }).catch(() => {})
       }
-<<<<<<< HEAD
-=======
-      if (parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
-        if (!process.env.DATABASE_URL) throw new Error('[internal] Managed fixture cleanup requires DATABASE_URL')
-        await withClient(async (client) => {
-          const scope = [entityId, fixtureScope.tenantId, fixtureScope.organizationId]
-          if (recordId) {
-            await client.query('delete from custom_field_values where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3 and record_id=$4', [...scope, recordId])
-            await client.query('delete from custom_entities_storage where entity_type=$1 and tenant_id=$2 and organization_id is not distinct from $3 and entity_id=$4', [...scope, recordId])
-          }
-          if (entityCreated) {
-            await client.query('delete from custom_field_defs where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3 and key=$4', [...scope, fieldKey])
-            await client.query('delete from custom_field_entity_configs where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3', scope)
-            await client.query('delete from custom_entities where entity_id=$1 and tenant_id=$2 and organization_id is not distinct from $3', scope)
-          }
-          const remaining = await client.query<{ count: string }>('select count(*)::text as count from custom_entities_storage where entity_type=$1 and tenant_id=$2 and organization_id is not distinct from $3', scope)
-          expect(remaining.rows[0]?.count, 'Exact ENT-01 fixture storage must not contaminate later privacy cases').toBe('0')
-        })
-      }
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
     }
   })
 })

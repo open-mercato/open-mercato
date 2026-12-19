@@ -1,5 +1,3 @@
-import { createRecordAccess } from '@open-mercato/shared/lib/access/facade'
-import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import * as grantChecks from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -7,7 +5,13 @@ import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/u
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
-import { canReadRecordLockTarget, filterRecordLockTargetReaders, projectRecordLockNotificationChanges } from '../lib/recordReadAccess'
+import {
+  canReadRecordLockTarget,
+  createRecordAccess,
+  filterRecordLockTargetReaders,
+  projectRecordLockNotificationChanges,
+  type AccessScopeQueryHook,
+} from '../lib/recordReadAccess'
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScope: jest.fn(),

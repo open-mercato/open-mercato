@@ -1,18 +1,12 @@
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
-<<<<<<< HEAD
-import RecordLockingWidget, { resolveLockAfterValidate, validateBeforeSave } from './widget.client'
-import { getRecordLockFormState, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
-=======
 import RecordLockingWidget, {
   RECORD_LOCK_RECORD_NOT_FOUND_CODE,
   RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE,
   resolveLockAfterValidate,
   resolveValidationUnavailableMessage,
-  translateRecordLockMessage,
   validateBeforeSave,
 } from './widget.client'
-import { forgetLockedOperation, getRecordLockFormState, rememberLockedOperation, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
+import { getRecordLockFormState, setRecordLockFormState, type RecordLockFormState } from '@open-mercato/enterprise/modules/record_locks/lib/clientLockStore'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
 function isUuid(value: string | null | undefined): value is string {
@@ -108,8 +102,6 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
         }
       }
       const validation = await validateBeforeSave(data ?? {}, context)
-<<<<<<< HEAD
-=======
       if (!validation.ok && validation.code === RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE) {
         return {
           ok: false,
@@ -120,7 +112,6 @@ const widget: InjectionWidgetModule<CrudInjectionContext, Record<string, unknown
       if (!validation.ok && validation.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
         return { ok: true }
       }
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
       if (!context.formId) {
         if (!validation.ok) {
           return {

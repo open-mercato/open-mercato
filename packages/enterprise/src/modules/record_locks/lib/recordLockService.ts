@@ -845,13 +845,9 @@ export class RecordLockService {
   }
 
   async heartbeat(input: RecordLockHeartbeatInput): Promise<RecordLockHeartbeatResult> {
-<<<<<<< HEAD
-    const settings = await this.getSettings()
-=======
     if (!await this.canReadTarget(input)) return { ok: true, expiresAt: null }
 
-    const settings = await this.getSettings(input.tenantId)
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
+    const settings = await this.getSettings()
     const resourceEnabled = isRecordLockingEnabledForResource(settings, input.resourceKind)
     if (!resourceEnabled) return { ok: true, expiresAt: null }
 
@@ -1177,14 +1173,6 @@ export class RecordLockService {
     }
   }
 
-<<<<<<< HEAD
-  async emitIncomingChangesNotificationAfterMutation(input: {
-    tenantId: string
-    organizationId?: string | null
-    userId: string
-    resourceKind: string
-    resourceId: string
-=======
   canReadTarget(input: RecordLockScope & RecordLockResource): Promise<boolean> {
     return canReadRecordLockTarget(this.em, this.rbacService, input, this.resolveRecordAccess)
   }
@@ -1201,8 +1189,12 @@ export class RecordLockService {
     return projectRecordLockNotificationChanges(this.em, input, userIds, changes, this.resolveRecordAccess)
   }
 
-  async emitIncomingChangesNotificationAfterMutation(input: RecordLockScope & RecordLockAuditScope & {
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
+  async emitIncomingChangesNotificationAfterMutation(input: {
+    tenantId: string
+    organizationId?: string | null
+    userId: string
+    resourceKind: string
+    resourceId: string
     method: 'PUT' | 'DELETE'
   }): Promise<void> {
     if (input.method !== 'PUT') return
@@ -1300,7 +1292,7 @@ export class RecordLockService {
   }
 
   private async findIncomingChangesOrganization(
-    scope: RecordLockAuditScope,
+    scope: Pick<RecordLockScope, 'tenantId'> & RecordLockResource,
     actionLogId: string,
     organizationIds: ReadonlySet<string | null>,
   ): Promise<string | null | undefined> {

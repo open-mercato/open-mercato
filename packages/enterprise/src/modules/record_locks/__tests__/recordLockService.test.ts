@@ -63,17 +63,8 @@ function createService(
     return allowed.filter((userId): userId is string => userId !== null)
   })
   return {
-<<<<<<< HEAD
-    service: new RecordLockService({
-      em,
-      moduleConfigService,
-      actionLogService: (actionLogService as any) ?? null,
-      rbacService,
-    }),
-=======
     service,
     canReadTarget,
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
     em,
     moduleConfigService,
     actionLogService,
@@ -971,7 +962,6 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     const { service, em } = createService(DEFAULT_SETTINGS)
     const serviceAny = service as any
 
-<<<<<<< HEAD
     em.find
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
@@ -1004,29 +994,6 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
         },
         createdAt: new Date('2026-02-17T10:04:00.000Z'),
       })
-=======
-  test.each([
-    ['readable target', true, true],
-    ['unreadable target', true, false],
-    ['unknown audit organization', false, false],
-  ])('checks recipient access in the exact audit organization after fallback (%s)', async (_scenario, scopeFound, canRead) => {
-    const log: AuditHistoryEntry = {
-      id: '80000000-0000-4000-8000-000000000555',
-      actorUserId: mutation.userId,
-      changesJson: { 'entity.displayName': { from: 'Acme Before', to: 'Acme Incoming' } },
-      snapshotBefore: null,
-      snapshotAfter: null,
-      createdAt: new Date('2026-02-17T10:04:00.000Z'),
-    }
-    const history = {
-      findLatestResourceHistory: jest.fn().mockResolvedValue(null),
-      findLatestActorHistory: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(log),
-      findResourceHistoryById: jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(scopeFound ? log : null),
-    }
-    const { service, em, canReadTarget } = createService(DEFAULT_SETTINGS, history)
-    em.find.mockResolvedValueOnce([]).mockResolvedValueOnce([buildLock({ lockedByUserId: recipient })])
-    canReadTarget.mockResolvedValue(canRead)
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 
     await service.emitIncomingChangesNotificationAfterMutation({
       tenantId: '60000000-0000-4000-8000-000000000001',
@@ -1037,56 +1004,15 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
       method: 'PUT',
     })
 
-<<<<<<< HEAD
     expect(emitRecordLocksEvent).toHaveBeenCalledWith(
       'record_locks.incoming_changes.available',
       expect.objectContaining({
         recipientUserIds: ['40000000-0000-4000-8000-000000000001'],
         incomingActionLogId: '80000000-0000-4000-8000-000000000555',
-=======
-    const exact = expect.objectContaining({ organization: { mode: 'exact', organizationId: null } })
-    const fallback = expect.objectContaining({
-      organization: { mode: 'tenant-level-fallback', organizationIds: [authorizedOrganizationId] },
-    })
-    expect(history.findLatestResourceHistory).toHaveBeenNthCalledWith(1, exact)
-    expect(history.findLatestResourceHistory).toHaveBeenNthCalledWith(2, fallback)
-    expect(history.findLatestActorHistory).toHaveBeenNthCalledWith(1, exact, mutation.userId)
-    expect(history.findLatestActorHistory).toHaveBeenNthCalledWith(2, fallback, mutation.userId)
-    expect(history.findResourceHistoryById).toHaveBeenNthCalledWith(1, exact, log.id)
-    expect(history.findResourceHistoryById).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      organization: { mode: 'exact', organizationId: authorizedOrganizationId },
-    }), log.id)
-    if (!scopeFound) {
-      expect(canReadTarget).not.toHaveBeenCalled()
-      expect(emitRecordLocksEvent).not.toHaveBeenCalled()
-      return
-    }
-    expect(canReadTarget).toHaveBeenCalledWith(expect.objectContaining({
-      organizationId: authorizedOrganizationId,
-      userId: recipient,
-    }))
-    if (!canRead) {
-      expect(emitRecordLocksEvent).not.toHaveBeenCalled()
-      return
-    }
-    expect(emitRecordLocksEvent).toHaveBeenCalledWith(
-      'record_locks.incoming_changes.available',
-      expect.objectContaining({
-        organizationId: authorizedOrganizationId,
-        recipientUserIds: [recipient],
-        incomingActionLogId: log.id,
-        changedFields: 'Display Name',
-        changedRowsJson: expect.stringContaining('Acme Incoming'),
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
       }),
     )
   })
 
-<<<<<<< HEAD
-  test('emits incoming-changes event when scoped query misses lock but tenant-scope fallback finds it', async () => {
-    const { service, em } = createService(DEFAULT_SETTINGS)
-    const serviceAny = service as any
-=======
   test('suppresses incoming changes for an unreadable target discovered by lock fallback', async () => {
     const { service, em, canReadTarget } = createService()
     const lock = buildLock({ expiresAt: new Date(Date.now() + 60_000) })
@@ -1109,20 +1035,9 @@ describe('RecordLockService.emitIncomingChangesNotificationAfterMutation', () =>
     expect(emitRecordLocksEvent).not.toHaveBeenCalled()
   })
 
-  test.each<[string, string | null, OrganizationScope | undefined]>([
-    ['exact organization', authorizedOrganizationId, { ...authorizedTenantScope, selectedId: authorizedOrganizationId }],
-    ['null without authorization', null, undefined],
-    ['empty scope', null, { ...authorizedTenantScope, allowedIds: [], filterIds: [] }],
-    ['unauthorized selection', null, { ...authorizedTenantScope, selectionRejected: true }],
-    ['another tenant', null, { ...authorizedTenantScope, tenantId: 'other-tenant' }],
-  ])('leaves enrichment empty after a scoped miss (%s)', async (_name, organizationId, organizationScope) => {
-    const history = {
-      findLatestResourceHistory: jest.fn().mockResolvedValue(null),
-      findLatestActorHistory: jest.fn().mockResolvedValue(null),
-    }
-    const { service, em } = createService(DEFAULT_SETTINGS, history)
-    em.find.mockResolvedValueOnce([]).mockResolvedValueOnce([buildLock({ lockedByUserId: recipient })])
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
+  test('emits incoming-changes event when scoped query misses lock but tenant-scope fallback finds it', async () => {
+    const { service, em } = createService(DEFAULT_SETTINGS)
+    const serviceAny = service as any
 
     em.find
       .mockResolvedValueOnce([])

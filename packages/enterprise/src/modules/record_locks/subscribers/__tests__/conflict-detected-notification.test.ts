@@ -34,16 +34,8 @@ describe('record_locks conflict detected notification subscriber', () => {
     jest.mocked(findOneWithDecryption).mockResolvedValue({
       changesJson: JSON.stringify({
         'entity.displayName': { from: 'Acme Before', to: 'Acme Incoming' },
-<<<<<<< HEAD
       }),
     } as never)
-=======
-      },
-    })
-    const resolve = jest.fn((name: string) => name === 'recordLockService'
-      ? { canReadTarget: mockCanReadTarget }
-      : { findResourceHistoryById })
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 
     await handle(
       {
@@ -56,9 +48,11 @@ describe('record_locks conflict detected notification subscriber', () => {
         incomingActionLogId: 'log-1',
       },
       {
-        resolve: jest.fn(() => ({
-          fork: jest.fn(() => ({})),
-        })),
+        resolve: jest.fn((name: string) => (
+          name === 'recordLockService'
+            ? { canReadTarget: mockCanReadTarget }
+            : { fork: jest.fn(() => ({})) }
+        )) as never,
       },
     )
 
@@ -70,30 +64,6 @@ describe('record_locks conflict detected notification subscriber', () => {
         }),
       }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },
-    )
-  })
-<<<<<<< HEAD
-=======
-
-  test('delivers the existing notification with empty history when the provider is absent', async () => {
-    await handle({
-      conflictId: 'conflict-1',
-      resourceKind: 'customers.company',
-      resourceId: 'company-1',
-      tenantId: 'tenant-1',
-      organizationId: null,
-      conflictActorUserId: 'owner-1',
-      incomingActionLogId: 'log-1',
-    }, {
-      resolve: (name: string) => name === 'recordLockService' ? { canReadTarget: mockCanReadTarget } : undefined,
-    })
-
-    expect(mockCreateNotification).toHaveBeenCalledWith(
-      expect.objectContaining({
-        recipientUserId: 'owner-1',
-        bodyVariables: { resourceKind: 'customers.company', changedFields: '-' },
-      }),
-      { tenantId: 'tenant-1', organizationId: null },
     )
   })
 
@@ -111,8 +81,7 @@ describe('record_locks conflict detected notification subscriber', () => {
       incomingActionLogId: 'log-1',
     }, { resolve })
 
-    expect(resolve).not.toHaveBeenCalledWith('actionLogHistoryService', expect.anything())
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
     expect(mockCreateNotification).not.toHaveBeenCalled()
   })
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 })

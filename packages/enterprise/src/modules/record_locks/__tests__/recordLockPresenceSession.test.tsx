@@ -1,14 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-<<<<<<< HEAD
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-=======
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
-import { BACKEND_MUTATION_ERROR_EVENT, dispatchBackendMutationError } from '@open-mercato/ui/backend/injection/mutationEvents'
-import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
-import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import recordLockWidget from '../widgets/injection/record-locking/widget'
 import RecordLockingWidget from '../widgets/injection/record-locking/widget.client'

@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -35,6 +35,7 @@ import {
 import { isUuid, resolveConflictId, runAcceptIncoming } from './conflictResolution'
 import { isOptimisticLockFloorConflict } from '@open-mercato/enterprise/modules/record_locks/lib/optimisticLockFloor'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('record_locks').child({ component: 'record-locking-widget' })
 
@@ -82,12 +83,12 @@ type AcquireResponse = {
   code?: string
 }
 
-<<<<<<< HEAD
-=======
 export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_unavailable' as const
 export const RECORD_LOCK_RECORD_NOT_FOUND_CODE = 'record_not_found' as const
 
 const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
+
+type TranslateFn = ReturnType<typeof useT>
 
 const recordLockTranslators = new Map<symbol, TranslateFn>()
 
@@ -105,8 +106,6 @@ export function resolveValidationUnavailableMessage(): string {
     'Lock validation is temporarily unavailable. Try saving again in a moment.',
   ) ?? RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY
 }
-
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 type ValidateResponse = {
   ok: boolean
   status?: number
@@ -1672,22 +1671,6 @@ export async function validateBeforeSave(
     ? undefined
     : (state?.pendingConflictId ?? state?.conflict?.id ?? undefined)
   const conflictId = isUuid(rawConflictId) ? rawConflictId : undefined
-<<<<<<< HEAD
-  const call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      resourceKind,
-      resourceId,
-      method: 'PUT',
-      token: state?.lock?.token ?? undefined,
-      baseLogId: state?.latestActionLogId ?? state?.lock?.baseActionLogId ?? undefined,
-      conflictId,
-      resolution,
-      mutationPayload: data,
-    }),
-  })
-=======
   let call: ApiCallResult<ValidateResponse>
   try {
     call = await apiCall<ValidateResponse>('/api/record_locks/validate', {
@@ -1715,7 +1698,6 @@ export async function validateBeforeSave(
   if (call.status === 404 && call.result?.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
     return { ok: false, status: 404, code: RECORD_LOCK_RECORD_NOT_FOUND_CODE, lock: null }
   }
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
   const payload = call.result ?? { ok: false }
   if (payload.ok) {
     const nextResolution = resolution === 'normal' ? 'normal' : resolution

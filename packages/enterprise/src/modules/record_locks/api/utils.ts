@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveFeatureCheckContext, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { RecordLockService } from '../lib/recordLockService'
 
@@ -14,11 +14,8 @@ export type RecordLocksApiContext = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
   auth: RecordLocksAuth
   organizationId: string | null
-<<<<<<< HEAD
-=======
   hasReadScope: boolean
   organizationScope?: OrganizationScope
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
   recordLockService: RecordLockService
 }
 
@@ -44,11 +41,8 @@ export async function resolveRecordLocksApiContext(req: Request): Promise<Record
     container,
     auth: auth as RecordLocksAuth,
     organizationId,
-<<<<<<< HEAD
-=======
     hasReadScope: !scope.selectionRejected,
     organizationScope: scope,
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
     recordLockService,
   }
 }
