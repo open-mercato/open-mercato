@@ -12,3 +12,8 @@
 - Module code complete: erase routine, three subscribers, sweepers + workers, scheduling + setup hooks, upgrade action, privacy erasure.
 - Decision: module-coupling gate flagged `R1:assisted_selling:scheduler`; resolved with `optionalRequires: ['scheduler']` + capability label (Step 2.7, PLAN difference 16) instead of a baseline row.
 - UI pass skipped: no UI surface in this card.
+
+## 2026-12-19T22:08:10Z — final gate
+- Full validation.commands ran. Remaining failures are pre-existing (bc-guard CPU cap, Polish locale, bwrap, one load flake), each re-verified. build:app passed with a 16 GB heap.
+- Merged origin/main (one append-only conflict in gated-integration-tests.md). Adopted the shared `stableScheduleUuidV5` from #13332 (Step 4.1). Post-merge targeted re-gate is green.
+- Playwright TC-ASSIST-004/005 not run locally (no stack); CI is the first run.
