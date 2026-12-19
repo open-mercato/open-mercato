@@ -195,6 +195,37 @@ describe('FulltextSearchSection full reindex result', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
+
+  it('confirms the reindex dialog on Cmd/Ctrl+Enter (#9074)', async () => {
+    mockFetch({
+      ok: true,
+      action: 'reindex',
+      entityId: null,
+      useQueue: true,
+      result: { entitiesProcessed: 1, recordsIndexed: 0, jobsEnqueued: 3 },
+    })
+
+    render(
+      <I18nProvider locale="en" dict={{}}>
+        <FulltextSearchSection
+          fulltextConfig={fulltextConfig}
+          fulltextConfigLoading={false}
+          fulltextStats={null}
+          fulltextReindexLock={null}
+          loading={false}
+          onStatsUpdate={jest.fn()}
+          onRefresh={jest.fn().mockResolvedValue(undefined)}
+        />
+      </I18nProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Full Reindex' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Full Reindex' })
+    fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Reindex started (3 jobs queued)', 'success'))
+  })
 })
 
 it('renders Polish environment help even when the API returns English hints', () => {

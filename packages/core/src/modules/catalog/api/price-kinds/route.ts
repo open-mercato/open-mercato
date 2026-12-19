@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -137,8 +137,8 @@ const crud = makeCrudRoute({
   },
 })
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
+  const auth = ctx?.auth ?? (await getAuthFromRequest(req))
   if (!auth || !auth.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -152,10 +152,13 @@ export async function GET(req: Request) {
       request: req,
       requiredFeatures: [feature],
     })
+    const hasEmptyOrganizationScope = Array.isArray(featureContext.allowedOrganizationIds)
+      && featureContext.allowedOrganizationIds.length === 0
     if (
       !featureContext.outsideScope
+      && !hasEmptyOrganizationScope
       && await rbacService.userHasAllFeatures(auth.sub, [feature], {
-        tenantId: auth.tenantId,
+        tenantId: featureContext.scope?.tenantId ?? auth.tenantId,
         organizationId: featureContext.organizationId,
       })
     ) {

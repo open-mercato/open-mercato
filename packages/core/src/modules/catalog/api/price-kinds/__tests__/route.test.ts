@@ -39,6 +39,8 @@ describe('GET /api/catalog/price-kinds authorization (#8866)', () => {
     mockResolveFeatureCheckContext.mockResolvedValue({
       organizationId: 'org-1',
       outsideScope: false,
+      scope: { tenantId: 'tenant-1' },
+      allowedOrganizationIds: ['org-1'],
     })
   })
 
@@ -87,11 +89,39 @@ describe('GET /api/catalog/price-kinds authorization (#8866)', () => {
     mockResolveFeatureCheckContext.mockResolvedValue({
       organizationId: 'org-2',
       outsideScope: true,
+      scope: { tenantId: 'tenant-1' },
+      allowedOrganizationIds: ['org-1'],
     })
     rbacService.userHasAllFeatures.mockResolvedValue(true)
 
     const response = await GET(new Request('http://localhost/api/catalog/price-kinds'))
     expect(response.status).toBe(403)
     expect(mockCrudGet).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when resolved organization scope is explicitly empty', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    mockResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: null,
+      outsideScope: false,
+      scope: { tenantId: 'tenant-1' },
+      allowedOrganizationIds: [],
+    })
+    rbacService.userHasAllFeatures.mockResolvedValue(true)
+
+    const response = await GET(new Request('http://localhost/api/catalog/price-kinds'))
+    expect(response.status).toBe(403)
+    expect(mockCrudGet).not.toHaveBeenCalled()
+  })
+
+  it('reuses dispatcher ctx.auth without re-calling getAuthFromRequest', async () => {
+    rbacService.userHasAllFeatures.mockResolvedValue(true)
+
+    const response = await GET(new Request('http://localhost/api/catalog/price-kinds'), {
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', roles: ['employee'] },
+    })
+    expect(response.status).toBe(200)
+    expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
+    expect(mockCrudGet).toHaveBeenCalledTimes(1)
   })
 })
