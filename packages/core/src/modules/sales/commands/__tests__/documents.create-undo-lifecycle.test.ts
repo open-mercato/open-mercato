@@ -1,0 +1,270 @@
+/** @jest-environment node */
+
+import { asValue, createContainer } from 'awilix'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import {
+  SalesDocumentAddress,
+  SalesDocumentTagAssignment,
+  SalesNote,
+  SalesOrder,
+  SalesOrderAdjustment,
+  SalesOrderLine,
+  SalesPayment,
+  SalesPaymentAllocation,
+} from '../../data/entities'
+
+jest.mock('#generated/entities.ids.generated', () => ({
+  E: {
+    sales: {
+      sales_order: 'sales.sales_order',
+      sales_order_line: 'sales.sales_order_line',
+      sales_order_adjustment: 'sales.sales_order_adjustment',
+      sales_shipment: 'sales.sales_shipment',
+      sales_shipment_item: 'sales.sales_shipment_item',
+      sales_payment: 'sales.sales_payment',
+      sales_payment_allocation: 'sales.sales_payment_allocation',
+      sales_document_address: 'sales.sales_document_address',
+      sales_note: 'sales.sales_note',
+      sales_document_tag_assignment: 'sales.sales_document_tag_assignment',
+    },
+  },
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
+}))
+
+jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
+  loadCustomFieldValues: jest.fn(async () => ({})),
+}))
+
+jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
+  setRecordCustomFields: jest.fn(async () => undefined),
+}))
+
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/commands/helpers'),
+  emitCrudSideEffects: jest.fn(async () => undefined),
+  emitCrudUndoSideEffects: jest.fn(async () => undefined),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async (em: FakeEm, entity: unknown, where: Record<string, unknown>) => em.find(entity, where)),
+  findOneWithDecryption: jest.fn(async (em: FakeEm, entity: unknown, where: unknown, options?: unknown) =>
+    em.findOne(entity, where, options),
+  ),
+}))
+
+const emitSalesEventMock = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock('../../events', () => ({
+  emitSalesEvent: (...args: unknown[]) => emitSalesEventMock(...args),
+}))
+
+const ORDER_ID = '11111111-1111-4111-8111-111111111111'
+const TENANT_ID = '22222222-2222-4222-8222-222222222222'
+const ORG_ID = '33333333-3333-4333-8333-333333333333'
+const LINE_ID = '44444444-4444-4444-8444-444444444444'
+const ADJUSTMENT_ID = '55555555-5555-4555-8555-555555555555'
+const OTHER_LINE_ID = '66666666-6666-4666-8666-666666666666'
+const DELETED_PAYLOAD = { id: ORDER_ID, orderId: ORDER_ID, orderNumber: 'ORDER-1001', tenantId: TENANT_ID, organizationId: ORG_ID }
+const TRUSTED_OPTIONS = { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID }
+
+type FakeEm = {
+  findOne: jest.Mock
+  find: jest.Mock
+  count: jest.Mock
+  create: jest.Mock
+  persist: jest.Mock
+  remove: jest.Mock
+  flush: jest.Mock
+  clear: jest.Mock
+  nativeDelete: jest.Mock
+  nativeUpdate: jest.Mock
+  getUnitOfWork: jest.Mock
+  getReference: jest.Mock
+  committed: jest.Mock
+  transactional: (cb: (tx: FakeEm) => Promise<void>) => Promise<void>
+  fork: () => FakeEm
+}
+
+function orderSnapshot() {
+  return {
+    order: {
+      id: ORDER_ID,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      orderNumber: 'ORDER-1001',
+      status: 'confirmed',
+      currencyCode: 'USD',
+    },
+    lines: [{ id: LINE_ID, fulfilledQuantity: 0, returnedQuantity: 0 }],
+    adjustments: [{ id: ADJUSTMENT_ID }],
+    addresses: [],
+    notes: [],
+    tags: [],
+    shipments: [],
+    payments: [],
+  }
+}
+
+function existingOrder() {
+  return { ...orderSnapshot().order, updatedAt: new Date('2026-12-01T10:00:00.000Z'), deletedAt: null }
+}
+
+function createFakeEm(order: Record<string, unknown> | null, lineIds: string[] = [LINE_ID]): FakeEm {
+  const lines = lineIds.map((id) => ({ id, organizationId: ORG_ID, tenantId: TENANT_ID, fulfilledQuantity: '0', returnedQuantity: '0' }))
+  const adjustments = [{ id: ADJUSTMENT_ID, organizationId: ORG_ID, tenantId: TENANT_ID }]
+  const em: FakeEm = {
+    findOne: jest.fn(async (entity: unknown) => (entity === SalesOrder ? order : null)),
+    find: jest.fn(async (entity: unknown) => {
+      if (entity === SalesOrderLine) return lines
+      if (entity === SalesOrderAdjustment) return adjustments
+      return []
+    }),
+    count: jest.fn(async () => 0),
+    create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+    persist: jest.fn(),
+    remove: jest.fn(),
+    flush: jest.fn(async () => undefined),
+    clear: jest.fn(),
+    nativeDelete: jest.fn(async () => 0),
+    nativeUpdate: jest.fn(async () => 0),
+    getUnitOfWork: jest.fn(() => ({ unsetIdentity: jest.fn() })),
+    getReference: jest.fn(),
+    committed: jest.fn(),
+    transactional: async (cb) => {
+      await cb(em)
+      em.committed()
+    },
+    fork: () => em,
+  }
+  return em
+}
+
+function buildCtx(em: FakeEm): CommandRuntimeContext {
+  const container = createContainer()
+  container.register({ em: asValue(em), dataEngine: asValue({}) })
+  return {
+    container,
+    auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
+    selectedOrganizationId: ORG_ID,
+    organizationScope: null,
+    organizationIds: null,
+  } as unknown as CommandRuntimeContext
+}
+
+async function undoCreate(em: FakeEm) {
+  await commandRegistry.get('sales.orders.create')!.undo!({
+    logEntry: { payload: { undo: { after: orderSnapshot(), lineIds: [LINE_ID] } } } as never,
+    ctx: buildCtx(em),
+  })
+}
+
+function emitted() {
+  return emitSalesEventMock.mock.calls.map((call) => ({ id: call[0], payload: call[1], options: call[2] }))
+}
+
+function crudSideEffects(): jest.Mock {
+  return (jest.requireMock('@open-mercato/shared/lib/commands/helpers') as { emitCrudSideEffects: jest.Mock }).emitCrudSideEffects
+}
+
+describe('sales.orders.create undo — order lifecycle', () => {
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    emitSalesEventMock.mockImplementation(async () => undefined)
+  })
+
+  it('removes the order with the child rows a delete removes and emits one persistent sales.order.deleted after the commit', async () => {
+    const order = existingOrder()
+    const em = createFakeEm(order)
+
+    await undoCreate(em)
+
+    const deletedEntities = em.nativeDelete.mock.calls.map(([entity]) => entity)
+    expect(deletedEntities).toEqual(expect.arrayContaining([
+      SalesPaymentAllocation,
+      SalesPayment,
+      SalesDocumentAddress,
+      SalesNote,
+      SalesDocumentTagAssignment,
+      SalesOrderAdjustment,
+      SalesOrderLine,
+    ]))
+    expect(em.nativeDelete).toHaveBeenCalledWith(SalesDocumentTagAssignment, { documentId: ORDER_ID, documentKind: 'order' })
+    expect(em.nativeDelete).toHaveBeenCalledWith(SalesDocumentAddress, { documentId: ORDER_ID, documentKind: 'order' })
+    expect(em.nativeDelete).toHaveBeenCalledWith(SalesNote, { contextType: 'order', contextId: ORDER_ID })
+    expect(em.remove).toHaveBeenCalledWith(order)
+    expect(emitted()).toEqual([{ id: 'sales.order.deleted', payload: DELETED_PAYLOAD, options: TRUSTED_OPTIONS }])
+    expect(em.committed.mock.invocationCallOrder[0]).toBeLessThan(emitSalesEventMock.mock.invocationCallOrder[0])
+  })
+
+  it('clears the order, its lines and adjustments from the index after the emit, without CRUD events', async () => {
+    const em = createFakeEm(existingOrder())
+
+    await undoCreate(em)
+
+    const calls = crudSideEffects().mock.calls.map(([args]) => args as Record<string, unknown>)
+    const indexed = calls.map((args) => [args.action, (args.indexer as { entityType: string }).entityType, (args.identifiers as { id: string }).id])
+    expect(indexed).toEqual(expect.arrayContaining([
+      ['deleted', 'sales.sales_order', ORDER_ID],
+      ['deleted', 'sales.sales_order_line', LINE_ID],
+      ['deleted', 'sales.sales_order_adjustment', ADJUSTMENT_ID],
+    ]))
+    expect(calls.every((args) => args.events === undefined)).toBe(true)
+    expect(emitSalesEventMock.mock.invocationCallOrder[0]).toBeLessThan(crudSideEffects().mock.invocationCallOrder[0])
+  })
+
+  it('emits nothing when the order no longer exists', async () => {
+    const em = createFakeEm(null)
+
+    await undoCreate(em)
+
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(emitSalesEventMock).not.toHaveBeenCalled()
+    expect(crudSideEffects()).not.toHaveBeenCalled()
+  })
+
+  it('refuses a stale undo (a line was added after the create) and emits nothing', async () => {
+    const em = createFakeEm(existingOrder(), [LINE_ID, OTHER_LINE_ID])
+
+    await expect(undoCreate(em)).rejects.toMatchObject({ status: 409 })
+
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(emitSalesEventMock).not.toHaveBeenCalled()
+    expect(crudSideEffects()).not.toHaveBeenCalled()
+  })
+
+  it('emits nothing when the transaction rolls back', async () => {
+    const em = createFakeEm(existingOrder())
+    em.flush.mockRejectedValueOnce(new Error('[internal] flush failed'))
+
+    await expect(undoCreate(em)).rejects.toThrow('flush failed')
+
+    expect(emitSalesEventMock).not.toHaveBeenCalled()
+    expect(crudSideEffects()).not.toHaveBeenCalled()
+  })
+
+  it('reports and swallows a failing emit; the undo still resolves and clears the index', async () => {
+    const { reportTelemetryError } = jest.requireMock('@open-mercato/shared/lib/telemetry/runtime') as { reportTelemetryError: jest.Mock }
+    emitSalesEventMock.mockRejectedValueOnce(new Error('[internal] queue down'))
+    const em = createFakeEm(existingOrder())
+
+    await expect(undoCreate(em)).resolves.toBeUndefined()
+
+    expect(reportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: 'sales.order_lifecycle_emit_failed', attributes: { eventId: 'sales.order.deleted', orderId: ORDER_ID } }),
+    )
+    expect(crudSideEffects()).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted', indexer: { entityType: 'sales.sales_order' } }))
+  })
+})

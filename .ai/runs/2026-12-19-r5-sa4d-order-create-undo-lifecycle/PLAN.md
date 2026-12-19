@@ -14,8 +14,8 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec amendment: roadmap ADR-6, availability §4.4 and §12, dated changelog lines | inline | done | pending |
-| 2 | 2.1 | Shared order-graph cleanup; create undo removes the delete's child rows, emits sales.order.deleted and clears the index | inline | todo | — |
+| 1 | 1.1 | Spec amendment: roadmap ADR-6, availability §4.4 and §12, dated changelog lines | inline | done | 34efba6098 |
+| 2 | 2.1 | Shared order-graph cleanup; create undo removes the delete's child rows, emits sales.order.deleted and clears the index | inline | done | pending |
 | 2 | 2.2 | Convert undo uses the shared cleanup and emits sales.order.deleted | inline | todo | — |
 | 2 | 2.3 | Create redo emits sales.order.revived and sends no staff notification or sales.order.created | inline | todo | — |
 | 2 | 2.4 | Quote conversion emits the lifecycle event of its initial status | inline | todo | — |
