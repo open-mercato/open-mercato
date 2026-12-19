@@ -2116,42 +2116,10 @@ export class TenantDataEncryptionService {
   ): Promise<Record<string, unknown>> {
     const plan = await this.prepareEntityDecrypt(entityId, tenantId, organizationId, options)
     if (plan.kind === 'skip') return payload
-    const status = options?.status
-    const keepStored = () => {
-      if (status) status.readKeyAvailable = false
-      return payload
-    }
-    const finish = (result: Record<string, unknown>) => {
-      const sealed = plan.fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
-      if (status) status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
-      if (sealed) this.assertSealedReadAllowed(plan.keyId)
-      return result
-    }
     const timer = this.createDecryptTimer()
     try {
-      if (plan.kind === 'kept') return keepStored()
-      if (plan.kind === 'read-keys') return finish(timer.run(payload, plan.fields, plan.deks))
-      if (plan.kind === 'no-dek') {
-        keepStored()
-        if (plan.fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(plan.keyId)
-        return payload
-      }
-      const decrypted = timer.run(payload, plan.fields, [plan.dek])
-      const unopened = plan.fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
-      if (!unopened.length) {
-        if (status) status.readKeyAvailable = status.readKeyAvailable !== false
-        return decrypted
-      }
-      let otherDeks: TenantDek[]
-      try {
-        otherDeks = await this.getOtherReadDeks(plan.keyId, plan.dek)
-      } catch (err) {
-        if (isUnavailableKeyLookupKept(err)) return keepStored()
-        throw err
-      }
-      if (!otherDeks.length) return finish(decrypted)
-      debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
-      return finish(timer.run(decrypted, unopened, otherDeks))
+      const outcome = this.openEntityRow(plan, payload, timer, options?.status)
+      return outcome.needsSlowPath ? await outcome.finish() : outcome.payload
     } finally {
       timer.record()
     }
