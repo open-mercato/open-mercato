@@ -204,7 +204,12 @@ test('uses canonical row terms rather than only testing the coarse feature', asy
   await expect(canReadRecordLockTarget(em, rbac, target, access)).resolves.toBe(false)
   runIdQuery.mockResolvedValue([resourceId])
   await expect(canReadRecordLockTarget(em, rbac, target, access)).resolves.toBe(true)
-  expect(runIdQuery).toHaveBeenCalledWith(expect.objectContaining({ entityId: 'customers:customer_entity', ids: [resourceId] }))
+  expect(runIdQuery).toHaveBeenCalledWith(
+    'customers:customer_entity',
+    { kind: 'principal', userId, tenantId, apiKeyId: null, effectiveOrganizationId: organizationId, requiredFeatures: ['customers.people.view'] },
+    [{ op: 'eq', column: 'owner_user_id', value: userId }],
+    [resourceId],
+  )
 })
 
 test.each([
@@ -418,7 +423,8 @@ test('formatted boolean history cannot replace the typed current field-policy co
     projectRows: async (_entity, _subject, rows) => rows.map((row) => row.isActive === false ? { ...row, primaryEmail: 'MASKED' } : row),
   } })
   const subject = { kind: 'principal' as const, userId, tenantId, effectiveOrganizationId: organizationId, requiredFeatures: ['customers.people.view'] }
-  expect((await access.projectRecord('customers:customer_entity', subject, context)).primaryEmail).toBe('MASKED')
+  const [projectedContext] = await access.projectRows('customers:customer_entity', subject, [context])
+  expect(projectedContext.primaryEmail).toBe('MASKED')
   const rows = [
     { field: 'Active', fieldKey: 'isActive', current: 'true', incoming: 'false' },
     { field: 'Primary Email', fieldKey: 'primaryEmail', current: 'old@example.test', incoming: 'new@example.test' },

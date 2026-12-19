@@ -1,4 +1,4 @@
-import { asFunction } from 'awilix'
+import { asFunction, asValue } from 'awilix'
 import { createRecordAccess, type RecordLockReadAccessFactory } from './lib/recordReadAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -13,6 +13,10 @@ import type { RecordLockService } from './lib/recordLockService'
 import { createRecordLockCrudMutationGuardService } from './lib/crudMutationGuardService'
 
 export function register(container: AppContainer) {
+  if (!container.hasRegistration('resolveRecordAccess')) {
+    container.register('resolveRecordAccess', asValue<RecordLockReadAccessFactory>(() => createRecordAccess()))
+  }
+
   container.register({
     recordLockService: asFunction((cradle: {
       em: EntityManager

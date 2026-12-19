@@ -29,7 +29,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   DataTable: (props: any) => (
     <div data-testid="data-table-mock">
       <div data-testid="data-table-title">{props.title}</div>
-      {props.error ? <div role="alert">{props.error}</div> : null}
+      {props.error}
       {props.refreshButton ? <button onClick={props.refreshButton.onRefresh}>{props.refreshButton.label}</button> : null}
       <div data-testid="row-actions">
         {props.rowActions?.({

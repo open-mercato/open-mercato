@@ -1,3 +1,6 @@
+import { asValue, createContainer, InjectionMode } from 'awilix'
+import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
+import { register } from '../di'
 import { RecordLockService } from '../lib/recordLockService'
 import type { RecordLockSettings } from '../lib/config'
 import { emitRecordLocksEvent } from '../events'
@@ -49,12 +52,7 @@ function createService(
   const service = new RecordLockService({
     em,
     moduleConfigService,
-    resolveAuditHistory: () => auditHistory ? {
-      findLatestResourceHistory: async () => null,
-      findLatestActorHistory: async () => null,
-      findResourceHistoryById: async () => null,
-      ...auditHistory,
-    } : undefined,
+    actionLogService: actionLogService as ActionLogService | null | undefined,
     rbacService,
   })
   const canReadTarget = jest.spyOn(service, 'canReadTarget').mockResolvedValue(true)
@@ -92,6 +90,22 @@ function buildLock(overrides: Partial<Record<string, unknown>> = {}) {
     ...overrides,
   }
 }
+
+test('resolves the record lock service and both mutation guards in a request scope', () => {
+  const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+  container.register({
+    em: asValue({}),
+    actionLogService: asValue(null),
+    moduleConfigService: asValue(null),
+    rbacService: asValue(null),
+  })
+  register(container)
+
+  const scope = container.createScope()
+  expect(scope.resolve('recordLockService')).toBeInstanceOf(RecordLockService)
+  expect(scope.resolve('crudMutationGuardService')).toBeDefined()
+  expect(scope.resolve('commandOptimisticLockGuardService')).toBeDefined()
+})
 
 describe('RecordLockService.validateMutation', () => {
   beforeEach(() => {

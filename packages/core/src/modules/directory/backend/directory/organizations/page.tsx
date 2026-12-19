@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import type { FilterValues } from '@open-mercato/ui/backend/FilterBar'
@@ -295,6 +296,7 @@ export default function DirectoryOrganizationsPage() {
           )}
           pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
           isLoading={isLoading}
+          error={isError ? <ErrorMessage label={t('directory.organizations.list.error.load', 'Failed to load organizations')} /> : null}
           refreshButton={isError ? {
             onRefresh: () => { void refetch() },
             label: t('directory.organizations.list.actions.retry', 'Retry'),
