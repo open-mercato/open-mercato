@@ -10,3 +10,7 @@
 ## 2026-12-19T15:33:40Z — checkpoint 1
 - Steps 1.1, 2.1, 2.2, 2.3, 3.1, 3.2 done (042fe50e17 … 0ddfaa60ed). Cart unit suites + cart typecheck pass. UI pass skipped: no UI in this card.
 - Decision: author-side reject without a principal is allowed only from a systemActor context of the proposal tenant; resolveProposalAuthor reads live customer-origin lines ordered by lineNumber.
+
+## 2026-12-19T17:17:13Z — final gate
+- Full validation.commands gate run with --force: green except pre-existing @open-mercato/cli failures (Polish-locale mercato.test.ts ×2, module-facts.bc-guard CPU cap). build:app needed the 16 GB heap retry.
+- Cart real-PG suites 124/124, Playwright TC-CART-SWEEP/ADM/7709 6/6 in an ephemeral env. DS pass skipped: no UI.
