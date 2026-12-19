@@ -135,4 +135,19 @@ describe('TopbarSearchInline search feedback', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(screen.queryByRole('textbox')).toBeNull()
   })
+
+  it('docks expanded mobile search below the topbar instead of overlaying header controls (#10440)', () => {
+    renderSearch()
+    const expanded = document.querySelector<HTMLElement>('[data-search-expanded="true"]')
+    expect(expanded).not.toBeNull()
+    expect(expanded?.className).toContain('max-sm:top-full')
+    expect(expanded?.className).toContain('max-sm:inset-x-0')
+    expect(expanded?.className).not.toContain('max-sm:top-1/2')
+    expect(expanded?.className).not.toContain('max-sm:-translate-y-1/2')
+
+    const closeToggle = screen.getByRole('button', { name: 'Cancel (Esc)' })
+    fireEvent.click(closeToggle)
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open global search' })).toBeTruthy()
+  })
 })

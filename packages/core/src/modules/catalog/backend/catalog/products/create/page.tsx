@@ -1343,7 +1343,11 @@ function ProductBuilder({
 
   return (
     <div className="space-y-6">
+<<<<<<< HEAD
       <nav className="flex gap-6 border-b pb-2 text-sm font-medium">
+=======
+      <nav className="flex flex-wrap gap-x-6 gap-y-2 border-b pb-2 text-sm font-medium scroll-mt-20 scroll-mb-6">
+>>>>>>> 5fe898cfe2 (fix(ui,search,catalog,customers): resolve five reported UI and widget recovery issues (#12392, #12049, #10440, #11089, #11112) (#13256))
         {steps.map((step, index) => (
           <Button
             key={step}
@@ -1351,7 +1355,7 @@ function ProductBuilder({
             variant="ghost"
             size="sm"
             className={cn(
-              "relative h-auto rounded-none px-0 py-1 pb-2 font-medium",
+              "relative h-auto rounded-none px-0 py-1 pb-2 font-medium scroll-mt-20 scroll-mb-6",
               currentStep === index
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground",
