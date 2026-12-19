@@ -21,6 +21,10 @@ administrators modify account authority or replace a role or user ACL.
   unrestricted here, because its features still apply wherever the holder's other
   roles reach; an empty list on a per-user override denies access everywhere and
   keeps the previous check.
+- The reach of a role comes from the role itself. An API key bound to one
+  organization is still checked against every organization its roles cover.
+- ACL lists keep the ids of deleted organizations. Those are compared like live
+  ones, because the deletion can be undone.
 - `RbacService.loadAcl` and `loadAclWithEntityManager` accept an optional
   `tenantWide` scope flag that returns only the grants effective in every
   organization. `organizationId: null` still merges the features of all roles.

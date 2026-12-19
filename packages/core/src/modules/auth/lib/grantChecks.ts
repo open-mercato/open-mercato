@@ -26,6 +26,7 @@ type GrantCheckContext = {
 
 type AclLoadInput = GrantCheckContext & {
   tenantWide?: boolean
+  includeDeletedOrganization?: boolean
 }
 
 type AclLoader = (input: AclLoadInput) => Promise<ActorAcl>
@@ -193,6 +194,7 @@ function createAclLoader(): AclLoader {
       normalizeNullableString(input.tenantId),
       normalizeNullableString(input.organizationId),
       input.tenantWide === true,
+      input.includeDeletedOrganization === true,
     ])
     const cached = aclByScope.get(key)
     if (cached) return cached
@@ -586,6 +588,7 @@ async function loadActorAcl(input: AclLoadInput): Promise<ActorAcl> {
     tenantId: normalizeNullableString(input.tenantId),
     organizationId: input.tenantWide ? null : normalizeNullableString(input.organizationId),
     ...(input.tenantWide ? { tenantWide: true } : {}),
+    ...(input.includeDeletedOrganization ? { includeDeletedOrganization: true } : {}),
   }
   const loadBound = input.rbacService.loadAclWithEntityManager
   if (input.requireBoundRbac && typeof loadBound !== 'function') {
@@ -676,7 +679,9 @@ async function assertActorHoldsFeaturesWhereGranted(
 
   const targets = organizations?.length && !isUnrestrictedOrganizationList(organizations) ? organizations : [null]
   for (const organizationId of targets) {
-    const targetAcl = await loadAcl({ ...context, organizationId, tenantWide: organizationId === null })
+    const targetAcl = await loadAcl(organizationId === null
+      ? { ...context, organizationId, tenantWide: true }
+      : { ...context, organizationId, includeDeletedOrganization: true })
     const feature = findFeatureNotHeld(targetAcl, organizationId, features)
     if (feature === null) continue
     if (isWildcardFeature(feature)) {

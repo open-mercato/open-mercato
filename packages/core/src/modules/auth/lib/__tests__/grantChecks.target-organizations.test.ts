@@ -193,6 +193,37 @@ describe('grants are authorized in the organizations where they take effect', ()
     })).rejects.toMatchObject(forbidden)
   })
 
+  test('compares grants for a deleted organization instead of refusing them', async () => {
+    const { addRole, context, rows } = createFixture([
+      { features: [viewPeople], organizations: [homeOrgId, otherOrgId] },
+      { features: [manageRates], organizations: [homeOrgId] },
+    ])
+    for (const row of rows(Organization)) if (row.id === otherOrgId) row.deletedAt = new Date()
+    const held = addRole({ features: [viewPeople], organizations: [homeOrgId, otherOrgId] })
+    const notHeld = addRole({ features: [manageRates], organizations: [homeOrgId, otherOrgId] })
+
+    await expect(assertActorCanGrantRoles({ ...context, roles: [held] })).resolves.toBeUndefined()
+    await expect(assertActorCanGrantRoles({ ...context, roles: [notHeld] })).rejects.toMatchObject(forbidden)
+    await expect(context.rbacService.loadAclWithEntityManager(context.em, actorId, {
+      tenantId, organizationId: otherOrgId,
+    })).resolves.toMatchObject({ features: [] })
+  })
+
+  test('applies to API-key actors', async () => {
+    const { context, rows } = createFixture(homeManagerWithOtherAccess)
+    rows(ApiKey).push({
+      id: 'key-one', tenantId, organizationId: null, deletedAt: null, expiresAt: null,
+      rolesJson: ['role-1', 'role-2'],
+    })
+    const keyContext = { ...context, actorUserId: 'api_key:key-one' }
+    await expect(assertActorCanGrantAcl({
+      ...keyContext, features: [manageRates], organizations: [homeOrgId],
+    })).resolves.toBeUndefined()
+    await expect(assertActorCanGrantAcl({
+      ...keyContext, features: [manageRates], organizations: [otherOrgId],
+    })).rejects.toMatchObject(forbidden)
+  })
+
   test('keeps global super administrators unrestricted', async () => {
     const { context } = createFixture([{ features: [], organizations: null, isSuperAdmin: true }])
     await expect(assertActorCanGrantAcl({

@@ -32,11 +32,17 @@ interface AclData {
  * `tenantWide` asks for the grants that hold in every organization of the tenant:
  * grants limited to specific organizations contribute nothing. It differs from
  * `organizationId: null`, which merges the features of all roles.
+ *
+ * `includeDeletedOrganization` resolves a soft-deleted organization like a live
+ * one. ACL lists keep the ids of deleted organizations and a deletion can be
+ * undone, so grant checks must still compare grants made for them. Honoured only
+ * by the loaders bound to an EntityManager.
  */
 interface AclScope {
   tenantId: string | null
   organizationId: string | null
   tenantWide?: boolean
+  includeDeletedOrganization?: boolean
 }
 
 const API_KEY_SUBJECT_PREFIX = 'api_key:'
@@ -75,13 +81,16 @@ async function resolveRoleOrganizationScopeWithEntityManager(
   em: EntityManager,
   tenantId: string | null,
   organizationId: string | null,
+  includeDeleted = false,
 ): Promise<ReadonlySet<string> | null> {
   if (!organizationId) return null
   if (!tenantId) return new Set()
   const organization = await findOneWithDecryption(
     em,
     Organization,
-    { id: organizationId, tenant: tenantId, deletedAt: null } as FilterQuery<Organization>,
+    {
+      id: organizationId, tenant: tenantId, ...(includeDeleted ? {} : { deletedAt: null }),
+    } as FilterQuery<Organization>,
     { fields: ['id', 'ancestorIds'] },
     { tenantId, organizationId },
   )
@@ -917,7 +926,7 @@ export class RbacService {
       const evaluatedOrganizationId = scope.organizationId || keyOrganizationId
       const roleScope = scope.tenantWide
         ? new Set<string>()
-        : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, evaluatedOrganizationId)
+        : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, evaluatedOrganizationId, scope.includeDeletedOrganization)
       const roleAcls = tenantId && roleIds.length
         ? await em.find(RoleAcl, { tenantId, deletedAt: null, role: { $in: roleIds as never, deletedAt: null } } as never)
         : []
@@ -956,7 +965,7 @@ export class RbacService {
         organizations.push(evaluatedOrganizationId)
       }
       if (keyOrganizationId) {
-        const keyScope = await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, keyOrganizationId)
+        const keyScope = await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, keyOrganizationId, scope.includeDeletedOrganization)
         organizations = organizations === null
           || organizations.some((organizationId) => keyScope?.has(organizationId))
           ? [keyOrganizationId]
@@ -970,7 +979,7 @@ export class RbacService {
       return this.limitDelegatedKeyAcl(
         em,
         key,
-        { tenantId, organizationId: evaluatedOrganizationId, tenantWide: scope.tenantWide },
+        { tenantId, organizationId: evaluatedOrganizationId, tenantWide: scope.tenantWide, includeDeletedOrganization: scope.includeDeletedOrganization },
         { isSuperAdmin: isSuperAdmin && organizations === null, features, organizations },
         true,
       )
@@ -1002,7 +1011,7 @@ export class RbacService {
       }
       const userOrganizationScope = userAclHasGlobalOrganizationScope(userAcl)
         ? null
-        : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, scope.organizationId)
+        : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, scope.organizationId, scope.includeDeletedOrganization)
       return projectUserAcl(userAcl, userOrganizationScope, scope.organizationId, tenantId === user.tenantId)
     }
 
@@ -1021,7 +1030,7 @@ export class RbacService {
       : []
     const roleScope = scope.tenantWide
       ? new Set<string>()
-      : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, scope.organizationId)
+      : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, scope.organizationId, scope.includeDeletedOrganization)
     return projectRoleAcls(roleAcls, roleScope, scope.organizationId, tenantId === user.tenantId)
   }
 
