@@ -25,5 +25,5 @@ Show server-side field validation errors from the WMS inventory profile dialog i
 
 ### Phase 1: Fix and tests
 
-- [ ] 1.1 Rethrow field-level server errors from the inventory profile dialog submit
-- [ ] 1.2 Add unit tests for the helper and the dialog submit behavior
+- [x] 1.1 Rethrow field-level server errors from the inventory profile dialog submit — 0fd2e8d9d4
+- [x] 1.2 Add unit tests for the helper and the dialog submit behavior — 3647036274
