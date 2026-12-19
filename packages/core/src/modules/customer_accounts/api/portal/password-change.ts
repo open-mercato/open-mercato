@@ -8,6 +8,10 @@ import { CustomerUserService } from '@open-mercato/core/modules/customer_account
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { passwordChangeSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
+import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
+import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
@@ -39,6 +43,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
 
+  const { translate } = await resolveTranslations()
+  const passwordLimit = currentPasswordRateLimit(getCachedRateLimiterService, 'customer', auth, translate)
+  const blocked = await passwordLimit.check()
+  if (blocked) return blocked
+
   const currentValid = await customerUserService.verifyPassword(user, parsed.data.currentPassword)
   if (!currentValid) {
     return NextResponse.json({ ok: false, error: 'Current password is incorrect' }, { status: 400 })
@@ -48,6 +57,7 @@ export async function POST(req: Request) {
     await customerUserService.updatePassword(user, parsed.data.newPassword, trx)
     await customerSessionService.revokeAllUserSessions(user.id, trx)
   })
+  await passwordLimit.reset()
 
   const eventScope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
   void emitCustomerAccountsEvent('customer_accounts.password.changed', {
@@ -73,6 +83,8 @@ const methodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Current password incorrect or validation failed', schema: errorSchema },
     { status: 401, description: 'Not authenticated', schema: errorSchema },
+    { status: 429, description: 'Current password verification rate limit exceeded', schema: rateLimitErrorSchema },
+    { status: 503, description: 'Rate limiter unavailable', schema: errorSchema.pick({ error: true }) },
   ],
 }
 

@@ -9,6 +9,8 @@ const ORG_ID = '123e4567-e89b-12d3-a456-426614174002'
 const mockGetAuth = jest.fn()
 const mockFindUser = jest.fn()
 const mockVerifyPassword = jest.fn()
+const mockConsume = jest.fn()
+const mockReset = jest.fn()
 const mockExecute = jest.fn()
 const mockSendNotice = jest.fn()
 const mockReportError = jest.fn()
@@ -24,6 +26,9 @@ const mockContainer = {
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args) }))
+jest.mock('@open-mercato/core/bootstrap', () => ({
+  getCachedRateLimiterService: () => ({ consume: mockConsume, delete: mockReset }),
+}))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn(async () => mockContainer) }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFindUser(...args) }))
 jest.mock('@open-mercato/shared/lib/encryption/subscriber', () => ({ decryptEntitiesWithFallbackScope: jest.fn(async () => undefined) }))
@@ -57,6 +62,8 @@ beforeEach(() => {
     organizationId: ORG_ID,
   })
   mockVerifyPassword.mockResolvedValue(true)
+  mockConsume.mockResolvedValue({ allowed: true })
+  mockReset.mockResolvedValue(undefined)
   mockSendNotice.mockResolvedValue(undefined)
   mockExecute.mockResolvedValue({ result: { id: USER_ID, email: 'after@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } })
 })
@@ -76,6 +83,33 @@ describe('profile email step-up (#8678)', () => {
     expect(response.status).toBe(400)
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { email: 'after@example.test' },
+    { password: 'New-Password-123!' },
+  ])('limits credential confirmation using the actor tenant', async (change) => {
+    mockGetAuth.mockResolvedValue({ sub: USER_ID, tenantId: 'selected-tenant', actorTenantId: TENANT_ID })
+    mockConsume.mockResolvedValue({ allowed: false, remainingPoints: 0, msBeforeNext: 42_000 })
+
+    const response = await update({ ...change, currentPassword: 'fixture-password' })
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('42')
+    expect(mockConsume).toHaveBeenCalledWith(
+      `${TENANT_ID}:${USER_ID}`, expect.objectContaining({ keyPrefix: 'staff-current-password' }),
+    )
+    expect(mockVerifyPassword).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
+  })
+
+  it('keeps time-zone-only updates outside credential verification', async () => {
+    mockConsume.mockResolvedValue({ allowed: false, remainingPoints: 0, msBeforeNext: 42_000 })
+    expect((await update({ timezone: 'Europe/Warsaw' })).status).toBe(200)
+    expect(mockConsume).not.toHaveBeenCalled()
+    expect(mockVerifyPassword).not.toHaveBeenCalled()
   })
 
   it('preserves the current-password validation response for a local password change', async () => {
@@ -94,6 +128,8 @@ describe('profile email step-up (#8678)', () => {
     const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true, email: 'after@example.test', updatedAt: null })
+    expect(mockReset).toHaveBeenCalledWith(...mockConsume.mock.calls[0])
+    expect(mockReset.mock.invocationCallOrder[0]).toBeGreaterThan(mockExecute.mock.invocationCallOrder[0])
     expect(mockSendNotice).toHaveBeenCalledTimes(1)
     expect(mockSendNotice).toHaveBeenCalledWith(mockEm, USER_ID, expect.objectContaining({
       to: 'before@example.test',
@@ -154,6 +190,7 @@ describe('profile email step-up (#8678)', () => {
     const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(400)
     expect(mockSendNotice).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
     expect(response.headers.getSetCookie()).toEqual([])
   })
 

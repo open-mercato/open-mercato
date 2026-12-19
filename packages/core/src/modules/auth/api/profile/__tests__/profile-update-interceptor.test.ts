@@ -2,6 +2,10 @@
 
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { PUT } from '../route'
+
+jest.mock('@open-mercato/core/bootstrap', () => ({
+  getCachedRateLimiterService: () => ({ consume: async () => ({ allowed: true }), delete: async () => undefined }),
+}))
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
