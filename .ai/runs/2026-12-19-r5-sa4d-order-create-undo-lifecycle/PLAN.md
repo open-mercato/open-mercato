@@ -20,8 +20,8 @@
 | 2 | 2.3 | Create redo emits sales.order.revived and sends no staff notification or sales.order.created | inline | done | ffdf10e912 |
 | 2 | 2.4 | Quote conversion emits the lifecycle event of its initial status | inline | done | e53600e361 |
 | 3 | 3.1 | Real-Postgres proofs through the real command bus | inline | done | aa42a1c021 |
-| 3 | 3.2 | Playwright API spec TC-SALES-R5-SA4d | inline | done | pending |
-| 3 | 3.3 | Events docs row and upgrade-note fragment | inline | todo | — |
+| 3 | 3.2 | Playwright API spec TC-SALES-R5-SA4d | inline | done | a45cf1ad73 |
+| 3 | 3.3 | Events docs row and upgrade-note fragment | inline | done | pending |
 
 ## Goal
 
