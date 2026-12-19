@@ -130,5 +130,8 @@
   "audit_logs.version_history.status.failed": "Failed",
   "audit_logs.version_history.status.redone": "Redone",
   "audit_logs.version_history.status.undone": "Undone",
-  "audit_logs.version_history.title": "Version History"
+  "audit_logs.version_history.title": "Version History",
+  "audit_logs.errors.recovery_refused": "This operation requires recovery. Preserve its identity and inspect its status before taking further action.",
+  "audit_logs.privacy.classes.command_recovery": "Command recovery evidence",
+  "audit_logs.privacy.recovery_quiescence_required": "Command recovery evidence requires namespace retirement and verified quiescence before erasure."
 }

@@ -130,5 +130,8 @@
   "audit_logs.version_history.status.failed": "Fehlgeschlagen",
   "audit_logs.version_history.status.redone": "Erneut ausgeführt",
   "audit_logs.version_history.status.undone": "Rückgängig",
-  "audit_logs.version_history.title": "Versionsverlauf"
+  "audit_logs.version_history.title": "Versionsverlauf",
+  "audit_logs.errors.recovery_refused": "Dieser Vorgang erfordert eine Wiederherstellung. Behalten Sie seine Kennung bei und prüfen Sie vor weiteren Schritten seinen Status.",
+  "audit_logs.privacy.classes.command_recovery": "Nachweise zur Befehlswiederherstellung",
+  "audit_logs.privacy.recovery_quiescence_required": "Vor dem Löschen der Wiederherstellungsnachweise müssen der Namensraum stillgelegt und alle aktiven Vorgänge nachweislich beendet sein."
 }

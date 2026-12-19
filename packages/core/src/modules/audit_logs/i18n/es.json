@@ -130,5 +130,8 @@
   "audit_logs.version_history.status.failed": "Fallido",
   "audit_logs.version_history.status.redone": "Rehecho",
   "audit_logs.version_history.status.undone": "Deshecho",
-  "audit_logs.version_history.title": "Historial de versiones"
+  "audit_logs.version_history.title": "Historial de versiones",
+  "audit_logs.errors.recovery_refused": "Esta operación requiere recuperación. Conserva su identidad y consulta su estado antes de continuar.",
+  "audit_logs.privacy.classes.command_recovery": "Evidencia de recuperación de comandos",
+  "audit_logs.privacy.recovery_quiescence_required": "La eliminación requiere retirar el espacio de nombres y verificar que no quedan operaciones activas."
 }

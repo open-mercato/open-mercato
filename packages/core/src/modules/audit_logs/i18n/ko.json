@@ -130,5 +130,8 @@
   "audit_logs.version_history.status.failed": "실패",
   "audit_logs.version_history.status.redone": "다시 실행됨",
   "audit_logs.version_history.status.undone": "실행 취소됨",
-  "audit_logs.version_history.title": "버전 기록"
+  "audit_logs.version_history.title": "버전 기록",
+  "audit_logs.errors.recovery_refused": "이 작업은 복구가 필요합니다. 작업 식별자를 유지하고 추가 작업 전에 상태를 확인하세요.",
+  "audit_logs.privacy.classes.command_recovery": "명령 복구 증거",
+  "audit_logs.privacy.recovery_quiescence_required": "복구 증거를 삭제하려면 네임스페이스를 사용 중지하고 활성 작업이 모두 종료되었는지 확인해야 합니다."
 }

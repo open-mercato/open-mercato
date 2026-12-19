@@ -130,5 +130,8 @@
   "audit_logs.version_history.status.failed": "Niepowodzenie",
   "audit_logs.version_history.status.redone": "Ponowiono",
   "audit_logs.version_history.status.undone": "Cofnięto",
-  "audit_logs.version_history.title": "Historia wersji"
+  "audit_logs.version_history.title": "Historia wersji",
+  "audit_logs.errors.recovery_refused": "Ta operacja wymaga odzyskania. Zachowaj jej identyfikator i sprawdź stan przed podjęciem dalszych działań.",
+  "audit_logs.privacy.classes.command_recovery": "Dane odzyskiwania poleceń",
+  "audit_logs.privacy.recovery_quiescence_required": "Usunięcie danych odzyskiwania poleceń wymaga wycofania przestrzeni nazw i potwierdzenia zakończenia aktywnych operacji."
 }
