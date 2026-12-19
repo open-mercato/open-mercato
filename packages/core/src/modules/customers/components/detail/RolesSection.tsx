@@ -15,6 +15,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionaries/lib/clientEntries'
 import { RoleAssignmentRow, type RoleAssignment } from './RoleAssignmentRow'
 import { AssignRoleDialog } from './AssignRoleDialog'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -258,6 +259,7 @@ function RolesSectionContent({
   )
 
   const handleDialogAssign = React.useCallback(async (roleType: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.assignError', 'Failed to assign role')
     try {
       await runMutationWithContext(
         () =>
@@ -271,7 +273,11 @@ function RolesSectionContent({
     } catch (error) {
       logger.error('customers.roles.assign failed', { err: error })
       reportRoleError(error, 'customers.role_assign_failed')
-      flash(t('customers.roles.assignError', 'Failed to assign role'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.assigned', 'Role assigned'), 'success')
@@ -279,6 +285,7 @@ function RolesSectionContent({
   }, [basePath, entityId, loadRoles, runMutationWithContext, t])
 
   const handleDialogReassign = React.useCallback(async (assignmentId: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -293,7 +300,11 @@ function RolesSectionContent({
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
       reportRoleError(error, 'customers.role_reassign_failed')
-      flash(t('customers.roles.updateFailed', 'Failed to update role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.reassigned', 'Assignee changed'), 'success')

@@ -19,9 +19,22 @@ test.describe('TC-UX-003: Multi-Role Assignment', () => {
     let token: string | null = null
     let companyId: string | null = null
     let createdRoleId: string | null = null
+    let createdRoleTypeId: string | null = null
 
     try {
       token = await getAuthToken(request, 'admin')
+      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token })
+      expect(dictRes.ok(), `role types dictionary should load: ${dictRes.status()}`).toBeTruthy()
+      const dictBody = (await dictRes.json()) as { items?: Array<{ value?: string }> }
+      if (!(dictBody.items ?? []).some((item) => item.value === 'sales_owner')) {
+        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+          token,
+          data: { value: 'sales_owner', label: 'Sales owner' },
+        })
+        expect(createDictRes.status(), await createDictRes.text()).toBe(201)
+        const dictData = (await createDictRes.json()) as { id?: string }
+        createdRoleTypeId = dictData.id ?? null
+      }
       companyId = await createCompanyFixture(request, token, `QA Roles Test ${Date.now()}`)
       await login(page, 'admin')
 
@@ -85,6 +98,9 @@ test.describe('TC-UX-003: Multi-Role Assignment', () => {
       // Cleanup role if still exists
       if (token && companyId && createdRoleId) {
         await apiRequest(request, 'DELETE', `/api/customers/companies/${companyId}/roles?roleId=${createdRoleId}`, { token }).catch(() => {})
+      }
+      if (token && createdRoleTypeId) {
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(createdRoleTypeId)}`, { token }).catch(() => {})
       }
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
     }
