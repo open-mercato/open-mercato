@@ -318,6 +318,57 @@ describe('inspectRecentJobs — producer envelopes, redaction and audit scope (#
     expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-a', organizationId: 'org-1' }))
   })
 
+  it('audits only bounded returned job identifiers without payload or filtered job ids', async () => {
+    const foreign = { ...inboundJob, id: 'foreign', data: { scope: { tenantId: 'tenant-b' } } }
+    mockResolveStatusQueue.mockReturnValue(queueWith([foreign, inboundJob, { ...inboundJob, id: 'beyond-limit' }]))
+    const audit = makeAudit()
+
+    await inspectRecentJobs({ queue: 'q', limit: 1, actor: tenantAdmin, audit })
+
+    expect(audit.log).toHaveBeenCalledTimes(1)
+    expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({
+        returnedCount: 1,
+        returnedJobs: [{ id: 'inbound-1', tenantId: 'tenant-a', organizationId: 'org-1' }],
+      }),
+    }))
+  })
+
+  it('uses verified events queue options to read an own-tenant event with nested payload scope', async () => {
+    const scopedEvent = {
+      id: 'event-1', queue: 'events', data: {
+        event: 'fixture.record.updated', scopeProvenance: 1,
+        options: { tenantId: 'tenant-a', organizationId: 'org-1' },
+        payload: { tenantId: 'tenant-a', organizationId: 'org-1', token: 'fixture-secret' },
+      },
+    }
+    mockResolveStatusQueue.mockReturnValue(queueWith([scopedEvent]))
+
+    const result = await inspectRecentJobs({ queue: 'events', limit: 1, actor: tenantAdmin, audit: makeAudit() })
+
+    expect(result.jobs).toEqual([expect.objectContaining({
+      id: 'event-1', tenantId: 'tenant-a', organizationId: 'org-1',
+      data: expect.objectContaining({ payload: expect.objectContaining({ token: '«redacted»' }) }),
+    })])
+  })
+
+  it('keeps events without consistent verified ownership off the tenant inspector', async () => {
+    const event = 'fixture.record.updated'
+    const options = { tenantId: 'tenant-a' }
+    mockResolveStatusQueue.mockReturnValue(queueWith([
+      { id: 'other-queue', queue: 'q', data: { event, scopeProvenance: 1, options } },
+      { id: 'payload-only', queue: 'events', data: { event, payload: options } },
+      { id: 'unstamped', queue: 'events', data: { event, options } },
+      { id: 'inferred', queue: 'events', data: { event, scopeProvenance: 1, options: { ...options, databaseTenantInferred: true } } },
+      { id: 'global', queue: 'events', data: { event, scopeProvenance: 1, options: { ...options, allowAllTenants: true } } },
+      { id: 'conflict', queue: 'events', data: { event, scopeProvenance: 1, options, payload: { tenantId: 'tenant-b' } } },
+    ]))
+
+    const result = await inspectRecentJobs({ queue: 'events', limit: 20, actor: tenantAdmin, audit: makeAudit() })
+
+    expect(result.jobs).toEqual([])
+  })
+
   it('fails closed when the access-log write fails: nothing is returned', async () => {
     mockResolveStatusQueue.mockReturnValue(queueWith([inboundJob]))
     const audit = { log: jest.fn(async () => { throw new Error('db down') }) }

@@ -3,6 +3,7 @@ import {
   DEFAULT_AMOUNT_DECIMAL_PLACES,
   FX_DECIMAL_PLACES,
   amountComparisonTolerance,
+  countDecimalPlaces,
   decimalToNumber,
   decimalToString,
   divideDecimals,
@@ -304,6 +305,20 @@ function buildBaseLineResult(line: SalesLineSnapshot, decimalPlaces: number): Sa
 
 function lineAmount(line: SalesLineCalculationResult, field: (typeof SALES_LINE_RESULT_AMOUNT_FIELDS)[number]): DecimalValue {
   return exactAmount(line[`${field}Exact`], line[field]) ?? ZERO
+}
+
+export function deriveGrossUnitPriceForDiscountedLine(netUnitPrice: string, result: SalesLineCalculationResult): string | null {
+  if (lineAmount(result, 'discountAmount').lte(0)) return null
+  const rate = maxOf(percentToFraction(result.line.taxRate ?? 0), ZERO)
+  const precision = resolveDecimalPlaces(result.amountDecimalPlaces)
+  const tolerance = rate.eq(0) ? ZERO : amountComparisonTolerance(precision)
+  const net = lineAmount(result, 'netAmount')
+  const expectedTax = net.times(rate)
+  if (lineAmount(result, 'taxAmount').minus(expectedTax).abs().gt(tolerance)) return null
+  if (lineAmount(result, 'grossAmount').minus(net.plus(expectedTax)).abs().gt(tolerance)) return null
+
+  const unitPrecision = Math.max(precision, countDecimalPlaces(netUnitPrice))
+  return decimalToString(roundDecimal(toDecimal(netUnitPrice).times(ONE.plus(rate)), unitPrecision))
 }
 
 function adjustmentNet(adj: SalesAdjustmentDraft): DecimalValue {

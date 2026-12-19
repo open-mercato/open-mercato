@@ -1,4 +1,5 @@
 import { redactDevRuntimeText } from '@open-mercato/shared/lib/dev-runtime/redaction'
+import { eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { resolveStatusQueue } from './queue-status-registry'
 import { withQueueReadTimeout } from './queue-status'
 import { QUEUE_STATUS_ERROR_CODES, reportQueueStatusError } from './queue-status-telemetry'
@@ -106,13 +107,30 @@ function reconcile(candidates: Array<string | null | undefined>): string | null 
 function extractJobTenant(job: RecentJob): { tenantId: string | null; organizationId: string | null } {
   const data = job.data
   if (!data || typeof data !== 'object') return { tenantId: null, organizationId: null }
-  const nested = (data as { scope?: unknown }).scope
-  const tenantId = reconcile([readScopeId(data, 'tenantId'), readScopeId(nested, 'tenantId')])
-  // An organization only means something inside an established tenant.
-  const organizationId = tenantId
-    ? reconcile([readScopeId(data, 'organizationId'), readScopeId(nested, 'organizationId')])
-    : null
-  return { tenantId, organizationId }
+  const record = data as Record<string, unknown>
+  const scopes = [record, record.scope]
+
+  if (job.queue === 'events' && typeof record.event === 'string' && record.event.trim()) {
+    const options = record.options
+    const optionTenant = readScopeId(options, 'tenantId')
+    const optionOrganization = readScopeId(options, 'organizationId')
+    const verified = optionTenant && !hasDatabaseInferredTenant(options)
+      && (record.scopeProvenance === eventScopeProvenanceVersion || optionOrganization)
+      && !(options && typeof options === 'object' && 'allowAllTenants' in options && options.allowAllTenants === true)
+    if (!verified) return { tenantId: null, organizationId: null }
+    const eventScopes = [...scopes, options, record.payload]
+    const tenantId = reconcile(eventScopes.map((scope) => readScopeId(scope, 'tenantId')))
+    const organizationId = tenantId && optionOrganization
+      ? reconcile(eventScopes.map((scope) => readScopeId(scope, 'organizationId')))
+      : null
+    return { tenantId, organizationId }
+  }
+
+  const tenantId = reconcile(scopes.map((scope) => readScopeId(scope, 'tenantId')))
+  return {
+    tenantId,
+    organizationId: tenantId ? reconcile(scopes.map((scope) => readScopeId(scope, 'organizationId'))) : null,
+  }
 }
 
 function clamp(value: number | undefined, fallback: number, max: number): number {
@@ -198,6 +216,7 @@ export async function inspectRecentJobs(opts: InspectRecentJobsOptions): Promise
         id: opts.id ?? null,
         requestedLimit,
         returnedCount: jobs.length,
+        returnedJobs: bounded.map(({ job, scope }) => ({ id: job.id, ...scope })),
         crossTenant,
       },
     })
