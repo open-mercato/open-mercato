@@ -402,7 +402,7 @@ export function TopbarSearchInline({
           containerRef.current = el
         }}
         data-search-expanded="true"
-        className="relative min-w-0 sm:w-[260px] md:w-[320px] max-sm:absolute max-sm:inset-x-0 max-sm:top-full max-sm:z-popover max-sm:border-b max-sm:bg-background max-sm:px-3 max-sm:py-2 max-sm:shadow-sm"
+        className="relative min-w-0 sm:w-64 md:w-80 max-sm:absolute max-sm:inset-x-0 max-sm:top-full max-sm:z-popover max-sm:border-b max-sm:bg-background max-sm:px-3 max-sm:py-2 max-sm:shadow-sm"
       >
       <div
         className={cn(
