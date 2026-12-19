@@ -12,6 +12,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { JsonValue } from '@open-mercato/shared/lib/json'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   InventoryBalance,
   PutawayTask,
@@ -227,6 +228,24 @@ async function withLockedPutawayTask<T>(
     })
     return fn(task, trx)
   })
+}
+
+async function assertPutawayAssigneeExists(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  assignedTo: string,
+  tenantId: string,
+): Promise<void> {
+  const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.toLowerCase() : null
+  if (actorUserId && actorUserId === assignedTo.toLowerCase()) return
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: assignedTo, tenantId, deletedAt: null },
+    { fields: ['id'] },
+    { tenantId },
+  )
+  if (!user) throw new CrudHttpError(400, { error: 'putaway_assignee_not_found' })
 }
 
 async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, scope: Scope) {
@@ -566,6 +585,7 @@ const createPutawayTaskCommand: CommandHandler<PutawayTaskCreateInput, { taskId:
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
+    if (input.assignedTo) await assertPutawayAssigneeExists(em, ctx, input.assignedTo, scope.tenantId)
     // Same staging availability floor as create-from-balance: lock balance and
     // subtract open/in_progress putaway commitments before inserting.
     const task = await em.transactional(async (trx) => {
@@ -833,6 +853,7 @@ const createPutawayTaskFromBalanceCommand: CommandHandler<
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
+    if (input.assignedTo) await assertPutawayAssigneeExists(em, ctx, input.assignedTo, scope.tenantId)
     // One TX: lock balance row, re-check available minus open putaway commitments,
     // then create — closes the TOCTOU oversubscribe window.
     const task = await em.transactional(async (trx) => {
@@ -900,6 +921,7 @@ const assignPutawayTaskCommand: CommandHandler<PutawayTaskAssignInput, { taskId:
     const scope = resolveScope(ctx, input)
     const task = await withLockedPutawayTask(em, ctx, input.id, scope, async (locked, trx) => {
       assertPutawayAssignable(locked.status)
+      await assertPutawayAssigneeExists(trx, ctx, input.assignedTo, locked.tenantId)
       locked.assignedTo = input.assignedTo
       await trx.flush()
       return locked

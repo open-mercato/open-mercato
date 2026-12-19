@@ -1232,6 +1232,7 @@
   "wms.errors.codes.invalidStagingLocation": "Choose a staging or dock location.",
   "wms.errors.codes.lifecycleFieldForbidden": "Status and assignee can only be changed with the dedicated putaway actions.",
   "wms.errors.codes.locationCapacityExceeded": "The destination location does not have enough free capacity for this quantity.",
+  "wms.errors.codes.putawayAssigneeNotFound": "The selected assignee is not a user in this tenant. Choose another assignee.",
   "wms.errors.codes.putawayCompleteQuantityConflict": "This putaway task was already completed with a different quantity. Refresh the list and check the task.",
   "wms.errors.codes.putawayDeleteDoneForbidden": "A completed putaway task cannot be deleted.",
   "wms.errors.codes.putawayDeleteRequiresTerminalStatus": "Cancel this putaway task before deleting it.",
