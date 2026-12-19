@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
 import { AVAILABILITY_EXPIRE_RESERVATIONS_QUEUE, AVAILABILITY_RECONCILE_RESERVATIONS_QUEUE } from './queues'
 
-// The two §10 schedules of this module, registered per tenant with `@open-mercato/scheduler`:
-// `setup.ts` `seedDefaults` for a new tenant, and the `availability.register-reservation-sweep-schedules`
-// upgrade action for existing tenants. Both jobs filter every hold by its own tenant and organization,
-// so one schedule per tenant covers every organization. No-op when the scheduler module is not enabled.
+/**
+ * The two §10 schedules of this module, registered per tenant with `@open-mercato/scheduler`:
+ * `setup.ts` `seedDefaults` for a new tenant, and the `availability.register-reservation-sweep-schedules`
+ * upgrade action for existing tenants. Both jobs filter every hold by its own tenant and organization,
+ * so one schedule per tenant covers every organization. No-op when the scheduler module is not enabled.
+ */
 export type ScheduleTransactionOptions = {
   em?: unknown
   afterCommit?: (callback: () => Promise<void>) => void
