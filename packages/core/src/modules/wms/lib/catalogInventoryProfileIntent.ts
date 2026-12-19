@@ -18,8 +18,8 @@ export const catalogInventoryProfileIntentSchema = z.object({
   trackLot: z.boolean().optional(),
   trackSerial: z.boolean().optional(),
   trackExpiration: z.boolean().optional(),
-  reorderPoint: z.coerce.number().finite().min(0).nullable().optional(),
-  safetyStock: z.coerce.number().finite().min(0).nullable().optional(),
+  reorderPoint: z.coerce.number().finite().min(0, 'wms.widgets.catalog.inventoryProfile.errors.nonNegative').nullable().optional(),
+  safetyStock: z.coerce.number().finite().min(0, 'wms.widgets.catalog.inventoryProfile.errors.nonNegative').nullable().optional(),
 }).superRefine((payload, ctx) => {
   if (!payload.manageInventory) return
 

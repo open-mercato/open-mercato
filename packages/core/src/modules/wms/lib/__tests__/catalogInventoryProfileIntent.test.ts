@@ -37,6 +37,20 @@ describe('tryDecodeCatalogInventoryProfileIntent', () => {
     })
   })
 
+  it.each(['reorderPoint', 'safetyStock'])('reports the non-negative key for a negative %s', (field) => {
+    const header = encodeCatalogInventoryProfileIntent({
+      sourceEntityId: 'catalog:catalog_product',
+      manageInventory: true,
+      defaultUom: 'pcs',
+      defaultStrategy: 'fifo',
+      [field]: -1,
+    })
+    expect(tryDecodeCatalogInventoryProfileIntent(header)).toEqual({
+      ok: false,
+      messageKey: 'wms.widgets.catalog.inventoryProfile.errors.nonNegative',
+    })
+  })
+
   it('reports the length key when the default UOM is over 32 characters', () => {
     const header = encodeCatalogInventoryProfileIntent({
       sourceEntityId: 'catalog:catalog_product',
