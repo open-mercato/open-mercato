@@ -26,7 +26,7 @@
 | 2 | 2.1 | Race harness: opt-in customer_groups + currencies registration, seed helpers; pool-exhaustion suites | inline | done | 08f75d2de1 |
 | 2 | 2.2 | Real-command approval-gate suite (APR-01/02/04/05/06/09/10, B2B-03, LOCK-07 gate clause, cross-tenant) | inline | done | bcb68297c7 |
 | 2 | 2.3 | Real-command races: line mutation vs lock, login merge vs lock | inline | done | 929989d451 |
-| 2 | 2.4 | Playwright TC-CART-APR-01 requires-approval flag on a tenant of its own | inline | todo | — |
+| 2 | 2.4 | Playwright TC-CART-APR-01 requires-approval flag on a tenant of its own | inline | done | 24b3d76f2f |
 | 2 | 2.5 | Module AGENTS.md and upgrade note | inline | todo | — |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session and the Steps share `lib/approvalGate.ts` and the race harness.
