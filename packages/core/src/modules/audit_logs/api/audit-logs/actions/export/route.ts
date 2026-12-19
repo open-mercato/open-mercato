@@ -19,6 +19,7 @@ import {
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { loadAuditLogDisplayMaps } from '../../display'
 import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../../readScope'
 import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
@@ -214,17 +215,21 @@ export async function GET(req: Request) {
     throw err
   }
 
-  const { translate } = await resolveTranslations()
+  const { locale, dict, translate } = await resolveTranslations()
   const displayMaps = await loadAuditLogDisplayMaps(em, {
     userIds: entries.map((entry) => entry.actorUserId).filter((value): value is string => Boolean(value)),
     tenantIds: entries.map((entry) => entry.tenantId).filter((value): value is string => Boolean(value)),
     organizationIds: entries.map((entry) => entry.organizationId).filter((value): value is string => Boolean(value)),
   }, { translate })
+  const hasSystemEntries = entries.some((entry) => deriveActionLogActionType(entry) === 'system')
+  const localizeActionLabel = hasSystemEntries
+    ? await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
+    : (entry: { commandId: string; actionLabel: string | null }) => entry.actionLabel
 
   const rows = entries.flatMap((entry) => {
     const actionType = deriveActionLogActionType(entry)
     const actionLabel = actionType === 'system'
-      ? entry.actionLabel ?? 'System'
+      ? localizeActionLabel({ commandId: entry.commandId, actionLabel: entry.actionLabel }) ?? 'System'
       : actionType.charAt(0).toUpperCase() + actionType.slice(1)
     const baseRow = {
       when: entry.createdAt?.toISOString?.() ?? '',

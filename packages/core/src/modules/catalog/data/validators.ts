@@ -652,6 +652,9 @@ export const priceUpdateSchema = z
     announce: z.boolean().optional(),
   })
   .merge(priceBaseSchema.partial())
+  .extend({
+    customerGroupId: priceBaseSchema.shape.customerGroupId.nullable(),
+  })
   .superRefine(priceQuantityRangeRefinement)
   .superRefine(priceValidityWindowRefinement)
 

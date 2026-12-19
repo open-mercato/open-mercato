@@ -1,5 +1,5 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import {
   buildChanges,
   requireId,
@@ -10,10 +10,14 @@ import {
 } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { notFound } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
+import { z } from 'zod'
 import { E } from '#generated/entities.ids.generated'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -158,6 +162,14 @@ type TaxRateSnapshot = {
   endsAt: string | null
   custom: Record<string, unknown> | null
 }
+
+type TaxRateScope = Pick<TaxRateSnapshot, 'tenantId' | 'organizationId'>
+
+const displacedTaxRateSchema = z.object({ id: z.uuid(), updatedAt: z.iso.datetime() })
+const displacedTaxRatesSchema = z.array(displacedTaxRateSchema)
+type DisplacedTaxRate = z.infer<typeof displacedTaxRateSchema>
+type TaxRateAudit = Pick<ActionLogService, 'log' | 'updateTransactionalContext'>
+const taxRateIndexer: CrudIndexerConfig = { entityType: E.sales.sales_tax_rate }
 
 function mergeProviderSettings(
   metadata: Record<string, unknown> | null | undefined,
@@ -439,8 +451,22 @@ async function loadPaymentMethodSnapshot(
   }
 }
 
-async function loadTaxRateSnapshot(em: EntityManager, id: string): Promise<TaxRateSnapshot | null> {
-  const record = await em.findOne(SalesTaxRate, { id, deletedAt: null })
+function findTaxRateTarget(em: EntityManager, ctx: CommandRuntimeContext, id: string, includeDeleted = false) {
+  const tenantId = ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId
+  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId
+  const allowedIds = ctx.organizationScope ? ctx.organizationScope.allowedIds : organizationId ? [organizationId] : null
+  return findOneWithDecryption(em, SalesTaxRate, {
+    id,
+    ...(!includeDeleted ? { deletedAt: null } : {}),
+    ...(tenantId ? { tenantId } : {}),
+    ...(allowedIds && !ctx.auth?.isSuperAdmin ? { organizationId: { $in: allowedIds } } : {}),
+  }, {}, { tenantId, organizationId })
+}
+
+async function loadTaxRateSnapshot(em: EntityManager, ctx: CommandRuntimeContext, id: string, scope?: TaxRateScope): Promise<TaxRateSnapshot | null> {
+  const record = scope
+    ? await findOneWithDecryption(em, SalesTaxRate, { ...scope, id, deletedAt: null }, { refresh: true }, scope)
+    : await findTaxRateTarget(em, ctx, id)
   if (!record) return null
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: E.sales.sales_tax_rate,
@@ -580,33 +606,137 @@ function resolveScopeFromUpdate<T extends { organizationId: string; tenantId: st
   return { organizationId, tenantId }
 }
 
-async function deactivateOtherDefaultTaxRates(em: EntityManager, record: SalesTaxRate) {
+function getTaxRateEntityManager(ctx: CommandRuntimeContext): EntityManager {
+  return ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+}
+
+function taxRateScope(record: TaxRateScope): TaxRateScope {
+  return { organizationId: record.organizationId, tenantId: record.tenantId }
+}
+
+async function lockTaxRateDefaults(em: EntityManager, scope: TaxRateScope): Promise<void> {
+  await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+    `sales.tax-rates.default:${scope.tenantId}:${scope.organizationId}`,
+  ])
+}
+
+async function enforceTaxRateVersion(ctx: CommandRuntimeContext, record: SalesTaxRate): Promise<void> {
+  await enforceCommandOptimisticLockWithGuards(ctx.container, {
+    resourceKind: 'sales.tax.rate',
+    resourceId: record.id,
+    current: record.updatedAt,
+    request: ctx.request,
+  })
+}
+
+async function queueTaxRateIndexChange(
+  ctx: CommandRuntimeContext,
+  action: 'created' | 'updated' | 'deleted',
+  record: Pick<SalesTaxRate, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  await emitCrudSideEffects({
+    dataEngine: ctx.container.resolve('dataEngine'),
+    action,
+    entity: record,
+    identifiers: { ...taxRateScope(record), id: record.id },
+    indexer: taxRateIndexer,
+  })
+}
+
+async function logTaxRateDefaultChange(
+  audit: TaxRateAudit | undefined,
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  record: Pick<SalesTaxRate, 'id' | 'tenantId' | 'organizationId'>,
+  affectedId: string,
+  isDefault: boolean,
+): Promise<void> {
+  if (!audit) return
+  const { translate } = await resolveTranslations()
+  await audit.log({
+    ...taxRateScope(record),
+    actorUserId: ctx.auth?.sub ?? null,
+    commandId: 'sales.tax-rates.default.update',
+    actionLabel: isDefault
+      ? translate('sales.audit.tax-rates.restoreDefault', 'Restore default tax rate')
+      : translate('sales.audit.tax-rates.demoteDefault', 'Remove default from tax rate'),
+    resourceKind: 'sales.tax-rate',
+    resourceId: affectedId,
+    relatedResourceKind: 'sales.tax-rate',
+    relatedResourceId: record.id,
+    changes: buildChanges({ isDefault: !isDefault }, { isDefault }, ['isDefault']),
+  }, em)
+}
+
+async function deactivateOtherDefaultTaxRates(
+  em: EntityManager,
+  record: SalesTaxRate,
+  ctx: CommandRuntimeContext,
+): Promise<DisplacedTaxRate[]> {
+  const scope = taxRateScope(record)
+  const where = { ...scope, deletedAt: null, isDefault: true, id: { $ne: record.id } }
+  const defaults = await findWithDecryption(em, SalesTaxRate, where, { orderBy: { updatedAt: 'DESC', id: 'ASC' } }, scope)
+  const updatedAt = new Date(Math.max(Date.now(), ...defaults.map((previous) => previous.updatedAt.getTime() + 1)))
   await em.nativeUpdate(
     SalesTaxRate,
-    {
-      organizationId: record.organizationId,
-      tenantId: record.tenantId,
-      deletedAt: null,
-      isDefault: true,
-      id: { $ne: record.id } as any,
-    },
-    { isDefault: false, updatedAt: new Date() },
+    where,
+    { isDefault: false, updatedAt },
   )
+  const audit = tryResolve<TaxRateAudit>(ctx.container, 'actionLogService')
+  for (const previous of defaults) {
+    await logTaxRateDefaultChange(audit, em, ctx, record, previous.id, false)
+    await queueTaxRateIndexChange(ctx, 'updated', previous)
+  }
+  return defaults.map((previous) => ({ id: previous.id, updatedAt: updatedAt.toISOString() }))
+}
+
+async function restoreDisplacedTaxRateOnRedo(
+  ctx: CommandRuntimeContext,
+  logEntry: CommandUndoLogEntry,
+  record: Pick<SalesTaxRate, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  const displaced = displacedTaxRatesSchema.safeParse(logEntry.contextJson?.displacedTaxRateDefaults)
+  if (!displaced.success || displaced.data.length === 0) return
+
+  const em = getTaxRateEntityManager(ctx)
+  const scope = taxRateScope(record)
+  const activeDefault = await findOneWithDecryption(em, SalesTaxRate, { ...scope, isDefault: true, deletedAt: null }, {}, scope)
+  if (activeDefault) return
+
+  for (const previous of displaced.data) {
+    const previousVersion = new Date(previous.updatedAt)
+    const restored = await em.nativeUpdate(
+      SalesTaxRate,
+      { ...scope, id: previous.id, isDefault: false, deletedAt: null, updatedAt: previousVersion },
+      { isDefault: true, updatedAt: new Date(Math.max(Date.now(), previousVersion.getTime() + 1)) },
+    )
+    if (restored) {
+      const audit = tryResolve<TaxRateAudit>(ctx.container, 'actionLogService')
+      await logTaxRateDefaultChange(audit, em, ctx, record, previous.id, true)
+      await queueTaxRateIndexChange(ctx, 'updated', { ...scope, id: previous.id })
+      return
+    }
+  }
 }
 
 async function restoreTaxRateFromSnapshot(
-  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  logEntry: CommandUndoLogEntry,
   before: TaxRateSnapshot,
-  options: { keepCurrentIsDefault: boolean },
+  options: { keepCurrentIsDefault: boolean; replaceCustomFields: Record<string, unknown> },
 ) {
-  await em.transactional(async (tx) => {
+  const em = getTaxRateEntityManager(ctx)
+  const restore = async (tx: EntityManager) => {
+    const scope = taxRateScope(before)
+    await lockTaxRateDefaults(tx, scope)
     let record = await findOneWithDecryption(
       tx,
       SalesTaxRate,
       { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
       {},
-      { tenantId: before.tenantId, organizationId: before.organizationId },
+      scope,
     )
+    const existed = Boolean(record)
     if (!record) {
       record = tx.create(SalesTaxRate, taxRateSeedFromSnapshot(before))
       tx.persist(record)
@@ -617,10 +747,32 @@ async function restoreTaxRateFromSnapshot(
       record.isDefault = currentIsDefault
     }
     await tx.flush()
-    if (record.isDefault) {
-      await deactivateOtherDefaultTaxRates(tx, record)
+    const displaced = record.isDefault ? await deactivateOtherDefaultTaxRates(tx, record, ctx) : []
+    const { displacedTaxRateDefaults: previousDisplacement, ...otherContext } = logEntry.contextJson ?? {}
+    if (logEntry.id && (displaced.length || previousDisplacement !== undefined)) {
+      const audit = tryResolve<TaxRateAudit>(ctx.container, 'actionLogService')
+      if (!await audit?.updateTransactionalContext({
+        id: logEntry.id,
+        ...scope,
+        context: displaced.length ? { ...otherContext, displacedTaxRateDefaults: displaced } : otherContext,
+      }, tx)) {
+        throw new Error('[internal] Could not record displaced tax rates for redo')
+      }
     }
-  })
+    if (Object.keys(options.replaceCustomFields).length) {
+      await setCustomFieldsIfAny({
+        transactionalEm: tx,
+        dataEngine: ctx.container.resolve('dataEngine'),
+        entityId: E.sales.sales_tax_rate,
+        recordId: before.id,
+        ...scope,
+        values: options.replaceCustomFields,
+      })
+    }
+    await queueTaxRateIndexChange(ctx, existed ? 'updated' : 'created', record)
+  }
+  if (ctx.transactionalEm) await restore(ctx.transactionalEm)
+  else await em.transactional(restore)
 }
 
 const createChannelCommand: CommandHandler<ChannelCreateInput, { channelId: string }> = {
@@ -1874,11 +2026,19 @@ const deletePaymentMethodCommand: CommandHandler<
 
 const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: string }> = {
   id: 'sales.tax-rates.create',
-  async execute(rawInput, ctx) {
+  atomicReplay: true,
+  async execute(rawInput, ctx): Promise<{ taxRateId: string }> {
+    if (!ctx.transactionalEm) {
+      return getTaxRateEntityManager(ctx).transactional(async (transactionalEm) =>
+        createTaxRateCommand.execute(rawInput, { ...ctx, transactionalEm }),
+      )
+    }
     const { parsed, custom } = parseWithCustomFields(taxRateCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = getTaxRateEntityManager(ctx)
+    await lockTaxRateDefaults(em, parsed)
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
     if (parsed.channelId) {
       const channel = await findOneWithDecryption(em, SalesChannel, { id: parsed.channelId, deletedAt: null }, {}, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
       const channelInScope = assertFound(channel, 'Channel not found for tax rate')
@@ -1909,7 +2069,7 @@ const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: stri
     em.persist(record)
     await em.flush()
     if (record.isDefault) {
-      await deactivateOtherDefaultTaxRates(em, record)
+      await deactivateOtherDefaultTaxRates(em, record, ctx)
     }
     await setCustomFieldsIfAny({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -1918,12 +2078,13 @@ const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: stri
       organizationId: record.organizationId,
       tenantId: record.tenantId,
       values: custom,
+      transactionalEm: ctx.transactionalEm,
     })
+    await queueTaxRateIndexChange(ctx, 'created', record)
     return { taxRateId: record.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadTaxRateSnapshot(em, result.taxRateId)
+    return loadTaxRateSnapshot(getTaxRateEntityManager(ctx), ctx, result.taxRateId)
   },
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as TaxRateSnapshot | undefined
@@ -1947,11 +2108,13 @@ const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: stri
     const payload = extractUndoPayload<UndoPayload<TaxRateSnapshot>>(logEntry)
     const after = payload?.after
     if (!after) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(SalesTaxRate, { id: after.id })
+    const scope = taxRateScope(after)
+    ensureTenantScope(ctx, scope.tenantId)
+    ensureOrganizationScope(ctx, scope.organizationId)
+    const em = getTaxRateEntityManager(ctx)
+    await lockTaxRateDefaults(em, scope)
+    const record = await findOneWithDecryption(em, SalesTaxRate, { ...scope, id: after.id }, {}, scope)
     if (!record) return
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
     const resetValues = buildCustomFieldResetMap(undefined, after.custom ?? undefined)
@@ -1963,18 +2126,25 @@ const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: stri
         organizationId: after.organizationId,
         tenantId: after.tenantId,
         values: resetValues,
+        transactionalEm: ctx.transactionalEm,
       })
     }
+    await queueTaxRateIndexChange(ctx, 'deleted', record)
   },
   redo: makeCreateRedo<SalesTaxRate, TaxRateSnapshot, TaxRateCreateInput, { taxRateId: string }>({
     entityClass: SalesTaxRate,
     getSnapshotId: (snapshot) => snapshot.id,
     seedFromSnapshot: taxRateSeedFromSnapshot,
     buildResult: (entity) => ({ taxRateId: entity.id }),
+    indexer: taxRateIndexer,
+    beforeRestore: async ({ em, ctx, snapshot }) => {
+      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureOrganizationScope(ctx, snapshot.organizationId)
+      await lockTaxRateDefaults(em, snapshot)
+    },
     afterRestore: async ({ em, ctx, entity, snapshot }) => {
       if (entity.isDefault) {
-        await deactivateOtherDefaultTaxRates(em, entity)
-        await em.flush()
+        await deactivateOtherDefaultTaxRates(em, entity, ctx)
       }
       if (snapshot.custom && Object.keys(snapshot.custom).length) {
         await setCustomFieldsIfAny({
@@ -1984,32 +2154,44 @@ const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: stri
           organizationId: snapshot.organizationId,
           tenantId: snapshot.tenantId,
           values: snapshot.custom,
+          transactionalEm: ctx.transactionalEm,
         })
       }
     },
   }),
 }
 
-const updateTaxRateCommand: CommandHandler<TaxRateUpdateInput, { taxRateId: string }> = {
+const updateTaxRateCommand = {
   id: 'sales.tax-rates.update',
+  atomicReplay: true,
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Tax rate id is required')
-    const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadTaxRateSnapshot(em, id)
+    const em = getTaxRateEntityManager(ctx)
+    const snapshot = await loadTaxRateSnapshot(em, ctx, id)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
   },
-  async execute(rawInput, ctx) {
+  async execute(rawInput: TaxRateUpdateInput, ctx: CommandRuntimeContext, restoreFrom?: CommandUndoLogEntry): Promise<{ taxRateId: string }> {
+    if (!ctx.transactionalEm) {
+      return getTaxRateEntityManager(ctx).transactional(async (transactionalEm) =>
+        updateTaxRateCommand.execute(rawInput, { ...ctx, transactionalEm }, restoreFrom),
+      )
+    }
     const { parsed, custom } = parseWithCustomFields(taxRateUpdateSchema, rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(SalesTaxRate, { id: parsed.id, deletedAt: null })
+    const em = getTaxRateEntityManager(ctx)
+    const target = await findTaxRateTarget(em, ctx, parsed.id)
+    if (!target) throw notFound('Tax rate not found')
+    const scope = resolveScopeFromUpdate(target, parsed, ctx)
+    await lockTaxRateDefaults(em, scope)
+    const record = await findOneWithDecryption(em, SalesTaxRate, { ...scope, id: parsed.id, deletedAt: null }, { refresh: true }, scope)
     if (!record) throw notFound('Tax rate not found')
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
-    record.organizationId = scope.organizationId
-    record.tenantId = scope.tenantId
+    await enforceTaxRateVersion(ctx, record)
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
+    const clearsDefault = record.isDefault && parsed.isDefault === false
     if (parsed.channelId !== undefined && parsed.channelId !== null) {
       const channel = await findOneWithDecryption(em, SalesChannel, { id: parsed.channelId, deletedAt: null }, {}, { tenantId: record.tenantId, organizationId: record.organizationId })
       const channelInScope = assertFound(channel, 'Channel not found for tax rate')
@@ -2046,8 +2228,9 @@ const updateTaxRateCommand: CommandHandler<TaxRateUpdateInput, { taxRateId: stri
     }
     await em.flush()
     if (record.isDefault) {
-      await deactivateOtherDefaultTaxRates(em, record)
+      await deactivateOtherDefaultTaxRates(em, record, ctx)
     }
+    if (restoreFrom && clearsDefault) await restoreDisplacedTaxRateOnRedo(ctx, restoreFrom, record)
     if (custom && Object.keys(custom).length) {
       await setCustomFieldsIfAny({
         dataEngine: ctx.container.resolve('dataEngine'),
@@ -2056,13 +2239,14 @@ const updateTaxRateCommand: CommandHandler<TaxRateUpdateInput, { taxRateId: stri
         organizationId: record.organizationId,
         tenantId: record.tenantId,
         values: custom,
+        transactionalEm: ctx.transactionalEm,
       })
     }
+    await queueTaxRateIndexChange(ctx, 'updated', record)
     return { taxRateId: record.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadTaxRateSnapshot(em, result.taxRateId)
+    return loadTaxRateSnapshot(getTaxRateEntityManager(ctx), ctx, result.taxRateId)
   },
   buildLog: async ({ snapshots }) => {
     const before = snapshots.before as TaxRateSnapshot | undefined
@@ -2096,49 +2280,61 @@ const updateTaxRateCommand: CommandHandler<TaxRateUpdateInput, { taxRateId: stri
     if (!before) return
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await restoreTaxRateFromSnapshot(em, before, {
+    await restoreTaxRateFromSnapshot(ctx, logEntry, before, {
       keepCurrentIsDefault: Boolean(payload?.after && payload.after.isDefault === before.isDefault),
+      replaceCustomFields: buildCustomFieldResetMap(before.custom ?? undefined, payload?.after?.custom ?? undefined),
     })
-    const resetValues = buildCustomFieldResetMap(before.custom ?? undefined, payload?.after?.custom ?? undefined)
-    if (Object.keys(resetValues).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
-        entityId: E.sales.sales_tax_rate,
-        recordId: before.id,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        values: resetValues,
-      })
-    }
   },
-}
+  async redo({ input, ctx, logEntry }): Promise<{ taxRateId: string }> {
+    const snapshots = extractUndoPayload<UndoPayload<TaxRateSnapshot>>(logEntry)
+    const before = snapshots?.before
+    const after = snapshots?.after
+    if (before && after && before.isDefault === after.isDefault) {
+      const { isDefault: _unchanged, ...replayedInput } = input
+      return updateTaxRateCommand.execute(replayedInput, ctx)
+    }
+    const restoreFrom = before?.isDefault && after?.isDefault === false ? logEntry : undefined
+    return updateTaxRateCommand.execute(input, ctx, restoreFrom)
+  },
+} satisfies CommandHandler<TaxRateUpdateInput, { taxRateId: string }>
 
-const deleteTaxRateCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
-  { taxRateId: string }
-> = {
+type TaxRateDeleteInput = { body?: Record<string, unknown>; query?: Record<string, unknown> }
+
+const deleteTaxRateCommand = {
   id: 'sales.tax-rates.delete',
+  atomicReplay: true,
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Tax rate id is required')
-    const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadTaxRateSnapshot(em, id)
+    const em = getTaxRateEntityManager(ctx)
+    const snapshot = await loadTaxRateSnapshot(em, ctx, id)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
   },
-  async execute(input, ctx) {
+  async execute(input: TaxRateDeleteInput, ctx: CommandRuntimeContext, restoreFrom?: CommandUndoLogEntry): Promise<{ taxRateId: string }> {
+    if (!ctx.transactionalEm) {
+      return getTaxRateEntityManager(ctx).transactional(async (transactionalEm) =>
+        deleteTaxRateCommand.execute(input, { ...ctx, transactionalEm }, restoreFrom),
+      )
+    }
     const id = requireId(input, 'Tax rate id is required')
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(SalesTaxRate, { id })
+    const em = getTaxRateEntityManager(ctx)
+    const target = await findTaxRateTarget(em, ctx, id, true)
+    if (!target) throw notFound('Tax rate not found')
+    const scope = resolveScopeFromUpdate(target, {}, ctx)
+    await lockTaxRateDefaults(em, scope)
+    const record = await findOneWithDecryption(em, SalesTaxRate, { ...scope, id }, { refresh: true }, scope)
     if (!record) throw notFound('Tax rate not found')
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    const snapshot = await loadTaxRateSnapshot((ctx.container.resolve('em') as EntityManager), id)
+    await enforceTaxRateVersion(ctx, record)
+    await ctx.beforeTransactionalWrite?.(em, input)
+    const snapshot = await loadTaxRateSnapshot(em, ctx, id, scope)
+    const deletesDefault = record.isDefault
     em.remove(record)
     await em.flush()
+    if (restoreFrom && deletesDefault) await restoreDisplacedTaxRateOnRedo(ctx, restoreFrom, record)
     if (snapshot?.custom && Object.keys(snapshot.custom).length) {
       const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
       if (Object.keys(resetValues).length) {
@@ -2149,9 +2345,11 @@ const deleteTaxRateCommand: CommandHandler<
           organizationId: record.organizationId,
           tenantId: record.tenantId,
           values: resetValues,
+          transactionalEm: ctx.transactionalEm,
         })
       }
     }
+    await queueTaxRateIndexChange(ctx, 'deleted', record)
     return { taxRateId: id }
   },
   buildLog: async ({ snapshots }) => {
@@ -2178,20 +2376,16 @@ const deleteTaxRateCommand: CommandHandler<
     if (!before) return
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await restoreTaxRateFromSnapshot(em, before, { keepCurrentIsDefault: false })
-    if (before.custom && Object.keys(before.custom).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
-        entityId: E.sales.sales_tax_rate,
-        recordId: before.id,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        values: before.custom,
-      })
-    }
+    await restoreTaxRateFromSnapshot(ctx, logEntry, before, {
+      keepCurrentIsDefault: false,
+      replaceCustomFields: before.custom ?? {},
+    })
   },
-}
+  async redo({ input, ctx, logEntry }): Promise<{ taxRateId: string }> {
+    const before = extractUndoPayload<UndoPayload<TaxRateSnapshot>>(logEntry)?.before
+    return deleteTaxRateCommand.execute(input, ctx, before?.isDefault ? logEntry : undefined)
+  },
+} satisfies CommandHandler<TaxRateDeleteInput, { taxRateId: string }>
 
 registerCommand(createChannelCommand)
 registerCommand(updateChannelCommand)
