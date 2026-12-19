@@ -27,7 +27,7 @@
 | 3 | 3.2 | Playwright TC-ASSIST-005 schedules and upgrade action | inline | done | 3ec3fd3ee4 |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-retention-erasure | inline | done | 040a683c9e |
 | 4 | 4.1 | Adopt the shared stable schedule UUID helper after merging main | inline | done | b297ab653f |
-| 5 | 5.1-review-fix | Review fixes: ensureModuleSchedule, upgrade action fails without scheduler, proposal update guard, TC-ASSIST-004 foreign-tenant row | inline | done | df4764b93c |
+| 5 | 5.1-review-fix | Review fixes: ensureModuleSchedule, upgrade action fails without scheduler, proposal update guard, TC-ASSIST-004 foreign-tenant row | inline | done | 42dc6282da |
 
 ## Goal
 

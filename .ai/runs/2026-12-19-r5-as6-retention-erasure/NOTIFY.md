@@ -17,3 +17,7 @@
 - Full validation.commands ran. Remaining failures are pre-existing (bc-guard CPU cap, Polish locale, bwrap, one load flake), each re-verified. build:app passed with a 16 GB heap.
 - Merged origin/main (one append-only conflict in gated-integration-tests.md). Adopted the shared `stableScheduleUuidV5` from #13332 (Step 4.1). Post-merge targeted re-gate is green.
 - Playwright TC-ASSIST-004/005 not run locally (no stack); CI is the first run.
+
+## 2026-12-19T22:18:19Z — run end
+- PR https://github.com/open-mercato/open-mercato/pull/13367 ready for review, Status complete; labels review, feature, needs-qa, priority-medium, risk-high.
+- Review pass (independent subagent reviewer): no blockers. Fixed in 5.1-review-fix: TC-ASSIST-004 cross-tenant assertion, ensureModuleSchedule, upgrade action throws without scheduler, proposal update guard. Declined with reasons (spec-defined): soft-deleted thread keeps buyer ids, staff actor_id retention rule, sweeper store-id query perf, Playwright sweeper coverage.

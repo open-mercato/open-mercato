@@ -1,16 +1,16 @@
 # Handoff — 2026-12-19-r5-as6-retention-erasure
 
-**Last updated:** 2026-12-19T20:08:00Z
+**Last updated:** 2026-12-19T22:18:19Z
 **Branch:** feat/r5-as6-retention-erasure
-**PR:** https://github.com/open-mercato/open-mercato/pull/13367 (draft)
-**Current phase/step:** Phase 3 Step 3.1
-**Last commit:** ee06fc047a — fix(assisted_selling): declare scheduler as an optional dependency with its capability label
+**PR:** https://github.com/open-mercato/open-mercato/pull/13367 (ready for review)
+**Current phase/step:** complete — every Tasks row done
+**Last commit:** d3a07f182d — docs(upgrade-notes): clarify assisted_selling schedule re-run wording
 
 ## What just happened
-- Steps 1.1–2.7 landed; checkpoint 1 green (see checkpoint-1-checks.md).
+- All Steps 1.1–5.1 landed; final gate recorded in final-gate-checks.md; independent review pass posted (no blockers; 1 major + 1 minor + 2 nits fixed in 5.1-review-fix).
 
 ## Next concrete action
-- Step 3.1: Playwright TC-ASSIST-004 erasure triggers.
+- Human: independent approval (self-approval is blocked), QA per the PR body, watch CI (first run of TC-ASSIST-004/005). Owner question open: should the erase also NULL buyer ids on the soft-deleted thread row?
 
 ## Blockers / open questions
 - none
