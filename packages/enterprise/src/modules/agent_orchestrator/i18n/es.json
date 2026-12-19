@@ -320,6 +320,7 @@
   "agent_orchestrator.audit.traceCapturePolicy.update": "Actualizar la política de captura de trazas",
   "agent_orchestrator.caseload.actions.approveAria": "Aprobar propuesta",
   "agent_orchestrator.caseload.actions.rejectAria": "Rechazar propuesta",
+  "agent_orchestrator.caseload.agentNameUnavailable": "Nombre del agente no disponible",
   "agent_orchestrator.caseload.bulk.clear": "Limpiar",
   "agent_orchestrator.caseload.bulk.needsOption": "{count} necesitan que se elija una opción antes de aprobarse.",
   "agent_orchestrator.caseload.bulk.selectAll": "Seleccionar todo",

@@ -320,6 +320,7 @@
   "agent_orchestrator.audit.traceCapturePolicy.update": "Aktualizacja zasad przechwytywania śladów",
   "agent_orchestrator.caseload.actions.approveAria": "Zatwierdź propozycję",
   "agent_orchestrator.caseload.actions.rejectAria": "Odrzuć propozycję",
+  "agent_orchestrator.caseload.agentNameUnavailable": "Nazwa agenta niedostępna",
   "agent_orchestrator.caseload.bulk.clear": "Wyczyść",
   "agent_orchestrator.caseload.bulk.needsOption": "Wymaga wyboru wariantu przed zatwierdzeniem: {count}.",
   "agent_orchestrator.caseload.bulk.selectAll": "Zaznacz wszystko",
