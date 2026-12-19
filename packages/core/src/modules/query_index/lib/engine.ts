@@ -97,6 +97,7 @@ import {
   resolveEncryptedFieldNames,
   resolveEncryptedSortFields,
   resolveEncryptedSortMaxRows,
+  selectSortedPage,
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
@@ -107,7 +108,12 @@ import {
   resolveCfDefIndexOrgCandidates,
   resolveCustomFieldSearchMetaFromDefinitions,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
-import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
+import {
+  decryptSortCandidatesLean,
+  mapWithConcurrency,
+  type SortCandidateDecryptor,
+  type SortCandidateScope,
+} from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from '@open-mercato/shared/lib/query/row-access'
 import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from '@open-mercato/shared/lib/query/field-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -2009,10 +2015,34 @@ export class HybridQueryEngine implements QueryEngine {
         ) as Record<string, unknown>[]
         const sortTruncated = cap !== null && candidateRowsRaw.length > cap
         const candidateRows = sortTruncated && cap !== null ? candidateRowsRaw.slice(0, cap) : candidateRowsRaw
-        const decryptedCandidates = await mapWithConcurrency(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
-        const orderedCandidates = sortRowsInMemory(decryptedCandidates, resolvedSorts)
-        const pageIds = orderedCandidates
-          .slice((page - 1) * pageSize, page * pageSize)
+        const leanDecryptorFactory = encSvc && cfSortKeys.length === 0
+          ? (encSvc as { createFieldDecryptor?: (
+            entityId: EntityId, tenantId: string | null, organizationId: string | null, options?: { em?: EntityManager },
+          ) => Promise<SortCandidateDecryptor> }).createFieldDecryptor
+          : undefined
+        const decryptedCandidates = leanDecryptorFactory
+          ? await decryptSortCandidatesLean(candidateRows, {
+            resolveScope: (item): SortCandidateScope => {
+              const decision = resolveDecryptScope({
+                rowTenantId: (item?.tenant_id ?? item?.tenantId ?? null) as string | null,
+                rowOrganizationId: (item?.organization_id ?? item?.organizationId ?? null) as string | null,
+                callerTenantId: opts.tenantId ?? null,
+                callerOrganizationId: fallbackOrgId ?? null,
+              })
+              if (!decision.decrypt) {
+                refusalTally.record(decision, item?.id == null ? null : String(item.id))
+                return { decrypt: false }
+              }
+              return { decrypt: true, tenantId: decision.tenantId, organizationId: decision.organizationId }
+            },
+            createDecryptor: (tenantId, organizationId) => leanDecryptorFactory.call(encSvc, entity, tenantId, organizationId, { em: this.em }),
+            slowDecrypt: decryptRow,
+            isFatal: isEncryptionUnavailableError,
+            onError: (err) => logger.error('Error decrypting entity payload', { err }),
+            concurrency: DECRYPT_CONCURRENCY,
+          })
+          : await mapWithConcurrency(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
+        const pageIds = selectSortedPage(decryptedCandidates, resolvedSorts, page, pageSize)
           .map((row) => row.id)
 
         if (sortTruncated && cap !== null) {

@@ -71,13 +71,17 @@ import {
   resolveEncryptedFieldNames,
   resolveEncryptedSortFields,
   resolveEncryptedSortMaxRows,
-  sortRowsInMemory,
+  selectSortedPage,
 } from './encrypted-sort'
 import { resolveListCountCap } from './count-cap'
 import { registerExportContinuation, type ExportPage } from './export-continuation'
 import type { ScopedIdRead } from './scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
-import { mapWithConcurrency } from './bounded-decrypt'
+import {
+  decryptSortCandidatesLean,
+  mapWithConcurrency,
+  type SortCandidateScope,
+} from './bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
 import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from './field-access'
 import {
@@ -2054,12 +2058,34 @@ export class BasicQueryEngine implements QueryEngine {
       const candidateRowsRaw = await qSort.execute() as ResultRow[]
       const sortTruncated = cap !== null && candidateRowsRaw.length > cap
       const candidateRows = sortTruncated && cap !== null ? candidateRowsRaw.slice(0, cap) : candidateRowsRaw
-      const decryptedCandidates = decryptPayload
-        ? await mapWithConcurrency(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
-        : candidateRows
-      const orderedCandidates = sortRowsInMemory(decryptedCandidates, resolvedSorts)
-      const pageIds = orderedCandidates
-        .slice((page - 1) * pageSize, page * pageSize)
+      const createFieldDecryptor = svc?.createFieldDecryptor?.bind(svc) ?? null
+      const decryptedCandidates = !decryptPayload
+        ? candidateRows
+        : createFieldDecryptor
+          ? await decryptSortCandidatesLean(candidateRows, {
+            resolveScope: (item): SortCandidateScope => {
+              const decision = resolveDecryptScope({
+                rowTenantId: (item?.tenant_id ?? item?.tenantId ?? null) as string | null,
+                rowOrganizationId: (item?.organization_id ?? item?.organizationId ?? null) as string | null,
+                callerTenantId: opts.tenantId ?? null,
+                callerOrganizationId: fallbackOrgId ?? null,
+              })
+              if (!decision.decrypt) {
+                refusalTally.record(decision, item?.id == null ? null : String(item.id))
+                return { decrypt: false }
+              }
+              return { decrypt: true, tenantId: decision.tenantId, organizationId: decision.organizationId }
+            },
+            createDecryptor: (tenantId, organizationId) => activeDecryptTrx
+              ? createFieldDecryptor(entity, tenantId, organizationId, { em: this.em, trx: activeDecryptTrx })
+              : createFieldDecryptor(entity, tenantId, organizationId, { em: this.em }),
+            slowDecrypt: decryptRow,
+            isFatal: isEncryptionUnavailableError,
+            onError: (err) => logger.error('Error decrypting entity payload', { err }),
+            concurrency: DECRYPT_CONCURRENCY,
+          })
+          : await mapWithConcurrency(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
+      const pageIds = selectSortedPage(decryptedCandidates, resolvedSorts, page, pageSize)
         .map((row) => row.id)
 
       if (sortTruncated && cap !== null) {
