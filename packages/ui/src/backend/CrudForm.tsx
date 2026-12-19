@@ -626,6 +626,8 @@ export type CrudFormGroup = {
   component?: (ctx: CrudFormGroupComponentProps) => React.ReactNode
   // When kind === 'customFields', the group renders form-editable custom fields
   kind?: 'customFields'
+  // Keys omitted from the legacy custom-fields group; a section policy's ownership decides instead
+  hiddenCustomFieldKeys?: readonly string[]
   // When true, render component output inline without wrapping group chrome
   bare?: boolean
 }
@@ -1085,7 +1087,14 @@ function CrudFormImpl<
     surface: acceptedSectionPolicy.surface, descriptors: acceptedSectionPolicy.descriptors,
     definitions: loadedCfDefinitions, entityIds: resolvedEntityIds, definitionSets: sectionCustomFieldDefinitionSets,
   }), [acceptedSectionPolicy, loadedCfDefinitions, resolvedEntityIds, sectionCustomFieldDefinitionSets])
-  const cfDefinitions = sectionCustomFields?.definitions ?? loadedCfDefinitions
+  const filterFormDefinitions = React.useCallback((definitions: CustomFieldDefDto[]) => {
+    const hidden = groups?.flatMap((group) => group.kind === 'customFields' ? group.hiddenCustomFieldKeys ?? [] : [])
+    return hidden?.length ? definitions.filter((definition) => !hidden.includes(definition.key)) : definitions
+  }, [groups])
+  const cfDefinitions = React.useMemo(
+    () => sectionCustomFields?.definitions ?? filterFormDefinitions(loadedCfDefinitions),
+    [sectionCustomFields, filterFormDefinitions, loadedCfDefinitions],
+  )
   const sectionDefinitionsKey = sectionCustomFields?.needsDefinitions && resolvedEntityIds.length
     ? JSON.stringify([resolvedEntityIdsKey, customFieldDefsVersion, customEntity]) : undefined
   const sectionDefinitionsPending = Boolean(sectionDefinitionsKey && sectionDefinitionsSettled?.key !== sectionDefinitionsKey)
@@ -3670,9 +3679,9 @@ function CrudFormImpl<
     if (resolvedEntityIds.length) {
       try {
         const needsCreateDefaults = !acceptedSectionPolicy && !isLoading && !initialValuesHasId && !cfDefaultsAppliedRef.current
-        submitDefinitions = acceptedSectionPolicy || cfDefinitions.length
+        submitDefinitions = acceptedSectionPolicy || loadedCfDefinitions.length
           ? cfDefinitions
-          : await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds))
+          : filterFormDefinitions(await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds)))
         const { validateValuesAgainstDefs } = await import('@open-mercato/shared/modules/entities/validation')
         const currentValues = valuesRef.current
         const initialized = needsCreateDefaults
