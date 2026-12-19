@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-19-web-research-entity-scan-quadratic",
+  "title": "Quadratic decodeEntities on remote HTML blocks the event loop",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/web-research-entity-scan-quadratic",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T02:23:27.458Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/web-research && npx jest --config jest.config.cjs src/extract/__tests__/entities.test.ts",
+    "red": {
+      "state": "ffe923de2127",
+      "code": 1,
+      "at": "2026-12-19T02:22:54.032Z"
+    }
+  }
+}
