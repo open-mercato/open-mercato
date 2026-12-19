@@ -172,3 +172,84 @@ export function mapPriceItemToDraft(
           : null,
   }
 }
+
+function pickOptionalScopeString(item: Record<string, unknown>, snakeKey: string, camelKey: string): string | null {
+  const value = item[snakeKey] ?? item[camelKey]
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length ? trimmed : null
+}
+
+function parsePriceTimestamp(value: unknown): number | null {
+  if (value instanceof Date) {
+    const time = value.getTime()
+    return Number.isNaN(time) ? null : time
+  }
+  if (typeof value === 'string' && value.trim().length) {
+    const time = Date.parse(value)
+    return Number.isNaN(time) ? null : time
+  }
+  return null
+}
+
+/**
+ * Mirrors the server's public Omnibus price eligibility on serialized `/api/catalog/prices` rows
+ * so the single variant base-price input never displays or overwrites bulk or individualized rules.
+ */
+export function isPublicVariantPriceItem(item: Record<string, unknown>): boolean {
+  if (
+    pickOptionalScopeString(item, 'customer_id', 'customerId') ||
+    pickOptionalScopeString(item, 'customer_group_id', 'customerGroupId') ||
+    pickOptionalScopeString(item, 'user_id', 'userId') ||
+    pickOptionalScopeString(item, 'user_group_id', 'userGroupId')
+  ) {
+    return false
+  }
+  const rawMinQuantity = item.min_quantity ?? item.minQuantity
+  if (rawMinQuantity !== null && rawMinQuantity !== undefined && rawMinQuantity !== '') {
+    const minQuantity = Number(rawMinQuantity)
+    if (Number.isFinite(minQuantity) && minQuantity > 1) return false
+  }
+  return true
+}
+
+function rankPublicVariantPriceItem(item: Record<string, unknown>, nowMs: number): [number, number, number] {
+  const channelId = pickOptionalScopeString(item, 'channel_id', 'channelId')
+  const offerId = pickOptionalScopeString(item, 'offer_id', 'offerId')
+  const scopeRank = (channelId ? 1 : 0) + (offerId ? 2 : 0)
+  const startsAt = parsePriceTimestamp(item.starts_at ?? item.startsAt)
+  const endsAt = parsePriceTimestamp(item.ends_at ?? item.endsAt)
+  const isActive = (startsAt === null || startsAt <= nowMs) && (endsAt === null || nowMs < endsAt)
+  return [scopeRank, isActive ? 0 : 1, startsAt ?? 0]
+}
+
+function isPreferredVariantPriceRank(
+  candidate: [number, number, number],
+  current: [number, number, number],
+): boolean {
+  if (candidate[0] !== current[0]) return candidate[0] < current[0]
+  if (candidate[1] !== current[1]) return candidate[1] < current[1]
+  return candidate[2] >= current[2]
+}
+
+export function selectPublicVariantPriceDrafts(
+  items: Array<Record<string, unknown>>,
+  kindDisplayModes: Map<string, 'including-tax' | 'excluding-tax'>,
+  now: Date = new Date(),
+): Record<string, VariantPriceDraft> {
+  const nowMs = now.getTime()
+  const drafts: Record<string, VariantPriceDraft> = {}
+  const ranks = new Map<string, [number, number, number]>()
+  for (const item of items) {
+    if (!isPublicVariantPriceItem(item)) continue
+    const draft = mapPriceItemToDraft(item, kindDisplayModes)
+    if (!draft) continue
+    const candidateRank = rankPublicVariantPriceItem(item, nowMs)
+    const currentRank = ranks.get(draft.priceKindId)
+    if (!currentRank || isPreferredVariantPriceRank(candidateRank, currentRank)) {
+      drafts[draft.priceKindId] = draft
+      ranks.set(draft.priceKindId, candidateRank)
+    }
+  }
+  return drafts
+}
