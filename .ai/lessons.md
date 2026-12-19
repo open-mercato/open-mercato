@@ -133,7 +133,6 @@ This catalog indexes 208 focused lessons. Route the task first, then read only r
 - [Normalize raw SQL result types before JSON responses](lessons/normalize-raw-sql-result-types-before-json-responses.md) — area:module-data; module:platform; topic:testing,type-normalization
 - [JSON column defaults, twice-parsed command inputs, and scale-padded numerics](lessons/orm-json-defaults-double-parsed-inputs-and-numeric-padding.md) — area:module-data,debugging; module:eudr; topic:database-migrations,command-pattern,generated-files
 <<<<<<< HEAD
-- [Organization-scoped routes must resolve request selection and reject invalid explicit writes](lessons/organization-scoped-routes-must-resolve-request-selection.md) — area:module-data,integration,debugging,testing; module:entities,directory,auth,customer_accounts,notifications; topic:data-scoping,access-control,route-coverage,backward-compatibility,integration-fixtures
 =======
 - [Organization-scoped routes must resolve request selection and reject invalid explicit writes](lessons/organization-scoped-routes-must-resolve-request-selection.md) — area:module-data,integration,debugging,testing; module:entities,directory,auth,customer_accounts,notifications,customer_groups,sales,dashboards; topic:data-scoping,access-control,route-coverage,backward-compatibility,integration-fixtures,http-status-controls
 >>>>>>> 60bce5e093 (fix(sales): authorize every resolved dashboard organization (#13119))
