@@ -248,7 +248,7 @@ import {
   refuseOnExternalOrder,
   requireOrderTotalsForExternalWrite,
 } from "../lib/externalAmounts";
-import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
+import { deriveGrossUnitPriceForDiscountedLine, EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
@@ -3797,9 +3797,12 @@ function convertLineCalculationToEntityInput(
   index: number,
 ) {
   const line = lineResult.line;
+  const unitPriceNet = exactAmountString(line.unitPriceNetExact, line.unitPriceNet);
+  const unitPriceGross = exactAmountString(line.unitPriceGrossExact, line.unitPriceGross);
+  const amountsAreExternal = isExternalAmountsMode(line.amountsMode);
   // The gross-derived net repair heals core-owned rows; on an external line a
   // zero net is the caller's figure, not a defect to correct.
-  const persistTotals = isExternalAmountsMode(line.amountsMode)
+  const persistTotals = amountsAreExternal
     ? <T,>(payload: T): T => payload
     : reconcileLinePersistedTotals;
   return persistTotals({
@@ -3826,17 +3829,18 @@ function convertLineCalculationToEntityInput(
         : null,
     currencyCode: line.currencyCode,
     unitPriceNet:
-      exactAmountString(line.unitPriceNetExact, line.unitPriceNet) ??
+      unitPriceNet ??
       (line.unitPriceGross !== null && line.unitPriceGross !== undefined
         ? deriveExactLineNetFromGross(
             null,
-            exactAmountString(line.unitPriceGrossExact, line.unitPriceGross),
+            unitPriceGross,
             line.taxRate,
             lineResult.amountDecimalPlaces,
           )
         : deriveUnitAmount(lineResult.netAmountExact, lineResult.netAmount, line.quantity, lineResult.amountDecimalPlaces)),
     unitPriceGross:
-      exactAmountString(line.unitPriceGrossExact, line.unitPriceGross) ??
+      unitPriceGross ??
+      (unitPriceNet !== null && !amountsAreExternal ? deriveGrossUnitPriceForDiscountedLine(unitPriceNet, lineResult) : null) ??
       deriveUnitAmount(lineResult.grossAmountExact, lineResult.grossAmount, line.quantity, lineResult.amountDecimalPlaces),
     discountAmount: exactAmountString(lineResult.discountAmountExact, lineResult.discountAmount) ?? "0",
     discountPercent: toNumericString(line.discountPercent) ?? "0",
