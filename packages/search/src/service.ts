@@ -108,7 +108,10 @@ function resolveStrategyAvailabilityCacheKey(strategy: SearchStrategy): { target
       if (key && key.target && (typeof key.target === 'object' || typeof key.target === 'function')) {
         return { target: key.target, variant: key.variant ?? '' }
       }
-    } catch {
+    } catch (error) {
+      reportSearchError('SearchService', error, 'search.availability_cache_key_failed', {
+        strategyId: strategy.id,
+      })
       return { target: strategy, variant: '' }
     }
   }
@@ -117,6 +120,7 @@ function resolveStrategyAvailabilityCacheKey(strategy: SearchStrategy): { target
 
 function invalidateStrategyAvailability(store: AvailabilityStore, strategy: SearchStrategy): void {
   const { target } = resolveStrategyAvailabilityCacheKey(strategy)
+  // Delete the whole backend slot so every variant (e.g. embedding-ready / embedding-unavailable) re-probes.
   store.delete(target)
 }
 
@@ -626,7 +630,7 @@ export class SearchService {
    */
   registerStrategy(strategy: SearchStrategy): void {
     const previous = this.strategies.get(strategy.id)
-    if (previous) {
+    if (previous && previous !== strategy) {
       invalidateStrategyAvailability(this.availabilityStore, previous)
     }
     this.strategies.set(strategy.id, strategy)
