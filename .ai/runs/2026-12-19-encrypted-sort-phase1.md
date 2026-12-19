@@ -69,6 +69,6 @@ Eliminate per-row decryption wrapper overhead, full in-memory sorting, and conti
 
 ### Phase 3: Tests, validation gate, and authoritative review
 
-- [ ] 3.1 Add encryption decrypt-paths parity and field-decryptor unit tests
-- [ ] 3.2 Add top-k, collator-tie, property, lean-decrypt, proxy, and engine tests
+- [x] 3.1 Add encryption decrypt-paths parity and field-decryptor unit tests — 04bc8f3c0ae
+- [x] 3.2 Add top-k, collator-tie, property, lean-decrypt, proxy, and engine tests — 37e78e42324
 - [ ] 3.3 Run configured validation gate and om-auto-review-pr autofix pass
