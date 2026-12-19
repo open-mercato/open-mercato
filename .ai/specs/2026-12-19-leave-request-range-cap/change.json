@@ -30,5 +30,52 @@
       "state": "c98150880a21",
       "at": "2026-12-19T02:16:47.701Z"
     }
+  },
+  "gate": {
+    "state": "c98150880a21",
+    "at": "2026-12-19T02:18:08.682Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 12
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 41
+      }
+    ],
+    "complete": false
   }
 }
