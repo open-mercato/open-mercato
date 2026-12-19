@@ -1,5 +1,5 @@
 export type SelectTriggerLike = {
-  getAttribute: (name: string) => Promise<string | null>;
+  getAttribute: (name: string, options?: { timeout?: number }) => Promise<string | null>;
   click: (options?: { timeout?: number }) => Promise<void>;
 };
 
@@ -45,7 +45,9 @@ export async function openSelectUntilExpanded(
   const deadline = now() + timeoutMs;
 
   while (true) {
-    if ((await trigger.getAttribute('aria-expanded')) === 'true') {
+    const preRemaining = deadline - now();
+    const preTimeout = Math.max(1, Math.min(attemptTimeoutMs, preRemaining > 0 ? preRemaining : 1));
+    if ((await trigger.getAttribute('aria-expanded', { timeout: preTimeout })) === 'true') {
       return;
     }
 
@@ -54,9 +56,12 @@ export async function openSelectUntilExpanded(
       throw new Error(`Select "${label}" did not expand within ${timeoutMs}ms`);
     }
 
-    await trigger.click({ timeout: Math.max(1, Math.min(attemptTimeoutMs, remaining)) });
+    const clickTimeout = Math.max(1, Math.min(attemptTimeoutMs, remaining));
+    await trigger.click({ timeout: clickTimeout });
 
-    if ((await trigger.getAttribute('aria-expanded')) === 'true') {
+    const postRemaining = deadline - now();
+    const postTimeout = Math.max(1, Math.min(attemptTimeoutMs, postRemaining > 0 ? postRemaining : 1));
+    if ((await trigger.getAttribute('aria-expanded', { timeout: postTimeout })) === 'true') {
       return;
     }
 

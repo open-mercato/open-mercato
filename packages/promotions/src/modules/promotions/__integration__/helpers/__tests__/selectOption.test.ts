@@ -171,4 +171,60 @@ describe('openSelectUntilExpanded', () => {
 
     expect(attemptTimeouts).toEqual([1000, 750]);
   });
+
+  it('passes bounded timeouts to getAttribute so aria-expanded reads cannot hang past the budget', async () => {
+    let time = 0;
+    let expanded = false;
+    const readTimeouts: Array<number | undefined> = [];
+    const trigger: SelectTriggerLike = {
+      getAttribute: async (_name, options) => {
+        readTimeouts.push(options?.timeout);
+        return String(expanded);
+      },
+      click: async () => {
+        time += 150;
+        expanded = true;
+      },
+    };
+
+    await openSelectUntilExpanded(trigger, 'Dynamic — a generated pool of codes', {
+      timeoutMs: 1_000,
+      retryDelayMs: 250,
+      attemptTimeoutMs: 600,
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      },
+    });
+
+    expect(readTimeouts).toEqual([600, 600]);
+  });
+
+  it('caps post-click getAttribute timeout to remaining budget', async () => {
+    let time = 0;
+    let expanded = false;
+    const readTimeouts: Array<number | undefined> = [];
+    const trigger: SelectTriggerLike = {
+      getAttribute: async (_name, options) => {
+        readTimeouts.push(options?.timeout);
+        return String(expanded);
+      },
+      click: async () => {
+        time += 900;
+        expanded = true;
+      },
+    };
+
+    await openSelectUntilExpanded(trigger, 'Dynamic — a generated pool of codes', {
+      timeoutMs: 1_000,
+      retryDelayMs: 250,
+      attemptTimeoutMs: 600,
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      },
+    });
+
+    expect(readTimeouts).toEqual([600, 100]);
+  });
 });
