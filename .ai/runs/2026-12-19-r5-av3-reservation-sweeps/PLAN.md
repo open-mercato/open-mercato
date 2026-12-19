@@ -20,8 +20,8 @@
 | 1 | 1.2 | wms listActiveReservationsBySourceType, availability exports and the shared release helper | inline | done | c510dc34ec |
 | 1 | 1.3 | Events, queues, scheduling, workers, setup and the queue dependency | inline | done | b6756e49cb |
 | 2 | 2.1 | Expiry sweep with per-hold isolation | inline | done | 52b0195dee |
-| 2 | 2.2 | Drift check (a)-(d) | inline | done | (this commit) |
-| 2 | 2.3 | Upgrade action, i18n, compat copies, TC-AVAIL-008 and the gated-tests row | inline | todo | — |
+| 2 | 2.2 | Drift check (a)-(d) | inline | done | a030773827 |
+| 2 | 2.3 | Upgrade action, i18n, compat copies, TC-AVAIL-008 and the gated-tests row | inline | done | (this commit) |
 | 3 | 3.1 | Real-Postgres sweep and drift suite | inline | todo | — |
 | 3 | 3.2 | Upgrade-notes fragment and spec changelog entry | inline | todo | — |
 
@@ -68,6 +68,7 @@ Add the two availability background jobs of spec §10: a one-minute expiry sweep
 15. **Workers** read `payload.scope?.tenantId ?? payload.tenantId` (the scheduler dispatches `{ scope: { tenantId, organizationId: null } }`), log and return without one, log and rethrow a tick failure. They pass the `{ resolve }` job context as the sweep's container (no `container.register`, so no F2 dependency).
 16. **`@open-mercato/queue` dependency** added to `packages/availability/package.json` (worker types; RL-9 precedent, as cart and customer-groups declare it).
 17. **Comments** citing #8268, Step 2.x, A11/A12 review rounds or QA are dropped (R11).
+18. **`scheduler` in `optionalRequires`** of `availability/index.ts`, with the capability label `availability.optionalRequires.scheduler` in five locales (+ compat copies): `yarn check:module-coupling --fail` reported `R1:availability:scheduler` for `lib/scheduling.ts` (the card's coupling rule).
 
 ## Audit findings carried here (pre-implement-2026-08-14-availability-contract-release-5.md)
 
