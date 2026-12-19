@@ -111,7 +111,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       return { externalMessageId: '', status: 'failed', error: message }
     }
     const meta = (native.metadata ?? {}) as Record<string, unknown>
-    const to = Array.isArray(meta.to) ? (meta.to as string[]) : []
+    const to = Array.isArray(meta.to) ? (meta.to as string[]).map(sanitizeHeaderValue) : []
     if (to.length === 0) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires at least one recipient' }
     }
@@ -137,14 +137,14 @@ class ImapChannelAdapter implements ChannelAdapter {
       result = await smtp.send(credentialsToSmtpConnection(credentials), {
         from: credentials.fromAddress,
         to,
-        cc: Array.isArray(meta.cc) ? (meta.cc as string[]) : undefined,
-        bcc: Array.isArray(meta.bcc) ? (meta.bcc as string[]) : undefined,
-        subject: typeof meta.subject === 'string' ? (meta.subject as string) : undefined,
+        cc: Array.isArray(meta.cc) ? (meta.cc as string[]).map(sanitizeHeaderValue) : undefined,
+        bcc: Array.isArray(meta.bcc) ? (meta.bcc as string[]).map(sanitizeHeaderValue) : undefined,
+        subject: typeof meta.subject === 'string' ? sanitizeHeaderValue(meta.subject) : undefined,
         text: native.content.text,
         html: native.content.html,
-        inReplyTo: typeof meta.inReplyTo === 'string' ? (meta.inReplyTo as string) : undefined,
-        references: Array.isArray(meta.references) ? (meta.references as string[]) : undefined,
-        messageId: typeof meta.messageId === 'string' ? (meta.messageId as string) : undefined,
+        inReplyTo: typeof meta.inReplyTo === 'string' ? sanitizeHeaderValue(meta.inReplyTo) : undefined,
+        references: Array.isArray(meta.references) ? (meta.references as string[]).map(sanitizeHeaderValue) : undefined,
+        messageId: typeof meta.messageId === 'string' ? sanitizeHeaderValue(meta.messageId) : undefined,
         attachments,
       })
     } catch (error) {
