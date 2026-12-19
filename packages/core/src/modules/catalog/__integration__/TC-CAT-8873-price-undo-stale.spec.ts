@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
+import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectOperation, skipIfUndoTestsDisabled, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 
 export const integrationMeta = { dependsOnModules: ['catalog', 'audit_logs'] }
@@ -116,16 +117,19 @@ test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => 
 
   test('refuses update-price undo with 409 after a later edit or deletion', async ({ request }) => {
     const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
-    let token: string | null = null
+    let actorAToken: string | null = null
+    let actorBToken: string | null = null
     let productId: string | null = null
     let priceKindId: string | null = null
 
     try {
-      token = await getAuthToken(request, 'admin')
+      actorAToken = await getAuthToken(request, 'admin')
+      actorBToken = await getAuthToken(request, 'superadmin')
+      const { organizationId } = getTokenContext(actorAToken)
       priceKindId = (
         await createEntity(
           request,
-          token,
+          actorAToken,
           '/api/catalog/price-kinds',
           { title: `QA 8873 Upd ${stamp}`, code: `qa_8873u_${stamp}`, displayMode: 'including-tax', currencyCode: 'USD' },
           'price kind',
@@ -134,7 +138,7 @@ test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => 
       productId = (
         await createEntity(
           request,
-          token,
+          actorAToken,
           '/api/catalog/products',
           { title: `QA 8873 Upd Prod ${stamp}`, sku: `QA-8873U-${stamp}`, description: DESCRIPTION },
           'product',
@@ -142,38 +146,44 @@ test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => 
       ).id
       const price = await createEntity(
         request,
-        token,
+        actorAToken,
         '/api/catalog/prices',
         { productId, priceKindId, currencyCode: 'USD', minQuantity: 1, unitPriceGross: 10 },
         'price',
       )
 
       const firstUpdate = await apiRequest(request, 'PUT', '/api/catalog/prices', {
-        token,
+        token: actorAToken,
         data: { id: price.id, productId, unitPriceGross: 20 },
       })
       expect(firstUpdate.status()).toBe(200)
       const firstOp = expectOperation(firstUpdate, 'first catalog.prices.update')
 
-      const secondUpdate = await apiRequest(request, 'PUT', '/api/catalog/prices', {
-        token,
+      const secondUpdate = await apiRequestWithSelectedOrg(request, 'PUT', '/api/catalog/prices', {
+        token: actorBToken,
+        selectedOrgId: organizationId,
         data: { id: price.id, productId, unitPriceGross: 30 },
       })
       expect(secondUpdate.status()).toBe(200)
 
-      const staleUndo = await undoByToken(request, token, firstOp.undoToken)
+      const staleUndo = await undoByToken(request, actorAToken, firstOp.undoToken)
       expect(staleUndo.status(), 'stale price update undo must return 409').toBe(409)
       expect((await readJsonSafe<{ code?: string }>(staleUndo))?.code).toBe('catalog.prices.errors.undoStale')
 
-      const deleteRes = await apiRequest(request, 'DELETE', `/api/catalog/prices?id=${encodeURIComponent(price.id)}`, { token })
+      const deleteRes = await apiRequestWithSelectedOrg(
+        request,
+        'DELETE',
+        `/api/catalog/prices?id=${encodeURIComponent(price.id)}`,
+        { token: actorBToken, selectedOrgId: organizationId },
+      )
       expect(deleteRes.status()).toBe(200)
 
-      const removedUndo = await undoByToken(request, token, firstOp.undoToken)
+      const removedUndo = await undoByToken(request, actorAToken, firstOp.undoToken)
       expect(removedUndo.status(), 'update undo on removed price must return 409').toBe(409)
       expect((await readJsonSafe<{ code?: string }>(removedUndo))?.code).toBe('catalog.prices.errors.undoRemoved')
-      expect((await listProductPrices(request, token, productId)).find((row) => row.id === price.id)).toBeUndefined()
+      expect((await listProductPrices(request, actorAToken, productId)).find((row) => row.id === price.id)).toBeUndefined()
     } finally {
-      await cleanupFixtures(request, token, productId, priceKindId)
+      await cleanupFixtures(request, actorAToken, productId, priceKindId)
     }
   })
 })
