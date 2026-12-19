@@ -24,7 +24,6 @@ const { GET, metadata, openApi } = makeDashboardWidgetRoute({
   cacheId: 'sales:new-orders',
   cacheTags: ['widget-data:sales:orders'],
   feature: 'sales.widgets.new-orders',
-  documentViewFeature: 'sales.orders.view',
   itemSchema: orderItemSchema,
   errorPrefix: 'sales.widgets.newOrders',
   openApi: {
@@ -48,5 +47,7 @@ const { GET, metadata, openApi } = makeDashboardWidgetRoute({
     createdAt: order.createdAt ? (order.createdAt as Date).toISOString() : new Date().toISOString(),
   }),
 })
+
+metadata.GET.requireFeatures.push('sales.orders.view')
 
 export { GET, metadata, openApi }

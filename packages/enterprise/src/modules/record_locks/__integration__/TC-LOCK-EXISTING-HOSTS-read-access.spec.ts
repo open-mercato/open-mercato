@@ -1,6 +1,5 @@
 import { createOrganizationFixture, createRoleFixture, createUserFixture, setRoleAclFeatures, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createQueue } from '@open-mercato/queue'
-import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { getRecordLockSettings, saveRecordLockSettings } from './helpers/recordLocks'
@@ -9,6 +8,8 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { getTokenContext, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+
+const eventScopeProvenanceVersion = 1
 
 export const integrationMeta = { dependsOnModules: ['record_locks', 'staff', 'business_rules', 'data_sync', 'resources', 'dictionaries', 'notifications'] }
 

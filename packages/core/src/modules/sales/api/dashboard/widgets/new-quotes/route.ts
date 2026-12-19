@@ -25,7 +25,6 @@ const { GET, metadata, openApi } = makeDashboardWidgetRoute({
   cacheId: 'sales:new-quotes',
   cacheTags: ['widget-data:sales:quotes'],
   feature: 'sales.widgets.new-quotes',
-  documentViewFeature: 'sales.quotes.view',
   itemSchema: quoteItemSchema,
   errorPrefix: 'sales.widgets.newQuotes',
   openApi: {
@@ -50,5 +49,7 @@ const { GET, metadata, openApi } = makeDashboardWidgetRoute({
     convertedOrderId: (quote.convertedOrderId as string) ?? null,
   }),
 })
+
+metadata.GET.requireFeatures.push('sales.quotes.view')
 
 export { GET, metadata, openApi }

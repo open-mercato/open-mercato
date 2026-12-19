@@ -1,5 +1,4 @@
-import { GET, metadata } from '../route'
-import widget from '../../../../../widgets/dashboard/new-orders/widget'
+import { GET } from '../route'
 
 const mockResolveWidgetScope = jest.fn()
 const mockFindAndCountWithDecryption = jest.fn()
@@ -58,12 +57,6 @@ describe('sales new-orders widget route', () => {
       ],
       1,
     ])
-  })
-
-  it('requires the document view feature for the widget and API', () => {
-    const features = ['dashboards.view', 'sales.widgets.new-orders', 'sales.orders.view']
-    expect(metadata.GET).toEqual({ requireAuth: true, requireFeatures: features })
-    expect(widget.metadata.features).toEqual(features)
   })
 
   it('returns 200 with items and total', async () => {

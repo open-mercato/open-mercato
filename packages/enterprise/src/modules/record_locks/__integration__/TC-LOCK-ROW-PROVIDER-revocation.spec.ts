@@ -7,13 +7,14 @@ import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/au
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { createQueue } from '@open-mercato/queue'
-import { eventScopeProvenanceVersion } from '@open-mercato/shared/lib/events/organization-scope'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createDealFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getRecordLockSettings, saveRecordLockSettings } from './helpers/recordLocks'
+
+const eventScopeProvenanceVersion = 1
 
 export const integrationMeta = { dependsOnModules: ['record_locks', 'customers', 'notifications'] }
 
