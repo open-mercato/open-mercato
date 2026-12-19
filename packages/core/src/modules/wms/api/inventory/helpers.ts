@@ -24,6 +24,7 @@ type ExecuteWmsCustomPostRouteOptions<TInput, TResult> = {
   request: Request
   routePath: string
   inputSchema: z.ZodType<TInput>
+  stampAuthenticatedActor?: boolean
   commandId: string
   describeResource: (input: TInput) => ResourceDescriptor
   mapSuccess: (result: TResult) => Record<string, unknown>
@@ -86,7 +87,11 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
       organizationId,
     }
     const parsed = options.inputSchema.parse(scopedBody)
-    const resource = options.describeResource(parsed)
+    const actorFields = options.stampAuthenticatedActor
+      ? { performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
+      : null
+    const mutationPayload = actorFields ? { ...parsed, ...actorFields } : parsed
+    const resource = options.describeResource(mutationPayload)
     const guardResult = await runRouteMutationGuards({
       container,
       req: options.request,
@@ -99,13 +104,14 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
         resourceKind: resource.resourceKind,
         resourceId: resource.resourceId,
         operation: 'custom',
-        mutationPayload: parsed as Record<string, unknown>,
+        mutationPayload: mutationPayload as Record<string, unknown>,
       },
     })
     if (!guardResult.ok) {
       return NextResponse.json(guardResult.errorBody, { status: guardResult.errorStatus })
     }
-    const commandInput = (guardResult.modifiedPayload as TInput | undefined) ?? parsed
+    const guardedInput = (guardResult.modifiedPayload as TInput | undefined) ?? mutationPayload
+    const commandInput = actorFields ? { ...guardedInput, ...actorFields } : guardedInput
     const commandBus = container.resolve('commandBus') as CommandBus
     const execution = await commandBus.execute<TInput, TResult>(options.commandId, {
       input: commandInput,
