@@ -136,6 +136,10 @@ Keep the avatar footprint at `xl` for companies and `lg` for people. When a wrap
 
 `acl.ts`, `ce.ts`, `di.ts`, `events.ts`, `index.ts`, `notifications.ts`, `search.ts`, `setup.ts`, `analytics.ts`, `vector.ts`
 
+## CLI Commands
+
+- `mercato customers seed-perf` — deterministic performance-test dataset seeder (`lib/perfSeed/`), intended for dedicated test tenants (refuses non-empty tenants unless `--allow-non-empty` or `--resume` is passed). It bulk-inserts encrypted rows via `TenantDataEncryptionService` and never reindexes, so run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards; the first alone leaves most entity types without `entity_indexes` rows and search tokens.
+
 ## AI Agents in This Module
 
 This module is the reference implementation for the AI framework. Copy `ai-agents.ts` + `ai-tools.ts` when adding AI agents to other modules. See `/framework/ai-assistant/agents` for the full guide.

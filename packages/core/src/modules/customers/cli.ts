@@ -45,6 +45,7 @@ import {
   CUSTOMER_INTERACTION_TODO_ADAPTER_SOURCE,
 } from './lib/interactionCompatibility'
 import { CUSTOMER_CUSTOM_FIELD_SETS } from './customFieldDefaults'
+import { runPerfSeed } from './lib/perfSeed/run'
 import {
   ENTITY_STATUS_DEFAULTS,
   ENTITY_SOURCE_DEFAULTS,
@@ -2863,6 +2864,23 @@ const seedStressTest: ModuleCli = {
   },
 }
 
+const seedPerf: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      seedDictionaries: async (em, scope) => {
+        await seedCustomerDictionaries(em, scope)
+        await em.flush()
+      },
+      ensureCustomFieldDefinitions: (em, tenantId) => ensureCustomerCustomFieldDefinitions(em, tenantId),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
 async function seedDefaultPipeline(em: EntityManager, { tenantId, organizationId }: SeedArgs): Promise<void> {
   const existing = await em.findOne(CustomerPipeline, { tenantId, organizationId, isDefault: true })
   if (existing) return
@@ -3232,7 +3250,7 @@ const lookupHashBackfill: ModuleCli = {
   },
 }
 
-const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, interactionsBackfill, phoneDigestBackfill, lookupHashBackfill]
+const customersCliCommands = [seedDictionaries, seedExamples, seedStressTest, seedPerf, interactionsBackfill, phoneDigestBackfill, lookupHashBackfill]
 
 export default customersCliCommands
 export async function ensureCustomerCustomFieldDefinitions(
