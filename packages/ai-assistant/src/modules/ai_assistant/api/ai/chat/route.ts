@@ -181,7 +181,11 @@ export const openApi: OpenApiRouteDoc = {
             '`baseurl_not_allowlisted` (the requested or selected saved base URL is outside the allowlist).',
         },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
+        {
+          status: 403,
+          description:
+            'Caller lacks agent-level or tool-level required features, or attempted to post to a conversation owned by another user (`code: "conversation_read_only"`).',
+        },
         { status: 404, description: 'Unknown agent id.' },
         { status: 409, description: 'Agent/tool/execution-mode policy violation.' },
         { status: 500, description: 'Internal runtime failure.' },
@@ -697,6 +701,9 @@ export async function POST(req: NextRequest): Promise<Response> {
     } catch (error) {
       if (error instanceof Error && error.name === 'AiChatConversationOrgNotFoundError') {
         return jsonError(400, error.message, 'organization_not_found')
+      }
+      if (error instanceof Error && error.name === 'AiChatConversationAccessError') {
+        return jsonError(403, error.message, 'conversation_read_only')
       }
       logger.error('AI Chat Agent — Failed to persist user message', { err: error })
     }

@@ -1418,6 +1418,7 @@
   "customers.deals.kanban.filter.apply": "적용",
   "customers.deals.kanban.filter.aria.chip": "{label}(으)로 필터링",
   "customers.deals.kanban.filter.cancel": "취소",
+  "customers.deals.kanban.filter.dateRange.applied": "범위 설정됨",
   "customers.deals.kanban.filter.clear": "지우기",
   "customers.deals.kanban.filter.close": "닫기",
   "customers.deals.kanban.filter.close.title": "필터 · 예상 마감일",

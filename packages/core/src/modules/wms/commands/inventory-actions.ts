@@ -767,7 +767,7 @@ async function resolveReservationStrategy(
   input: InventoryReservationCreateInput,
   scope: Scope,
 ): Promise<InventoryStrategy> {
-  const profile = await loadProfileForVariant(em, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(em, ctx, input.catalogVariantId, scope)
   return resolveReservationStrategyFromProfile(profile, input.strategy)
 }
 
@@ -895,13 +895,14 @@ async function upsertBalanceBucket(
   scope: Scope,
   input: BalanceBucketInput,
   moveSource?: InventoryBalance,
+  beforeCreate?: () => Promise<void>,
 ): Promise<{ balance: InventoryBalance; created: boolean }> {
   const existing = await lockBalanceBucket(em, scope, input)
   if (existing) return { balance: existing, created: false }
-  return { balance: await createBalanceBucket(em, scope, input, moveSource), created: true }
+  return { balance: await createBalanceBucket(em, scope, input, moveSource, beforeCreate), created: true }
 }
 
-async function createBalanceBucket(em: EntityManager, scope: Scope, input: BalanceBucketInput, moveSource?: InventoryBalance): Promise<InventoryBalance> {
+async function createBalanceBucket(em: EntityManager, scope: Scope, input: BalanceBucketInput, moveSource?: InventoryBalance, beforeCreate?: () => Promise<void>): Promise<InventoryBalance> {
   if (!moveSource && !(await loadScopedCatalogProductId(em, input.catalogVariantId, scope))) {
     const { t } = await resolveTranslations()
     throw new CrudHttpError(422, { error: t('wms.backend.inventory.import.validation.catalog_variant_not_found') })
@@ -924,6 +925,7 @@ async function createBalanceBucket(em: EntityManager, scope: Scope, input: Balan
       throw new CrudHttpError(422, { error: 'invalid_lot' })
     }
   }
+  await beforeCreate?.()
   const balance = em.create(InventoryBalance, {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -1124,9 +1126,14 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       await requireWarehouse(trx, ctx, input.warehouseId, scope)
+      if (input.requiredQuantity !== undefined) {
+        const demandKey = ['wms:inventory-reservation-demand', scope.organizationId, input.sourceType, input.sourceId, input.catalogVariantId].join(':').toLowerCase()
+        await trx.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [demandKey])
+      }
       const reservationIdempotencyKey = buildReservationIdempotencyKey({
         sourceType: input.sourceType,
         sourceId: input.sourceId,
+        priorReservationCount: input.priorReservationCount,
         catalogVariantId: input.catalogVariantId,
         warehouseId: input.warehouseId,
         quantity: input.quantity,
@@ -1154,6 +1161,18 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           idempotentReplay: true,
         }
       }
+      let effectiveQuantity = input.quantity
+      if (input.requiredQuantity !== undefined) {
+        const active = await findWithDecryption(trx, InventoryReservation, {
+          ...scope, sourceType: input.sourceType, sourceId: input.sourceId,
+          catalogVariantId: input.catalogVariantId, status: 'active', deletedAt: null,
+        }, undefined, scope)
+        const reserved = active.reduce((total, row) => total + toNumber(row.quantity), 0)
+        effectiveQuantity = Math.min(input.quantity, input.requiredQuantity - reserved)
+        if (effectiveQuantity <= 0.000001) {
+          throw new CrudHttpError(409, { error: 'reservation_demand_already_covered' })
+        }
+      }
       const strategy = await resolveReservationStrategy(trx, ctx, input, scope)
       const balances = await listCandidateBalances(trx, ctx, input, scope)
       const receiptMap = await loadReceivedAtByBucket(trx, balances, scope)
@@ -1165,7 +1184,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         strategy,
         receiptMap,
       )
-      let remaining = input.quantity
+      let remaining = effectiveQuantity
       const buckets: AllocationBucket[] = []
       const touchedBalances: InventoryBalance[] = []
       for (const balance of ordered) {
@@ -1211,7 +1230,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           catalogVariantId: input.catalogVariantId,
           lot: buckets.length === 1 && buckets[0].lotId ? trx.getReference(InventoryLot, buckets[0].lotId) : null,
           serialNumber: buckets.length === 1 ? buckets[0].serialNumber : null,
-          quantity: toNumericString(input.quantity),
+          quantity: toNumericString(effectiveQuantity),
           sourceType: input.sourceType,
           sourceId: input.sourceId,
           expiresAt: input.expiresAt ?? null,
@@ -1245,7 +1264,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
           organizationId: scope.organizationId,
           warehouseId: input.warehouseId,
           catalogVariantId: input.catalogVariantId,
-          quantity: input.quantity,
+          quantity: effectiveQuantity,
           reservationEntity: raced,
           touchedBalances: [] as InventoryBalance[],
           idempotentReplay: true,
@@ -1258,7 +1277,7 @@ const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, R
         organizationId: scope.organizationId,
         warehouseId: input.warehouseId,
         catalogVariantId: input.catalogVariantId,
-        quantity: input.quantity,
+        quantity: effectiveQuantity,
         reservationEntity: reservation,
         touchedBalances,
         idempotentReplay: false,
@@ -1324,46 +1343,41 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
       const metadata = extractReservationMetadata(reservation)
       const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
       const allocationState = metadata.allocationState ?? 'reserved'
-      const touchedBalances: InventoryBalance[] = []
-      for (const bucket of buckets) {
-        const balance = await findReservationBucketBalance(
-          trx,
-          scope,
-          reservation,
-          bucket,
-        )
-        if (!balance) continue
-        if (allocationState === 'allocated') {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityAllocated',
-            toNumber(balance.quantityAllocated) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        } else {
-          enforceNonNegativeBalance(
-            balance,
-            'quantityReserved',
-            toNumber(balance.quantityReserved) - bucket.quantity,
-            reservation.id,
-            scope,
-          )
-        }
-        touchedBalances.push(balance)
+      if (input.rejectIfAllocated && allocationState === 'allocated') {
+        throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
       }
-      reservation.status = 'released'
-      reservation.metadata = {
-        ...metadata,
-        releasedReason: input.reason,
-        releasedAt: new Date().toISOString(),
+      const total = toNumber(reservation.quantity)
+      const releaseQuantity = input.quantity ?? total
+      if (releaseQuantity > total + 0.000001) throw new CrudHttpError(422, { error: 'invalid_release_quantity' })
+      const touchedBalances: InventoryBalance[] = []
+      const kept: AllocationBucket[] = []
+      let remaining = releaseQuantity
+      for (const bucket of [...buckets].reverse()) {
+        const released = Math.min(bucket.quantity, remaining)
+        if (released > 0) {
+          const balance = await findReservationBucketBalance(trx, scope, reservation, bucket)
+          if (balance) {
+            const field = allocationState === 'allocated' ? 'quantityAllocated' : 'quantityReserved'
+            enforceNonNegativeBalance(balance, field, toNumber(balance[field]) - released, reservation.id, scope)
+            touchedBalances.push(balance)
+          }
+          remaining -= released
+        }
+        if (bucket.quantity - released > 0.000001) kept.unshift({ ...bucket, quantity: bucket.quantity - released })
+      }
+      if (releaseQuantity < total - 0.000001) {
+        reservation.quantity = toNumericString(total - releaseQuantity)
+        reservation.metadata = { ...metadata, allocatedBuckets: kept, lastTrimmedReason: input.reason, lastTrimmedAt: new Date().toISOString() }
+      } else {
+        reservation.status = 'released'
+        reservation.metadata = { ...metadata, releasedReason: input.reason, releasedAt: new Date().toISOString() }
       }
       await trx.flush()
       return {
         reservationId: reservation.id,
         warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
         catalogVariantId: reservation.catalogVariantId,
-        quantity: reservation.quantity,
+        quantity: toNumericString(releaseQuantity),
         tenantId: reservation.tenantId,
         organizationId: reservation.organizationId,
         reservationEntity: reservation,
@@ -1541,13 +1555,20 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
       if (input.lotId) {
         await requireLot(trx, ctx, input.lotId, scope, input.catalogVariantId)
       }
+      const checkTracking = async () => {
+        const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+        enforceInventoryTrackingRequirements(profile, {
+          lotId: input.lotId ?? null,
+          serialNumber: input.serialNumber ?? null,
+        })
+      }
       const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
         warehouseId: input.warehouseId,
         locationId: input.locationId,
         catalogVariantId: input.catalogVariantId,
         lotId: input.lotId,
         serialNumber: input.serialNumber,
-      })
+      }, undefined, checkTracking)
       const delta = input.delta
       const performedAt = input.performedAt ?? new Date()
       const movementInput: MovementMutationInput = {
@@ -1594,6 +1615,7 @@ const adjustInventoryCommand: CommandHandler<InventoryAdjustInput, { movementId:
           idempotentReplay: true,
         }
       }
+      if (!balanceWasNew && delta > 0) await checkTracking()
       if (delta < 0 && getAvailableQuantity(balance) < Math.abs(delta) - 0.000001) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
@@ -1715,12 +1737,8 @@ export async function applyInventoryReceiveInTransaction(
   if (locationWarehouseId !== input.warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
   }
-  const profile = await loadProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+  const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
   const resolvedLotId = await resolveReceiveLotId(trx, ctx, scope, input)
-  enforceInventoryTrackingRequirements(profile, {
-    lotId: resolvedLotId ?? null,
-    serialNumber: input.serialNumber ?? null,
-  })
   const { balance, created: balanceWasNew } = await upsertBalanceBucket(trx, scope, {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
@@ -1779,6 +1797,10 @@ export async function applyInventoryReceiveInTransaction(
       idempotentReplay: true,
     }
   }
+  enforceInventoryTrackingRequirements(profile, {
+    lotId: resolvedLotId ?? null,
+    serialNumber: input.serialNumber ?? null,
+  })
   // Persist movement before bumping balance so a unique-constraint replay cannot
   // leave an inflated on-hand and still report idempotentReplay: false.
   const { movement, idempotentReplay } = await persistMovementWithIdempotency(trx, scope, movementInput)
@@ -2168,8 +2190,15 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
       if (input.expectedOnHand !== undefined && input.expectedOnHand !== currentOnHand) {
         throw new CrudHttpError(409, { error: 'stale_balance', currentOnHand })
       }
-      const balance = existingBalance ?? await createBalanceBucket(trx, scope, input)
       const delta = input.countedQuantity - toNumber(currentOnHand)
+      if (!existingBalance || delta > 0) {
+        const profile = await loadEffectiveProfileForVariant(trx, ctx, input.catalogVariantId, scope)
+        enforceInventoryTrackingRequirements(profile, {
+          lotId: input.lotId ?? null,
+          serialNumber: input.serialNumber ?? null,
+        })
+      }
+      const balance = existingBalance ?? await createBalanceBucket(trx, scope, input)
       const performedAt = input.performedAt ?? new Date()
       const receivedAt = await resolveReceivedAtForBalance(trx, balance, scope, performedAt)
       const movementInput: MovementMutationInput = {

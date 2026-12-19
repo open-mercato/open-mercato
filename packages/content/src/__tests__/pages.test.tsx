@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { render, screen, within } from '@testing-library/react'
+import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
 import PrivacyPage from '../modules/content/frontend/privacy/page'
 import TermsPage from '../modules/content/frontend/terms/page'
 
@@ -32,8 +33,8 @@ jest.mock('next/link', () => {
 jest.mock('next/image', () => (props: any) => <img alt={props.alt} {...props} />)
 
 describe('PrivacyPage', () => {
-  beforeEach(() => {
-    render(<PrivacyPage />)
+  beforeEach(async () => {
+    render(await PrivacyPage())
   })
 
   it('renders "Privacy Policy" as the page title', () => {
@@ -80,8 +81,8 @@ describe('PrivacyPage', () => {
 })
 
 describe('TermsPage', () => {
-  beforeEach(() => {
-    render(<TermsPage />)
+  beforeEach(async () => {
+    render(await TermsPage())
   })
 
   it('renders "Terms of Service" as the page title', () => {
@@ -112,4 +113,13 @@ describe('TermsPage', () => {
     const privacyLinks = within(article!).getAllByRole('link').filter((link) => link.getAttribute('href') === '/privacy')
     expect(privacyLinks.length).toBeGreaterThan(0)
   })
+})
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromCookies: jest.fn(async () => null) }))
+
+it.each([PrivacyPage, TermsPage])('replaces login links with the signed-in account on legal pages', async (page) => {
+  jest.mocked(getAuthFromCookies).mockResolvedValueOnce({ sub: 'user' } as Awaited<ReturnType<typeof getAuthFromCookies>>)
+  render(await page())
+  expect(screen.queryAllByRole('link', { name: 'Login' })).toHaveLength(0)
+  expect(screen.getByRole('button', { name: 'Account' })).toBeTruthy()
 })

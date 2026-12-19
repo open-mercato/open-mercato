@@ -809,6 +809,7 @@
   "agent_orchestrator.evalRuns.verdict.failed": "Fail",
   "agent_orchestrator.evalRuns.verdict.passed": "Pass",
   "agent_orchestrator.evalRuns.verdict.skipped": "Omitida",
+  "agent_orchestrator.facts.deal": "Oportunidad",
   "agent_orchestrator.files.contextEstimate": "Estimación de contexto",
   "agent_orchestrator.files.copied": "Archivo copiado al portapapeles.",
   "agent_orchestrator.files.copy": "Copiar",

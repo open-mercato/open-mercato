@@ -809,6 +809,7 @@
   "agent_orchestrator.evalRuns.verdict.failed": "Fail",
   "agent_orchestrator.evalRuns.verdict.passed": "Pass",
   "agent_orchestrator.evalRuns.verdict.skipped": "건너뜀",
+  "agent_orchestrator.facts.deal": "거래",
   "agent_orchestrator.files.contextEstimate": "컨텍스트 추정치",
   "agent_orchestrator.files.copied": "파일을 클립보드에 복사했습니다.",
   "agent_orchestrator.files.copy": "Copy",

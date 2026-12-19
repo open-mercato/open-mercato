@@ -238,6 +238,22 @@ describe('normalizeFilters $or clause grouping', () => {
     expect(withoutGroup).toEqual(['is_enabled'])
     expect(withGroup.sort()).toEqual(['a', 'b'])
   })
+
+  test.each([
+    { $or: [{}, { status: 'open' }] },
+    { $or: [{ status: 'open' }, {}] },
+    { $or: [{ $and: [] }, { status: 'open' }] },
+    { $and: [{ $or: [{}, { status: 'open' }] }] },
+    { $or: [{}, { status: 'open' }, { priority: 'high' }] },
+  ])('absorbs an unconstrained OR alternative in %j', (filters) => {
+    expect(normalizeFilters(filters)).toEqual([])
+  })
+
+  test('retains the independent AND filter when an OR alternative is unconstrained', () => {
+    expect(normalizeFilters({ priority: 'high', $or: [{}, { status: 'open' }] })).toEqual([
+      { field: 'priority', op: 'eq', value: 'high' },
+    ])
+  })
 })
 
 describe('BasicQueryEngine — null equality', () => {

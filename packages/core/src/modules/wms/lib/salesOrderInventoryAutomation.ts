@@ -177,21 +177,29 @@ async function loadOrderLinesViaQueryEngine(
   scope: Scope,
 ): Promise<SalesOrderLineRow[]> {
   const queryEngine = ctx.resolve<QueryEngine>('queryEngine')
-  const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    filters: { order_id: { $eq: orderId } },
-    fields: ['id', 'kind', 'product_variant_id', 'quantity', 'line_number'],
-    sort: [{ field: 'line_number', dir: 'asc' as never }],
-    page: { page: 1, pageSize: 1000 },
-  })
-  return result.items
+  const lines: SalesOrderLineRow[] = []
+  let page = 1
+  for (;;) {
+    const result = await queryEngine.query<SalesOrderLineRow>(E.sales.sales_order_line, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      filters: { order_id: { $eq: orderId } },
+      fields: ['id', 'kind', 'product_variant_id', 'quantity', 'line_number'],
+      sort: [{ field: 'line_number', dir: 'asc' as never }],
+      page: { page, pageSize: 100 },
+    })
+    lines.push(...result.items)
+    if (result.items.length < 100) break
+    page += 1
+  }
+  return lines
 }
 
-async function loadActiveReservations(
+async function loadOrderReservations(
   em: EntityManager,
   orderId: string,
   scope: Scope,
+  activeOnly = true,
 ): Promise<InventoryReservation[]> {
   return findWithDecryption(
     em,
@@ -199,7 +207,7 @@ async function loadActiveReservations(
     {
       sourceType: 'order',
       sourceId: orderId,
-      status: 'active',
+      ...(activeOnly ? { status: 'active' as const } : {}),
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       deletedAt: null,
@@ -307,10 +315,11 @@ export async function reserveInventoryForConfirmedOrder(
   const orderId = order.id
   const orderNumber = typeof order.order_number === 'string' ? order.order_number : null
 
-  const [lines, activeReservations] = await Promise.all([
+  const [lines, history] = await Promise.all([
     loadOrderLinesViaQueryEngine(ctx, orderId, scope),
-    loadActiveReservations(em, orderId, scope),
+    loadOrderReservations(em, orderId, scope, false),
   ])
+  const activeReservations = history.filter((row) => row.status === 'active')
   const requiredByVariant = buildRequiredQuantityByVariant(lines)
   if (requiredByVariant.size === 0) return
 
@@ -325,6 +334,7 @@ export async function reserveInventoryForConfirmedOrder(
   const shortfalls: ReservationShortfallLine[] = []
 
   for (const [variantId, requiredQuantity] of requiredByVariant.entries()) {
+    let priorReservationCount = history.filter((row) => row.catalogVariantId === variantId).length
     let remainingQuantity = requiredQuantity - (reservedByVariant.get(variantId) ?? 0)
     if (remainingQuantity <= 0) continue
 
@@ -353,6 +363,8 @@ export async function reserveInventoryForConfirmedOrder(
             warehouseId: bucket.warehouseId,
             catalogVariantId: variantId,
             quantity: reserveQuantity,
+            priorReservationCount,
+            requiredQuantity,
             sourceType: 'order',
             sourceId: orderId,
             metadata: {
@@ -365,11 +377,13 @@ export async function reserveInventoryForConfirmedOrder(
           ctx: commandCtx,
         })
 
+        priorReservationCount += 1
         remainingQuantity -= reserveQuantity
         reservedForVariant += reserveQuantity
         bucket.available -= reserveQuantity
       }
     } catch (error) {
+      if (error instanceof CrudHttpError && error.body?.error === 'reservation_demand_already_covered') continue
       if (!isInsufficientStockError(error)) throw error
     }
 
@@ -531,7 +545,7 @@ export async function releaseInventoryForCancelledOrder(
   const em = ctx.resolve<EntityManager>('em').fork()
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const commandCtx = buildCommandContext(ctx, scope)
-  const activeReservations = await loadActiveReservations(em, payload.orderId, scope)
+  const activeReservations = await loadOrderReservations(em, payload.orderId, scope)
 
   for (const reservation of activeReservations) {
     try {
@@ -561,6 +575,78 @@ export async function releaseInventoryForCancelledOrder(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       }).catch(() => undefined)
+    }
+  }
+}
+
+function isAllocatedReservation(reservation: InventoryReservation): boolean {
+  const metadata = reservation.metadata
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+  return (metadata as { allocationState?: unknown }).allocationState === 'allocated'
+}
+
+export async function reconcileInventoryForUpdatedOrder(payload: SalesOrderLifecyclePayload, ctx: EventContext) {
+  const { orderId, tenantId, organizationId } = payload
+  if (!orderId || !tenantId || !organizationId || !(await isInventoryAutomationEnabled(ctx, tenantId))) return
+  const scope = { tenantId, organizationId }
+  const em = ctx.resolve<EntityManager>('em').fork()
+  const activeReservations = await loadOrderReservations(em, orderId, scope)
+  if (activeReservations.length === 0) return
+
+  const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+  if (!order || typeof order.id !== 'string') return
+  if (!isReservableOrderStatus(order.status, order.fulfillment_status)) return
+
+  const lines = await loadOrderLinesViaQueryEngine(ctx, orderId, scope)
+  const requiredByVariant = buildRequiredQuantityByVariant(lines)
+  const reservedByVariant = buildReservedQuantityByVariant(activeReservations)
+  const allocatedVariantIds = new Set(
+    activeReservations.filter(isAllocatedReservation).map((reservation) => reservation.catalogVariantId),
+  )
+  const excessByVariant = new Map<string, number>()
+  for (const [variantId, reservedQuantity] of reservedByVariant.entries()) {
+    if (allocatedVariantIds.has(variantId)) continue
+    const excess = reservedQuantity - (requiredByVariant.get(variantId) ?? 0)
+    if (excess > 0.000001) excessByVariant.set(variantId, excess)
+  }
+  if (excessByVariant.size === 0) return
+
+  const commandBus = ctx.resolve<CommandBus>('commandBus')
+  const commandCtx = buildCommandContext(ctx, scope)
+  /**
+   * Trim each over-reserved reservation down to exactly what the order still needs instead
+   * of releasing it in full and re-reserving the remainder: a full release would drop the
+   * still-needed stock for the moment between the release and the replacement reservation,
+   * during which another order (or a picker allocating this very reservation) could take it.
+   * Passing `rejectIfAllocated` makes the release command recheck allocation state under the
+   * same lock it takes on the reservation row, so a reservation that gets allocated in that
+   * window is left alone rather than released.
+   */
+  for (const reservation of activeReservations) {
+    const excessRemaining = excessByVariant.get(reservation.catalogVariantId) ?? 0
+    if (excessRemaining <= 0.000001) continue
+
+    const reservationQuantity = toNumber(reservation.quantity)
+    const trimQuantity = Math.min(reservationQuantity, excessRemaining)
+    try {
+      await commandBus.execute('wms.inventory.release', {
+        input: {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId: reservation.id,
+          reason: 'sales.order.lines_changed',
+          quantity: trimQuantity < reservationQuantity ? trimQuantity : undefined,
+          rejectIfAllocated: true,
+          metadata: {
+            automation: 'sales.document.totals.calculated',
+            orderId,
+          },
+        },
+        ctx: commandCtx,
+      })
+      excessByVariant.set(reservation.catalogVariantId, excessRemaining - trimQuantity)
+    } catch (error) {
+      if (!isInvalidReservationStateError(error) && !isBalanceIntegrityViolationError(error)) throw error
     }
   }
 }

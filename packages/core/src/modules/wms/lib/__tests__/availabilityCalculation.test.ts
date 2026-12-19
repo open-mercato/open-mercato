@@ -400,3 +400,17 @@ describe('computeAvailability — no policy service registered (availability eje
     expect(result.byItem['p2:v2'].canFulfil).toBe(true)
   })
 })
+
+describe('computeAvailability — location eligibility', () => {
+  it('ignores archived locations', async () => {
+    const { em, execute } = makeEm({ balanceRows: [{ catalog_variant_id: 'v1', aggregate_available: '5' }] })
+    const resolveMany = jest.fn().mockResolvedValue([overlay()])
+    await computeAvailability(em, makeContainer(resolveMany), makeQuery([
+      { catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 },
+    ]))
+    const balanceCall = execute.mock.calls.find(([sql]) => String(sql).includes('wms_inventory_balances'))
+    const balanceSql = String(balanceCall?.[0] ?? '').replace(/\s+/g, ' ')
+    expect(balanceSql).toContain('join wms_warehouse_locations loc on loc.id = b.location_id')
+    expect(balanceSql).toContain('loc.deleted_at is null')
+  })
+})

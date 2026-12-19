@@ -13,7 +13,7 @@ import pl from '../i18n/pl.json'
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: jest.fn() }))
-jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: () => null }))
+jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ extraActions }: { extraActions: React.ReactNode }) => <>{extraActions}</> }))
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({ RowActions: () => null }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('../backend/processes/definitions/TriggerEditor', () => ({ TriggerEditor: () => null }))
@@ -65,6 +65,15 @@ describe.each([['en', en], ['pl', pl]] as const)('ProcessDefinitionsPage load (%
   })
 
   afterEach(() => { jest.useRealTimers() })
+
+  it('returns to the existing list on Cancel', async () => {
+    renderWithProviders(<ProcessDefinitionsPage />, { locale, dict })
+    await act(async () => {})
+    act(() => screen.getByRole('button', { name: dict['agent_orchestrator.processDefinitions.actions.new'] }).click())
+    expect(screen.queryByRole('table')).toBeNull()
+    act(() => screen.getByRole('button', { name: 'ui.forms.actions.cancel' }).click())
+    expect(screen.getByRole('row').textContent).toBe(stored.name)
+  })
 
   it('contains transport rejection, retains rows through HTTP503, and recovers on200', async () => {
     const unhandled = jest.fn()

@@ -14,11 +14,13 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { notifyForbiddenAccess } from '@open-mercato/ui/backend/utils/api'
+import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useQueryClient } from '@tanstack/react-query'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -34,10 +36,53 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { TranslationManager } from '@open-mercato/core/modules/translations/components/TranslationManager'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('dictionaries').child({ component: 'DictionaryEntriesEditor' })
 
 type Entry = DictionaryEntryRecord
+
+function readForbiddenPermissionHints(error: unknown) {
+  if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 403) return null
+  const { requiredFeatures, requiredRoles } = error as { requiredFeatures?: unknown; requiredRoles?: unknown }
+  const features = Array.isArray(requiredFeatures) ? requiredFeatures.filter((feature) => typeof feature === 'string') : []
+  const roles = Array.isArray(requiredRoles) ? requiredRoles.filter((role) => typeof role === 'string') : []
+  return features.length || roles.length ? { requiredFeatures: features, requiredRoles: roles } : null
+}
+
+function writeDictionaryEntry(path: string, method: 'POST' | 'PATCH' | 'DELETE', body?: string) {
+  const headers: Record<string, string> = { 'x-om-forbidden-redirect': '0' }
+  if (body !== undefined) headers['content-type'] = 'application/json'
+  return apiCallOrThrow(path, { method, headers, body })
+}
+
+/**
+ * Message the server sent with a rejected write (for example a command interceptor or
+ * mutation guard answering 422 with `{ error }`), or `null` when the failure carries none.
+ * Only business rejections are trusted (403, 404, 409, 422). Other answers keep the localized
+ * flash message: a 5xx body holds a generic fallback, a 400 carries the untranslated
+ * "Invalid input" with zod `details`, and a 401 is handled by the session.
+ */
+const SERVER_MESSAGE_STATUSES = new Set([403, 404, 409, 422])
+
+function readServerRejectionMessage(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null
+  const { status, error, details } = err as { status?: unknown; error?: unknown; details?: unknown }
+  if (typeof status !== 'number' || !SERVER_MESSAGE_STATUSES.has(status)) return null
+  if (details !== undefined) return null
+  if (typeof error !== 'string') return null
+  const message = error.trim()
+  return message.length > 0 ? message : null
+}
+
+function flashDictionaryWriteError(error: unknown, fallback: string, requestScope: number) {
+  const permissionHints = readForbiddenPermissionHints(error)
+  if (permissionHints) {
+    if (requestScope === getCurrentOrganizationScopeVersion()) notifyForbiddenAccess(permissionHints)
+    return
+  }
+  flash(readServerRejectionMessage(error) ?? fallback, 'error')
+}
 
 type DictionaryEntriesEditorProps = {
   dictionaryId: string
@@ -147,6 +192,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
       return
     }
     setErrors({})
+    const requestScope = getCurrentOrganizationScopeVersion()
     setIsSaving(true)
     try {
       const payload = {
@@ -162,23 +208,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
           operation: () =>
             withScopedApiRequestHeaders(
               buildOptimisticLockHeader(expectedUpdatedAt),
-              async () => {
-                const call = await apiCall<Record<string, unknown>>(
-                  `/api/dictionaries/${dictionaryId}/entries/${entryId}`,
-                  {
-                    method: 'PATCH',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify(payload),
-                  },
-                )
-                if (!call.ok) {
-                  throw Object.assign(
-                    new Error(typeof call.result?.error === 'string' ? call.result.error : 'Failed to save dictionary entry'),
-                    { status: call.status, ...(call.result && typeof call.result === 'object' ? call.result : {}) },
-                  )
-                }
-                return call
-              },
+              () => writeDictionaryEntry(`/api/dictionaries/${dictionaryId}/entries/${entryId}`, 'PATCH', JSON.stringify(payload)),
             ),
           context: {
             formId: mutationContextId,
@@ -191,22 +221,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         flash(t('dictionaries.config.entries.success.update', 'Dictionary entry updated.'), 'success')
       } else {
         await runMutation({
-          operation: async () => {
-            const call = await apiCall<Record<string, unknown>>(
-              `/api/dictionaries/${dictionaryId}/entries`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(payload),
-              },
-            )
-            if (!call.ok) {
-              throw new Error(
-                typeof call.result?.error === 'string' ? call.result.error : 'Failed to create dictionary entry',
-              )
-            }
-            return call
-          },
+          operation: () => writeDictionaryEntry(`/api/dictionaries/${dictionaryId}/entries`, 'POST', JSON.stringify(payload)),
           context: {
             formId: mutationContextId,
             resourceKind: 'dictionaries.dictionary_entry',
@@ -227,7 +242,12 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         return
       }
       logger.error('Failed to save dictionary entry', { err })
-      flash(t('dictionaries.config.entries.error.save', 'Failed to save dictionary entry.'), 'error')
+      reportTelemetryError(err, { module: 'dictionaries', code: 'dictionaries.entry_save_failed' })
+      flashDictionaryWriteError(
+        err,
+        t('dictionaries.config.entries.error.save', 'Failed to save dictionary entry.'),
+        requestScope,
+      )
     } finally {
       setIsSaving(false)
     }
@@ -245,27 +265,14 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
         variant: 'destructive',
       })
       if (!confirmDelete) return
+      const requestScope = getCurrentOrganizationScopeVersion()
       setIsDeleting(true)
       try {
         await runMutation({
           operation: () =>
             withScopedApiRequestHeaders(
               buildOptimisticLockHeader(entry.updatedAt),
-              async () => {
-                const call = await apiCall<Record<string, unknown>>(
-                  `/api/dictionaries/${dictionaryId}/entries/${entry.id}`,
-                  { method: 'DELETE' },
-                )
-                if (!call.ok) {
-                  throw Object.assign(
-                    new Error(
-                      typeof call.result?.error === 'string' ? call.result.error : 'Failed to delete dictionary entry',
-                    ),
-                    { status: call.status, ...(call.result && typeof call.result === 'object' ? call.result : {}) },
-                  )
-                }
-                return call
-              },
+              () => writeDictionaryEntry(`/api/dictionaries/${dictionaryId}/entries/${entry.id}`, 'DELETE'),
             ),
           context: {
             formId: mutationContextId,
@@ -284,7 +291,12 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
           return
         }
         logger.error('Failed to delete dictionary entry', { err })
-        flash(t('dictionaries.config.entries.error.delete', 'Failed to delete dictionary entry.'), 'error')
+        reportTelemetryError(err, { module: 'dictionaries', code: 'dictionaries.entry_delete_failed' })
+        flashDictionaryWriteError(
+          err,
+          t('dictionaries.config.entries.error.delete', 'Failed to delete dictionary entry.'),
+          requestScope,
+        )
       } finally {
         setIsDeleting(false)
       }
@@ -346,6 +358,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
                   type="button"
                   variant="ghost"
                   size="icon"
+                  aria-label={`${t('ui.actions.edit', 'Edit')} ${entry.label ?? entry.value}`}
                   onClick={() => openDialog(entry)}
                 >
                   <Pencil className="h-4 w-4" />
@@ -363,6 +376,7 @@ export function DictionaryEntriesEditor({ dictionaryId, dictionaryName, readOnly
                   type="button"
                   variant="ghost"
                   size="icon"
+                  aria-label={`${t('ui.actions.delete', 'Delete')} ${entry.label ?? entry.value}`}
                   onClick={() => handleDelete(entry)}
                   disabled={isDeleting}
                 >

@@ -54,6 +54,7 @@ import type {
   CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { lockReplayAuthorizationState } from '@open-mercato/core/modules/auth/lib/commandReplay'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -1046,3 +1047,25 @@ describe('auth command replay authorization', () => {
     expect(JSON.stringify(metadata)).not.toContain('hash-before')
   })
 })
+
+  it('restores the email hash on undo of a hard delete', async () => {
+    const harness = makeHarness({ user: null })
+    const before = userSnapshot()
+    const handler = commandRegistry.get('auth.users.delete') as CommandHandler
+    const logEntry = {
+      commandId: 'auth.users.delete',
+      resourceId: userId,
+      tenantId: tenantA,
+      commandPayload: { undo: { before } },
+    }
+    harness.dataEngine.createOrmEntity.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      harness.state.user = data
+      return data
+    })
+
+    await handler.undo!({ input: { id: userId }, logEntry, ctx: harness.ctx })
+
+    expect(harness.dataEngine.createOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ emailHash: computeEmailHash(before.email) }),
+    }))
+  })

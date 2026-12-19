@@ -3,6 +3,7 @@ import {
   computeCycleCountVariance,
   formatSignedQuantity,
   parseInventoryQuantity,
+  resolveCycleCountDelta,
 } from '../inventoryMutationUi'
 
 describe('inventoryMutationUi', () => {
@@ -31,4 +32,11 @@ describe('inventoryMutationUi', () => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     )
   })
+})
+
+it('preserves signed posted deltas and falls back only for missing or invalid values', () => {
+  expect(resolveCycleCountDelta('-2', 4)).toBe(-2)
+  expect(resolveCycleCountDelta('0', 4)).toBe(0)
+  expect(resolveCycleCountDelta('invalid', 4)).toBe(4)
+  expect(resolveCycleCountDelta('', 4)).toBe(4)
 })

@@ -809,6 +809,7 @@
   "agent_orchestrator.evalRuns.verdict.failed": "Fail",
   "agent_orchestrator.evalRuns.verdict.passed": "Pass",
   "agent_orchestrator.evalRuns.verdict.skipped": "Übersprungen",
+  "agent_orchestrator.facts.deal": "Verkaufschance",
   "agent_orchestrator.files.contextEstimate": "Kontextschätzung",
   "agent_orchestrator.files.copied": "Datei in die Zwischenablage kopiert.",
   "agent_orchestrator.files.copy": "Kopieren",

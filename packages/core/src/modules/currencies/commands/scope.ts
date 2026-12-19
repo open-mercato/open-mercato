@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
@@ -29,4 +30,13 @@ export function ensureCurrencyCommandScope(
 ): void {
   ensureTenantScope(ctx, record.tenantId)
   ensureOrganizationScope(ctx, record.organizationId)
+}
+
+export async function lockCurrencyWriteScope(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+    `currencies:base:${scope.tenantId}:${scope.organizationId}`,
+  ])
 }

@@ -95,6 +95,8 @@ function createTrx(calls: string[]) {
       return [{ pg_advisory_xact_lock: '' }]
     }),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
+    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
     query,
   }
 }
@@ -108,6 +110,7 @@ function createEm(calls: string[]) {
       return []
     }),
     getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -282,7 +285,7 @@ describe('wms inventory balance bucket creation', () => {
 
     await commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(4), createCtx(em) as never)
 
-    expect(em.trx.execute).not.toHaveBeenCalled()
+    expect(em.trx.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
     expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
     expect(existing.quantityOnHand).toBe('6')
   })
@@ -296,7 +299,7 @@ describe('wms inventory balance bucket creation', () => {
       commandRegistry.get('wms.inventory.move')!.execute!(moveInput(1), createCtx(em) as never),
     ).rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
 
-    expect(em.trx.execute).not.toHaveBeenCalled()
+    expect(em.trx.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
     expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
   })
 

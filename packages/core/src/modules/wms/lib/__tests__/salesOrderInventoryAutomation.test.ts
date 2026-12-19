@@ -22,6 +22,7 @@ import {
   isSalesOrderCancelled,
   releaseInventoryForCancelledOrder,
   reserveInventoryForConfirmedOrder,
+  reconcileInventoryForUpdatedOrder,
 } from '../salesOrderInventoryAutomation'
 
 const findWithDecryptionMock = jest.mocked(findWithDecryption)
@@ -121,6 +122,85 @@ describe('reserveInventoryForConfirmedOrder', () => {
         }),
       }),
     )
+  })
+
+  it('releases only the excess when a confirmed line shrinks', async () => {
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue('warehouse-assigned')
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return [{ id: 'hold', catalogVariantId: 'variant-1', quantity: '5', status: 'active' }]
+      }
+      if (entity === InventoryBalance) {
+        return [
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '10',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-assigned' },
+          },
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '20',
+            quantityReserved: '0',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-other' },
+          },
+        ]
+      }
+      return []
+    })
+
+    const queryEngine = {
+      query: jest
+        .fn()
+        .mockResolvedValueOnce({
+          items: [{ id: 'order-1', order_number: 'SO-1', status: 'confirmed' }],
+        })
+        .mockResolvedValueOnce({
+          items: [
+            {
+              id: 'line-1',
+              kind: 'product',
+              product_variant_id: 'variant-1',
+              quantity: '2',
+              line_number: 1,
+            },
+          ],
+        }),
+    }
+
+    const em = {
+      fork: () => ({}),
+      persist: jest.fn(),
+      create: jest.fn((_, data) => data),
+      flush: jest.fn().mockResolvedValue(undefined),
+    }
+    const featureTogglesService = {
+      getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
+      invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
+    }
+
+    await reconcileInventoryForUpdatedOrder(
+      {
+        orderId: 'order-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
+      {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'commandBus') return { execute }
+          if (name === 'queryEngine') return queryEngine
+          if (name === 'featureTogglesService') return featureTogglesService
+          throw new Error(`Unexpected resolve: ${name}`)
+        },
+      },
+    )
+
+    expect(execute).toHaveBeenCalledWith('wms.inventory.release', expect.objectContaining({
+      input: expect.objectContaining({ reservationId: 'hold', quantity: 3, rejectIfAllocated: true }),
+    }))
   })
 
   it('does not treat staging-only stock as reservable warehouse availability', async () => {
