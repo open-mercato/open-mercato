@@ -12,7 +12,7 @@ import {
  * Issue: https://github.com/open-mercato/open-mercato/issues/2458
  *
  * Verified-against-source contract:
- * - Roles assign a USER to an entity with a free-text `roleType`. The client body
+ * - Roles assign a USER to an entity with a configured dictionary `roleType`. The client body
  *   is `{ roleType, userId }` (not `{ role }`); the route injects entity/scope.
  * - `POST /api/customers/{people|companies}/[id]/roles` → 201 `{ id }`.
  *   Gated by `customers.roles.manage` (admin has it via `customers.*`).
@@ -30,11 +30,33 @@ test.describe('TC-CRM-078: Entity role assignment lifecycle', () => {
     let companyId: string | null = null;
     const createdPersonRoleIds: string[] = [];
     const createdCompanyRoleIds: string[] = [];
+    const createdRoleTypeIds: string[] = [];
 
     try {
       token = await getAuthToken(request, 'admin');
       const { userId } = getTokenScope(token);
       expect(userId.length > 0, 'admin token carries a user id').toBe(true);
+
+      const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token });
+      const existingValues = new Set(
+        (((await readJsonSafe<{ items?: Array<{ value?: string }> }>(dictRes))?.items) ?? [])
+          .map((item) => item.value)
+          .filter((value): value is string => typeof value === 'string'),
+      );
+      for (const [value, label] of [
+        ['decision_maker', 'Decision maker'],
+        ['influencer', 'Influencer'],
+        ['vendor', 'Vendor'],
+      ] as const) {
+        if (existingValues.has(value)) continue;
+        const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+          token,
+          data: { value, label },
+        });
+        expect(createDictRes.status(), await createDictRes.text()).toBe(201);
+        const id = (await readJsonSafe<{ id?: string }>(createDictRes))?.id;
+        if (id) createdRoleTypeIds.push(id);
+      }
 
       personId = await createPersonFixture(request, token, { firstName: 'Rhea', lastName: 'Role', displayName: `TC-CRM-078 P ${stamp}` });
       companyId = await createCompanyFixture(request, token, `TC-CRM-078 Co ${stamp}`);
@@ -93,6 +115,11 @@ test.describe('TC-CRM-078: Entity role assignment lifecycle', () => {
       for (const roleId of createdCompanyRoleIds) {
         if (token && companyId) {
           await apiRequest(request, 'DELETE', `/api/customers/companies/${companyId}/roles?roleId=${roleId}`, { token }).catch(() => undefined);
+        }
+      }
+      for (const roleTypeId of createdRoleTypeIds) {
+        if (token) {
+          await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => undefined);
         }
       }
       await deleteEntityIfExists(request, token, '/api/customers/people', personId);
