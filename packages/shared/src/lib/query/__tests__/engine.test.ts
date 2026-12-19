@@ -1,3 +1,4 @@
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '../../../modules/search'
 import { BasicQueryEngine } from '../engine'
 import { SortDir } from '../types'
 import { registerModules } from '../../i18n/server'
@@ -1819,6 +1820,29 @@ describe('BasicQueryEngine plaintext token-search narrowing (#5803, flag off)', 
       .filter((compiled: { sql: string }) => compiled.sql.includes('normalize('))
     return { applySearchTokensSpy, wheres, containment }
   }
+
+  test.each(['%nfix%', '%note-42%'])('literalSearchFields preserves %s only on known plaintext with tokens present', async (value) => {
+    const previous = getSearchModuleConfigs()
+    try {
+      registerSearchModuleConfigs([{ entities: [{
+        entityId: 'customers:customer_entity',
+        fieldPolicy: { literalSearchFields: ['display_name'] },
+      }] }])
+      const plaintext = await run(value, async () => [])
+      expect(plaintext.applySearchTokensSpy).not.toHaveBeenCalled()
+      expect(plaintext.wheres).toContainEqual(['customer_entities.display_name', 'ilike', value])
+
+      const unavailable = jest.fn(async (): Promise<string[]> => []).mockRejectedValueOnce(new Error('[internal] map unavailable'))
+      for (const lookup of [async () => ['displayName'], unavailable]) {
+        clearEncryptedLikeFieldsCache()
+        const protectedField = await run(value, lookup)
+        expect(protectedField.applySearchTokensSpy).toHaveBeenCalled()
+        expect(protectedField.wheres.some((where) => Array.isArray(where) && where[1] === 'ilike')).toBe(false)
+      }
+    } finally {
+      registerSearchModuleConfigs(previous)
+    }
+  })
 
   test('a plaintext column keeps the token EXISTS and ANDs the folded containment', async () => {
     const { applySearchTokensSpy, wheres, containment } = await run('%2026-08%', async () => ['primary_email'])

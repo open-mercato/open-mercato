@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 // =============================================================================
 // WMS Configuration Commands — Undo Policy
 // =============================================================================
@@ -1896,7 +1897,9 @@ function emitInventoryLotEvent(
     lotId: lot.id,
     tenantId: lot.tenantId,
     organizationId: lot.organizationId,
-  }).catch(() => undefined)
+  }).catch((error) => {
+    reportTelemetryError(error, { module: 'wms', code: 'wms.inventory_lot_event_failed' })
+  })
 }
 
 const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId: string }> = {

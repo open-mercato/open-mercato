@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import { metadata as availabilityCacheMetadata } from '../../subscribers/invalidate-availability-cache'
@@ -16,6 +17,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (emInstance: any, entity: unknown, filters: unknown) =>
     emInstance.findOne(entity, filters),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
 }))
 
 jest.mock('../../events', () => {
@@ -122,6 +128,16 @@ describe('WMS inventory lot events', () => {
 
     expect(result).toEqual({ lotId: LOT_ID })
     expect(emitWmsEvent).toHaveBeenCalledWith('wms.inventory_lot.created', expectedPayload)
+  })
+
+  it('reports a rejected lot event without failing the committed update', async () => {
+    const failure = new Error('[internal] emission failed')
+    emitWmsEvent.mockRejectedValueOnce(failure)
+    const record = { ...lotSnapshot(), deletedAt: null }
+    const handler = commandRegistry.get('wms.lots.update')!
+    await expect(handler.execute({ id: LOT_ID, status: 'hold' }, buildCtx(record))).resolves.toEqual({ lotId: LOT_ID })
+    expect(record.status).toBe('hold')
+    expect(reportTelemetryError).toHaveBeenCalledWith(failure, { module: 'wms', code: 'wms.inventory_lot_event_failed' })
   })
 
   it('emits wms.inventory_lot.updated when a lot status changes', async () => {

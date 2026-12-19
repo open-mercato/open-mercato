@@ -771,4 +771,4 @@ STABLE: AO tool ACL `intersect`, MCP mutation `approval` (on v0.10 this also rep
 
 ## #10176 (2026-12-19)
 
-STABLE KMS startup safety change. Named maintainer approval pending. [Security exception](UPGRADE_NOTES.md#production-tenant-encryption-10176)
+STABLE KMS startup. Named approval pending. [Record](upgrade-notes/security-exceptions/2026-12-17-production-refuses-missing-tenant-encryption-key.md)

@@ -2213,7 +2213,7 @@ describe('HybridQueryEngine like/ilike routing by column encryption (applyColumn
     expect(result.builder.compile().parameters).toEqual(expect.arrayContaining(['tenant-a', 'org-a', 'synthetic-hash']))
   })
 
-  test.each(['%ap%', '%nfix%', '%time entry%'])('keeps literal staff notes pattern %s only on known plaintext', (value) => {
+  test.each(['%ap%', '%nfix%', '%time entry%', '%note-42%'])('literalSearchFields keeps staff notes pattern %s only on known plaintext', (value) => {
     const previous = getSearchModuleConfigs()
     try {
       registerSearchModuleConfigs([staffSearchConfig])
