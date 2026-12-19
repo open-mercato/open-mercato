@@ -19,6 +19,7 @@ type RuleTreeBuilderCapturedProps = {
 const crudFormPropsCapture: { current: CrudFormCapturedProps | null } = { current: null }
 const ruleTreeBuilderPropsCapture: { current: RuleTreeBuilderCapturedProps | null } = { current: null }
 const apiCallMock = jest.fn()
+const summariesCallMock = jest.fn()
 const updateCrudMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -58,7 +59,9 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: (...args: unknown[]) => apiCallMock(...args),
+  apiCall: (path: string, ...args: unknown[]) => path.startsWith('/api/promotions/summaries?')
+    ? summariesCallMock(path, ...args)
+    : apiCallMock(path, ...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -89,6 +92,7 @@ describe('PromotionDetailPage', () => {
     crudFormPropsCapture.current = null
     ruleTreeBuilderPropsCapture.current = null
     apiCallMock.mockReset()
+    summariesCallMock.mockReset().mockResolvedValue({ ok: true, status: 200, result: { items: [] } })
     updateCrudMock.mockReset()
     jest.mocked(flash).mockClear()
   })
@@ -118,6 +122,7 @@ describe('PromotionDetailPage', () => {
     })
     expect(apiCallMock).toHaveBeenCalledTimes(2)
     expect(ruleTreeBuilderPropsCapture.current?.refreshSignal).not.toBe(refreshSignalBeforeSubmit)
+    await waitFor(() => expect(summariesCallMock).toHaveBeenCalledTimes(2))
   })
 
   it('refreshes record.updatedAt after RuleTreeBuilder reports its own save via onSaved', async () => {
@@ -139,6 +144,7 @@ describe('PromotionDetailPage', () => {
       expect(crudFormPropsCapture.current?.initialValues?.updatedAt).toBe('v2')
     })
     expect(apiCallMock).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(summariesCallMock).toHaveBeenCalledTimes(2))
   })
 
   it('keeps metadata submission pending until the refreshed version arrives', async () => {
