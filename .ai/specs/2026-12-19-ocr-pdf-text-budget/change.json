@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-19-ocr-pdf-text-budget",
+  "title": "OCR PDF path reads the page text layer with no character budget",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/ocr-pdf-text-budget",
+  "stages": {
+    "diagnose": {
+      "status": "pending"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/attachments/lib/__tests__/pdfProcessing.test.ts",
+    "red": {
+      "state": "76c2e8a96586",
+      "code": 1,
+      "at": "2026-12-19T01:23:38.124Z"
+    }
+  }
+}
