@@ -7,6 +7,10 @@ export const privacy: PrivacyModuleDeclaration = {
       handler: 'commandRecoveryPrivacyHandler', eraseMode: 'anonymize', erasePhase: 'post_erase',
       eraseOrder: 31, supportedEraseModes: ['anonymize', 'hard_delete'], capabilities: ['post_erase'],
       alwaysEvaluateOnErasure: true, labelKey: 'audit_logs.privacy.classes.command_recovery',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Recovery evidence and no-reuse tombstones follow the operator-controlled namespace lifecycle. Unresolved work is retained; payload erasure requires R1 admission fencing, R2 verified quiescence and applicable controller/privacy approval. Result expiry does not remove replay fences or authorize deletion; no automatic age-based pruning is configured.',
+      },
     },
     {
       id: 'audit_logs.action_logs',

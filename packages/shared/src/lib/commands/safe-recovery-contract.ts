@@ -108,7 +108,7 @@ export function canonicalizeSafeIntent(value: unknown): string {
       }
       const record = input as Record<string, unknown>
       const parts: string[] = []
-      for (const key of Object.getOwnPropertyNames(record).sort()) {
+      for (const key of Object.getOwnPropertyNames(record).sort((leftKey, rightKey) => leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0)) {
         const descriptor = Object.getOwnPropertyDescriptor(record, key)
         if (!descriptor || !Object.hasOwn(descriptor, 'value')) throw new SafeCommandPreconditionError('unsupported_contract')
         const encoded = visit(descriptor.value, true)

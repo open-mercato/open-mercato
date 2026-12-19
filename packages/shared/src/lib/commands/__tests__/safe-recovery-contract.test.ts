@@ -14,6 +14,14 @@ it('canonicalizes normalized intent without discarding null or array order', () 
   expect(canonicalizeSafeIntent({ target: { id: 'one', version: '2026-12-18T00:00:00Z' }, rows: [2, 1], nullValue: null })).toBe(canonicalizeSafeIntent({ nullValue: null, rows: [2, 1], target: { version: '2026-12-18T00:00:00Z', id: 'one' } }))
 })
 
+it('preserves canonical bytes for UTF16 key order across insertion orders', () => {
+  const keys = ['\uffff', '\ud83d\ude00', '\ud800', '\u00e9', 'a', 'Z', '10', '2', '']
+  const expected = `{${keys.slice().sort().map((key) => `${JSON.stringify(key)}:${JSON.stringify(key)}`).join(',')}}`
+  for (const orderedKeys of [keys, keys.slice().reverse(), keys.slice(3).concat(keys.slice(0, 3))]) {
+    expect(canonicalizeSafeIntent(Object.fromEntries(orderedKeys.map((key) => [key, key])))).toBe(expected)
+  }
+})
+
 it.each([undefined, NaN, Infinity, new Date(), new Map(), () => 1, [undefined], Array(1)])('refuses noncanonical intent rather than hashing a lossy serialization: %p', (value) => {
   expect(() => canonicalizeSafeIntent(value)).toThrow(SafeCommandPreconditionError)
 })

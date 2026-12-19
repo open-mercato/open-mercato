@@ -48,6 +48,7 @@ jest.mock('../../notifications', () => ({ notificationTypes: [] }))
 // mocked modules stay generic across cases.
 let currentRouteAuth: { sub: string; tenantId: string; orgId: string } | null = null
 let currentRouteResolve: ((token: string) => unknown) | null = null
+let currentRouteRegistrations: ReadonlySet<string> = new Set()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => currentRouteAuth,
@@ -65,6 +66,10 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
+    hasRegistration: (token: string) => {
+      if (!currentRouteResolve) throw new Error(`[internal] unexpected resolve(${token}) — no route fixture installed`)
+      return currentRouteRegistrations.has(token)
+    },
     resolve: (token: string) => {
       if (!currentRouteResolve) throw new Error(`[internal] unexpected resolve(${token}) — no route fixture installed`)
       return currentRouteResolve(token)
@@ -107,23 +112,25 @@ function buildCtx(em: EntityManager, scope: { tenantId: string; organizationId: 
 function installRouteFixture(em: EntityManager, scope: { tenantId: string; organizationId: string }) {
   const bus = { emitEvent: jest.fn(async () => undefined) }
   const commandBus = new CommandBus()
-  const dataEngine = new DefaultDataEngine(em, { resolve: (token: string) => resolve(token) } as unknown as AwilixContainer)
+  const dataEngine = new DefaultDataEngine(em, { resolve: (token: string) => resolve(token), hasRegistration: (token: string) => Object.hasOwn(services, token) } as unknown as AwilixContainer)
+  const services: Record<string, unknown> = {
+    em: em,
+    dataEngine: dataEngine,
+    eventBus: bus,
+    commandBus: commandBus,
+    tenantEncryptionService: null,
+    crudMutationGuardService: null,
+    rbacService: { userHasAllFeatures: async () => true, getGrantedFeatures: async () => undefined },
+    accessScopeQueryHook: null,
+    accessScopeFieldHook: null,
+  }
   const resolve = (token: string): unknown => {
-    switch (token) {
-      case 'em': return em
-      case 'dataEngine': return dataEngine
-      case 'eventBus': return bus
-      case 'commandBus': return commandBus
-      case 'tenantEncryptionService': return null
-      case 'crudMutationGuardService': return null
-      case 'rbacService': return { userHasAllFeatures: async () => true, getGrantedFeatures: async () => undefined }
-      case 'accessScopeQueryHook': return null
-      case 'accessScopeFieldHook': return null
-      default: throw new Error(`[internal] unexpected resolve(${token})`)
-    }
+    if (!Object.hasOwn(services, token)) throw new Error(`[internal] unexpected resolve(${token})`)
+    return services[token]
   }
   currentRouteAuth = { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId }
   currentRouteResolve = resolve
+  currentRouteRegistrations = new Set(Object.keys(services))
   return { bus, commandBus, dataEngine }
 }
 
@@ -151,6 +158,7 @@ function serializeLog(payload: unknown): { commandPayload: unknown } {
 afterEach(() => {
   currentRouteAuth = null
   currentRouteResolve = null
+  currentRouteRegistrations = new Set()
 })
 
 describeWithPostgres('shipment item / payment allocation custom fields — persisted multi-child round trip (#10904)', () => {

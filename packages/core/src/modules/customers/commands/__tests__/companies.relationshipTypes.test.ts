@@ -276,7 +276,7 @@ function fixture(store = new CompanyStore(), expected?: Date) {
     },
   }
   const ctx = {
-    container: { resolve: (key: string) => services[key], createScope: () => createContainer() },
+    container: { hasRegistration: (key: string) => Object.hasOwn(services, key), resolve: (key: string) => services[key], createScope: () => createContainer() },
     auth: { sub: '66666666-6666-4666-8666-666666666666', tenantId: scope.tenantId, orgId: scope.organizationId },
     selectedOrganizationId: scope.organizationId, organizationIds: null, organizationScope: null,
     request: expected && new Request('http://localhost', { headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected.toISOString() } }),
