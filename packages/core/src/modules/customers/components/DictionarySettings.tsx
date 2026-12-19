@@ -21,6 +21,7 @@ import {
   type CustomerDictionaryKind,
 } from '../lib/dictionaries'
 import { COMPANY_CONTACT_TYPES_ROUTE_KIND, PERSON_CONTACT_TYPES_ROUTE_KIND } from '../lib/contactPoints/constants'
+import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../lib/relationshipHealthConstants'
 import { COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND } from '../lib/companyRelationshipTypeConstants'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import {
@@ -96,6 +97,11 @@ export default function DictionarySettings() {
       kind: 'deal_types',
       title: t('customers.config.dictionaries.sections.dealTypes.title'),
       description: t('customers.config.dictionaries.sections.dealTypes.description'),
+    },
+    {
+      kind: RELATIONSHIP_HEALTH_ROUTE_KIND,
+      title: t('customers.relationshipHealth.label'),
+      description: t('customers.config.dictionaries.sections.relationshipHealth.description'),
     },
     {
       kind: 'job-titles',

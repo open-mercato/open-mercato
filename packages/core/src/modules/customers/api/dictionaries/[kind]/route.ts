@@ -34,6 +34,7 @@ import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../../../lib/companyRelationship
 import { resolveCompanyRelationshipTypeOrganizationChain } from '../../../lib/companyRelationshipTypes'
 import { DEAL_TYPE_KIND } from '../../../lib/dealTypeConstants'
 import { resolveDealTypeOrganizationChain } from '../../../lib/dealTypes'
+import { RELATIONSHIP_HEALTH_KIND } from '../../../lib/relationshipHealthConstants'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
 import { isReservedContactPointDictionaryKind } from '../../../lib/contactPoints/constants'
 
@@ -104,7 +105,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
     if (mappedKind === 'activity_type' || mappedKind === COMPANY_RELATIONSHIP_TYPE_KIND || isReservedContactPointDictionaryKind(mappedKind)) {
       scopedOrganizationIds = await resolveCompanyRelationshipTypeOrganizationChain(container, { tenantId, organizationId })
     }
-    if (mappedKind === DEAL_TYPE_KIND) {
+    if (mappedKind === DEAL_TYPE_KIND || mappedKind === RELATIONSHIP_HEALTH_KIND) {
       const chain = await resolveDealTypeOrganizationChain(em, { tenantId, organizationId })
       if (chain === null) {
         throw new CrudHttpError(403, { error: translate('customers.errors.organization_forbidden', 'Organization not accessible') })

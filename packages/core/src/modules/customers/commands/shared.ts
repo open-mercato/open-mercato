@@ -348,6 +348,7 @@ const DICTIONARY_KINDS = new Set([
   'industry',
   'temperature',
   'renewal_quarter',
+  'relationship_health',
   'person_company_role',
   'interaction_status',
 ])

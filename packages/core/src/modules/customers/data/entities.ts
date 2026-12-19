@@ -17,6 +17,7 @@ export type CustomerAddressFormat = 'line_first' | 'street_first'
 
 @Entity({ tableName: 'customer_entities' })
 @Index({ name: 'customer_entities_primary_email_hash_idx', properties: ['tenantId', 'organizationId', 'primaryEmailHash'] })
+@Index({ name: 'customer_entities_relationship_health_hash_idx', properties: ['tenantId', 'organizationId', 'relationshipHealthHash'] })
 @Index({ name: 'customer_entities_org_tenant_kind_idx', properties: ['organizationId', 'tenantId', 'kind'] })
 @Index({
   name: 'customer_entities_phone_digits_hash_org_idx',
@@ -43,7 +44,7 @@ export type CustomerAddressFormat = 'line_first' | 'street_first'
     `create index "idx_ce_tenant_person_id" on "customer_entities" ("tenant_id", "id") where deleted_at is null and kind = 'person'`,
 })
 export class CustomerEntity {
-  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'primaryEmailHash'
+  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'primaryEmailHash' | 'relationshipHealthHash'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -114,6 +115,12 @@ export class CustomerEntity {
 
   @Property({ name: 'renewal_quarter', type: 'text', nullable: true })
   renewalQuarter?: string | null
+
+  @Property({ name: 'relationship_health', type: 'text', nullable: true })
+  relationshipHealth?: string | null
+
+  @Property({ name: 'relationship_health_hash', type: 'text', nullable: true, hidden: true })
+  relationshipHealthHash: string | null = null
 
   @Property({ name: 'next_interaction_at', type: Date, nullable: true })
   nextInteractionAt?: Date | null

@@ -30,6 +30,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       // Use findPeopleByAddresses for exact lookup. Existing scopes must reconcile this rule.
       { field: 'primary_email', hashField: 'primary_email_hash', requireKeyedHash: true },
       { field: 'primary_phone' },
+      { field: 'relationship_health', hashField: 'relationship_health_hash', requireKeyedHash: true },
       { field: 'next_interaction_name' },
       { field: 'description' },
     ],

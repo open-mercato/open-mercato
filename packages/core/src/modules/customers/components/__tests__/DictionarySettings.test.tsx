@@ -179,6 +179,20 @@ describe('DictionarySettings', () => {
     )
   })
 
+  it('loads the health dictionary after deal types under its translated heading', async () => {
+    renderWithProviders(<DictionarySettings />, {
+      locale: 'de',
+      dict: { ...de, 'customers.relationshipHealth.label': 'Beziehungsstatus' },
+    })
+    const heading = await screen.findByRole('heading', { name: 'Beziehungsstatus' })
+    expect(heading).toBeVisible()
+    const previous = screen.getByRole('heading', { name: de['customers.config.dictionaries.sections.dealTypes.title'] })
+    expect(previous.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/dictionaries/relationship_health?labels=base', undefined, expect.any(Object),
+    )
+  })
+
   it('shows the configured sort mode for deal types', async () => {
     readApiResultOrThrowMock.mockResolvedValue({ dictionarySortModes: { deal_types: 'created_at_desc' } })
     renderWithProviders(<DictionarySortSettings />, { locale: 'de', dict: de })

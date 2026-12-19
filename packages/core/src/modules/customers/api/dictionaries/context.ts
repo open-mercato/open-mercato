@@ -21,6 +21,7 @@ import {
 import { COMPANY_RELATIONSHIP_TYPE_KIND, COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND } from '../../lib/companyRelationshipTypeConstants'
 import { DEAL_TYPE_KIND, DEAL_TYPE_ROUTE_KIND } from '../../lib/dealTypeConstants'
 import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../lib/dictionaries'
+import { RELATIONSHIP_HEALTH_KIND, RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../lib/relationshipHealthConstants'
 
 const logger = createLogger('customers')
 
@@ -104,6 +105,7 @@ export const BUILTIN_DICTIONARY_ROUTE_KINDS = [
   'industries',
   'temperature',
   'renewal-quarters',
+  RELATIONSHIP_HEALTH_ROUTE_KIND,
   'person-company-roles',
   COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
   'interaction-statuses',
@@ -139,6 +141,7 @@ const KIND_MAP: Record<BuiltinDictionaryRouteKind, DictionaryEntityKind> = {
   industries: 'industry',
   temperature: 'temperature',
   'renewal-quarters': 'renewal_quarter',
+  [RELATIONSHIP_HEALTH_ROUTE_KIND]: RELATIONSHIP_HEALTH_KIND,
   'person-company-roles': 'person_company_role',
   [COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND]: COMPANY_RELATIONSHIP_TYPE_KIND,
   'interaction-statuses': 'interaction_status',

@@ -31,6 +31,8 @@ function makeCustomersEm(options: {
     primaryEmailHash: 'hash',
     primaryPhone: '+48500111222',
     primaryPhoneDigitsHash: 'phash',
+    relationshipHealth: 'at_risk',
+    relationshipHealthHash: 'health-hash',
     description: 'VIP lead',
     isActive: true,
     anonymizedAt: null as Date | null,
@@ -103,6 +105,8 @@ describe('customersPrivacyHandler.eraseSubject', () => {
     expect(dryRun.tableBreakdown).toContainEqual({ table: 'customer_contact_points', action: 'delete', count: 2 })
     expect(dryRun.anonymized).toBe(3) // person + profile + sole deal
     expect(nativeDelete).not.toHaveBeenCalled()
+    expect(person.relationshipHealth).toBe('at_risk')
+    expect(person.relationshipHealthHash).toBe('health-hash')
 
     const applied = await handler.eraseSubject!(
       { scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, subject: { kind: 'customers:person', id: PERSON_ID }, lookup: {} },
@@ -126,6 +130,8 @@ describe('customersPrivacyHandler.eraseSubject', () => {
     expect(person.displayName).toBe('Anonymized person')
     expect(person.primaryEmail).toBeNull()
     expect(person.primaryPhone).toBeNull()
+    expect(person.relationshipHealth).toBeNull()
+    expect(person.relationshipHealthHash).toBeNull()
     expect(person.anonymizedAt).toBeInstanceOf(Date)
     expect(profile.firstName).toBeNull()
     expect(soleDeal.title).toBe('Anonymized deal')

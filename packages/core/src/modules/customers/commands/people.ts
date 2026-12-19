@@ -116,6 +116,8 @@ import type { ContactPointSnapshot } from '../lib/contactPoints/types'
 import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { deriveDisplayName, isDerivedDisplayName } from '../lib/displayName'
+import { applyRelationshipHealth } from '../lib/relationshipHealth'
+import { normalizeRelationshipHealth } from '../lib/relationshipHealthConstants'
 import {
   loadPersonCompanyLinks,
   summarizePersonCompanies,
@@ -233,6 +235,7 @@ type PersonUpdateSnapshot = {
     primaryPhone: string | null
     status: string | null
     lifecycleStage: string | null
+    relationshipHealth?: string | null
     source: string | null
     nextInteractionAt: Date | null
     nextInteractionName: string | null
@@ -383,6 +386,7 @@ function serializePersonUpdateSnapshot(
       primaryPhone: entity.primaryPhone ?? null,
       status: entity.status ?? null,
       lifecycleStage: entity.lifecycleStage ?? null,
+      relationshipHealth: entity.relationshipHealth ?? null,
       source: entity.source ?? null,
       nextInteractionAt: entity.nextInteractionAt ?? null,
       nextInteractionName: entity.nextInteractionName ?? null,
@@ -500,6 +504,16 @@ function serializePersonSnapshot(
     })),
     interactions,
   }
+}
+
+const committedPersonHealth = new WeakMap<object, string | null>()
+
+function applyCommittedPersonHealth<Snapshot extends { entity: { relationshipHealth?: string | null } }>(
+  snapshot: Snapshot | null,
+  result: object,
+): Snapshot | null {
+  if (!snapshot || !committedPersonHealth.has(result)) return snapshot
+  return { ...snapshot, entity: { ...snapshot.entity, relationshipHealth: committedPersonHealth.get(result) ?? null } }
 }
 
 async function loadPersonSnapshot(
@@ -820,6 +834,7 @@ type PersonGraphValues = {
   primaryPhone: string | null
   status: string | null
   lifecycleStage: string | null
+  relationshipHealth: string | null | undefined
   source: string | null
   nextInteractionAt: Date | null
   nextInteractionName: string | null
@@ -870,6 +885,7 @@ function buildPersonGraph(
     nextInteractionColor: values.nextInteractionColor,
     isActive: values.isActive,
   })
+  if (values.relationshipHealth !== undefined) applyRelationshipHealth(entity, values.relationshipHealth)
   const profile = em.create(CustomerPersonProfile, {
     ...(values.profileId ? { id: values.profileId } : {}),
     organizationId: values.organizationId,
@@ -954,6 +970,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
           primaryPhone,
           status,
           lifecycleStage,
+          relationshipHealth: parsed.relationshipHealth,
           source,
           nextInteractionAt: parsed.nextInteraction?.at ?? null,
           nextInteractionName,
@@ -1033,11 +1050,13 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     })
     await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(entity)])
 
-    return rememberParentContactLog({ entityId: entity.id, personId: profile.id }, { version: 1, created })
+    const result = { entityId: entity.id, personId: profile.id }
+    committedPersonHealth.set(result, normalizeRelationshipHealth(parsed.relationshipHealth))
+    return rememberParentContactLog(result, { version: 1, created })
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadPersonSnapshot(em, result.entityId, ctx)
+    return applyCommittedPersonHealth(await loadPersonSnapshot(em, result.entityId, ctx), result)
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -1132,6 +1151,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         if (!existing) {
           const graph = buildPersonGraph(em, {
             ...after.entity, ...after.profile,
+            relationshipHealth: after.entity.relationshipHealth,
             doNotContact: after.profile.doNotContact === true,
             doNotEmail: after.profile.doNotEmail === true,
             entityId: after.entity.id,
@@ -1154,6 +1174,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         entity.primaryPhone = after.entity.primaryPhone
         entity.status = after.entity.status
         entity.lifecycleStage = after.entity.lifecycleStage
+        if (after.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, after.entity.relationshipHealth)
         entity.source = after.entity.source
         entity.nextInteractionAt = after.entity.nextInteractionAt
         entity.nextInteractionName = after.entity.nextInteractionName
@@ -1228,6 +1249,7 @@ const updatePersonCommand = {
     let profile!: CustomerPersonProfile
     let preparedContacts: Awaited<ReturnType<typeof prepareLegacyUpdate>> | undefined
     let contactPoints: LegacyUpdateLog | undefined
+    let committedHealth: string | null = null
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
       async () => {
@@ -1281,6 +1303,8 @@ const updatePersonCommand = {
           record.status = normalizeOptionalString(parsed.status)
         }
         if (parsed.lifecycleStage !== undefined) record.lifecycleStage = normalizeOptionalString(parsed.lifecycleStage)
+        if (parsed.relationshipHealth !== undefined) applyRelationshipHealth(record, parsed.relationshipHealth)
+        committedHealth = record.relationshipHealth ?? null
         if (parsed.source !== undefined) {
           record.source = normalizeOptionalString(parsed.source)
         }
@@ -1396,11 +1420,12 @@ const updatePersonCommand = {
 
     // Expose the freshly-bumped updatedAt for inline-edit sequential-save lock refresh (#2055).
     const result = { entityId: record.id, updatedAt: record.updatedAt }
+    committedPersonHealth.set(result, committedHealth)
     return contactPoints ? rememberParentContactLog(result, contactPoints) : result
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadPersonSnapshot(em, result.entityId, ctx, { updateOnly: true })
+    return applyCommittedPersonHealth(await loadPersonSnapshot(em, result.entityId, ctx, { updateOnly: true }), result)
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -1452,6 +1477,7 @@ const updatePersonCommand = {
           const restored = buildPersonGraph(em, {
             ...before.entity,
             ...before.profile,
+            relationshipHealth: before.entity.relationshipHealth,
             doNotContact: before.profile.doNotContact === true,
             doNotEmail: before.profile.doNotEmail === true,
             entityId: before.entity.id,
@@ -1491,6 +1517,7 @@ const updatePersonCommand = {
         entity.ownerUserId = before.entity.ownerUserId
         entity.status = before.entity.status
         entity.lifecycleStage = before.entity.lifecycleStage
+        if (before.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, before.entity.relationshipHealth)
         entity.source = before.entity.source
         entity.nextInteractionAt = before.entity.nextInteractionAt
         entity.nextInteractionName = before.entity.nextInteractionName
@@ -1902,6 +1929,7 @@ const deletePersonCommand = {
       entity.primaryPhone = projection.phone
       entity.status = before.entity.status
       entity.lifecycleStage = before.entity.lifecycleStage
+      if (before.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, before.entity.relationshipHealth)
       entity.source = before.entity.source
       entity.nextInteractionAt = before.entity.nextInteractionAt
       entity.nextInteractionName = before.entity.nextInteractionName

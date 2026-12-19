@@ -174,6 +174,19 @@ it('keeps an inline repair on undo and can redo and undo the overwrite again', a
   expect(setup.points()).toMatchObject([{ id, value: original }])
 })
 
+it('replays a primary email change and relationship health together', async () => {
+  const setup = fixture()
+  const input = { primaryEmail: updated, relationshipHealth: ' Monitor ' }
+  const { log } = await setup.update(input)
+  expect(setup.parent).toMatchObject({ primaryEmail: updated, relationshipHealth: 'Monitor' })
+  await setup.undo('update', log)
+  expect(setup.parent).toMatchObject({ primaryEmail: original, relationshipHealth: null, relationshipHealthHash: null })
+  expect(setup.points()).toMatchObject([{ isPrimary: true, value: original }])
+  await setup.update(input, log)
+  expect(setup.parent).toMatchObject({ primaryEmail: updated, relationshipHealth: 'Monitor' })
+  expect(setup.points()).toMatchObject([{ isPrimary: true, value: updated }])
+})
+
 it('preserves the health of a promoted secondary, and keeps contact values and provenance out of public results and events', async () => {
   const setup = fixture()
   const prior = setup.seed(original, { isPrimary: true })

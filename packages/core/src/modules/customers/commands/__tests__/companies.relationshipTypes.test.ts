@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { createContainer } from 'awilix'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { CommandBus, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -8,6 +11,7 @@ import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optim
 import type { EnforceCommandOptimisticLockInput } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerCompanyRelationshipType, CustomerDictionaryEntry, CustomerEntity } from '../../data/entities'
 import { legacyTaxIdentifier } from '../../lib/companyIdentifierValues'
+import { COMPANY_ENTITY_ID, CUSTOMER_ENTITY_ID } from '../../lib/customFieldRouting'
 import type { CompanyRelationshipTypeRow } from '../../lib/companyRelationshipTypes'
 import { companyTransactionFixture } from './companyTransactionFixture'
 import '../companies'
@@ -16,10 +20,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (em: CompanyStore, model: unknown, where: object) => em.find(model, where),
   findOneWithDecryption: (em: CompanyStore, model: unknown, where: object, options?: { lockMode?: unknown }) =>
     em.findOne(model, where, options),
-}))
-jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
-  ...jest.requireActual('@open-mercato/shared/lib/commands/customFieldSnapshots'),
-  loadCustomFieldSnapshot: async () => ({}),
 }))
 jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/crud/cache'),
@@ -77,6 +77,8 @@ class CompanyStore {
   profile: Row | null = null
   rows: CompanyRelationshipTypeRow[] = []
   identifiers: CustomerCompanyIdentifier[] = []
+  definitions: CustomFieldDef[] = []
+  customValues: CustomFieldValue[] = []
   options = ['Partner', 'Supplier', 'Reseller']
   trace: string[] = []
   flushCount = 0
@@ -153,6 +155,15 @@ class CompanyStore {
     return model === CustomerCompanyProfile ? this.profile : null
   }
   find = async (model: unknown, where: object) => {
+    if (model === CustomFieldDef) {
+      this.trace.push('read definitions')
+      return this.definitions.filter((definition) =>
+        !('entityId' in where) || typeof where.entityId !== 'string' || where.entityId === definition.entityId)
+    }
+    if (model === CustomFieldValue) {
+      const { entityId, recordId } = where as { entityId: string; recordId: { $in: string[] } }
+      return this.customValues.filter((row) => row.entityId === entityId && recordId.$in.includes(row.recordId))
+    }
     if (model === CustomerCompanyIdentifier) {
       expect(this.inTransaction).toBe(true)
       expect(where).toMatchObject({ ...scope, companyEntityId: companyId })
@@ -283,6 +294,194 @@ function fixture(store = new CompanyStore(), expected?: Date) {
   } as unknown as CommandRuntimeContext
   return { ctx, store, services, guard, markUndone, markOrmEntityChange, identifierActions, bus: new CommandBus() }
 }
+
+function healthFixture(entityId = COMPANY_ENTITY_ID, store = new CompanyStore().seed()) {
+  const state = fixture(store)
+  const recordId = entityId === CUSTOMER_ENTITY_ID ? companyId : profileId
+  const definition = Object.assign(new CustomFieldDef(), {
+    ...scope, entityId, key: 'relationship_health', kind: 'select',
+    configJson: { options: ['healthy', { value: 'Monitor', label: 'Monitor closely' }, 'at_risk'] },
+  })
+  store.definitions.push(definition)
+  const mirror = Object.assign(new CustomFieldValue(), {
+    ...scope, entityId, recordId, fieldKey: definition.key, valueText: null as string | null,
+  })
+  store.customValues.push(mirror)
+  const engine = state.ctx.container.resolve<DataEngine>('dataEngine')
+  const setCustomFields = jest.mocked(engine.setCustomFields).mockImplementation(async (write) => {
+    expect(store.isInTransaction()).toBe(true)
+    expect(write.transactionalEm).toBe(store)
+    expect(write).toMatchObject({ ...scope, entityId, recordId })
+    const value = write.values.relationship_health
+    if (typeof value === 'string' || value === null) mirror.valueText = value
+  })
+  return { ...state, mirror, setCustomFields }
+}
+
+describe('company relationship health commands', () => {
+  it.each([COMPANY_ENTITY_ID, CUSTOMER_ENTITY_ID])('creates and replays a company with the routed %s option', async (entityId) => {
+    const { ctx, store, bus, mirror } = healthFixture(entityId, new CompanyStore())
+    const input = { ...createInput, relationshipHealth: ' MONITOR ', cf_relationship_health: 'unknown' }
+    const first = await bus.execute(create.id, { ctx, input })
+    expect(store.entity).toMatchObject({ relationshipHealth: 'MONITOR', relationshipHealthHash: hashForLookup('MONITOR') })
+    expect(mirror.valueText).toBe('Monitor')
+    await bus.undo(first.logEntry.undoToken, ctx)
+    expect(store.entity).toBeNull()
+    expect(mirror.valueText).toBeNull()
+    const replay = await bus.execute(create.id, { ctx, input, redoLogEntry: first.logEntry })
+    expect(store.entity).toMatchObject({ relationshipHealth: 'MONITOR', relationshipHealthHash: hashForLookup('MONITOR') })
+    expect(mirror.valueText).toBe('Monitor')
+    expect(replay.logEntry).toMatchObject({ snapshotAfter: { custom: { relationship_health: 'Monitor' } } })
+  })
+
+  it.each([
+    { cf_relationship_health: 'at_risk' },
+    { 'cf:relationship_health': 'at_risk' },
+    { customValues: { relationship_health: 'at_risk' } },
+    { customFields: { relationship_health: 'at_risk' } },
+    { customFields: [{ key: 'relationship_health', value: 'at_risk' }] },
+    {
+      cf_relationship_health: 'healthy', 'cf:relationship_health': 'healthy', customValues: { relationship_health: 'healthy' },
+      customFields: [{ key: 'relationship_health', value: 'Monitor' }, { key: 'relationship_health', value: 'at_risk' }],
+    },
+    { customFields: { relationship_health: 'healthy' }, cf_relationship_health: 'at_risk' },
+  ])('promotes only the final merged custom-field value from %j', async (fields) => {
+    const { ctx, store, mirror } = healthFixture()
+    await update.execute({ id: companyId, ...fields }, ctx)
+    expect(store.trace.slice(0, 3)).toEqual(['company lock', 'guard', 'read definitions'])
+    expect(store.entity).toMatchObject({ relationshipHealth: 'at_risk', relationshipHealthHash: hashForLookup('at_risk') })
+    expect(mirror.valueText).toBe('at_risk')
+  })
+
+  it.each([COMPANY_ENTITY_ID, CUSTOMER_ENTITY_ID])('restores both representations on undo and redo for %s', async (entityId) => {
+    const { ctx, store, bus, mirror } = healthFixture(entityId)
+    const input = { id: companyId, relationshipHealth: 'monitor' }
+    mirror.valueText = 'healthy'
+    const first = await bus.execute(update.id, { ctx, input })
+    expect(mirror.valueText).toBe('Monitor')
+    expect(store.entity).toMatchObject({ relationshipHealth: 'monitor', relationshipHealthHash: hashForLookup('monitor') })
+    expect(JSON.stringify(first.logEntry)).not.toContain('relationshipHealthHash')
+    await bus.undo(first.logEntry.undoToken, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: null, relationshipHealthHash: null })
+    expect(mirror.valueText).toBe('healthy')
+    await bus.execute(update.id, { ctx, input, redoLogEntry: first.logEntry })
+    expect(store.entity).toMatchObject({ relationshipHealth: 'monitor', relationshipHealthHash: hashForLookup('monitor') })
+    expect(mirror.valueText).toBe('Monitor')
+    await update.execute({ id: companyId, relationshipHealth: null, cf_relationship_health: 'healthy' }, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: null, relationshipHealthHash: null })
+    expect(mirror.valueText).toBeNull()
+  })
+
+  it('uses the locked mirror and preserves a tenant token across legacy resubmission until a deliberate clear', async () => {
+    const { ctx, store, mirror, setCustomFields } = healthFixture(CUSTOMER_ENTITY_ID)
+    mirror.valueText = 'healthy'
+    await update.execute({ id: companyId, relationshipHealth: 'VIP', cf_relationship_health: 'at_risk' }, ctx)
+    expect(setCustomFields).not.toHaveBeenCalled()
+    await update.execute({ id: companyId, cf_relationship_health: 'healthy' }, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: 'VIP', relationshipHealthHash: hashForLookup('VIP') })
+    await update.execute({ id: companyId, cf_relationship_health: null }, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: null, relationshipHealthHash: null })
+    expect(mirror.valueText).toBeNull()
+  })
+
+  it('avoids extra reads for unrelated changes and drops the mirror when the definition is missing', async () => {
+    const { ctx, store, setCustomFields } = healthFixture()
+    store.definitions = []
+    await update.execute({ id: companyId, legalName: 'Renamed' }, ctx)
+    expect(store.trace).not.toContain('read definitions')
+    await update.execute({ id: companyId, relationshipHealth: 'healthy', cf_relationship_health: 'Monitor' }, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: 'healthy', relationshipHealthHash: hashForLookup('healthy') })
+    expect(setCustomFields).not.toHaveBeenCalled()
+  })
+
+  it('treats a case-only legacy resend as a no-op that skips select validation', async () => {
+    const { ctx, store, services, mirror } = healthFixture()
+    await update.execute({ id: companyId, relationshipHealth: 'VIP' }, ctx)
+    const engine = new DefaultDataEngine(ctx.container.resolve('em'), ctx.container)
+    const setCustomFields = jest.spyOn(engine, 'setCustomFields')
+    services.dataEngine = engine
+    mirror.valueText = 'healthy'
+    await update.execute({ id: companyId, cf_relationship_health: 'HeAlThY' }, ctx)
+    expect(setCustomFields).not.toHaveBeenCalled()
+    expect(store.entity).toMatchObject({ relationshipHealth: 'VIP', relationshipHealthHash: hashForLookup('VIP') })
+    expect(mirror.valueText).toBe('healthy')
+  })
+
+  it.each([42, 'x'.repeat(151)])('validates a changed legacy value %j that cannot become a native token and leaves native unchanged', async (legacyValue) => {
+    const { ctx, store, services, mirror } = healthFixture()
+    await update.execute({ id: companyId, relationshipHealth: 'VIP' }, ctx)
+    const engine = new DefaultDataEngine(ctx.container.resolve('em'), ctx.container)
+    const setCustomFields = jest.spyOn(engine, 'setCustomFields')
+    services.dataEngine = engine
+    mirror.valueText = 'healthy'
+    await expect(update.execute({ id: companyId, cf_relationship_health: legacyValue }, ctx)).rejects.toMatchObject({
+      status: 400, body: { fields: { cf_relationship_health: 'entities.customFields.validation.invalidOption' } },
+    })
+    expect(setCustomFields).toHaveBeenCalled()
+    expect(store.entity).toMatchObject({ relationshipHealth: 'VIP', relationshipHealthHash: hashForLookup('VIP') })
+    expect(mirror.valueText).toBe('healthy')
+  })
+
+  it('writes a changed legacy array as today without touching native', async () => {
+    const { ctx, store, setCustomFields } = healthFixture()
+    await update.execute({ id: companyId, relationshipHealth: 'VIP' }, ctx)
+    setCustomFields.mockClear()
+    await update.execute({ id: companyId, cf_relationship_health: ['at_risk'] }, ctx)
+    expect(setCustomFields).toHaveBeenCalledWith(expect.objectContaining({ values: expect.objectContaining({ relationship_health: ['at_risk'] }) }))
+    expect(store.entity).toMatchObject({ relationshipHealth: 'VIP', relationshipHealthHash: hashForLookup('VIP') })
+  })
+
+  it('ignores a customFields array entry that carries no value instead of clearing native health', async () => {
+    const { ctx, store, mirror, setCustomFields } = healthFixture()
+    await update.execute({ id: companyId, relationshipHealth: 'VIP' }, ctx)
+    mirror.valueText = 'healthy'
+    setCustomFields.mockClear()
+    await update.execute({ id: companyId, customFields: [{ key: 'relationship_health' }] }, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: 'VIP', relationshipHealthHash: hashForLookup('VIP') })
+    expect(mirror.valueText).toBe('healthy')
+    for (const [write] of setCustomFields.mock.calls) expect(write.values.relationship_health).toBeUndefined()
+  })
+
+  it.each([[[' ']], [['healthy', ' ']]])('sends a legacy array with blank entries %j through select validation', async (legacyValue) => {
+    const { ctx, store, mirror, setCustomFields } = healthFixture()
+    await update.execute({ id: companyId, relationshipHealth: 'VIP' }, ctx)
+    mirror.valueText = legacyValue.length > 1 ? 'healthy' : null
+    setCustomFields.mockClear()
+    await update.execute({ id: companyId, cf_relationship_health: legacyValue }, ctx)
+    expect(setCustomFields).toHaveBeenCalledWith(expect.objectContaining({ values: expect.objectContaining({ relationship_health: legacyValue }) }))
+    expect(store.entity).toMatchObject({ relationshipHealth: 'VIP', relationshipHealthHash: hashForLookup('VIP') })
+  })
+
+  it.each(['create', 'update'] as const)('audits the health written by the %s transaction, not a change committed after it', async (mode) => {
+    const { ctx, store, bus, mirror, markOrmEntityChange } = healthFixture(COMPANY_ENTITY_ID, mode === 'create' ? new CompanyStore() : undefined)
+    markOrmEntityChange.mockImplementation(() => {
+      if (store.entity) store.entity.relationshipHealth = 'concurrent'
+      mirror.valueText = 'at_risk'
+    })
+    const { logEntry } = mode === 'create'
+      ? await bus.execute(create.id, { ctx, input: { ...createInput, relationshipHealth: 'monitor' } })
+      : await bus.execute(update.id, { ctx, input: { id: companyId, relationshipHealth: 'monitor' } })
+    expect(store.entity?.relationshipHealth).toBe('concurrent')
+    expect(logEntry).toMatchObject({
+      snapshotAfter: { entity: { relationshipHealth: 'monitor' }, custom: { relationship_health: 'Monitor' } },
+    })
+  })
+
+  it('propagates select validation and rolls back an invalid legacy write', async () => {
+    const { ctx, store, services, mirror } = healthFixture()
+    await update.execute({ id: companyId, relationshipHealth: 'VIP' }, ctx)
+    const engine = new DefaultDataEngine(ctx.container.resolve('em'), ctx.container)
+    const markOrmEntityChange = jest.spyOn(engine, 'markOrmEntityChange')
+    services.dataEngine = engine
+    mirror.valueText = 'healthy'
+    await expect(update.execute({ id: companyId, cf_relationship_health: 'unknown' }, ctx)).rejects.toMatchObject({
+      status: 400, body: { fields: { cf_relationship_health: 'entities.customFields.validation.invalidOption' } },
+    })
+    expect(store.entity).toMatchObject({ relationshipHealth: 'VIP', relationshipHealthHash: hashForLookup('VIP') })
+    expect(mirror.valueText).toBe('healthy')
+    expect(markOrmEntityChange).not.toHaveBeenCalled()
+  })
+})
 
 describe('company relationship type commands', () => {
   it('creates, removes and restores each active identifier exactly once when replaying company creation', async () => {
@@ -428,9 +627,12 @@ describe('company relationship type commands', () => {
     expect(store.rows.map(row => row.value)).toEqual(['supplier'])
   })
 
-  it('shares the refreshed company lock when a profile submits primary fields and relationship types together', async () => {
+  it('shares the refreshed company lock when a profile submits primary fields, health and relationship types together', async () => {
     const { ctx, store, guard } = fixture(new CompanyStore().seed(partner), originalVersion)
-    const result = await update.execute({ id: companyId, primaryEmail: null, relationshipType: ['supplier'] }, ctx)
+    const result = await update.execute({
+      id: companyId, primaryEmail: null, relationshipType: ['supplier'], relationshipHealth: ' Monitor ',
+    }, ctx)
+    expect(store.entity).toMatchObject({ relationshipHealth: 'Monitor', relationshipHealthHash: hashForLookup('Monitor') })
     expect(store.trace.filter(step => step === 'company lock')).toHaveLength(1)
     expect(guard).toHaveBeenCalledTimes(1)
     expect(guard).toHaveBeenCalledWith(expect.objectContaining({ current: originalVersion }))

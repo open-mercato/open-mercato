@@ -143,6 +143,26 @@ const FROZEN_CATALOG = [
     scope: 'organization',
     requiredModules: ['phone_calls', 'entities'],
   },
+  {
+    id: 'customers.encrypt-legacy-relationship-health',
+    version: '0.12.0',
+    messageKey: 'customers.config.upgradeActions.relationshipHealthEncryption.message',
+    ctaKey: 'customers.config.upgradeActions.relationshipHealthEncryption.cta',
+    successKey: 'customers.config.upgradeActions.relationshipHealthEncryption.success',
+    loadingKey: 'customers.config.upgradeActions.relationshipHealthEncryption.loading',
+    scope: 'tenant',
+    requiredModules: ['customers', 'entities'],
+  },
+  {
+    id: 'customers.seed-relationship-health',
+    version: '0.12.0',
+    messageKey: 'customers.config.upgradeActions.relationshipHealth.message',
+    ctaKey: 'customers.config.upgradeActions.relationshipHealth.cta',
+    successKey: 'customers.config.upgradeActions.relationshipHealth.success',
+    loadingKey: 'customers.config.upgradeActions.relationshipHealth.loading',
+    scope: 'organization',
+    requiredModules: ['customers'],
+  },
 ]
 
 function identityOf(action: (typeof upgradeActions)[number]) {

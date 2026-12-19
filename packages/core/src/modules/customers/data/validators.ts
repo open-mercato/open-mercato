@@ -19,6 +19,7 @@ import {
   normalizeCompanyRelationshipToken,
 } from '../lib/companyRelationshipTypeConstants'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
+import { RELATIONSHIP_HEALTH_MAX_LENGTH } from '../lib/relationshipHealthConstants'
 import { COMPANY_IDENTIFIER_TYPE_PATTERN, isCompanyIdentifierCountry } from '../lib/companyIdentifierTypes'
 
 const uuid = () => z.string().uuid()
@@ -127,6 +128,7 @@ const baseEntitySchema = {
   source: z.string().trim().max(150).optional(),
   temperature: z.string().trim().max(100).optional(),
   renewalQuarter: z.string().trim().max(100).optional(),
+  relationshipHealth: clearableStringSchema(RELATIONSHIP_HEALTH_MAX_LENGTH),
   isActive: z.boolean().optional(),
   nextInteraction: nextInteractionSchema.nullable().optional(),
   tags: z.array(uuid()).optional(),
@@ -525,6 +527,7 @@ const KNOWN_DICTIONARY_KINDS = [
   'industry',
   'temperature',
   'renewal_quarter',
+  'relationship_health',
   'person_company_role',
   COMPANY_RELATIONSHIP_TYPE_KIND,
 ] as const
