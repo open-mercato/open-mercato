@@ -16,8 +16,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec amendment: roadmap ADR-6, availability §4.4 and §12, dated changelog lines | inline | done | 34efba6098 |
 | 2 | 2.1 | Shared order-graph cleanup; create undo removes the delete's child rows, emits sales.order.deleted and clears the index | inline | done | 519743a922 |
-| 2 | 2.2 | Convert undo uses the shared cleanup and emits sales.order.deleted | inline | done | pending |
-| 2 | 2.3 | Create redo emits sales.order.revived and sends no staff notification or sales.order.created | inline | todo | — |
+| 2 | 2.2 | Convert undo uses the shared cleanup and emits sales.order.deleted | inline | done | 85eeeec8a6 |
+| 2 | 2.3 | Create redo emits sales.order.revived and sends no staff notification or sales.order.created | inline | done | pending |
 | 2 | 2.4 | Quote conversion emits the lifecycle event of its initial status | inline | todo | — |
 | 3 | 3.1 | Real-Postgres proofs through the real command bus | inline | todo | — |
 | 3 | 3.2 | Playwright API spec TC-SALES-R5-SA4d | inline | todo | — |

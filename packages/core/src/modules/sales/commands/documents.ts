@@ -8252,7 +8252,7 @@ const createOrderCommand = {
     ));
     if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
 
-    if (!order.staffNotificationDeferred) await notifyStaffOfCreatedOrder(ctx, order);
+    if (!replayingCreate && !order.staffNotificationDeferred) await notifyStaffOfCreatedOrder(ctx, order);
 
     // Emit CRUD side effects to trigger workflow event listeners
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
@@ -8266,7 +8266,7 @@ const createOrderCommand = {
         organizationId: order.organizationId,
         tenantId: order.tenantId,
       },
-      events: orderCrudEvents,
+      ...(replayingCreate ? {} : { events: orderCrudEvents }),
       indexer: { entityType: E.sales.sales_order },
       actorUserId: ctx.auth?.sub ?? null,
     });
@@ -8289,6 +8289,7 @@ const createOrderCommand = {
     await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
+      restoredFromDeletion: replayingCreate,
     });
 
     const result: CreateOrderResult = {
