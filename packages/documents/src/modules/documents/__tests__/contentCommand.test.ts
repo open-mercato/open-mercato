@@ -50,6 +50,7 @@ type FakeEntityManager = EntityManager & {
   nativeUpdate: jest.Mock
   refresh: jest.Mock
   persist: jest.Mock
+  create: jest.Mock<DocumentContent, [entity: new () => DocumentContent, data: Record<string, unknown>]>
 }
 
 function contentRow(): DocumentContent {
@@ -328,8 +329,8 @@ describe('documents content replace command', () => {
     let createdContent: DocumentContent | null = null
     order = []
     em = makeEntityManager(() => createdContent, order)
-    em.create.mockImplementation((entity: new () => object, data: Record<string, unknown>) => {
-      createdContent = Object.assign(new entity(), data) as DocumentContent
+    em.create.mockImplementation((entity: new () => DocumentContent, data: Record<string, unknown>) => {
+      createdContent = Object.assign(new entity(), data)
       return createdContent
     })
     mockLoadLockedDocumentContent.mockImplementation(async () => {
