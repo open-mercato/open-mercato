@@ -9,7 +9,8 @@ export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
+import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, createInitTranslator } from './lib/init-secrets'
+import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { assertEphemeralDatabaseConnection, assertEphemeralDatabaseOwnership, readEphemeralDatabaseGuard } from './lib/testing/ephemeral-database-guard'
 import {
   resolveAutoSpawnWorkersMode,
@@ -251,18 +252,10 @@ const SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND = new Map<string, string[]>([
   ['seeds:load', ['--key']],
 ])
 
-function redactSensitiveModuleCliArgs(args: string[], commandKey: string): string[] {
+function getSensitiveModuleCliOptions(commandKey: string): ReadonlySet<string> {
   const sensitive = new Set(SENSITIVE_MODULE_CLI_OPTIONS)
   for (const option of SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND.get(commandKey) ?? []) sensitive.add(option)
-  return args.map((argument, index) => {
-    const separatorIndex = argument.indexOf('=')
-    if (separatorIndex > 0) {
-      const option = argument.slice(0, separatorIndex)
-      if (sensitive.has(option)) return `${option}=****`
-    }
-    if (index > 0 && sensitive.has(args[index - 1]!)) return '****'
-    return argument
-  })
+  return sensitive
 }
 
 function formatInitFailureMessage(error: unknown): string {
@@ -1370,7 +1363,7 @@ export async function run(argv = process.argv) {
       pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
       pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
       // Simplified success message: we know which users were created
-      console.log('🎉 App initialization complete!\n')
+      console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       console.log('╔══════════════════════════════════════════════════════════════╗')
       console.log('║  🚀 You\'re now ready to start development!                   ║')
       console.log('║                                                              ║')
@@ -1381,7 +1374,10 @@ export async function run(argv = process.argv) {
       for (const entry of createdUsers) {
         const label = `${entry.icon} ${entry.label}:`
         const labelPad = padByCodePointWidth(label, 13)
-        const entryPassword = createdPasswords.get(entry.email.toLowerCase()) ?? password
+        const originalPassword = createdPasswords.get(entry.email.toLowerCase()) ?? password
+        const entryPassword = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
+          ? '[redacted]'
+          : (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production' ? '****' : originalPassword
         console.log(`║    ${labelPad}${entry.email.padEnd(42)} ║`)
         console.log(`║       Password: ${entryPassword.padEnd(44)} ║`)
       }
@@ -1391,7 +1387,7 @@ export async function run(argv = process.argv) {
 
       return 0
     } catch (error: unknown) {
-      console.error('❌ Initialization failed:', formatInitFailureMessage(error))
+      console.error('❌ Initialization failed:', redactCliText(formatInitFailureMessage(error), parts))
       return 1
     }
   }
@@ -2733,11 +2729,13 @@ export async function run(argv = process.argv) {
 
   console.log('')
   const started = Date.now()
+  const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
   const commandArgs = modName === 'deploy' && cmdName === 'railway'
     ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
     : rest
-  const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
-  console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
+  const loggedArgs = redactCliArgs(rest, sensitiveOptions)
+    .map((argument, index) => argument === rest[index] ? commandArgs[index]! : argument)
+  console.log(`🚀 Running ${modName}:${cmdName} ${redactCliText(loggedArgs.join(' '), [], {})}`)
   try {
     await cmd.run(rest)
     if (modName !== 'deploy' || cmdName !== 'railway') {
@@ -2745,8 +2743,8 @@ export async function run(argv = process.argv) {
       console.log(`⏱️ Done in ${ms}ms`)
     }
     return 0
-  } catch (e: any) {
-    console.error(`💥 Failed: ${formatCliFailureMessage(modName, cmdName, e)}`)
+  } catch (error: unknown) {
+    console.error(`💥 Failed: ${redactCliText(formatCliFailureMessage(modName, cmdName, error), rest, process.env, sensitiveOptions)}`)
     return 1
   }
 }

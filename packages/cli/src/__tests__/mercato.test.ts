@@ -691,6 +691,44 @@ describe('init command failure output', () => {
     )
   }
 
+  it.each([
+    { environment: 'production', integration: 'false', fails: false },
+    { environment: 'development', integration: 'false', fails: false },
+    { environment: 'development', integration: 'true', fails: false },
+    { environment: 'production', integration: 'false', fails: true },
+  ])('preserves release summaries and redacts protected output ($environment, integration $integration, failure $fails)', async ({ environment, integration, fails }) => {
+    const previousEnv = { ...process.env }
+    const logs = jest.spyOn(console, 'log').mockImplementation()
+    const errors = jest.spyOn(console, 'error').mockImplementation()
+    Object.assign(process.env, {
+      NODE_ENV: environment, OM_INTEGRATION_TEST: integration,
+      OM_INIT_SUPERADMIN_PASSWORD: 'Unique-Owner-937!',
+      OM_INIT_ADMIN_PASSWORD: 'Unique-Admin-937!',
+      OM_INIT_EMPLOYEE_PASSWORD: 'Unique-Employee-937!',
+    })
+    const authSetup = fails
+      ? jest.fn().mockRejectedValue(new Error('Rejected Unique-Owner-937! Unique-Admin-937! Unique-Employee-937!'))
+      : jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({ authSetup })
+    try {
+      const mercato = await import('../mercato')
+      expect(await mercato.run(['node', 'mercato', 'init', '--email=owner@example.org', '--password=Unique-Owner-937!'])).toBe(fails ? 1 : 0)
+      const output = [...logs.mock.calls, ...errors.mock.calls].flat().join('\n')
+      if (environment === 'production' || integration === 'true' || fails) {
+        expect(output).not.toContain('Unique-Owner-937!')
+        expect(output).not.toContain('Unique-Admin-937!')
+        expect(output).not.toContain('Unique-Employee-937!')
+      } else {
+        expect(output).toContain('Unique-Owner-937!')
+        expect(output).toContain('Unique-Admin-937!')
+        expect(output).toContain('Unique-Employee-937!')
+      }
+      if (!fails) expect(output).toContain('owner@example.org')
+    } finally {
+      process.env = previousEnv
+    }
+  })
+
   it.each(['--reinstall', '--no-demo-users'])('rejects unsafe production init before side effects with %s', async (flag) => {
     const previousEnv = { ...process.env }
     jest.spyOn(console, 'error').mockImplementation()
@@ -2164,5 +2202,236 @@ describe('server start managed process exits', () => {
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
+  })
+})
+
+describe('module command secret output', () => {
+  const fixtureEnvironment = { ...process.env }
+  let originalEnv: NodeJS.ProcessEnv
+
+  beforeEach(() => {
+    jest.resetModules()
+    originalEnv = process.env
+    process.env = { ...fixtureEnvironment }
+    jest.spyOn(console, 'log').mockImplementation()
+    jest.spyOn(console, 'error').mockImplementation()
+  })
+
+  afterEach(() => {
+    process.env = originalEnv
+    jest.restoreAllMocks()
+  })
+
+  it.each(['--quiet', '-q'])('preserves release generation banners while redacting arguments for %s', async (flag) => {
+    const args = [flag, '--password', 'fixture-password']
+    const handler = jest.fn().mockResolvedValue(undefined)
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'generate', cli: [{ command: 'fixture', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'generate', 'fixture', ...args])).toBe(0)
+    expect(handler).toHaveBeenCalledWith(args)
+    const output = jest.mocked(console.log).mock.calls.flat().join('\n')
+    expect(output).toContain('Running generate:fixture')
+    expect(output).toContain('Done in')
+    expect(output).not.toContain('fixture-password')
+  })
+
+  it('composes old-key and password redaction in the same command echo', async () => {
+    const args = ['--old-key', 'fixture-old-key', '--password', 'fixture-password']
+    const handler = jest.fn().mockResolvedValue(undefined)
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'fixture', cli: [{ command: 'execute', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'fixture', 'execute', ...args])).toBe(0)
+    expect(handler).toHaveBeenCalledWith(args)
+    const output = jest.mocked(console.log).mock.calls.flat().join('\n')
+    expect(output).toContain('🚀 Running fixture:execute --old-key **** --password ****')
+    expect(output).not.toContain('fixture-old-key')
+    expect(output).not.toContain('fixture-password')
+  })
+
+  describe.each([
+    ['fixture', 'execute', '--old-key'],
+    ['fixture', 'execute', '--oldKey'],
+    ['seeds', 'encrypt', '--key'],
+    ['seeds', 'decrypt', '--key'],
+    ['seeds', 'load', '--key'],
+  ])('command-scoped secrets for %s:%s %s', (moduleId, command, flag) => {
+    it.each([
+      {
+        form: 'split after a missing value',
+        args: ['--password', flag, 'fixture-first-key'],
+        expected: '--password **** ****',
+      },
+      {
+        form: 'equals after a missing value',
+        args: ['--password', `${flag}=fixture-first-key=tail`],
+        expected: '--password ****',
+      },
+      {
+        form: 'repeated with adjacent and trailing missing values',
+        args: ['--password', flag, flag, 'fixture-first-key', `${flag}=fixture-second-key=tail`, '--password'],
+        expected: `--password **** **** **** ${flag}=**** --password`,
+      },
+      {
+        form: 'mixed split and equals with a trailing missing value',
+        args: [flag, 'fixture-first-key', '--password', 'fixture-password', `${flag}=fixture-second-key=tail`, '--password'],
+        expected: `${flag} **** --password **** ${flag}=**** --password`,
+      },
+    ])('unions original argv masks for $form', async ({ args, expected }) => {
+      const originalArgs = [...args]
+      const handler = jest.fn().mockResolvedValue(undefined)
+      const mercato = await import('../mercato')
+      mercato.registerCliModules([{ id: moduleId, cli: [{ command, run: handler }] } as Module])
+
+      expect(await mercato.run(['node', 'mercato', moduleId, command, ...args])).toBe(0)
+      expect(handler).toHaveBeenCalledWith(originalArgs)
+      expect(args).toEqual(originalArgs)
+      const output = [...jest.mocked(console.log).mock.calls, ...jest.mocked(console.error).mock.calls]
+        .map((values) => values.join(' ')).join('\n')
+      expect(output).toContain(`Running ${moduleId}:${command} ${expected}`)
+      for (const secret of ['fixture-first-key', 'fixture-second-key=tail', 'fixture-password']) {
+        expect(output).not.toContain(secret)
+      }
+    })
+
+    it('sanitizes command-scoped key values echoed by a rejecting handler', async () => {
+      const args = [flag, 'fixture-first-key', `${flag}=fixture-second-key=tail`, '--password', 'fixture-password']
+      const handler = jest.fn().mockRejectedValue(new Error('Rejected fixture-first-key fixture-second-key=tail fixture-password'))
+      const mercato = await import('../mercato')
+      mercato.registerCliModules([{ id: moduleId, cli: [{ command, run: handler }] } as Module])
+
+      expect(await mercato.run(['node', 'mercato', moduleId, command, ...args])).toBe(1)
+      expect(handler).toHaveBeenCalledWith(args)
+      const output = [...jest.mocked(console.log).mock.calls, ...jest.mocked(console.error).mock.calls]
+        .map((values) => values.join(' ')).join('\n')
+      expect(output).toContain(`Running ${moduleId}:${command} ${flag} **** ${flag}=**** --password ****`)
+      expect(output).toContain('Rejected **** **** ****')
+      for (const secret of ['fixture-first-key', 'fixture-second-key=tail', 'fixture-password']) {
+        expect(output).not.toContain(secret)
+      }
+    })
+  })
+
+  it('retains ordinary custom-field keys in banners and rejection diagnostics', async () => {
+    const args = ['--key', 'priority_level', '--key=display_order']
+    const handler = jest.fn().mockRejectedValue(new Error('Invalid priority_level display_order'))
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'entities', cli: [{ command: 'add-field', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'entities', 'add-field', ...args])).toBe(1)
+    expect(handler).toHaveBeenCalledWith(args)
+    expect(jest.mocked(console.log).mock.calls.flat().join('\n'))
+      .toContain('Running entities:add-field --key priority_level --key=display_order')
+    expect(jest.mocked(console.error).mock.calls.flat().join('\n'))
+      .toContain('Invalid priority_level display_order')
+  })
+
+  it('preserves the Railway prepass and original handler arguments when combining masks', async () => {
+    const args = ['--password', '--old-key', 'fixture-old-key', '--token=fixture-token', '--project', 'keep-project']
+    const handler = jest.fn().mockResolvedValue(undefined)
+    const options = await import('../lib/deploy/railway/options')
+    const railwayRedactor = jest.spyOn(options, 'redactRailwayCliArgs')
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'deploy', cli: [{ command: 'railway', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'deploy', 'railway', ...args])).toBe(0)
+    expect(railwayRedactor).toHaveBeenCalledWith(args)
+    expect(handler).toHaveBeenCalledWith(args)
+    const output = jest.mocked(console.log).mock.calls.flat().join('\n')
+    expect(output).toContain('Running deploy:railway --password **** **** --token=**** --project keep-project')
+    expect(output).not.toContain('fixture-old-key')
+    expect(output).not.toContain('fixture-token')
+  })
+
+  it.each(['redis', 'rediss'])('sanitizes empty-user %s URI passwords in the real dispatcher', async (scheme) => {
+    Object.assign(process.env, {
+      REDIS_URL: 'redis://:fixture-other-password@other-cache:6379/0',
+      OM_SEARCH_MAX_TOKENS_PER_FIELD: '5000',
+      OM_SEARCH_TOKEN_PRESENCE_CACHE_MS: '30000',
+      OM_SEARCH_STORE_RAW_TOKENS: 'false',
+    })
+    const uri = `${scheme}://:fixture-uri-password@cache:6379/0`
+    const safeUri = `${scheme}://cache:6379/1`
+    const args = ['--count', '10', uri, `--endpoint=${uri}`, safeUri]
+    const handler = jest.fn().mockRejectedValue(new Error(`connect ${uri} failed; ${safeUri}; 5000 after 30000ms, false`))
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'fixture', cli: [{ command: 'execute', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'fixture', 'execute', ...args])).toBe(1)
+    expect(handler).toHaveBeenCalledWith(args)
+    const banner = jest.mocked(console.log).mock.calls.flat().join('\n')
+    const failure = jest.mocked(console.error).mock.calls.flat().join('\n')
+    expect(banner).toContain(`--count 10 ${scheme}://:****@cache:6379/0 --endpoint=${scheme}://:****@cache:6379/0 ${safeUri}`)
+    expect(failure).toContain(`connect ${scheme}://:****@cache:6379/0 failed; ${safeUri}; 5000 after 30000ms, false`)
+    expect(`${banner}\n${failure}`).not.toContain('fixture-uri-password')
+  })
+
+  it.each([false, true])('redacts secret options while passing original arguments to the handler (failure: %s)', async (fails) => {
+    const args = ['--password', 'fixture-password', '--client-secret=fixture-client-secret', '--apiKey', 'fixture-api-key', '--token=fixture-token', '--tenant', 'tenant-1']
+    const handler = fails
+      ? jest.fn().mockRejectedValue(new Error('Rejected fixture-password fixture-client-secret fixture-api-key fixture-token'))
+      : jest.fn().mockResolvedValue(undefined)
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'fixture', cli: [{ command: 'execute', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'fixture', 'execute', ...args])).toBe(fails ? 1 : 0)
+    expect(handler).toHaveBeenCalledWith(args)
+    const output = [...jest.mocked(console.log).mock.calls, ...jest.mocked(console.error).mock.calls]
+      .map((values) => values.join(' ')).join('\n')
+
+    expect(output).toContain('--password **** --client-secret=**** --apiKey **** --token=**** --tenant tenant-1')
+    for (const secret of ['fixture-password', 'fixture-client-secret', 'fixture-api-key', 'fixture-token']) {
+      expect(output).not.toContain(secret)
+    }
+    if (fails) expect(output).toContain('Rejected **** **** **** ****')
+  })
+
+  it('redacts rotation failure diagnostics while retaining the release text-output contract', async () => {
+    process.env.OM_ROTATION_PROGRESS = 'json'
+    process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'fixture-rotation-env-key'
+    const args = ['--old-key', 'fixture-rotation-arg-key']
+    const handler = jest.fn().mockRejectedValue(new Error('Cannot rotate fixture-rotation-env-key or fixture-rotation-arg-key'))
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'entities', cli: [{ command: 'rotate-encryption-key', run: handler }] } as Module])
+    expect(await mercato.run(['node', 'mercato', 'entities', 'rotate-encryption-key', ...args])).toBe(1)
+    expect(handler).toHaveBeenCalledWith(args)
+    const output = jest.mocked(console.error).mock.calls.flat().join('\n')
+    expect(output).toContain('Cannot rotate **** or ****')
+    expect(output).not.toContain('fixture-rotation-env-key')
+    expect(output).not.toContain('fixture-rotation-arg-key')
+  })
+
+  it('preserves ordinary module banner and failure values with token-related environment settings', async () => {
+    Object.assign(process.env, {
+      OM_SEARCH_STORE_RAW_TOKENS: 'false',
+      OM_SEARCH_MAX_TOKENS_PER_FIELD: '5000',
+      OM_SEARCH_TOKEN_PRESENCE_CACHE_MS: '30000',
+    })
+    const args = ['--max-tokens', '5000', '--batch-size=5000', '--dry-run=false']
+    const handler = jest.fn().mockRejectedValue(new Error('Query timed out after 30000ms; expected true, got false'))
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'fixture', cli: [{ command: 'execute', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'fixture', 'execute', ...args])).toBe(1)
+    expect(handler).toHaveBeenCalledWith(args)
+    expect(jest.mocked(console.log).mock.calls.flat().join('\n'))
+      .toContain('🚀 Running fixture:execute --max-tokens 5000 --batch-size=5000 --dry-run=false')
+    expect(jest.mocked(console.error).mock.calls.flat().join('\n'))
+      .toContain('Query timed out after 30000ms; expected true, got false')
+  })
+
+  it('keeps environment values out of banner replacement while sanitizing positional URI credentials', async () => {
+    process.env.OM_INIT_ADMIN_PASSWORD = '1'
+    const args = ['--count', '1', 'postgres://owner:fixture-uri-password@db/app']
+    const handler = jest.fn().mockResolvedValue(undefined)
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([{ id: 'fixture', cli: [{ command: 'execute', run: handler }] } as Module])
+
+    expect(await mercato.run(['node', 'mercato', 'fixture', 'execute', ...args])).toBe(0)
+    expect(handler).toHaveBeenCalledWith(args)
+    const output = jest.mocked(console.log).mock.calls.flat().join('\n')
+    expect(output).toContain('🚀 Running fixture:execute --count 1 postgres://owner:****@db/app')
+    expect(output).not.toContain('fixture-uri-password')
   })
 })
