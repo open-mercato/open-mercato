@@ -4,7 +4,6 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createProductFixture, createVariantFixture } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { createOrderLineFixture, createSalesOrderFixture, deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { createCrudFixture, deleteInventoryImportFixtures, fetchReservations, postAction, toNumber } from './helpers/wmsFixtures'
 
@@ -13,6 +12,7 @@ export const integrationMeta = {
 }
 
 test('TC-WMS-11526: a reservation rerun refreshes stock on the open sales order', async ({ page, request }, testInfo) => {
+  test.setTimeout(40_000)
   const token = await getAuthToken(request, 'admin')
   const scope = getTokenScope(token)
   const suffix = randomUUID().slice(0, 8)
@@ -63,12 +63,12 @@ test('TC-WMS-11526: a reservation rerun refreshes stock on the open sales order'
     const statusEntryId = expectId(statusBody?.items?.find((status) => status.value === 'confirmed')?.id, 'Confirmed order status')
     const confirm = await apiRequest(request, 'PUT', '/api/sales/orders', { token, data: { id: orderId, statusEntryId } })
     expect(confirm.ok(), 'Confirm the sales order').toBe(true)
-    await drainIntegrationQueue('events')
 
     const reservationQuery = { sourceType: 'order', sourceId: orderId, warehouseId, status: 'active' }
-    const initialReservations = await fetchReservations(request, token, reservationQuery)
-    expect(initialReservations).toHaveLength(1)
-    expect(toNumber(initialReservations[0]?.quantity)).toBe(3)
+    await expect.poll(async () => {
+      const reservations = await fetchReservations(request, token, reservationQuery)
+      return reservations.map((reservation) => toNumber(reservation.quantity))
+    }, { message: 'The confirmed order reserves three units', timeout: 12_000 }).toEqual([3])
 
     await login(page, 'admin')
     await page.goto(`/backend/sales/orders/${orderId}`)
