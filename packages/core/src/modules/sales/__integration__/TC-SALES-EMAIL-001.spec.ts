@@ -306,6 +306,12 @@ for (const emailFailed of [false, true]) {
       if (emailFailed) await page.setViewportSize({ width: 390, height: 844 })
       await login(page, 'admin')
       await page.goto(`/backend/sales/quotes/${quoteId}`)
+      const notice = page.getByTestId('enterprise-gdpr-notice')
+      await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+      if (await notice.isVisible()) {
+        await notice.getByRole('button', { name: 'Acknowledge', exact: true }).click()
+        await expect(notice).toBeHidden()
+      }
       let sends = 0
       await page.route('**/api/sales/quotes/send', async (route) => {
         const response = await route.fetch()
