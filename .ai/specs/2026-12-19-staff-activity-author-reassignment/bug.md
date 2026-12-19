@@ -66,4 +66,4 @@ Searched: `grep -rn "authorUserId !== undefined\|authorUserId = parsed" packages
 - THEN the record's author becomes that user id, matching what the create path allows
 
 ## Follow-ups
-- Customer interaction update (`customers/commands/interactions.ts`, legacy activities adapter) lets any caller reassign `authorUserId` within scope for non-email interactions; decide whether that is intended and align with `normalizeAuthorUserId` if not.
+- [#13211](https://github.com/open-mercato/open-mercato/issues/13211): Customer interaction update (`customers/commands/interactions.ts`, legacy activities adapter) lets any caller reassign `authorUserId` within scope for non-email interactions; decide whether that is intended and align with `normalizeAuthorUserId` if not.
