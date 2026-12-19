@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
-import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
+import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { LineChart, type LineChartDataItem } from '@open-mercato/ui/backend/charts'
 import {
@@ -17,9 +17,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
+import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import type { DateGranularity } from '@open-mercato/shared/modules/analytics'
 import { DEFAULT_SETTINGS, hydrateSettings, type RevenueTrendSettings } from './config'
-import type { WidgetDataResponse } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
+import type { WidgetDataRequest, WidgetDataResponse } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
+import { fillTimeSeriesGaps } from '@open-mercato/core/modules/dashboards/lib/seriesGaps'
 import { createCurrencyFormatters } from '@open-mercato/ui/backend/dashboard/currencyFormatters'
 import { UnlabelledAmountNotice } from '@open-mercato/ui/backend/dashboard/UnlabelledAmountNotice'
 import { formatDateBucketLabel } from '@open-mercato/core/modules/dashboards/lib/formatters'
@@ -27,8 +29,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'revenue-trend' })
 
-async function fetchRevenueTrendData(settings: RevenueTrendSettings, fetchWidgetData: WidgetDataFetcher): Promise<WidgetDataResponse> {
-  const body = {
+function buildRevenueTrendRequest(
+  settings: RevenueTrendSettings,
+  context: DashboardWidgetComponentProps<RevenueTrendSettings>['context'],
+): WidgetDataRequest {
+  return {
     entityType: 'sales:orders',
     metric: {
       field: 'grandTotalGrossAmount',
@@ -38,13 +43,10 @@ async function fetchRevenueTrendData(settings: RevenueTrendSettings, fetchWidget
       field: 'placedAt',
       granularity: settings.granularity,
     },
-    dateRange: {
-      field: 'placedAt',
-      preset: settings.dateRange,
-    },
-  }
-
-  return fetchWidgetData<WidgetDataResponse>(body)
+    dateRange: settings.dateRangeMode === 'global' && context.dateRange
+      ? { field: 'placedAt', from: context.dateRange.from, to: context.dateRange.to }
+      : { field: 'placedAt', preset: settings.dateRange },
+  } as WidgetDataRequest
 }
 
 const GRANULARITY_OPTIONS: { value: DateGranularity; labelKey: string }[] = [
@@ -83,6 +85,7 @@ function getAutoGranularity(dateRange: DateRangePreset): DateGranularity {
 const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSettings>> = ({
   mode,
   settings = DEFAULT_SETTINGS,
+  context,
   onSettingsChange,
   refreshToken,
   onRefreshStateChange,
@@ -97,13 +100,16 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
   const money = React.useMemo(() => createCurrencyFormatters(currency, '--', locale), [currency, locale])
 
   const fetchWidgetData = useWidgetData()
+  const showDateRangeControls = hydrated.dateRangeMode === 'custom' || !context.dateRange
   const refresh = React.useCallback(async () => {
     onRefreshStateChange?.(true)
     setLoading(true)
     setError(null)
     try {
-      const result = await fetchRevenueTrendData(hydrated, fetchWidgetData)
-      const sortedData = [...result.data].sort((a, b) => {
+      const request = buildRevenueTrendRequest(hydrated, context)
+      const result = await fetchWidgetData<WidgetDataResponse>(request)
+      // Every bucket of the period gets a point, zero where nothing was sold; see `fillTimeSeriesGaps`.
+      const sortedData = fillTimeSeriesGaps(result.data, request) ?? [...result.data].sort((a, b) => {
         const aTime = new Date(a.groupKey as string || 0).getTime()
         const bTime = new Date(b.groupKey as string || 0).getTime()
         return aTime - bTime
@@ -121,7 +127,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
       setLoading(false)
       onRefreshStateChange?.(false)
     }
-  }, [hydrated, fetchWidgetData, locale, onRefreshStateChange, t])
+  }, [context, hydrated, fetchWidgetData, locale, onRefreshStateChange, t])
 
   React.useEffect(() => {
     refresh().catch(() => {})
@@ -130,12 +136,31 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <DateRangeSelect
-          id="revenue-trend-date-range"
-          label={t('dashboards.analytics.settings.dateRange', 'Date Range')}
-          value={hydrated.dateRange}
-          onChange={(dateRange: DateRangePreset) => onSettingsChange({ ...hydrated, dateRange })}
-        />
+        <div className="space-y-1.5">
+          <label htmlFor="revenue-trend-date-range-mode" className="text-xs font-semibold uppercase text-muted-foreground">
+            {t('dashboards.widgets.dateRange.mode.label', 'Date range source')}
+          </label>
+          <Select
+            value={hydrated.dateRangeMode}
+            onValueChange={(dateRangeMode) => onSettingsChange({ ...hydrated, dateRangeMode: dateRangeMode as 'global' | 'custom' })}
+          >
+            <SelectTrigger id="revenue-trend-date-range-mode" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="global">{t('dashboards.widgets.dateRange.mode.global', 'Dashboard range')}</SelectItem>
+              <SelectItem value="custom">{t('dashboards.widgets.dateRange.mode.custom', 'Custom range')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {showDateRangeControls && (
+          <DateRangeSelect
+            id="revenue-trend-date-range"
+            label={t('dashboards.analytics.settings.dateRange', 'Date Range')}
+            value={hydrated.dateRange}
+            onChange={(dateRange: DateRangePreset) => onSettingsChange({ ...hydrated, dateRange })}
+          />
+        )}
         <div className="space-y-1.5">
           <label
             htmlFor="revenue-trend-granularity"
@@ -159,32 +184,28 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
             </SelectContent>
           </Select>
         </div>
-        <div className="space-y-1.5">
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={hydrated.showArea}
-              onChange={(e) => onSettingsChange({ ...hydrated, showArea: e.target.checked })}
-              className="h-4 w-4 rounded border focus-visible:ring-ring"
-            />
-            {t('dashboards.analytics.settings.showArea', 'Show area fill')}
-          </label>
-        </div>
+        <CheckboxField
+          id="revenue-trend-show-area"
+          checked={hydrated.showArea}
+          onCheckedChange={(checked) => onSettingsChange({ ...hydrated, showArea: checked === true })}
+          label={t('dashboards.analytics.settings.showArea', 'Show area fill')}
+        />
       </div>
     )
   }
 
-  const effectiveGranularity = hydrated.granularity === 'day' ? getAutoGranularity(hydrated.dateRange) : hydrated.granularity
-
   return (
     <div>
-      <div className="mb-2 flex justify-end">
-        <InlineDateRangeSelect
-          value={hydrated.dateRange}
-          onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange, granularity: getAutoGranularity(dateRange) })}
-        />
-      </div>
+      {showDateRangeControls && (
+        <div className="mb-2 flex justify-end">
+          <InlineDateRangeSelect
+            value={hydrated.dateRange}
+            onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange, granularity: getAutoGranularity(dateRange) })}
+          />
+        </div>
+      )}
       <LineChart
+        bare
         data={data}
         index="date"
         categories={['Revenue']}
@@ -193,7 +214,8 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
         error={error}
         showArea={hydrated.showArea}
         valueFormatter={money.formatCompact}
-        colors={['blue']}
+        axisValueFormatter={(value) => new Intl.NumberFormat(locale ?? undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value)}
+        colors={['indigo']}
         emptyMessage={t('dashboards.analytics.widgets.revenueTrend.empty', 'No revenue data for this period')}
       />
       <UnlabelledAmountNotice currency={currency} loading={loading} error={error} />

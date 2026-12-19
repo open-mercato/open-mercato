@@ -147,6 +147,34 @@ const AI_ASSISTANT_DOCS_URL = 'https://docs.openmercato.com/framework/ai-assista
 const AI_ASSISTANT_SETTINGS_DOCS_URL = 'https://docs.openmercato.com/framework/ai-assistant/settings'
 export const AI_ASSISTANT_LAUNCHER_OPEN_EVENT = 'om:open-ai-assistant-launcher'
 
+/** Optional page context a host can attach when it opens the launcher (e.g. "ask about this insight"). */
+export type AiAssistantLauncherOpenDetail = {
+  suggestions?: Array<{ label: string; prompt: string }>
+  contextItems?: AiChatContextItem[]
+}
+
+function readLauncherOpenDetail(value: unknown): AiAssistantLauncherOpenDetail | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  const suggestions = Array.isArray(raw.suggestions)
+    ? raw.suggestions.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return []
+        const { label, prompt } = entry as Record<string, unknown>
+        return typeof label === 'string' && label && typeof prompt === 'string' && prompt ? [{ label, prompt }] : []
+      })
+    : []
+  const contextItems = Array.isArray(raw.contextItems)
+    ? raw.contextItems.flatMap((entry) => {
+        if (!entry || typeof entry !== 'object') return []
+        const { label, detail } = entry as Record<string, unknown>
+        if (typeof label !== 'string' || !label) return []
+        return [{ label, ...(typeof detail === 'string' && detail ? { detail } : {}) }]
+      })
+    : []
+  if (suggestions.length === 0 && contextItems.length === 0) return null
+  return { suggestions, contextItems }
+}
+
 function isMutationCapable(policy: string | null | undefined): boolean {
   return policy === 'confirm-required' || policy === 'destructive-confirm-required'
 }
@@ -236,6 +264,7 @@ function AiAssistantLauncherContent({
   // instead of a disappearing control or a failing chat stream.
   const [aiConfigured, setAiConfigured] = React.useState<boolean | null>(null)
   const [pickerOpen, setPickerOpen] = React.useState(false)
+  const [openContext, setOpenContext] = React.useState<AiAssistantLauncherOpenDetail | null>(null)
   const [activeAgent, setActiveAgent] = React.useState<AiAssistantLauncherAgent | null>(null)
   const [chatOpen, setChatOpen] = React.useState(false)
   const [query, setQuery] = React.useState('')
@@ -383,7 +412,10 @@ function AiAssistantLauncherContent({
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return
-    const listener = () => openPicker()
+    const listener = (event: Event) => {
+      setOpenContext(readLauncherOpenDetail((event as CustomEvent<unknown>).detail))
+      openPicker()
+    }
     window.addEventListener(AI_ASSISTANT_LAUNCHER_OPEN_EVENT, listener)
     return () => window.removeEventListener(AI_ASSISTANT_LAUNCHER_OPEN_EVENT, listener)
   }, [openPicker])
@@ -393,7 +425,13 @@ function AiAssistantLauncherContent({
     // a fresh session instead of the shared conversation.
     setDeepLinkConversationId(null)
     if (dock.state.assistant?.agent === agent.id) {
-      dock.dock(dock.state.assistant)
+      dock.dock(openContext
+        ? {
+            ...dock.state.assistant,
+            suggestions: [...(openContext.suggestions ?? []), ...(dock.state.assistant.suggestions ?? [])],
+            contextItems: openContext.contextItems ?? dock.state.assistant.contextItems,
+          }
+        : dock.state.assistant)
       setPickerOpen(false)
       setChatOpen(false)
       return
@@ -401,7 +439,7 @@ function AiAssistantLauncherContent({
     setActiveAgent(agent)
     setPickerOpen(false)
     setChatOpen(true)
-  }, [dock])
+  }, [dock, openContext])
 
   // Global Cmd/Ctrl+L — opens the picker. We bind on `keydown` at the
   // document level and ignore events from text-entry targets so it never
@@ -491,16 +529,16 @@ function AiAssistantLauncherContent({
           icon: <FileQuestion className="size-4 text-foreground" />,
         },
       ]
-      return [...(activeAgent?.suggestions ?? []), ...generic]
+      return [...(openContext?.suggestions ?? []), ...(activeAgent?.suggestions ?? []), ...generic]
     },
-    [t, activeAgent],
+    [t, activeAgent, openContext],
   )
 
   // The launcher is page-agnostic — it has no record-level context to pin.
   // Context chips render only when records are actually attached (selection,
   // file uploads, etc.); a chip showing just the agent's name is redundant
   // because the agent is already named in the dialog/dock header.
-  const launcherContextItems = React.useMemo<AiChatContextItem[]>(() => [], [])
+  const launcherContextItems = React.useMemo<AiChatContextItem[]>(() => openContext?.contextItems ?? [], [openContext])
 
   // Hide the launcher entirely when no agents are accessible. If agents exist
   // but providers are not configured, still render the trigger and show a

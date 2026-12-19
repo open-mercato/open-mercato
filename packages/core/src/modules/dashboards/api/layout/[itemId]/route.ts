@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
 import { DashboardLayout } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardLayoutItemPatchSchema } from '@open-mercato/core/modules/dashboards/data/validators'
+import { normalizeLayoutState, serializeLayoutStateForStoredShape } from '@open-mercato/core/modules/dashboards/lib/layoutState'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -46,8 +49,8 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
 
   const container = await createRequestContainer()
   const { resolve } = container
-  const em = resolve('em') as any
-  const rbac = resolve('rbacService') as any
+  const em = resolve('em') as EntityManager
+  const rbac = resolve('rbacService') as RbacService
 
   const userId = await resolveUserDataSubject(em, auth)
   if (!userId) {
@@ -82,7 +85,7 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
       resourceKind: RESOURCE_KIND,
       resourceId: layoutItemId,
       operation: 'update',
-      mutationPayload: { id: layoutItemId, size: parsed.data.size, settings: parsed.data.settings },
+      mutationPayload: { id: layoutItemId, size: parsed.data.size, height: parsed.data.height, accent: parsed.data.accent, settings: parsed.data.settings },
     },
   })
   if (!guardResult.ok) {
@@ -104,17 +107,30 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
     return NextResponse.json({ error: 'Layout not found' }, { status: 404 })
   }
 
-  const idx = layout.layoutJson.findIndex((item: { id?: string | null }) => item?.id === layoutItemId)
+  const layoutState = normalizeLayoutState(layout.layoutJson)
+  const idx = layoutState.items.findIndex((item) => item.id === layoutItemId)
   if (idx === -1) {
     return NextResponse.json({ error: 'Layout item not found' }, { status: 404 })
   }
 
-  const current = layout.layoutJson[idx]
-  layout.layoutJson[idx] = {
+  const current = layoutState.items[idx]
+  if (!current) {
+    return NextResponse.json({ error: 'Layout item not found' }, { status: 404 })
+  }
+  const items = [...layoutState.items]
+  items[idx] = {
     ...current,
     size: parsed.data.size ?? current.size ?? DEFAULT_SIZE,
+    height: parsed.data.height ?? current.height,
+    accent: parsed.data.accent ?? current.accent,
     settings: parsed.data.settings ?? current.settings,
   }
+  layout.layoutJson = serializeLayoutStateForStoredShape(layout.layoutJson, {
+    items,
+    ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
+    ...(layoutState.presets ? { presets: layoutState.presets } : {}),
+    ...(layoutState.activePresetId ? { activePresetId: layoutState.activePresetId } : {}),
+  })
   await em.flush()
 
   await guardResult.runAfterSuccess()

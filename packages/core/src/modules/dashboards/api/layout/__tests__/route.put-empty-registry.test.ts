@@ -13,6 +13,7 @@ const layoutItemId = '66666666-6666-4666-8666-666666666666'
 
 const em = {
   fork: jest.fn(),
+  transactional: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   create: jest.fn(),
@@ -47,6 +48,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async () => null),
+  findWithDecryption: jest.fn(async () => []),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
@@ -67,11 +69,11 @@ const savedItems = [
   { id: layoutItemId, widgetId: 'sales-summary', order: 0, priority: 0, size: 'md' },
 ]
 
-function buildRequest(items: unknown[]): Request {
+function buildRequest(items: unknown[], metadata: Record<string, unknown> = {}): Request {
   return new Request('http://localhost/api/dashboards/layout', {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ items }),
+    body: JSON.stringify({ items, ...metadata }),
   })
 }
 
@@ -79,6 +81,7 @@ describe('#5041: dashboards layout PUT with an empty widget registry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     em.fork.mockReturnValue(em)
+    em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
     em.flush.mockResolvedValue(undefined)
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     rbac.userHasAllFeatures.mockResolvedValue(true)
@@ -125,8 +128,8 @@ describe('#5041: dashboards layout PUT with an empty widget registry', () => {
     const body = await response.json()
 
     expect(response.status).toBe(200)
-    expect(body).toEqual({ ok: true })
-    expect(storedLayout.layoutJson.map((item: any) => item.widgetId)).toEqual(['sales-summary'])
+    expect(body).toEqual({ ok: true, updatedAt: expect.any(String) })
+    expect(storedLayout.layoutJson).toMatchObject({ items: [{ widgetId: 'sales-summary' }] })
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
@@ -141,7 +144,40 @@ describe('#5041: dashboards layout PUT with an empty widget registry', () => {
     const response = await PUT(buildRequest(savedItems))
 
     expect(response.status).toBe(200)
-    expect(storedLayout.layoutJson).toEqual([])
+    expect(storedLayout.layoutJson).toEqual({ items: [] })
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves v2 preferences and saved Views on a legacy whole-layout PUT', async () => {
+    const preferences = { dateRange: { preset: 'last_7_days', compare: 'none' } }
+    const presets = [{ id: 'view-1', name: 'Executive', items: savedItems, preferences }]
+    const storedLayout = { layoutJson: { items: savedItems, preferences, presets, activePresetId: 'view-1' } }
+    em.findOne.mockResolvedValue(storedLayout)
+    loadAllWidgetsMock.mockResolvedValue([{ metadata: { id: 'sales-summary' } }])
+    resolveAllowedWidgetIdsMock.mockResolvedValue(['sales-summary'])
+
+    const response = await PUT(buildRequest([{ ...savedItems[0], size: 'lg' }]))
+
+    expect(response.status).toBe(200)
+    expect(storedLayout.layoutJson).toMatchObject({
+      items: [{ size: 'lg' }], preferences, presets, activePresetId: 'view-1',
+    })
+  })
+
+  it('clears saved Views when v2 explicitly submits an empty presets list', async () => {
+    const storedLayout = { layoutJson: {
+      items: savedItems,
+      presets: [{ id: 'view-1', name: 'Executive', items: savedItems }],
+      activePresetId: 'view-1',
+    } }
+    em.findOne.mockResolvedValue(storedLayout)
+    loadAllWidgetsMock.mockResolvedValue([{ metadata: { id: 'sales-summary' } }])
+    resolveAllowedWidgetIdsMock.mockResolvedValue(['sales-summary'])
+
+    const response = await PUT(buildRequest(savedItems, { presets: [] }))
+
+    expect(response.status).toBe(200)
+    expect(storedLayout.layoutJson).not.toHaveProperty('presets')
+    expect(storedLayout.layoutJson).not.toHaveProperty('activePresetId')
   })
 })
