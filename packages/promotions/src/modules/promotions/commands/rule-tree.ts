@@ -258,7 +258,7 @@ function planRuleGroupTree(
 
   for (const [index, child] of node.children.entries()) {
     const childPath = [...path, 'children', index]
-    assertTreeNodeId(child.id, existing.groups, [...childPath, 'id'])
+    assertTreeNodeId(child.id, existing.groups, [...childPath, 'id'], plan.visitedGroupIds)
     planRuleGroupTree(child, groupId, rootGroupId, depth + 1, plan, existing, childPath)
   }
 }

@@ -78,6 +78,24 @@ function setup() {
 describe('promotion tree node IDs', () => {
   beforeEach(() => jest.clearAllMocks())
 
+  it('rejects reusing the root group as a child before writing', async () => {
+    const { save, rootGroup, promotion, updatedAt } = setup()
+    await expect(save({
+      id: rootGroup.id,
+      operator: 'and',
+      children: [{ id: rootGroup.id, operator: 'or' }],
+    })).rejects.toMatchObject({
+      status: 422,
+      body: { issues: [{
+        code: 'custom',
+        path: ['root', 'children', 0, 'id'],
+        params: { reason: 'duplicate_node_id' },
+      }] },
+    })
+    expect(withAtomicFlush).not.toHaveBeenCalled()
+    expect(promotion.updatedAt).toBe(updatedAt)
+  })
+
   it.each(['rules', 'benefits'] as const)('rejects repeated persisted %s across groups before writing', async (kind) => {
     const { save, rule, benefit, promotion, updatedAt } = setup()
     const node = kind === 'rules' ? rule : benefit
