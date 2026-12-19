@@ -53,7 +53,11 @@ describe('sales dashboard widgets reject forged tenant/organization scope', () =
   beforeEach(() => {
     jest.clearAllMocks()
     mockResolveWidgetScope.mockResolvedValue({
-      container: { resolve: () => { throw new Error('cache unavailable') } },
+      container: { resolve: (name: string) => {
+        if (name === 'rbacService') return { userHasAllFeatures: async (_user: string, _features: string[], scope: { tenantId: string; organizationId: string }) => scope.tenantId === TRUSTED_TENANT && scope.organizationId === TRUSTED_ORG }
+        throw new Error('cache unavailable')
+      } },
+      auth: { sub: 'widget-user', tenantId: TRUSTED_TENANT, orgId: TRUSTED_ORG },
       em: { marker: 'em' },
       tenantId: TRUSTED_TENANT,
       organizationIds: [TRUSTED_ORG],
@@ -68,7 +72,8 @@ describe('sales dashboard widgets reject forged tenant/organization scope', () =
   it.each(ROUTES)('$name delegates the requested scope to resolveWidgetScope', async ({ name, handler }) => {
     const res = await handler(forgedRequest(name))
 
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(403)
+    expect(mockFindAndCountWithDecryption).not.toHaveBeenCalled()
     expect(mockResolveWidgetScope).toHaveBeenCalledTimes(1)
     expect(mockResolveWidgetScope.mock.calls[0][2]).toEqual({
       tenantId: FORGED_TENANT,
@@ -76,8 +81,8 @@ describe('sales dashboard widgets reject forged tenant/organization scope', () =
     })
   })
 
-  it.each(ROUTES)('$name reads only the authorized scope, never the requested one', async ({ name, handler }) => {
-    await handler(forgedRequest(name))
+  it.each(ROUTES)('$name reads only the authorized resolved scope after tenant normalization', async ({ name, handler }) => {
+    await handler(new Request(`http://localhost/api/sales/dashboard/widgets/${name}?tenantId=${FORGED_TENANT}`))
 
     expect(mockFindAndCountWithDecryption).toHaveBeenCalledTimes(1)
     const [, , where, , decryptionScope] = mockFindAndCountWithDecryption.mock.calls[0]

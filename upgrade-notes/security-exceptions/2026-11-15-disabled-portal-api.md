@@ -2,7 +2,7 @@
 pr: 13028
 surface: "Customer portal authentication and authenticated API requests (STABLE §7)"
 classification: STABLE
-waiver_by: pending
+waiver_by: pkarw
 spec: .ai/specs/implemented/SPEC-060-2026-03-04-customer-identity-portal-auth.md
 ---
 
@@ -17,5 +17,4 @@ Clients must handle 403 as portal unavailability. Operators who need customer AP
 access must enable the tenant portal. See the [upgrade guide](../unreleased/2026-11-15-disabled-portal-api.md)
 and [compatibility rationale](../../.ai/specs/implemented/SPEC-060-2026-03-04-customer-identity-portal-auth.md#migration--backward-compatibility-for-portal-availability).
 
-A named human core maintainer's acknowledgment of the emergency waiver of
-deprecation steps 1–3 is pending for PR #13028, which carries forward #9582 (issue #9162).
+Piotr Karwatka (pkarw) acknowledged the emergency waiver of deprecation steps 1–3 for PR #13158, which carries forward #13028 and #9582 (issue #9162).
