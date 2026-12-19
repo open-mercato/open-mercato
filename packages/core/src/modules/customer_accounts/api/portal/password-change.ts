@@ -8,7 +8,6 @@ import { CustomerUserService } from '@open-mercato/core/modules/customer_account
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { passwordChangeSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -44,7 +43,7 @@ export async function POST(req: Request) {
   }
 
   const { translate } = await resolveTranslations()
-  const passwordLimit = currentPasswordRateLimit(getCachedRateLimiterService, 'customer', auth, translate)
+  const passwordLimit = currentPasswordRateLimit(container, 'customer', auth, translate)
   const blocked = await passwordLimit.check()
   if (blocked) return blocked
 

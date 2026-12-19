@@ -22,7 +22,6 @@ import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
@@ -199,7 +198,7 @@ export async function PUT(req: Request) {
       }
       const currentPassword = parsed.data.currentPassword ?? ''
       if (currentPassword) {
-        passwordLimit = currentPasswordRateLimit(getCachedRateLimiterService, 'staff', auth, translate)
+        passwordLimit = currentPasswordRateLimit(container, 'staff', auth, translate)
         const blocked = await passwordLimit.check()
         if (blocked) return blocked
       }

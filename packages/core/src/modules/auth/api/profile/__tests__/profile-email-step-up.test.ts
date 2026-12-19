@@ -19,6 +19,7 @@ const mockEm = {}
 const mockContainer = {
   resolve: (token: string) => {
     if (token === 'em') return mockEm
+    if (token === 'rateLimiterService') return { consume: mockConsume, delete: mockReset }
     if (token === 'authService') return { verifyPassword: mockVerifyPassword }
     if (token === 'commandBus') return { execute: mockExecute }
     throw new Error(`[internal] Unexpected dependency: ${token}`)
@@ -26,9 +27,6 @@ const mockContainer = {
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args) }))
-jest.mock('@open-mercato/core/bootstrap', () => ({
-  getCachedRateLimiterService: () => ({ consume: mockConsume, delete: mockReset }),
-}))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn(async () => mockContainer) }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFindUser(...args) }))
 jest.mock('@open-mercato/shared/lib/encryption/subscriber', () => ({ decryptEntitiesWithFallbackScope: jest.fn(async () => undefined) }))

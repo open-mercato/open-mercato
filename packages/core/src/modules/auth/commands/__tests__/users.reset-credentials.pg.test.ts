@@ -14,6 +14,7 @@ import {
 } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { AuthService } from '../../services/authService'
 import { RbacService } from '../../services/rbacService'
 import authCommands from '../../cli'
@@ -42,6 +43,7 @@ const NEW_PASSWORD = 'Updated4!Fixture'
 const RESET_PASSWORD = 'Recovery5!Fixture'
 
 describeWithPostgres('Core password changes retire reset and setup credentials', () => {
+  const rateLimiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 })
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver, EntityManager>
 
@@ -68,6 +70,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
 
   afterAll(async () => {
     setPasswordHasher(null)
+    await rateLimiter.destroy()
     await orm?.close(true)
     await postgres?.stop()
   })
@@ -80,6 +83,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     const container = createContainer()
     return container.register({
       em: asValue(em),
+      rateLimiterService: asValue(rateLimiter),
       dataEngine: asValue(new DefaultDataEngine(em, container)),
       commandBus: asValue(new CommandBus()),
       authService: asValue(new AuthService(em)),

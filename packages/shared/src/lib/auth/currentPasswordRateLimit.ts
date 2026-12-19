@@ -1,3 +1,4 @@
+import type { AppContainer } from '../di/container'
 import { readRateLimitEnabled } from '../ratelimit/config'
 import {
   checkRateLimit,
@@ -17,7 +18,7 @@ type PasswordPrincipal = {
 }
 
 export function currentPasswordRateLimit(
-  getLimiter: () => RateLimiterService | null,
+  container: Pick<AppContainer, 'resolve'>,
   kind: 'staff' | 'customer',
   principal: PasswordPrincipal,
   translate: (key: string, fallback: string) => string,
@@ -35,7 +36,7 @@ export function currentPasswordRateLimit(
       if (!readRateLimitEnabled()) return null
       const unavailableMessage = translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
       try {
-        limiter = getLimiter()
+        limiter = container.resolve<RateLimiterService | undefined>('rateLimiterService', { allowUnregistered: true }) ?? null
         if (limiter) {
           return await checkRateLimit(limiter, config, key, translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK), {
             failClosed: true,

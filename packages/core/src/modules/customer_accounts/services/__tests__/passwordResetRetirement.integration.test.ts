@@ -12,6 +12,7 @@ import {
 } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import {
@@ -49,6 +50,7 @@ const NEW_PASSWORD = 'Updated4!Fixture'
 const RESET_PASSWORD = 'Recovery5!Fixture'
 
 describeWithPostgres('customer password changes retire outstanding reset links', () => {
+  const rateLimiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 })
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver, EntityManager>
 
@@ -85,6 +87,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
 
   afterAll(async () => {
     setPasswordHasher(null)
+    await rateLimiter.destroy()
     await orm?.close(true)
     await postgres?.stop()
   })
@@ -92,6 +95,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
   function buildContainer(em: EntityManager) {
     const services: Record<string, unknown> = {
       em,
+      rateLimiterService: rateLimiter,
       customerUserService: new CustomerUserService(em),
       customerSessionService: new CustomerSessionService(em),
       customerTokenService: new CustomerTokenService(em),

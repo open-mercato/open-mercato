@@ -3,10 +3,6 @@
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { PUT } from '../route'
 
-jest.mock('@open-mercato/core/bootstrap', () => ({
-  getCachedRateLimiterService: () => ({ consume: async () => ({ allowed: true }), delete: async () => undefined }),
-}))
-
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
 const ORG_ID = '123e4567-e89b-12d3-a456-426614174002'
 const USER_ID = '123e4567-e89b-12d3-a456-426614174010'
@@ -23,6 +19,7 @@ const mockContainer = {
     if (token === 'em') return { find: jest.fn(), findOne: jest.fn(async () => mockStoredUser) }
     if (token === 'commandBus') return { execute: (...args: unknown[]) => mockCommandBusExecute(...args) }
     if (token === 'authService') return { verifyPassword: mockVerifyPassword }
+    if (token === 'rateLimiterService') return { consume: async () => ({ allowed: true }), delete: async () => undefined }
     return null
   }),
 }

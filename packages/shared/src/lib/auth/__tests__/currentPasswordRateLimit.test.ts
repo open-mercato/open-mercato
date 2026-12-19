@@ -1,3 +1,4 @@
+import { asValue, createContainer } from 'awilix'
 import { currentPasswordRateLimit } from '../currentPasswordRateLimit'
 import { RateLimiterService } from '../../ratelimit/service'
 
@@ -8,9 +9,11 @@ const staffKey = 'tenant-fixture:user-fixture'
 
 describe('current password rate limit', () => {
   let limiter: RateLimiterService
+  let container: ReturnType<typeof createContainer>
 
   beforeEach(() => {
     limiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 })
+    container = createContainer().register('rateLimiterService', asValue(limiter))
   })
 
   afterEach(async () => {
@@ -20,15 +23,15 @@ describe('current password rate limit', () => {
 
   it('shares the staff budget through a tenant override and isolates other principals', async () => {
     await limiter.penalty(staffKey, staffConfig.points, staffConfig)
-    const staff = currentPasswordRateLimit(() => limiter, 'staff', principal, translate)
-    const scopedStaff = currentPasswordRateLimit(() => limiter, 'staff', {
+    const staff = currentPasswordRateLimit(container, 'staff', principal, translate)
+    const scopedStaff = currentPasswordRateLimit(container, 'staff', {
       ...principal,
       tenantId: 'selected-tenant',
       actorTenantId: principal.tenantId,
     }, translate)
-    const customer = currentPasswordRateLimit(() => limiter, 'customer', principal, translate)
-    const otherTenant = currentPasswordRateLimit(() => limiter, 'staff', { ...principal, tenantId: 'other-tenant' }, translate)
-    const otherUser = currentPasswordRateLimit(() => limiter, 'staff', { ...principal, sub: 'other-user' }, translate)
+    const customer = currentPasswordRateLimit(container, 'customer', principal, translate)
+    const otherTenant = currentPasswordRateLimit(container, 'staff', { ...principal, tenantId: 'other-tenant' }, translate)
+    const otherUser = currentPasswordRateLimit(container, 'staff', { ...principal, sub: 'other-user' }, translate)
 
     expect((await staff.check())?.status).toBe(429)
     expect((await scopedStaff.check())?.status).toBe(429)
@@ -38,7 +41,7 @@ describe('current password rate limit', () => {
   })
 
   it('clears the established counter on reset', async () => {
-    const staff = currentPasswordRateLimit(() => limiter, 'staff', principal, translate)
+    const staff = currentPasswordRateLimit(container, 'staff', principal, translate)
     expect(await staff.check()).toBeNull()
     expect((await limiter.get(staffKey, staffConfig))?.remainingPoints).toBe(4)
     await staff.reset()
@@ -46,7 +49,7 @@ describe('current password rate limit', () => {
   })
 
   it('returns an unavailable response when the service cannot initialize', async () => {
-    const staff = currentPasswordRateLimit(() => null, 'staff', principal, translate)
+    const staff = currentPasswordRateLimit(createContainer(), 'staff', principal, translate)
     const response = await staff.check()
     expect(response?.status).toBe(503)
     expect(response?.headers.get('Retry-After')).toBeNull()
@@ -54,10 +57,10 @@ describe('current password rate limit', () => {
 
   it('retains the deployment-wide disable setting', async () => {
     jest.replaceProperty(process, 'env', { ...process.env, RATE_LIMIT_ENABLED: 'false' })
-    const getLimiter = jest.fn(() => limiter)
-    const staff = currentPasswordRateLimit(getLimiter, 'staff', principal, translate)
+    const resolve = jest.spyOn(container, 'resolve')
+    const staff = currentPasswordRateLimit(container, 'staff', principal, translate)
     expect(await staff.check()).toBeNull()
     await staff.reset()
-    expect(getLimiter).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
   })
 })

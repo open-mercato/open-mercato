@@ -10,7 +10,6 @@ import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { localizeSecurityApiBody } from '../../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
@@ -67,11 +66,11 @@ export async function PUT(req: Request) {
   }
 
   try {
-    const passwordLimit = currentPasswordRateLimit(getCachedRateLimiterService, 'staff', auth, translate)
+    const container = await createRequestContainer()
+    const passwordLimit = currentPasswordRateLimit(container, 'staff', auth, translate)
     const blocked = await passwordLimit.check()
     if (blocked) return blocked
 
-    const container = await createRequestContainer()
     const commandBus = container.resolve<CommandBus>('commandBus')
     await commandBus.execute('security.password.change', {
       input: parsed.data,

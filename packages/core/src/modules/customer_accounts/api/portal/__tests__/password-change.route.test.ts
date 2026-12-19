@@ -28,6 +28,7 @@ const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'customerUserService') return customerUserService
     if (token === 'customerSessionService') return customerSessionService
+    if (token === 'rateLimiterService') return { consume: mockConsume, delete: mockReset }
     if (token === 'em') return mockEm
     return null
   }),
@@ -35,10 +36,6 @@ const mockContainer = {
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: jest.fn((req: Request) => mockGetCustomerAuth(req)),
-}))
-
-jest.mock('@open-mercato/core/bootstrap', () => ({
-  getCachedRateLimiterService: () => ({ consume: mockConsume, delete: mockReset }),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({

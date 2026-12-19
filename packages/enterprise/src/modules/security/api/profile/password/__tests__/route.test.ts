@@ -15,10 +15,6 @@ const mockExecute = jest.fn()
 const mockConsume = jest.fn()
 const mockReset = jest.fn()
 
-jest.mock('@open-mercato/core/bootstrap', () => ({
-  getCachedRateLimiterService: () => ({ consume: mockConsume, delete: mockReset }),
-}))
-
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
@@ -33,6 +29,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => {
     const container = {
       resolve: (name: string) => {
+        if (name === 'rateLimiterService') return { consume: mockConsume, delete: mockReset }
         if (name === 'passwordService') return { changePassword: mockChangePassword }
         if (name === 'commandBus') return { execute: mockExecute }
         throw new Error(`[internal] Unexpected dependency: ${name}`)
