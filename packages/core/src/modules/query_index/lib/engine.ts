@@ -416,7 +416,13 @@ function resolveDebugVerbosity(): boolean {
 type AnyDb = Kysely<any>
 type CoverageReadObservation = { sequence: number; executor?: AnyDb }
 type AnyBuilder = any
-type IndexDocSource = { alias: string; entityId: EntityId; recordIdColumn: string; authorizedCustomFields?: readonly string[] }
+type IndexDocSource = {
+  alias: string
+  entityId: EntityId
+  recordIdColumn: string
+  authorizedCustomFields?: readonly string[]
+  nativeFields?: ReadonlyMap<string, string>
+}
 type PreparedCustomFieldSource = {
   join: NonNullable<QueryCustomFieldSource['join']>
   alias: string
@@ -1040,17 +1046,20 @@ export class HybridQueryEngine implements QueryEngine {
         entityId: entity,
         recordIdColumn: 'b.id',
         authorizedCustomFields: opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined,
+        nativeFields: columns,
       }]
       let preparedCfSources: PreparedCustomFieldSource[] = []
       const shouldAttachCustomSources = Array.isArray(opts.customFieldSources) && opts.customFieldSources.length > 0 && (wantsCf || searchEnabled)
       if (shouldAttachCustomSources) {
         preparedCfSources = this.prepareCustomFieldSources(opts.customFieldSources ?? [])
         for (const source of preparedCfSources) {
+          const { columns: sourceColumns } = await this.readTableColumns(source.table)
           indexSources.push({
             alias: source.indexAlias,
             entityId: source.entityId,
             recordIdColumn: `${source.alias}.${source.recordIdColumn}`,
             authorizedCustomFields: opts.authorizedCustomFields ? opts.authorizedCustomFields[String(source.entityId)] ?? [] : undefined,
+            nativeFields: new Map([...columns, ...sourceColumns]),
           })
         }
       }
@@ -2357,6 +2366,10 @@ export class HybridQueryEngine implements QueryEngine {
     return sql<string | null>`(${sql.ref(alias + '.doc')} ->> ${key})`
   }
 
+  private readsPrefixedOnly(source: IndexDocSource, key: string): boolean {
+    return source.authorizedCustomFields !== undefined || Boolean(source.nativeFields?.has(key.replace(/^cf:/, '')))
+  }
+
   private customFieldSourcesForKey(key: string, sources: IndexDocSource[]): IndexDocSource[] {
     if (!key.startsWith('cf:')) return sources
     return sources.filter((source) => !source.authorizedCustomFields || source.authorizedCustomFields.includes(key.slice(3)))
@@ -2364,7 +2377,7 @@ export class HybridQueryEngine implements QueryEngine {
 
   private buildCfJsonExprSql(key: string, sources: IndexDocSource[]): RawBuilder<unknown> | null {
     const parts = this.customFieldSourcesForKey(key, sources)
-      .map((source) => this.jsonbSqlAlias(source.alias, key, source.authorizedCustomFields !== undefined))
+      .map((source) => this.jsonbSqlAlias(source.alias, key, this.readsPrefixedOnly(source, key)))
     if (parts.length === 0) return null
     if (parts.length === 1) return parts[0]
     return sql`coalesce(${sql.join(parts, sql`, `)})`
@@ -2372,7 +2385,7 @@ export class HybridQueryEngine implements QueryEngine {
 
   private buildCfTextExprSql(key: string, sources: IndexDocSource[]): RawBuilder<string | null> | null {
     const parts = this.customFieldSourcesForKey(key, sources)
-      .map((source) => this.cfTextExprAlias(source.alias, key, source.authorizedCustomFields !== undefined))
+      .map((source) => this.cfTextExprAlias(source.alias, key, this.readsPrefixedOnly(source, key)))
     if (parts.length === 0) return null
     if (parts.length === 1) return parts[0]
     return sql<string | null>`coalesce(${sql.join(parts, sql`, `)})`
@@ -2430,8 +2443,8 @@ export class HybridQueryEngine implements QueryEngine {
           recordIdIsUuid: this.resolveRecordIdIsUuid(source.recordIdColumn, search),
           organizationIdColumn: `${source.alias}.organization_id`,
         })
-        predicate = sql<boolean>`case when ${this.cfTextExprAlias(source.alias, key, source.authorizedCustomFields !== undefined)} is not null
-          then ${buildNotIlikeJsonPredicate(this.jsonbSqlAlias(source.alias, key, source.authorizedCustomFields !== undefined), sourceValue)}
+        predicate = sql<boolean>`case when ${this.cfTextExprAlias(source.alias, key, this.readsPrefixedOnly(source, key))} is not null
+          then ${buildNotIlikeJsonPredicate(this.jsonbSqlAlias(source.alias, key, this.readsPrefixedOnly(source, key)), sourceValue)}
           else ${predicate} end`
       }
       return predicate
