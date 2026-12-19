@@ -181,6 +181,25 @@ function createEmptyPlan(): TreePlan {
   }
 }
 
+function assertTreeNodeId(
+  id: string | undefined,
+  existing: ReadonlyMap<string, unknown>,
+  path: (string | number)[],
+  visited?: ReadonlySet<string>,
+): void {
+  if (id === undefined) return
+
+  const exists = existing.has(id)
+  if (exists && !visited?.has(id)) return
+
+  throw new z.ZodError([{
+    code: 'custom',
+    path,
+    message: 'promotions.errors.invalidInput',
+    params: { reason: exists ? 'duplicate_node_id' : 'unknown_node_id' },
+  }])
+}
+
 // Walks the incoming (already-validated) tree and plans the end state. Every node either
 // carries an existing `id` (update in place) or none (create with a freshly minted id) —
 // the root is the one exception: its id is always the promotion's existing root group,
@@ -196,6 +215,8 @@ function planRuleGroupTree(
   rootGroupId: string,
   depth: number,
   plan: TreePlan,
+  existing: ExistingTree,
+  path: (string | number)[],
 ): void {
   const isRoot = parentRuleGroupId === null
   if (isRoot && node.id && node.id !== rootGroupId) {
@@ -208,7 +229,8 @@ function planRuleGroupTree(
   plan.groups.push({ id: groupId, parentRuleGroupId, operator: node.operator, sortOrder: node.sortOrder, depth })
   plan.visitedGroupIds.add(groupId)
 
-  for (const rule of node.rules) {
+  for (const [index, rule] of node.rules.entries()) {
+    assertTreeNodeId(rule.id, existing.rules, [...path, 'rules', index, 'id'], plan.visitedRuleIds)
     const ruleId = rule.id ?? randomUUID()
     plan.rules.push({
       id: ruleId,
@@ -220,7 +242,8 @@ function planRuleGroupTree(
     plan.visitedRuleIds.add(ruleId)
   }
 
-  for (const benefit of node.benefits) {
+  for (const [index, benefit] of node.benefits.entries()) {
+    assertTreeNodeId(benefit.id, existing.benefits, [...path, 'benefits', index, 'id'], plan.visitedBenefitIds)
     const benefitId = benefit.id ?? randomUUID()
     plan.benefits.push({
       id: benefitId,
@@ -233,8 +256,10 @@ function planRuleGroupTree(
     plan.visitedBenefitIds.add(benefitId)
   }
 
-  for (const child of node.children) {
-    planRuleGroupTree(child, groupId, rootGroupId, depth + 1, plan)
+  for (const [index, child] of node.children.entries()) {
+    const childPath = [...path, 'children', index]
+    assertTreeNodeId(child.id, existing.groups, [...childPath, 'id'])
+    planRuleGroupTree(child, groupId, rootGroupId, depth + 1, plan, existing, childPath)
   }
 }
 
@@ -324,7 +349,16 @@ const reconcileRuleTreeCommand: CommandHandler<RuleTreeReconcileInput, { promoti
     }
 
     const plan = createEmptyPlan()
-    planRuleGroupTree(parsed.root, null, rootGroup.id, 0, plan)
+    try {
+      planRuleGroupTree(parsed.root, null, rootGroup.id, 0, plan, existing, ['root'])
+    } catch (err) {
+      if (!(err instanceof z.ZodError)) throw err
+      const { translate } = await resolveTranslations()
+      throwZodAsUnprocessable(new z.ZodError(err.issues.map((issue) => ({
+        ...issue,
+        message: translate(issue.message),
+      }))))
+    }
 
     // Deletions: a removed group cascades to its descendant groups/rules/benefits at the
     // DB level (`deleteRule: 'cascade'` on every FK in `data/entities.ts`), so only
