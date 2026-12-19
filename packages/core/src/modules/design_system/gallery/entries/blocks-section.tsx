@@ -11,6 +11,7 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 const COMPANY_FACTS: KeyValueItem[] = [
   { key: 'legal-name', label: 'Legal name', value: 'Harbour Line Trading' },
@@ -81,6 +82,7 @@ function frameClass(width: string): string {
 }
 
 function ContactList() {
+  const localize = useLocalizeBlockExample()
   return (
     <ul className="flex flex-col">
       {CONTACTS.map((contact) => (
@@ -90,7 +92,7 @@ function ContactList() {
         >
           <span className="flex min-w-0 flex-1 basis-40 flex-wrap items-baseline gap-x-2">
             <span className="text-sm text-foreground">{contact.name}</span>
-            <span className="text-sm text-muted-foreground">{contact.role}</span>
+            <span className="text-sm text-muted-foreground">{localize(contact.role)}</span>
           </span>
           <span className="min-w-0 truncate text-sm text-muted-foreground">{contact.email}</span>
         </li>
@@ -144,11 +146,12 @@ type NotificationDraft = { sender: string; reminders: string; notifyOwner: boole
 const SAVED_NOTIFICATIONS: NotificationDraft = { sender: 'Harbour Line orders', reminders: 'weekly', notifyOwner: true }
 
 function SettingsSplitExample() {
+  const localize = useLocalizeBlockExample()
   const fieldId = React.useId()
   const [saved, setSaved] = React.useState(SAVED_NOTIFICATIONS)
   const [draft, setDraft] = React.useState(SAVED_NOTIFICATIONS)
   const dirty = draft.sender !== saved.sender || draft.reminders !== saved.reminders || draft.notifyOwner !== saved.notifyOwner
-  return (
+  return localize(
     <Section
       {...sectionFixtures.settingsSplit}
       className="w-full max-w-4xl"
@@ -214,13 +217,14 @@ function SettingsSplitExample() {
 }
 
 function SettingsPageExample() {
+  const localize = useLocalizeBlockExample()
   const fieldId = React.useId()
   const [emailEnabled, setEmailEnabled] = React.useState(true)
   const [digest, setDigest] = React.useState(true)
   const [mentions, setMentions] = React.useState(false)
   const [language, setLanguage] = React.useState('en')
   const [displayName, setDisplayName] = React.useState('Morgan Lee')
-  return (
+  return localize(
     <div className={frameClass('max-w-4xl')}>
       <Section title="Profile" description="How your name appears to the rest of the team." variant="plain" layout="split">
         <div className="flex max-w-md flex-col gap-5">
@@ -277,7 +281,8 @@ function SettingsPageExample() {
 }
 
 function PlainStackExample() {
-  return (
+  const localize = useLocalizeBlockExample()
+  return localize(
     <div className={frameClass('max-w-2xl')}>
       <Section {...sectionFixtures.plain}>
         <KeyValue items={BILLING_FACTS} />
@@ -290,7 +295,8 @@ function PlainStackExample() {
 }
 
 function FlushTableExample() {
-  return (
+  const localize = useLocalizeBlockExample()
+  return localize(
     <Section {...sectionFixtures.flush} className="w-full max-w-2xl">
       <div className="overflow-x-auto">
         <Table>
@@ -323,7 +329,8 @@ function FlushTableExample() {
 }
 
 function CollapsibleExample() {
-  return (
+  const localize = useLocalizeBlockExample()
+  return localize(
     <div className="flex w-full max-w-2xl flex-col gap-4">
       <Section {...sectionFixtures.collapsibleExpanded}>
         <KeyValue items={SHIPPING_FACTS} />
@@ -336,7 +343,8 @@ function CollapsibleExample() {
 }
 
 function ErrorToneExample() {
-  return (
+  const localize = useLocalizeBlockExample()
+  return localize(
     <Section {...sectionFixtures.errorTone} className="w-full max-w-2xl">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <p className="min-w-0 flex-1 basis-56 text-sm text-muted-foreground">
