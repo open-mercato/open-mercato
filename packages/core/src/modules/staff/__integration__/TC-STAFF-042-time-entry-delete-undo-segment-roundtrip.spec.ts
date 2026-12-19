@@ -263,7 +263,10 @@ test.describe('TC-STAFF-042: time entry delete/undo round-trips exactly the casc
       const operation = expectOperation(deleteRes, 'staff.timesheets.time_entries.delete')
 
       const cascaded = await readSegments(entryId)
-      expect(cascaded.get(segmentA)?.deleted_at, 'segment A carries the entry deleted_at (same shape as backfill)').not.toBeNull()
+      const entryDeletedAt = await readEntryDeletedAt(entryId)
+      expect(cascaded.get(segmentA)?.deleted_at, 'segment A carries the entry deleted_at (same shape as backfill)').toBe(
+        entryDeletedAt,
+      )
       expect(cascaded.get(segmentB)?.deleted_at, 'segment B keeps its earlier delete timestamp').toBe(earlierDeletedAt)
 
       await stripRecordedInstantFromLog(operation.logId)
@@ -277,6 +280,7 @@ test.describe('TC-STAFF-042: time entry delete/undo round-trips exactly the casc
         afterUndo.get(segmentA)?.deleted_at,
         'segment A matching entry.deleted_at is restored with the entry',
       ).toBeNull()
+      expect(afterUndo.get(segmentA)?.ended_at, 'backfilled open segment A is re-opened on restore').toBeNull()
       expect(
         afterUndo.get(segmentB)?.deleted_at,
         'segment B deleted earlier stays deleted',
@@ -325,6 +329,7 @@ test.describe('TC-STAFF-042: time entry delete/undo round-trips exactly the casc
       expect(await readEntryDeletedAt(entryId), 'the entry is restored').toBeNull()
       const afterUndo = await readSegments(entryId)
       expect(afterUndo.get(segmentA)?.deleted_at, 'the live segment remains live').toBeNull()
+      expect(afterUndo.get(segmentA)?.ended_at, 'the live open segment remains open').toBeNull()
     } finally {
       await cleanup(request, token, entryId, projectId, customer)
     }

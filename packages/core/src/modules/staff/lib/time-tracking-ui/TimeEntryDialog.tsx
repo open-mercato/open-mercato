@@ -2018,12 +2018,13 @@ function DefaultTimeEntryDialog({
         <Alert status="information" data-testid="entry-dialog-creator">
           <AlertDescription>
             {(() => {
+              const selfDisplayName = selfQuery.data?.displayName?.trim() || null
               const authorDisplayName = isEdit
                 ? entry?.staffMemberName?.trim() ||
                   (entry?.staffMemberId && selfQuery.data?.id && entry.staffMemberId === selfQuery.data.id
-                    ? selfQuery.data.displayName
+                    ? selfDisplayName
                     : null)
-                : selfQuery.data?.displayName ?? null
+                : selfDisplayName
               return authorDisplayName
                 ? t(
                     'staff.time_tracking.entryDialog.creator',

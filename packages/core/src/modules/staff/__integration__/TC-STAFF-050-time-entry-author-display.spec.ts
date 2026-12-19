@@ -125,7 +125,24 @@ test.describe('TC-STAFF-050: time entry author display and taskless timer edit',
       await page.getByTestId('entry-dialog-save').click()
       const saveResponse = await saveResponsePromise
       expect(saveResponse.ok(), `editing taskless timer entry should succeed: ${saveResponse.status()}`).toBeTruthy()
-      await expect(page.getByTestId('entry-dialog-task-error')).toHaveCount(0)
+      const putBody = saveResponse.request().postDataJSON() as { durationMinutes?: number; timeProjectId?: string } | null
+      expect(putBody?.durationMinutes, 'PUT request saves the edited duration').toBe(45)
+
+      const updatedRes = await apiRequest(
+        request,
+        'GET',
+        `/api/staff/timesheets/time-entries?ids=${encodeURIComponent(entryId as string)}&pageSize=1`,
+        { token: adminToken },
+      )
+      expect(updatedRes.ok(), `re-reading updated time entry should succeed: ${updatedRes.status()}`).toBeTruthy()
+      const updatedBody = (await updatedRes.json()) as {
+        items?: Array<{ id?: string; duration_minutes?: number | null; staffMemberName?: string | null }>
+      }
+      const updatedItem = updatedBody.items?.find((row) => row.id === entryId)
+      expect(updatedItem?.duration_minutes, 'persisted duration updated to 45m').toBe(45)
+      expect(updatedItem?.staffMemberName, 'author remains the employee after manager edit').toBe(
+        employeeMember.displayName,
+      )
     } finally {
       if (entryId) {
         await apiRequest(request, 'DELETE', `/api/staff/timesheets/time-entries?id=${encodeURIComponent(entryId)}`, {

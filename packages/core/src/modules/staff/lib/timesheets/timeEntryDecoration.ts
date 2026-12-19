@@ -29,6 +29,7 @@ import { StaffTeamMember, StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject, S
 import { DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES, entryAmountExact } from '../time-tracking/cost'
 import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export type TimeEntryTagSummary = {
   id: string
@@ -234,6 +235,9 @@ export async function decorateTimeEntryRows(
   let decimalPlacesByCurrency: Record<string, number> = {}
 
   if (tenantId && organizationId) {
+    // Isolate read-only decoration queries (tags, optional rates, +1 batched staff_team_members lookup)
+    // from the caller's unit-of-work identity map.
+    const em = scope.em.fork()
     const staffMemberIds = Array.from(
       new Set(
         rows
@@ -243,13 +247,13 @@ export async function decorateTimeEntryRows(
     )
     if (staffMemberIds.length > 0) {
       try {
-        memberNamesById = await loadStaffMemberNames(scope.em.fork(), staffMemberIds, tenantId, organizationId)
+        memberNamesById = await loadStaffMemberNames(em, staffMemberIds, tenantId, organizationId)
       } catch (err) {
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entry_member_names_failed' })
         scope.onError?.(err)
       }
     }
     try {
-      const em = scope.em.fork()
       const entryIds = rows
         .map((row) => readValue(row, FIELD.id))
         .filter((value): value is string => typeof value === 'string')
@@ -294,9 +298,10 @@ export async function decorateTimeEntryRows(
     row.isLocked = lockedReportId !== null
     row.lockedReportId = lockedReportId
     row.tags = typeof entryId === 'string' ? tagsByEntryId.get(entryId) ?? [] : []
-    if (typeof staffMemberId === 'string' && staffMemberId.length > 0) {
-      row.staffMemberName = memberNamesById.get(staffMemberId) ?? null
-    }
+    row.staffMemberName =
+      typeof staffMemberId === 'string' && staffMemberId.length > 0
+        ? memberNamesById.get(staffMemberId) ?? null
+        : null
 
     if (!canSeeRates) {
       // Belt and braces: the projection selects neither column, so there is
