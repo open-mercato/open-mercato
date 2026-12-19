@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-resources-availability-rule-set-scope",
+  "title": "Resource create/update accepts any availabilityRuleSetId without tenant/organization ownership check",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/resources-availability-rule-set-scope",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T00:14:52.038Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/resources/commands/__tests__/resources.availability-rule-set-scope.test.ts",
+    "red": {
+      "state": "6457931b3e41",
+      "code": 1,
+      "at": "2026-12-19T00:14:20.126Z"
+    },
+    "green": {
+      "state": "4d2c5f53cef5",
+      "at": "2026-12-19T00:15:11.589Z"
+    }
+  },
+  "gate": {
+    "state": "68a22802d601",
+    "at": "2026-12-19T00:20:20.006Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 87
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 19
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 160
+      }
+    ],
+    "complete": false
+  }
+}

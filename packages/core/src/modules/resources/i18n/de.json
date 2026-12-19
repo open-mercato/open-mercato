@@ -445,6 +445,7 @@
   "resources.resources.detail.tabs.activities": "Aktivitäten",
   "resources.resources.detail.tabs.notes": "Notizen",
   "resources.resources.detail.untitled": "Unbenannte Ressource",
+  "resources.resources.errors.availabilityRuleSetUnavailable": "Der ausgewählte Verfügbarkeitsplan ist nicht verfügbar.",
   "resources.resources.errors.resourceTypeDeleted": "Dadurch würde die Ressource einem gelöschten Ressourcentyp zugeordnet. Stellen Sie zuerst den Ressourcentyp wieder her.",
   "resources.resources.errors.resourceTypeUnavailable": "Der ausgewählte Ressourcentyp ist nicht mehr verfügbar.",
   "resources.resources.flash.created": "Ressource erstellt.",
