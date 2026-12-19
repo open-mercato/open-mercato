@@ -28,6 +28,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatRelativeAge } from '../../../components/types'
@@ -361,6 +362,11 @@ function TriggerSummary({ triggers, t }: { triggers: ProcessTrigger[]; t: Return
 }
 
 export default function ProcessDefinitionsPage() {
+  const scopeKey = useOrganizationScopeVersion()
+  return <ScopedProcessDefinitionsPage key={scopeKey} />
+}
+
+function ScopedProcessDefinitionsPage() {
   const t = useT()
   const router = useRouter()
   const [rows, setRows] = React.useState<ProcessDefinitionRow[]>([])
@@ -426,21 +432,32 @@ export default function ProcessDefinitionsPage() {
           .filter((option) => option.value !== ''),
       )
     })
-    void apiCall<{ items?: Array<Record<string, unknown>> }>(
-      '/api/workflows/definitions?pageSize=100',
+    void apiCall<{ data?: Array<Record<string, unknown>> }>(
+      '/api/workflows/definitions?limit=100&kind=workflow&enabled=true&lifecycle=published',
       undefined,
-      { fallback: { items: [] } },
+      { fallback: { data: [] } },
     ).then((call) => {
       if (cancelled || !call.ok) return
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
+      const items = Array.isArray(call.result?.data) ? call.result.data : []
+      const seen = new Set<string>()
       setWorkflows(
         items
           .map((item) => {
             const id = typeof item.workflowId === 'string' ? item.workflowId : ''
-            const label = typeof item.name === 'string' && item.name ? `${item.name} (${id})` : id
+            const name =
+              typeof item.workflowName === 'string' && item.workflowName
+                ? item.workflowName
+                : typeof item.name === 'string' && item.name
+                  ? item.name
+                  : ''
+            const label = name ? `${name} (${id})` : id
             return { value: id, label }
           })
-          .filter((option) => option.value !== ''),
+          .filter((option) => {
+            if (!option.value || seen.has(option.value)) return false
+            seen.add(option.value)
+            return true
+          }),
       )
     })
     void apiCall<{ items?: Array<Record<string, unknown>> }>(

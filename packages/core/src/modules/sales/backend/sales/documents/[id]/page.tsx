@@ -1886,8 +1886,14 @@ function StatusInlineEditor({
                 </p>
               ) : null}
               {error ? <p className="text-xs text-destructive">{error}</p> : null}
-              <div className="flex items-center gap-2">
-                <Button type="button" size="sm" onClick={() => void handleSave()} disabled={saving}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left"
+                  onClick={() => void handleSave()}
+                  disabled={saving}
+                >
                   {saving ? <Spinner className="mr-2 h-3.5 w-3.5 animate-spin" /> : null}
                   {saveLabel}
                 </Button>
