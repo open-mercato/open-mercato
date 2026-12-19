@@ -3,7 +3,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
 import { evaluateClaimRisk, type ClaimRiskAssessment } from './risk'
-import { addWarrantyMonths } from './warrantyPreview'
+import { resolveWarrantyCoverageDecision } from './coverage'
 import type {
   WarrantyClaimDisposition,
   WarrantyClaimPriority,
@@ -100,35 +100,19 @@ function parseAmount(value: string | number | null | undefined, fallback: number
 }
 
 function resolveEligibility(line: WarrantyClaimLine, now: Date): WarrantyEligibilitySuggestion {
-  // An unparseable purchase date is missing data, not an expired warranty — a
-  // truthy Invalid Date would otherwise fall through and be denied as
-  // out_of_warranty. Mirrors computeWarrantyEntitlementPreview.
-  if (
-    !line.purchaseDate
-    || Number.isNaN(line.purchaseDate.getTime())
-    || line.warrantyMonths === null
-    || line.warrantyMonths === undefined
-    || !Number.isFinite(line.warrantyMonths)
-  ) {
-    return {
-      status: 'unknown',
-      purchaseDate: toDateOnlyIso(line.purchaseDate),
-      warrantyMonths: line.warrantyMonths ?? null,
-      warrantyExpiresAt: toDateOnlyIso(line.warrantyExpiresAt),
-      reason: reason('warranty_claims.triage.reason.missingWarrantyData'),
-    }
-  }
+  const coverage = resolveWarrantyCoverageDecision(line, now)
+  const reasonKey = coverage.status === 'in_warranty'
+    ? 'warranty_claims.triage.reason.warrantyStillValid'
+    : coverage.status === 'out_of_warranty'
+      ? 'warranty_claims.triage.reason.warrantyExpired'
+      : 'warranty_claims.triage.reason.missingWarrantyData'
 
-  const expiresAt = addWarrantyMonths(line.purchaseDate, line.warrantyMonths)
-  const status: WarrantyClaimWarrantyStatus = expiresAt.getTime() >= now.getTime() ? 'in_warranty' : 'out_of_warranty'
   return {
-    status,
-    purchaseDate: toDateOnlyIso(line.purchaseDate),
-    warrantyMonths: line.warrantyMonths,
-    warrantyExpiresAt: toDateOnlyIso(expiresAt),
-    reason: status === 'in_warranty'
-      ? reason('warranty_claims.triage.reason.warrantyStillValid')
-      : reason('warranty_claims.triage.reason.warrantyExpired'),
+    status: coverage.status,
+    purchaseDate: toDateOnlyIso(coverage.purchaseDate),
+    warrantyMonths: coverage.warrantyMonths,
+    warrantyExpiresAt: toDateOnlyIso(coverage.warrantyExpiresAt),
+    reason: reason(reasonKey),
   }
 }
 

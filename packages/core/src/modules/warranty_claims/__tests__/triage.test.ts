@@ -263,7 +263,7 @@ describe('warranty eligibility resolution', () => {
     })
   })
 
-  test('echoes the stored expiry date when warranty data is incomplete', async () => {
+  test('honors explicit warranty expiry even when purchase date and term are missing', async () => {
     const line = await firstLine({
       lines: [
         makeLine({
@@ -275,12 +275,110 @@ describe('warranty eligibility resolution', () => {
     })
 
     expect(line.eligibility).toEqual({
-      status: 'unknown',
+      status: 'in_warranty',
       purchaseDate: null,
       warrantyMonths: null,
       warrantyExpiresAt: '2027-06-30',
-      reason: { messageKey: 'warranty_claims.triage.reason.missingWarrantyData' },
+      reason: { messageKey: 'warranty_claims.triage.reason.warrantyStillValid' },
     })
+  })
+
+  test('prefers explicit extended warranty expiry over shorter derived term', async () => {
+    const line = await firstLine({
+      lines: [
+        makeLine({
+          purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+          warrantyMonths: 1,
+          warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+          warrantyStatus: 'in_warranty',
+        }),
+      ],
+    })
+
+    expect(line.eligibility).toEqual({
+      status: 'in_warranty',
+      purchaseDate: '2025-01-15',
+      warrantyMonths: 1,
+      warrantyExpiresAt: '2027-01-15',
+      reason: { messageKey: 'warranty_claims.triage.reason.warrantyStillValid' },
+    })
+    expect(line.suggestedPath).toBe('replace')
+  })
+
+  test('prefers explicit shortened warranty expiry over longer derived term and stale in_warranty status', async () => {
+    const line = await firstLine({
+      lines: [
+        makeLine({
+          purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+          warrantyMonths: 24,
+          warrantyExpiresAt: new Date('2025-06-15T00:00:00.000Z'),
+          warrantyStatus: 'in_warranty',
+        }),
+      ],
+    })
+
+    expect(line.eligibility).toEqual({
+      status: 'out_of_warranty',
+      purchaseDate: '2025-01-15',
+      warrantyMonths: 24,
+      warrantyExpiresAt: '2025-06-15',
+      reason: { messageKey: 'warranty_claims.triage.reason.warrantyExpired' },
+    })
+    expect(line.suggestedPath).toBe('deny')
+  })
+
+  test('uses stored manual warranty status when no expiry date can be determined', async () => {
+    const inWarranty = await firstLine({
+      lines: [
+        makeLine({
+          purchaseDate: null,
+          warrantyMonths: null,
+          warrantyExpiresAt: null,
+          warrantyStatus: 'in_warranty',
+        }),
+      ],
+    })
+    const outOfWarranty = await firstLine({
+      lines: [
+        makeLine({
+          purchaseDate: null,
+          warrantyMonths: null,
+          warrantyExpiresAt: null,
+          warrantyStatus: 'out_of_warranty',
+        }),
+      ],
+    })
+
+    expect(inWarranty.eligibility).toEqual({
+      status: 'in_warranty',
+      purchaseDate: null,
+      warrantyMonths: null,
+      warrantyExpiresAt: null,
+      reason: { messageKey: 'warranty_claims.triage.reason.warrantyStillValid' },
+    })
+    expect(outOfWarranty.eligibility).toEqual({
+      status: 'out_of_warranty',
+      purchaseDate: null,
+      warrantyMonths: null,
+      warrantyExpiresAt: null,
+      reason: { messageKey: 'warranty_claims.triage.reason.warrantyExpired' },
+    })
+  })
+
+  test('flips coverage to out_of_warranty after expiry without mutating the line intake snapshot', async () => {
+    const persistedLine = makeLine({
+      purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      warrantyMonths: 1,
+      warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+      warrantyStatus: 'in_warranty',
+    })
+
+    const beforeExpiry = await firstLine({ lines: [persistedLine], now: new Date('2027-01-15T00:00:00.000Z') })
+    const afterExpiry = await firstLine({ lines: [persistedLine], now: new Date('2027-01-15T00:00:00.001Z') })
+
+    expect(beforeExpiry.eligibility.status).toBe('in_warranty')
+    expect(afterExpiry.eligibility.status).toBe('out_of_warranty')
+    expect(persistedLine.warrantyStatus).toBe('in_warranty')
   })
 
   // An unparseable purchase date is missing data, not proof the warranty lapsed: an
