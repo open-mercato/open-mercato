@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { RefreshCw } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
@@ -19,6 +20,7 @@ import { cn } from '@open-mercato/shared/lib/utils'
 import type {
   QueueStatusSnapshot,
   QueueStatusEntryDto,
+  QueueProcessingStatsDto,
   FailedJobSummaryDto,
   InFlightJobSummaryDto,
 } from '../lib/queue-status.types'
@@ -43,6 +45,24 @@ function isQueueStatusSnapshot(payload: unknown): payload is QueueStatusSnapshot
   if (!payload || typeof payload !== 'object') return false
   const value = payload as { queues?: unknown; generatedAt?: unknown }
   return Array.isArray(value.queues) && typeof value.generatedAt === 'string'
+}
+
+function hasProcessingDurations(stats: QueueProcessingStatsDto): boolean {
+  return (
+    stats.lastProcessingMs !== undefined ||
+    stats.avgProcessingMs !== undefined ||
+    stats.p95ProcessingMs !== undefined ||
+    stats.avgWaitMs !== undefined
+  )
+}
+
+function isLocalWithoutTimings(entry: QueueStatusEntryDto): boolean {
+  return (
+    !entry.error &&
+    Boolean(entry.processingStats) &&
+    !hasProcessingDurations(entry.processingStats!) &&
+    (entry.strategy === 'local' || entry.processingStats!.fidelity === 'partial')
+  )
 }
 
 function formatDurationMs(ms: number | undefined, t: TranslateFn): string {
@@ -82,49 +102,53 @@ function FailedJobsTable({
   onInspect?: (jobId: string) => void
 }) {
   return (
-    <table className="w-full text-sm">
-      <thead>
-        <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <th className="py-1 pr-3">{t('configs.queuesStatus.failed.columns.id', 'Job id')}</th>
-          <th className="py-1 pr-3">{t('configs.queuesStatus.failed.columns.type', 'Type')}</th>
-          <th className="py-1 pr-3">{t('configs.queuesStatus.failed.columns.worker', 'Worker')}</th>
-          <th className="py-1 pr-3">{t('configs.queuesStatus.failed.columns.reason', 'Reason')}</th>
-          <th className="py-1 pr-3">{t('configs.queuesStatus.failed.columns.attempts', 'Attempts')}</th>
-          <th className="py-1 pr-3">{t('configs.queuesStatus.failed.columns.failedAt', 'Failed at')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {jobs.map((job) => {
-          const reason = job.errorCode
-            ? t(`configs.queuesStatus.failed.codes.${job.errorCode}`, job.errorCode)
-            : '—'
-          const cells = (
-            <>
-              <td className="py-1 pr-3 font-mono text-xs">{job.id}</td>
-              <td className="py-1 pr-3">{job.type ?? '—'}</td>
-              <td className="py-1 pr-3">{job.workerId ?? '—'}</td>
-              <td className="py-1 pr-3 max-w-xs truncate" title={reason}>{reason}</td>
-              <td className="py-1 pr-3">{job.attemptsMade ?? '—'}</td>
-              <td className="py-1 pr-3">{formatTimestamp(job.failedAt)}</td>
-            </>
-          )
-          if (!onInspect) return <tr key={job.id} className="border-b last:border-0">{cells}</tr>
-          return (
-            <tr
-              key={job.id}
-              data-job-id={job.id}
-              className="border-b last:border-0 cursor-pointer hover:bg-muted"
-              role="button"
-              tabIndex={0}
-              onClick={() => onInspect(job.id)}
-              onKeyDown={(event) => activateOnKey(event, () => onInspect(job.id))}
-            >
-              {cells}
-            </tr>
-          )
-        })}
-      </tbody>
-    </table>
+    <div className="w-full min-w-0 overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <th className="py-1 pr-3 whitespace-nowrap">{t('configs.queuesStatus.failed.columns.id', 'Job id')}</th>
+            <th className="py-1 pr-3 whitespace-nowrap">{t('configs.queuesStatus.failed.columns.type', 'Type')}</th>
+            <th className="py-1 pr-3 whitespace-nowrap">{t('configs.queuesStatus.failed.columns.worker', 'Worker')}</th>
+            <th className="py-1 pr-3 whitespace-nowrap">{t('configs.queuesStatus.failed.columns.reason', 'Reason')}</th>
+            <th className="py-1 pr-3 whitespace-nowrap">{t('configs.queuesStatus.failed.columns.attempts', 'Attempts')}</th>
+            <th className="py-1 pr-3 whitespace-nowrap">{t('configs.queuesStatus.failed.columns.failedAt', 'Failed at')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => {
+            const reason = job.errorCode
+              ? t(`configs.queuesStatus.failed.codes.${job.errorCode}`, job.errorCode)
+              : '—'
+            const cells = (
+              <>
+                <td className="py-1 pr-3 whitespace-nowrap font-mono text-xs">{job.id}</td>
+                <td className="py-1 pr-3">{job.type ?? '—'}</td>
+                <td className="py-1 pr-3">{job.workerId ?? '—'}</td>
+                <td className="py-1 pr-3">
+                  <div className="max-w-xs truncate" title={reason}>{reason}</div>
+                </td>
+                <td className="py-1 pr-3">{job.attemptsMade ?? '—'}</td>
+                <td className="py-1 pr-3 whitespace-nowrap">{formatTimestamp(job.failedAt)}</td>
+              </>
+            )
+            if (!onInspect) return <tr key={job.id} className="border-b last:border-0">{cells}</tr>
+            return (
+              <tr
+                key={job.id}
+                data-job-id={job.id}
+                className="border-b last:border-0 cursor-pointer hover:bg-muted"
+                role="button"
+                tabIndex={0}
+                onClick={() => onInspect(job.id)}
+                onKeyDown={(event) => activateOnKey(event, () => onInspect(job.id))}
+              >
+                {cells}
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
@@ -152,45 +176,47 @@ function InFlightTable({
   onInspect?: (queue: string, jobId: string) => void
 }) {
   return (
-    <table className="w-full text-sm">
-      <thead>
-        <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <th className="py-1 pr-3">{t(columnLabelKey, columnLabelFallback)}</th>
-          <th className="py-1 pr-3">{t('configs.queuesStatus.inFlight.columns.type', 'Type')}</th>
-          <th className="py-1 pr-3">{t(durationLabelKey, durationLabelFallback)}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row) => {
-          const duration = row[durationKey]
-          const slow = warnSlow && typeof duration === 'number' && duration > 60_000
-          const content = (
-            <>
-              <td className="py-1 pr-3 font-mono text-xs">{row.id}</td>
-              <td className="py-1 pr-3">{row.type ?? '—'}</td>
-              <td className={cn('py-1 pr-3', slow && 'font-medium text-status-warning-text')}>
-                {formatDurationMs(duration, t)}
-              </td>
-            </>
-          )
-          if (canInspect && onInspect) {
-            return (
-              <tr
-                key={row.id}
-                className="border-b last:border-0 cursor-pointer hover:bg-muted"
-                onClick={() => onInspect(row.queue, row.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(event) => activateOnKey(event, () => onInspect(row.queue, row.id))}
-              >
-                {content}
-              </tr>
+    <div className="w-full min-w-0 overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <th className="py-1 pr-3 whitespace-nowrap">{t(columnLabelKey, columnLabelFallback)}</th>
+            <th className="py-1 pr-3 whitespace-nowrap">{t('configs.queuesStatus.inFlight.columns.type', 'Type')}</th>
+            <th className="py-1 pr-3 whitespace-nowrap">{t(durationLabelKey, durationLabelFallback)}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const duration = row[durationKey]
+            const slow = warnSlow && typeof duration === 'number' && duration > 60_000
+            const content = (
+              <>
+                <td className="py-1 pr-3 whitespace-nowrap font-mono text-xs">{row.id}</td>
+                <td className="py-1 pr-3">{row.type ?? '—'}</td>
+                <td className={cn('py-1 pr-3 whitespace-nowrap', slow && 'font-medium text-status-warning-text')}>
+                  {formatDurationMs(duration, t)}
+                </td>
+              </>
             )
-          }
-          return <tr key={row.id} className="border-b last:border-0">{content}</tr>
-        })}
-      </tbody>
-    </table>
+            if (canInspect && onInspect) {
+              return (
+                <tr
+                  key={row.id}
+                  className="border-b last:border-0 cursor-pointer hover:bg-muted"
+                  onClick={() => onInspect(row.queue, row.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(event) => activateOnKey(event, () => onInspect(row.queue, row.id))}
+                >
+                  {content}
+                </tr>
+              )
+            }
+            return <tr key={row.id} className="border-b last:border-0">{content}</tr>
+          })}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
@@ -208,11 +234,11 @@ function QueueCard({
   onBrowse: (queue: string, opener: HTMLButtonElement) => void
 }) {
   return (
-    <article className="flex flex-col gap-4 rounded-lg border bg-card p-4">
+    <article className="flex min-w-0 flex-col gap-4 rounded-lg border bg-card p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h3 className="text-base font-semibold">{entry.queue}</h3>
-          <p className="text-xs text-muted-foreground">
+        <div className="min-w-0 space-y-1">
+          <h3 className="break-words text-base font-semibold">{entry.queue}</h3>
+          <p className="break-words text-xs text-muted-foreground">
             {t('configs.queuesStatus.strategy', 'Strategy: {{strategy}}', { strategy: entry.strategy })}
             {entry.workerIds.length > 0
               ? ` · ${t('configs.queuesStatus.workers', 'Workers: {{ids}}', { ids: entry.workerIds.join(', ') })}`
@@ -244,7 +270,7 @@ function QueueCard({
         />
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div className="flex flex-wrap gap-3">
             {([
               ['waiting', entry.counts.waiting, 'neutral'],
               ['active', entry.counts.active, 'info'],
@@ -252,43 +278,58 @@ function QueueCard({
               ['failed', entry.counts.failed, 'error'],
               ...(entry.counts.delayed !== undefined ? [['delayed', entry.counts.delayed, 'neutral']] as const : []),
             ] as const).map(([key, value, variant]) => (
-              <div key={key} className="flex flex-col items-start gap-1 rounded border bg-background p-2">
-                <StatusBadge variant={variant}>{t(`configs.queuesStatus.counts.${key}`, key)}</StatusBadge>
-                <span className="text-lg font-semibold">{value}</span>
+              <div key={key} className="flex min-w-fit max-w-full flex-1 flex-col items-start gap-1 rounded border bg-background p-2">
+                <StatusBadge variant={variant} className="h-auto min-h-6 max-w-full whitespace-normal break-words py-0.5 leading-tight">
+                  {t(`configs.queuesStatus.counts.${key}`, key)}
+                </StatusBadge>
+                <span className="text-lg font-semibold tabular-nums">{value}</span>
               </div>
             ))}
           </div>
 
           {entry.processingStats ? (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-sm">
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-muted-foreground">
-                  {t('configs.queuesStatus.processing.last', 'Last')}
-                </dt>
-                <dd>{formatDurationMs(entry.processingStats.lastProcessingMs, t)}</dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-muted-foreground">
-                  {t('configs.queuesStatus.processing.avg', 'Average')}
-                </dt>
-                <dd>{formatDurationMs(entry.processingStats.avgProcessingMs, t)}</dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-muted-foreground">
-                  {t('configs.queuesStatus.processing.p95', 'p95')}
-                </dt>
-                <dd>{formatDurationMs(entry.processingStats.p95ProcessingMs, t)}</dd>
-              </div>
-              <div>
-                <dt className="text-xs uppercase tracking-wide text-muted-foreground">
-                  {t('configs.queuesStatus.processing.avgWait', 'Avg wait')}
-                </dt>
-                <dd>{formatDurationMs(entry.processingStats.avgWaitMs, t)}</dd>
-              </div>
-              <p className="col-span-full text-xs text-muted-foreground">
-                {t('configs.queuesStatus.processing.sampleSize', 'Based on {{count}} recently completed jobs', { count: entry.processingStats.sampleSize })}
+            isLocalWithoutTimings(entry) ? (
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  'configs.queuesStatus.processing.unavailableLocal',
+                  'Processing timings are n/a: this queue strategy does not retain completed-job timestamps.',
+                )}
               </p>
-            </div>
+            ) : (
+              <div className="space-y-1">
+                <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                  <div className="min-w-0">
+                    <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+                      {t('configs.queuesStatus.processing.last', 'Last')}
+                    </dt>
+                    <dd>{formatDurationMs(entry.processingStats.lastProcessingMs, t)}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+                      {t('configs.queuesStatus.processing.avg', 'Average')}
+                    </dt>
+                    <dd>{formatDurationMs(entry.processingStats.avgProcessingMs, t)}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+                      {t('configs.queuesStatus.processing.p95', 'p95')}
+                    </dt>
+                    <dd>{formatDurationMs(entry.processingStats.p95ProcessingMs, t)}</dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-xs uppercase tracking-wide text-muted-foreground">
+                      {t('configs.queuesStatus.processing.avgWait', 'Avg wait')}
+                    </dt>
+                    <dd>{formatDurationMs(entry.processingStats.avgWaitMs, t)}</dd>
+                  </div>
+                </dl>
+                <p className="text-xs text-muted-foreground">
+                  {hasProcessingDurations(entry.processingStats)
+                    ? t('configs.queuesStatus.processing.sampleSize', 'Based on {{count}} recently completed jobs', { count: entry.processingStats.sampleSize })
+                    : t('configs.queuesStatus.processing.empty', 'Timing values are n/a because no completed jobs have been recorded yet.')}
+                </p>
+              </div>
+            )
           ) : null}
 
           {entry.inFlightUnavailable ? (
@@ -474,17 +515,31 @@ export function QueueStatusPanel() {
   if (!snapshot) return null
 
   const queueOptions = Array.from(new Set(snapshot.queues.map((q) => q.queue))).sort((a, b) => a.localeCompare(b))
+  const hasLocalStrategyNotice = snapshot.queues.some(
+    (entry) =>
+      !entry.error &&
+      entry.strategy === 'local' &&
+      (entry.failedJobsUnavailable || !entry.processingStats || !hasProcessingDurations(entry.processingStats)),
+  )
 
   return (
-    <section className="space-y-6 rounded-lg border bg-background p-6">
+    <section className="space-y-6 rounded-lg border bg-background p-6" aria-busy={state.loading}>
       <header className="space-y-1">
         <h2 className="text-lg font-semibold">{t('configs.queuesStatus.title', 'Queue status')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('configs.queuesStatus.description', 'Job counts and failed-job visibility for every registered background queue.')}
         </p>
-        <p className="text-xs text-muted-foreground">
-          {t('configs.queuesStatus.generatedAt', 'Snapshot generated {{timestamp}}', { timestamp: new Date(snapshot.generatedAt).toLocaleString() })}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>
+            {t('configs.queuesStatus.generatedAt', 'Snapshot generated {{timestamp}}', { timestamp: new Date(snapshot.generatedAt).toLocaleString() })}
+          </span>
+          {state.loading ? (
+            <span className="inline-flex items-center gap-1.5" role="status" aria-live="polite">
+              <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+              {t('configs.queuesStatus.refreshing', 'Refreshing…')}
+            </span>
+          ) : null}
+        </div>
       </header>
 
       <form className="flex flex-wrap items-end gap-3" onSubmit={handleApplyFilters}>
@@ -517,10 +572,26 @@ export function QueueStatusPanel() {
           />
         </div>
         <Button type="submit" variant="outline">{t('configs.queuesStatus.filter.apply', 'Apply')}</Button>
-        <Button type="button" variant="ghost" onClick={() => loadSnapshot(appliedFilters).catch(() => {})}>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={state.loading}
+          aria-busy={state.loading}
+          onClick={() => loadSnapshot(appliedFilters).catch(() => {})}
+        >
+          <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', state.loading && 'animate-spin')} aria-hidden="true" />
           {t('configs.queuesStatus.refresh', 'Refresh')}
         </Button>
       </form>
+
+      {hasLocalStrategyNotice ? (
+        <p role="note" className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          {t(
+            'configs.queuesStatus.localStrategyNotice',
+            'Local queue strategy: completed-job timestamps and failed-job details are not retained by the file-based queue, so unavailable timing metrics are marked n/a and counts are approximate.',
+          )}
+        </p>
+      ) : null}
 
       {snapshot.queues.length === 0 ? (
         <p className="text-sm text-muted-foreground">
