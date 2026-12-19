@@ -19,6 +19,7 @@ function runScript({
   syncFails = false,
   migrateFails = false,
   migrateExitCode = 1,
+  script = scriptPath,
   extraEnv = {},
   scriptArgs = [],
 } = {}) {
@@ -28,7 +29,7 @@ function runScript({
   const preflightCallsFile = path.join(tempDir, 'preflight-calls.txt')
   const frozenEnvLogFile = path.join(tempDir, 'frozen-env.txt')
   const copiedScript = path.join(tempDir, 'init-or-migrate.sh')
-  fs.copyFileSync(scriptPath, copiedScript)
+  fs.copyFileSync(script, copiedScript)
   fs.writeFileSync(path.join(tempDir, 'encryption-preflight.mjs'), `
     import { spawnSync } from 'node:child_process'
     import fs from 'node:fs'
@@ -75,6 +76,7 @@ function runScript({
       ...extraEnv,
     },
     encoding: 'utf8',
+    timeout: 30_000,
   })
 
   const steps = fs.existsSync(stepsFile)
@@ -153,6 +155,15 @@ test('a failing migration on an already-seeded run aborts startup with the migra
 
 test('the create-app template ships the same boot script', () => {
   assert.equal(fs.readFileSync(templateScriptPath, 'utf8'), fs.readFileSync(scriptPath, 'utf8'))
+})
+
+test('the create-app first-run flow preserves initialization success and failure', () => {
+  for (const initFails of [false, true]) {
+    const { markerExists, result, steps } = runScript({ script: templateScriptPath, initFails })
+    assert.equal(result.status, initFails ? 1 : 0, result.stderr)
+    assert.equal(markerExists, !initFails)
+    assert.deepEqual(steps, ['init'])
+  }
 })
 
 test('container setup rejects incompatible encryption before initialize, migrate, ACL sync or marker writes', () => {

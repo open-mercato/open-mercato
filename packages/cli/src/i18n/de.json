@@ -1,4 +1,5 @@
 {
+  "cli.init.complete": "App-Initialisierung abgeschlossen!",
   "cli.init.errors.concurrentInitialization": "Für diese Datenbank wurde bereits eine andere Initialisierung gestartet. Prüfen Sie deren Ergebnis vor einem erneuten Versuch.",
   "cli.init.errors.incompleteInitialization": "Die Initialisierung von {database} wurde gestartet, aber noch nicht abgeschlossen. Prüfen Sie die bisherigen Initialisierungsprotokolle. Verwenden Sie --reinstall nur, wenn Sie die Datenbank löschen und neu beginnen möchten.",
   "cli.init.errors.initializationStateMissing": "Der Abschluss dieses Initialisierungsversuchs konnte nicht gespeichert werden. Prüfen Sie die Datenbank und die Initialisierungsprotokolle vor einem erneuten Versuch.",

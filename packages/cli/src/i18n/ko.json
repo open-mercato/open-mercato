@@ -1,4 +1,5 @@
 {
+  "cli.init.complete": "앱 초기화가 완료되었습니다!",
   "cli.init.errors.concurrentInitialization": "이 데이터베이스의 다른 초기화가 이미 시작되었습니다. 다시 시도하기 전에 그 결과를 확인하세요.",
   "cli.init.errors.incompleteInitialization": "{database}의 초기화가 시작되었지만 완료되지 않았습니다. 이전 초기화 로그를 확인하세요. 데이터베이스를 지우고 처음부터 시작하려는 경우에만 --reinstall을 사용하세요.",
   "cli.init.errors.initializationStateMissing": "이번 초기화 시도의 완료 상태를 기록하지 못했습니다. 다시 시도하기 전에 데이터베이스와 초기화 로그를 확인하세요.",
