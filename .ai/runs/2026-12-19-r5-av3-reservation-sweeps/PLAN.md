@@ -18,8 +18,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec amendments: module-owned upgrade action, drift table (b)-(d), AV3-D1 window, stock_lost leftovers | inline | done | 1d240f7cff |
 | 1 | 1.2 | wms listActiveReservationsBySourceType, availability exports and the shared release helper | inline | done | c510dc34ec |
-| 1 | 1.3 | Events, queues, scheduling, workers, setup and the queue dependency | inline | done | (this commit) |
-| 2 | 2.1 | Expiry sweep with per-hold isolation | inline | todo | — |
+| 1 | 1.3 | Events, queues, scheduling, workers, setup and the queue dependency | inline | done | b6756e49cb |
+| 2 | 2.1 | Expiry sweep with per-hold isolation | inline | done | (this commit) |
 | 2 | 2.2 | Drift check (a)-(d) | inline | todo | — |
 | 2 | 2.3 | Upgrade action, i18n, compat copies, TC-AVAIL-008 and the gated-tests row | inline | todo | — |
 | 3 | 3.1 | Real-Postgres sweep and drift suite | inline | todo | — |
