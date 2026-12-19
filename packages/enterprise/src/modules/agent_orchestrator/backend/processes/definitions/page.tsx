@@ -28,10 +28,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import {
-  getCurrentOrganizationScopeVersion,
-  subscribeOrganizationScopeChanged,
-} from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { formatRelativeAge } from '../../../components/types'
@@ -365,16 +362,7 @@ function TriggerSummary({ triggers, t }: { triggers: ProcessTrigger[]; t: Return
 }
 
 export default function ProcessDefinitionsPage() {
-  const [scopeKey, setScopeKey] = React.useState(0)
-
-  React.useEffect(() => {
-    let scopeInitialized = getCurrentOrganizationScopeVersion() > 0
-    return subscribeOrganizationScopeChanged(() => {
-      if (scopeInitialized) setScopeKey((previous) => previous + 1)
-      scopeInitialized = true
-    })
-  }, [])
-
+  const scopeKey = useOrganizationScopeVersion()
   return <ScopedProcessDefinitionsPage key={scopeKey} />
 }
 

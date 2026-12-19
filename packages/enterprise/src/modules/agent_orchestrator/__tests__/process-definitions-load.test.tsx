@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { act, screen } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { APP_EVENT_DOM_NAME } from '@open-mercato/ui/backend/injection/useAppEvent'
@@ -65,6 +66,21 @@ describe.each([['en', en], ['pl', pl]] as const)('ProcessDefinitionsPage load (%
   })
 
   afterEach(() => { jest.useRealTimers() })
+
+  it('reloads on the first organization switch after navigating from an initialized scope', async () => {
+    const initial = { organizationId: 'original', tenantId: 'tenant' }
+    emitOrganizationScopeChanged(initial, initial)
+    renderWithProviders(<ProcessDefinitionsPage />, { locale, dict })
+    await act(async () => {})
+    expect(screen.getByRole('row').textContent).toBe(stored.name)
+
+    list.mockResolvedValueOnce({ ok: true, status: 200, result: { items: [] } })
+    await act(async () => {
+      emitOrganizationScopeChanged({ organizationId: 'other', tenantId: 'tenant' })
+    })
+    expect(list).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('row')).toBeNull()
+  })
 
   it('contains transport rejection, retains rows through HTTP503, and recovers on200', async () => {
     const unhandled = jest.fn()
