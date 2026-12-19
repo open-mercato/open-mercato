@@ -125,28 +125,16 @@ test.describe('TC-CHANNEL-API-009: reaction routes mask other users\' personal m
       channelId = seeded.channelId
       const reactionId = await addReaction(request, ownerToken, seeded.messageId)
 
-      // The scenario is a stale reaction bar: keep live events from refreshing the
-      // page before the click, so the refusal path is exercised deterministically.
-      // Install the route before login, which opens the app and starts the event
-      // stream before the message-detail navigation.
-      await page.route('**/api/events/stream**', (route) => route.abort())
       await login(page, 'admin')
       await page.context().addCookies([{ name: 'locale', value: 'pl', url: baseURL ?? 'http://localhost:3000' }])
-      const messageDetailPath = `/api/messages/${seeded.messageId}`
-      let staleDetailSnapshot: Promise<{ status: number; body: string }> | undefined
-      await page.route((url) => url.pathname === messageDetailPath, async (route) => {
-        if (route.request().method() !== 'GET') {
-          await route.continue()
-          return
-        }
-        staleDetailSnapshot ??= (async () => {
-          const response = await route.fetch()
-          expect(response.status()).toBe(200)
-          return { status: response.status(), body: await response.text() }
-        })()
-        await route.fulfill({ ...(await staleDetailSnapshot), contentType: 'application/json' })
-      })
+      const liveStream = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === '/api/events/stream'
+        && response.request().resourceType() === 'eventsource',
+      )
       await page.goto(`/backend/messages/${seeded.messageId}`)
+      const stream = await liveStream
+      expect(stream.status()).toBe(200)
+      expect(stream.headers()['content-type']).toContain('text/event-stream')
       const reactionButton = page.getByRole('button', { name: /👍/ })
       await expect(reactionButton).toBeVisible()
 
