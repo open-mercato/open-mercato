@@ -67,6 +67,8 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
     const agenda = page.getByRole('radio', { name: 'Agenda', exact: true })
     page.on('framenavigated', observeAgendaUrl)
     await agenda.click()
+    await expect(agenda).toBeChecked()
+    await expect(page).toHaveURL(/[?&]view=agenda(?:&|$)/)
     const firstEvent = page.getByRole('button', { name: dotSeparatedItemName(first.title) })
     const secondEvent = page.getByRole('button', { name: dotSeparatedItemName(second.title) })
     await expect(firstEvent.getByText(first.label, { exact: true })).toBeVisible()

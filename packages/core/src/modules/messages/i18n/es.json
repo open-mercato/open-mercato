@@ -115,6 +115,7 @@
   "messages.email.viewCta": "Ver mensaje",
   "messages.errors.accessDenied": "Acceso denegado",
   "messages.errors.actionFailed": "No se pudo ejecutar la acción.",
+  "messages.errors.actionLinkUnavailable": "Este enlace de acción no está disponible.",
   "messages.errors.archiveSenderMessageUnsupported": "No puedes archivar mensajes que enviaste.",
   "messages.errors.attachmentAccessDenied": "No puedes adjuntar uno o más de estos archivos.",
   "messages.errors.attachmentsUnavailable": "Los archivos adjuntos no están disponibles.",

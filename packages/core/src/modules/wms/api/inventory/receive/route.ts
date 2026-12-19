@@ -43,11 +43,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-<<<<<<< HEAD
         { status: 422, description: 'Invalid or inactive location', schema: errorSchema },
-=======
-        { status: 422, description: 'Invalid or inactive location, invalid lot, or invalid catalog variant for a new balance', schema: errorSchema },
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
       ],
     },
   },

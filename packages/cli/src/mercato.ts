@@ -25,12 +25,18 @@ import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
+import {
+  resolveInitDerivedSecrets,
+  resolveInitSuperadminCredentials,
+  resolveInitSuperadminDisplayPassword,
+  resolveStandaloneDevSuperadminWarning,
+} from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
   decideExistingDatabase,
@@ -1439,7 +1445,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         if (encryptionExit !== null) return encryptionExit
       }
 
-      const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)
+      const { email, password, skipPasswordPolicy, isDemoOwner } = credentials ?? resolveInitSuperadminCredentials(initArgs)
 
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
@@ -1533,9 +1539,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // unset, so without this the summary banner (which reads adminEmailDerived/
       // employeeEmailDerived directly) and the actually-seeded accounts silently disagree
       // for any --email domain other than acme.com (#5806). Skip when --no-demo-users
-      // (no accounts are created) or when the derived address equals the superadmin's
-      // own email — otherwise deactivateDemoUsersIfSelfOnboardingEnabled would treat
-      // the superadmin as a demo account and lock them out.
+      // is set or when the derived address already belongs to the setup owner.
       const primaryEmailLower = email.trim().toLowerCase()
       if (
         !skipDemoUsers &&
@@ -1571,6 +1575,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
+      if (isDemoOwner) Object.defineProperty(setupArgs, BOOTSTRAP_DEMO_OWNER, { value: true })
       await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
       const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
         const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
@@ -1730,23 +1735,22 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         createdUsers.push({ label, icon, email: value })
         createdPasswords.set(value.toLowerCase(), passwordValue)
       }
-      pushUser('Superadmin', '👑', email, password)
+      const superadminDisplayPassword = resolveInitSuperadminDisplayPassword(password)
+      const resolveDemoDisplayPassword = (override: string | null) =>
+        !override || override === password ? superadminDisplayPassword : override
+      pushUser('Superadmin', '👑', email, superadminDisplayPassword)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
-        pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
+        pushUser('Admin', '🧰', adminEmailDerived, resolveDemoDisplayPassword(adminPasswordOverride))
+        pushUser('Employee', '👷', employeeEmailDerived, resolveDemoDisplayPassword(employeePasswordOverride))
       }
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-<<<<<<< HEAD
-          password: createdPasswords.get(entry.email.toLowerCase()) ?? password,
-=======
           password: parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
             ? '[redacted]'
             : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,

@@ -1895,6 +1895,41 @@ describeOnPosix('terminateProcessTree against a real detached process tree', () 
 })
 
 describe('isolated initialization password policy', () => {
+  it.each([undefined, '', '   '])('keeps ephemeral login fixtures available with an unset email (%p)', (email) => {
+    const runtime = {
+      NODE_ENV: 'production',
+      OM_INIT_FLOW: 'true',
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      DEMO_MODE: 'false',
+      OM_INIT_SUPERADMIN_EMAIL: email,
+      OM_INIT_SUPERADMIN_PASSWORD: 'Isolated-Fixture-Password-42!',
+    }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.DEMO_MODE).toBe('true')
+    expect(initialization.OM_INIT_SUPERADMIN_EMAIL).toBe('superadmin@acme.com')
+    expect(initialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('false')
+    expect(runtime.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+    expect(initialization.OM_INIT_SUPERADMIN_PASSWORD).toBe(runtime.OM_INIT_SUPERADMIN_PASSWORD)
+    expect(runtime.DEMO_MODE).toBe('false')
+    expect(runtime.OM_INIT_SUPERADMIN_EMAIL).toBe(email)
+  })
+
+  it('preserves the configured fixture identity and production credential validation', () => {
+    const runtime = {
+      NODE_ENV: 'production',
+      DEMO_MODE: 'false',
+      OM_INIT_SUPERADMIN_EMAIL: 'isolated-admin@example.test',
+    }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.OM_INIT_SUPERADMIN_EMAIL).toBe(runtime.OM_INIT_SUPERADMIN_EMAIL)
+    expect(() => resolveInitSuperadminCredentials([], initialization)).toThrow()
+    expect(() => resolveInitSuperadminCredentials([], {
+      ...initialization,
+      OM_INIT_SUPERADMIN_PASSWORD: 'secret',
+    })).toThrow()
+    expect(runtime.DEMO_MODE).toBe('false')
+  })
+
   it('validates historical fixtures against an explicit initialization-only policy', async () => {
     const { buildPasswordSchema, getPasswordPolicy } = await import('@open-mercato/shared/lib/auth/passwordPolicy')
     const runtime = {
@@ -1929,6 +1964,17 @@ describe('isolated initialization password policy', () => {
   it('keeps an explicitly configured resource-usage snapshot directory', () => {
     const initialization = buildEphemeralInitializationEnvironment({ OM_MODULE_RESOURCE_USAGE_DIR: '/tmp/custom-usage' })
     expect(initialization.OM_MODULE_RESOURCE_USAGE_DIR).toBe('/tmp/custom-usage')
+  })
+
+  it('disables self-service onboarding only during non-preview ephemeral initialization so seeded test fixtures remain active', () => {
+    const runtime = { SELF_SERVICE_ONBOARDING_ENABLED: 'true', DEMO_MODE: 'false' }
+    const initialization = buildEphemeralInitializationEnvironment(runtime)
+    expect(initialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('false')
+    expect(runtime.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
+
+    const previewRuntime = { OM_PREVIEW_DEPLOYMENT: 'true', SELF_SERVICE_ONBOARDING_ENABLED: 'true' }
+    const previewInitialization = buildEphemeralInitializationEnvironment(previewRuntime)
+    expect(previewInitialization.SELF_SERVICE_ONBOARDING_ENABLED).toBe('true')
   })
 })
 

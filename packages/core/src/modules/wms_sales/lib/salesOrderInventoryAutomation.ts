@@ -125,7 +125,7 @@ async function isInventoryAutomationEnabled(ctx: EventContext, tenantId: string)
   return readWmsIntegrationToggle(ctx, 'wms_integration_sales_order_inventory', tenantId)
 }
 
-async function loadOrderViaQueryEngine(
+export async function loadOrderViaQueryEngine(
   ctx: EventContext,
   orderId: string,
   scope: Scope,
@@ -157,7 +157,7 @@ export async function isSalesOrderCancelled(
     tenantId: payload.tenantId,
     organizationId: payload.organizationId,
   })
-  return isCancelledOrderStatus(order?.status)
+  return isCancelledOrderStatus(order?.status) || isCancelledOrderStatus(order?.fulfillment_status)
 }
 
 async function loadOrderLinesViaQueryEngine(

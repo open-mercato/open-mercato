@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { metadata as moduleMetadata } from '../../index'
 import { getGuidedTourConfig } from '../../lib/config'
 import { resolveStandaloneEnabled } from '../../lib/standalone-access'
@@ -21,6 +23,18 @@ export async function GET(req: Request) {
   }
   const config = getGuidedTourConfig()
   const moduleVersion = moduleMetadata.version ?? '0.0.0'
+  let standaloneEnabled = false
+  if (config.enabled) {
+    const container = await createRequestContainer()
+    try {
+      const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+      if (organizationId) {
+        standaloneEnabled = await resolveStandaloneEnabled(container, { ...auth, orgId: organizationId })
+      }
+    } catch (error) {
+      if (!isCrudHttpError(error) || ![403, 422].includes(error.status)) throw error
+    }
+  }
   const body: GuidedToursConfigResponse = config.enabled
     ? {
         enabled: true,
@@ -29,7 +43,7 @@ export async function GET(req: Request) {
           allowedOrigins: config.embeddedEnabled ? config.allowedOrigins : [],
           navAllowlist: config.embeddedEnabled ? config.navAllowlist : [],
         },
-        standalone: { enabled: await resolveStandaloneEnabled(await createRequestContainer(), auth) },
+        standalone: { enabled: standaloneEnabled },
         anchorTimeoutMs: config.anchorTimeoutMs,
         moduleVersion,
       }

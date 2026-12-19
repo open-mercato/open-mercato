@@ -660,6 +660,7 @@
   "workflows.errors.executionAuthorRequired": "Tylko pierwotny autor może zmienić sposób wykonania tego procesu bez autoryzowanych uprawnień.",
   "workflows.errors.fetchFailed": "Nie udało się pobrać przepływu",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Nadaj temu przepływowi pracy uprawnienia wymagane przez agenta, zanim uruchomisz go za pomocą zdarzenia.",
+  "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT nie może rozpoznać odwołania wejściowego \"{reference}\". Sprawdź kontekst przepływu pracy i mapowanie danych wejściowych.",
   "workflows.errors.loadFailed": "Nie udało się załadować przepływu. Spróbuj ponownie.",
   "workflows.errors.notFound": "Nie znaleziono przepływu pracy.",
   "workflows.errors.subWorkflowNesting": "Podprocesy są zagnieżdżone zbyt głęboko lub tworzą cykl.",
