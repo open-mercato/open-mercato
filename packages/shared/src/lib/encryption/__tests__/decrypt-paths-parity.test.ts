@@ -371,6 +371,154 @@ describe('decryptEntityPayload / createFieldDecryptor parity', () => {
     })
   })
 
+  describe('keys that change after the decryptor was created', () => {
+    const currentKeyKms = (state: { key: string | null; healthy?: boolean; fetchedAt?: number }, read: () => TenantDek[] = () => []): KmsService => ({
+      isHealthy: () => state.healthy !== false,
+      getTenantDek: jest.fn(async () => (state.key ? { ...dek(state.key), fetchedAt: state.fetchedAt ?? Date.now() } : null)),
+      createTenantDek: jest.fn(async () => null),
+      getTenantReadDeks: jest.fn(async () => read()),
+    })
+
+    async function readBoth(service: TenantDataEncryptionService, decryptor: Awaited<ReturnType<TenantDataEncryptionService['createFieldDecryptor']>>, row: Record<string, unknown>) {
+      const lean = await capture(async () => {
+        const outcome = decryptor.decrypt(row)
+        return outcome.needsSlowPath ? outcome.finish() : outcome.payload
+      })
+      const payload = await capture(() => service.decryptEntityPayload(entityId, row, tenantId, null))
+      return { lean, payload }
+    }
+
+    it('fails closed like decryptEntityPayload once the current key is gone and the KMS is unhealthy', async () => {
+      const state: { key: string | null; healthy?: boolean } = { key: generateDek() }
+      const service = new TenantDataEncryptionService(policyEm() as never, { kms: currentKeyKms(state), isolatedKeyCache: true })
+      const decryptor = await service.createFieldDecryptor(entityId, tenantId, null)
+      state.key = null
+      state.healthy = false
+      service.invalidateDek(tenantId)
+      const { lean, payload } = await readBoth(service, decryptor, { id: 'r', display_name: seal('Other', generateDek()) })
+      expect(payload).toEqual({ kind: 'error', name: 'EncryptionUnavailableError' })
+      expect(lean).toEqual(payload)
+    })
+
+    it('opens a row sealed under a key that appeared after a scan started without any key', async () => {
+      const key = generateDek()
+      const state: { key: string | null } = { key: null }
+      const service = new TenantDataEncryptionService(policyEm() as never, { kms: currentKeyKms(state), isolatedKeyCache: true })
+      const decryptor = await service.createFieldDecryptor(entityId, tenantId, null)
+      state.key = key
+      const { lean, payload } = await readBoth(service, decryptor, { id: 'r', display_name: seal('Late Key', key) })
+      expect(lean).toEqual(payload)
+      expect(lean).toMatchObject({ kind: 'ok', payload: { display_name: 'Late Key' } })
+    })
+
+    it('reads a row left sealed by the listed read keys with freshly resolved keys', async () => {
+      installVault({})
+      const service = new TenantDataEncryptionService(policyEm() as never, { kms: createKmsService() })
+      const derived = await derivedKey(fallbackSecret)
+      const decryptor = await service.createFieldDecryptor(entityId, tenantId, null)
+      expect(decryptor.decrypt({ id: 'd', display_name: seal('Derived', derived) })).toMatchObject({
+        needsSlowPath: false,
+        payload: { display_name: 'Derived' },
+      })
+      installVault({ [tenantId]: vaultKey })
+      service.invalidateDek(tenantId)
+      resetKmsServiceForTests()
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      const { lean, payload } = await readBoth(service, decryptor, { id: 'v', display_name: seal('Vault Name', vaultKey) })
+      expect(lean).toEqual(payload)
+      expect(lean).toMatchObject({ kind: 'ok', payload: { display_name: 'Vault Name' } })
+    })
+
+    it('stops using a held key after it expires', async () => {
+      const state = { key: generateDek() as string | null }
+      const service = new TenantDataEncryptionService(policyEm() as never, { kms: currentKeyKms(state), isolatedKeyCache: true })
+      const row = { id: 'r', display_name: seal('Held', state.key!) }
+      const decryptor = await service.createFieldDecryptor(entityId, tenantId, null)
+      expect(decryptor.decrypt(row).needsSlowPath).toBe(false)
+      const now = Date.now()
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 24 * 60 * 60 * 1000)
+      try {
+        state.key = null
+        const outcome = decryptor.decrypt(row)
+        expect(outcome.needsSlowPath).toBe(true)
+        const finished = outcome.needsSlowPath ? await outcome.finish() : outcome.payload
+        expect(finished.display_name).toBe(row.display_name)
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
+    it('records one metric sample for a row that is read again', async () => {
+      const key = generateDek()
+      const state = { key: key as string | null }
+      const service = new TenantDataEncryptionService(policyEm() as never, { kms: currentKeyKms(state, () => [dek(key)]), isolatedKeyCache: true })
+      const decryptor = await service.createFieldDecryptor(entityId, tenantId, null)
+      state.key = null
+      service.invalidateDek(tenantId)
+      const outcome = decryptor.decrypt({ id: 'r', display_name: seal('Other', generateDek()) })
+      const before = metricCalls()
+      if (outcome.needsSlowPath) await outcome.finish()
+      const row = { id: 'p', display_name: seal('Other', generateDek()) }
+      const leanSamples = metricCalls() - before
+      const beforePayload = metricCalls()
+      await service.decryptEntityPayload(entityId, row, tenantId, null)
+      expect(outcome.needsSlowPath).toBe(true)
+      expect(leanSamples).toBe(metricCalls() - beforePayload)
+    })
+  })
+
+  it('honours a kept read when the key refresh of a sealed row hits a driver outage', async () => {
+    const key = generateDek()
+    let down = false
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: jest.fn(async () => {
+        if (down) throw new EncryptionUnavailableError()
+        return dek(key)
+      }),
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(policyEm() as never, { kms, isolatedKeyCache: true })
+    const row = { id: 'r', display_name: seal('Foreign', generateDek()) }
+    const openAfterOutage = async () => {
+      down = false
+      const decryptor = await service.createFieldDecryptor(entityId, tenantId, null)
+      down = true
+      service.invalidateDek(tenantId)
+      const outcome = decryptor.decrypt(row)
+      return outcome.needsSlowPath ? outcome.finish() : outcome.payload
+    }
+    await expect(openAfterOutage()).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(runWithSealedReadsKept(openAfterOutage, { driverOutage: true })).resolves.toBe(row)
+  })
+
+  it('resolves the policy with the executor it was given', async () => {
+    const key = generateDek()
+    const service = new TenantDataEncryptionService(policyEm() as never, { kms: listingKms(() => [dek(key)], () => dek(key)), isolatedKeyCache: true })
+    const resolvePolicy = jest.spyOn(service as unknown as { resolvePolicy: (...args: unknown[]) => Promise<unknown> }, 'resolvePolicy')
+    const options = { em: policyEm() as never }
+    await service.createFieldDecryptor(entityId, tenantId, null, options)
+    const decryptorCall = resolvePolicy.mock.calls[0]
+    resolvePolicy.mockClear()
+    await service.decryptEntityPayload(entityId, { id: 'r' }, tenantId, null, options)
+    expect(decryptorCall).toEqual(resolvePolicy.mock.calls[0])
+    expect(JSON.stringify(decryptorCall.map((argument) => argument === options.em || (argument as { em?: unknown } | undefined)?.em === options.em))).toContain('true')
+  })
+
+  it('routes every lean row through a patched prototype and forwards the options', async () => {
+    const key = generateDek()
+    const service = new TenantDataEncryptionService(policyEm() as never, { kms: listingKms(() => [dek(key)], () => dek(key)), isolatedKeyCache: true })
+    const patched = jest.spyOn(TenantDataEncryptionService.prototype, 'decryptEntityPayload')
+    const options = { em: policyEm() as never }
+    const decryptor = await service.createFieldDecryptor(entityId, tenantId, null, options)
+    const row = { id: 'a', display_name: seal('Instrumented', key) }
+    const outcome = decryptor.decrypt(row)
+    expect(outcome.needsSlowPath).toBe(true)
+    expect(outcome.needsSlowPath ? await outcome.finish() : outcome.payload).toMatchObject({ display_name: 'Instrumented' })
+    expect(patched).toHaveBeenCalledTimes(1)
+    expect(patched).toHaveBeenCalledWith(entityId, row, tenantId, null, options)
+  })
+
   it('routes every lean row through a subclass that overrides decryptEntityPayload', async () => {
     const key = generateDek()
     class AuditedService extends TenantDataEncryptionService {

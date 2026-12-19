@@ -61,14 +61,14 @@ export type DecryptStatus = { readKeyAvailable?: boolean }
 
 /**
  * @internal One row opened by a {@link TenantFieldDecryptor}. `needsSlowPath: true` means a value
- * did not open under the scope's current key; `finish()` completes that row with a fresh current
- * key (if rotated) and/or the other read keys, matching `decryptEntityPayload`.
+ * did not open under the keys this decryptor holds; `finish()` completes that row with a fresh
+ * current key (if rotated) and/or the other read keys, matching `decryptEntityPayload`.
  */
 export type TenantFieldDecryptResult =
   | { payload: Record<string, unknown>; needsSlowPath: false }
   | { payload: Record<string, unknown>; needsSlowPath: true; finish: () => Promise<Record<string, unknown>> }
 
-/** @internal */
+/** @internal For one scan only: it holds the keys it resolved, so never cache or share it. */
 export type TenantFieldDecryptor = {
   decrypt: (payload: Record<string, unknown>) => TenantFieldDecryptResult
 }
@@ -83,6 +83,7 @@ type EntityDecryptPlan = { kind: 'skip' } | ActiveDecryptPlan
 type DecryptTimer = {
   run: (target: Record<string, unknown>, rules: EncryptedFieldRule[], deks: readonly TenantDek[]) => Record<string, unknown>
   record: () => void
+  discard: () => void
 }
 
 export type EncryptionMapRecord = {
@@ -625,6 +626,7 @@ export class TenantDataEncryptionService {
   private static globalInflightReadDekLists = new Map<string, PendingReadDekList>()
   private static globalStrictWriteDeks = new Map<string, StrictWriteEntry>()
   private static globalInflightStrictWriteDeks = new Map<string, Promise<TenantDek | null>>()
+  static readonly #originalDecryptEntityPayload = TenantDataEncryptionService.prototype.decryptEntityPayload
   private readonly kms: KmsService
   private readonly strictWriteDeks: Map<string, StrictWriteEntry>
   private readonly inflightStrictWriteDeks: Map<string, Promise<TenantDek | null>>
@@ -1923,6 +1925,10 @@ export class TenantDataEncryptionService {
       record: () => {
         if (metricsActive && timed) recordDecryptDurationMetric(durationMs / 1_000)
       },
+      discard: () => {
+        durationMs = 0
+        timed = false
+      },
     }
   }
 
@@ -1977,12 +1983,18 @@ export class TenantDataEncryptionService {
     return { ...scope, kind: 'current', keyId, dek }
   }
 
+  /**
+   * Opens one row with the keys in `plan`. A caller that reuses a plan for many rows passes
+   * `reopen`, which reads the row with freshly resolved keys. It answers a sealed row whenever the
+   * plan has no current key that could open it or a held key expired, so a plan that went stale
+   * mid-scan gives the same plaintext, error or kept value as a fresh read.
+   */
   private openEntityRow(
     plan: ActiveDecryptPlan,
     payload: Record<string, unknown>,
     timer: DecryptTimer,
     status?: DecryptStatus,
-    refreshCurrentKey = false,
+    reopen?: () => Promise<Record<string, unknown>>,
   ): TenantFieldDecryptResult {
     const finish = (result: Record<string, unknown>) => {
       const sealed = plan.fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
@@ -1994,8 +2006,21 @@ export class TenantDataEncryptionService {
       if (status) status.readKeyAvailable = false
       return payload
     }
+    const heldDeks = plan.kind === 'current' ? [plan.dek] : plan.kind === 'read-keys' ? plan.deks : []
+    if (reopen) {
+      const unusable = heldDeks.length
+        ? heldDeks.some((dek) => this.isDekExpired(dek))
+        : plan.fields.some((rule) => isSealedField(payload, rule.field))
+      if (unusable) return { payload, needsSlowPath: true, finish: reopen }
+    }
     if (plan.kind === 'kept') return { payload: keepStored(), needsSlowPath: false }
-    if (plan.kind === 'read-keys') return { payload: finish(timer.run(payload, plan.fields, plan.deks)), needsSlowPath: false }
+    if (plan.kind === 'read-keys') {
+      const opened = timer.run(payload, plan.fields, plan.deks)
+      if (reopen && plan.fields.some((rule) => isUnopenedEnvelope(opened, payload, rule.field))) {
+        return { payload, needsSlowPath: true, finish: reopen }
+      }
+      return { payload: finish(opened), needsSlowPath: false }
+    }
     if (plan.kind === 'no-dek') {
       keepStored()
       if (plan.fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(plan.keyId)
@@ -2014,7 +2039,7 @@ export class TenantDataEncryptionService {
         let activeDek = plan.dek
         let currentResult = decrypted
         let remaining = unopened
-        if (refreshCurrentKey) {
+        if (reopen) {
           let freshDek: TenantDek | null
           try {
             freshDek = await this.currentReadDek(plan.keyId)
@@ -2022,7 +2047,8 @@ export class TenantDataEncryptionService {
             if (isUnavailableKeyLookupKept(err)) return keepStored()
             throw err
           }
-          if (freshDek && freshDek.key !== activeDek.key) {
+          if (!freshDek) return reopen()
+          if (freshDek.key !== activeDek.key) {
             currentResult = timer.run(currentResult, remaining, [freshDek])
             remaining = remaining.filter((rule) => isUnopenedEnvelope(currentResult, payload, rule.field))
             activeDek = freshDek
@@ -2051,9 +2077,11 @@ export class TenantDataEncryptionService {
    * resolved once, then every row follows {@link decryptEntityPayload} (same try order, errors,
    * kept-stored reads, and one decrypt-duration sample per row). A row that does not open under
    * the current key reports `needsSlowPath` and its `finish()` checks for a rotated current key
-   * and tries the other read keys. A service that overrides `decryptEntityPayload` or `getDek`
-   * receives every row through `decryptEntityPayload`. Note: custom `Proxy` wrappers that
-   * intercept `decryptEntityPayload` should also forward `createFieldDecryptor`.
+   * and tries the other read keys; with no usable current key it reads the row through
+   * `decryptEntityPayload`, which resolves the keys again. Use it for one scan and drop it: a key
+   * revoked mid-scan keeps opening rows until then. A service whose `decryptEntityPayload` or
+   * `getDek` is overridden or patched receives every row through `decryptEntityPayload`. A `Proxy`
+   * that intercepts `decryptEntityPayload` must forward or hide `createFieldDecryptor` itself.
    */
   async createFieldDecryptor(
     entityId: string,
@@ -2062,7 +2090,7 @@ export class TenantDataEncryptionService {
     options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ): Promise<TenantFieldDecryptor> {
     if (
-      this.decryptEntityPayload !== TenantDataEncryptionService.prototype.decryptEntityPayload
+      this.decryptEntityPayload !== TenantDataEncryptionService.#originalDecryptEntityPayload
       || this.usesOverriddenGetDek()
     ) {
       return {
@@ -2080,9 +2108,13 @@ export class TenantDataEncryptionService {
     return {
       decrypt: (payload) => {
         const timer = untimed ?? this.createDecryptTimer(true)
+        const reopen = () => {
+          timer.discard()
+          return this.decryptEntityPayload(entityId, payload, tenantId, organizationId, options)
+        }
         let outcome: TenantFieldDecryptResult
         try {
-          outcome = this.openEntityRow(plan, payload, timer, undefined, true)
+          outcome = this.openEntityRow(plan, payload, timer, undefined, reopen)
         } catch (err) {
           timer.record()
           throw err
