@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-19-resources-availability-rule-set-scope",
+  "title": "Resource create/update accepts any availabilityRuleSetId without tenant/organization ownership check",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/resources-availability-rule-set-scope",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T00:14:52.038Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/resources/commands/__tests__/resources.availability-rule-set-scope.test.ts",
+    "red": {
+      "state": "6457931b3e41",
+      "code": 1,
+      "at": "2026-12-19T00:14:20.126Z"
+    }
+  }
+}
