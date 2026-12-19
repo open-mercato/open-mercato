@@ -7,3 +7,11 @@
 - External skill URLs: none
 - Claim run id: 52e17252-eccc-46fe-89f6-f4dfb7a51d28
 - Owner answers: RL-3 (0.12.0, module-owned), RL-55 (D-CG5a-1 = A, no customer name).
+
+## 2026-12-19T18:36:05Z — PR opened and claimed
+- Draft PR #13351; lock refs/om-locks/pr-13351 (SHA 6c74a70e58), claim comment 7872452712.
+
+## 2026-12-19T18:36:05Z — checkpoint 1
+- Steps 1.1–1.5 done; customer-groups unit 961 pass, typecheck, generate, money, i18n sync green.
+- Decision: amounts are rendered from the parsed `MoneySnapshot.amount` (the `snapshotMoney` string, e.g. `10000`), as CG8 does; the audit renders `snapshotMoney` of its computed exposure and the account limit so both callers show the same form.
+- Decision: the `sourceType: 'order'` rule lives in `createCreditLimitExceededNotification` (the subscriber forwards sourceType/sourceId, f60f629db5), so the subscriber sends nothing for a reinstatement.
