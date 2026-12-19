@@ -161,6 +161,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
   }
@@ -255,6 +256,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -307,6 +309,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -337,6 +340,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -367,6 +371,7 @@ describe('CompanyPeopleSection', () => {
         emptyLabel="No linked people yet."
         emptyState={emptyState}
         translator={translator}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -569,6 +574,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -784,6 +790,7 @@ describe('CompanyPeopleSection', () => {
         emptyLabel="No linked people yet."
         emptyState={emptyState}
         onActionChange={onActionChange}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -844,6 +851,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -881,6 +889,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -917,6 +926,7 @@ describe('CompanyPeopleSection', () => {
         emptyLabel="No linked people yet."
         emptyState={emptyState}
         onDataRefresh={() => { onDataRefresh(); setActivePeopleCount(0) }}
+        runGuardedMutation={(operation) => operation()}
       />
     }
     renderWithProviders(<FilteredCompanyPeople />)
@@ -1016,6 +1026,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -1038,7 +1049,8 @@ describe('CompanyPeopleSection', () => {
       return Promise.resolve({ items: [], page: 1, total: 0, totalPages: 1 })
     })
     const view = renderWithProviders(<CompanyPeopleSection companyId="company-123" initialPeople={[]}
-      addActionLabel="Add person" emptyLabel="No linked people yet." emptyState={emptyState} />)
+      addActionLabel="Add person" emptyLabel="No linked people yet." emptyState={emptyState}
+      runGuardedMutation={(operation) => operation()} />)
     await waitFor(() => expect(rejectHistory).toBeDefined())
     view.unmount()
     await act(async () => rejectHistory?.(new DOMException('Aborted', 'AbortError')))
@@ -1071,6 +1083,7 @@ describe('CompanyPeopleSection', () => {
         addActionLabel="Add person"
         emptyLabel="No linked people yet."
         emptyState={emptyState}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     expect(await screen.findByRole('link', { name: person.displayName })).toBeInTheDocument()
@@ -1128,6 +1141,7 @@ describe('CompanyPeopleSection', () => {
           addActionLabel="Add person"
           emptyLabel="No linked people yet."
           emptyState={emptyState}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
       await waitForInitialPeopleLoad()
@@ -1148,6 +1162,7 @@ describe('CompanyPeopleSection', () => {
           addActionLabel="Add person"
           emptyLabel="No linked people yet."
           emptyState={emptyState}
+          runGuardedMutation={(operation) => operation()}
         />,
       )
       await waitForInitialPeopleLoad()

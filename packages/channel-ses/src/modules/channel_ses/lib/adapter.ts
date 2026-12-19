@@ -90,6 +90,25 @@ class SesChannelAdapter implements ChannelAdapter {
     const from = operatorFrom.data
 
     const sesClient = new SESv2Client({ region: credentials.region })
+    if (input.signal && typeof sesClient.send === 'function') {
+      const originalSend = sesClient.send.bind(sesClient)
+      ;(sesClient as { send: (...args: unknown[]) => unknown }).send = (command: unknown, optionsOrCb?: unknown, cb?: unknown) => {
+        if (typeof optionsOrCb === 'function') {
+          return (originalSend as (cmd: unknown, opts: unknown, callback: unknown) => unknown)(
+            command,
+            { abortSignal: input.signal },
+            optionsOrCb,
+          )
+        }
+        const mergedOptions = {
+          ...(optionsOrCb && typeof optionsOrCb === 'object' ? (optionsOrCb as Record<string, unknown>) : {}),
+          abortSignal: (optionsOrCb as { abortSignal?: AbortSignal } | undefined)?.abortSignal ?? input.signal,
+        }
+        return cb !== undefined
+          ? (originalSend as (cmd: unknown, opts: unknown, callback: unknown) => unknown)(command, mergedOptions, cb)
+          : (originalSend as (cmd: unknown, opts: unknown) => unknown)(command, mergedOptions)
+      }
+    }
     const transporter = nodemailer.createTransport({
       SES: { sesClient, SendEmailCommand },
     } as Parameters<typeof nodemailer.createTransport>[0] & SesTransportOptions)
@@ -116,6 +135,10 @@ class SesChannelAdapter implements ChannelAdapter {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}` }
+    } finally {
+      if (typeof sesClient.destroy === 'function') {
+        sesClient.destroy()
+      }
     }
   }
 

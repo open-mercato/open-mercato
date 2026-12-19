@@ -34,7 +34,7 @@ type PersonCompaniesSectionProps = {
   personOrganizationId?: string | null
   initialLinkedCompanies?: LinkedCompanySummary[]
   onChanged?: () => Promise<void> | void
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation: GuardedMutationRunner
 }
 
 const LINKED_PAGE_SIZE = 20
@@ -123,12 +123,7 @@ export function PersonCompaniesSection({
     async <T,>(
       operation: () => Promise<T>,
       mutationPayload?: Record<string, unknown>,
-    ): Promise<T> => {
-      if (!runGuardedMutation) {
-        return operation()
-      }
-      return runGuardedMutation(operation, mutationPayload)
-    },
+    ): Promise<T> => runGuardedMutation(operation, mutationPayload),
     [runGuardedMutation],
   )
 

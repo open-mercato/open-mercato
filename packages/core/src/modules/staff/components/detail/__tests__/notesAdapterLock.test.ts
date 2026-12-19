@@ -38,24 +38,37 @@ beforeEach(() => {
 
 describe('createStaffNotesAdapter — optimistic-lock header', () => {
   test('update attaches the version header derived from the note updatedAt', async () => {
-    const adapter = createStaffNotesAdapter(translator)
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createStaffNotesAdapter(translator, { runMutation })
     await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: UPDATED_AT })
 
+    expect(runMutation).toHaveBeenCalledWith(expect.any(Function), { operation: 'updateNote', id: 'note-1' })
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
     expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
   })
 
   test('delete attaches the version header derived from the note updatedAt', async () => {
-    const adapter = createStaffNotesAdapter(translator)
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createStaffNotesAdapter(translator, { runMutation })
     await adapter.delete({ id: 'note-1', updatedAt: UPDATED_AT })
 
+    expect(runMutation).toHaveBeenCalledWith(expect.any(Function), { operation: 'deleteNote', id: 'note-1' })
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)
     expect(withScopedApiRequestHeadersMock.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: UPDATED_AT })
   })
 
+  test('create routes through the guarded runner', async () => {
+    const runMutation = jest.fn(async (runner: () => Promise<unknown>) => runner())
+    const adapter = createStaffNotesAdapter(translator, { runMutation })
+    await adapter.create({ entityId: 'staff-1', body: 'hello' })
+
+    expect(runMutation).toHaveBeenCalledWith(expect.any(Function), { operation: 'createNote', entityId: 'staff-1' })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+  })
+
   test('a missing updatedAt sends no header value (strictly additive — no lock)', async () => {
-    const adapter = createStaffNotesAdapter(translator)
+    const adapter = createStaffNotesAdapter(translator, { runMutation: (runner) => runner() })
     await adapter.update({ id: 'note-1', patch: { body: 'edited' }, updatedAt: null })
 
     expect(withScopedApiRequestHeadersMock).toHaveBeenCalledTimes(1)

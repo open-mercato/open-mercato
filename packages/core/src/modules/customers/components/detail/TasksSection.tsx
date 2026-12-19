@@ -53,7 +53,7 @@ type TasksSectionProps = {
   /** When true, use the canonical interactions API instead of the legacy todos API. */
   useCanonicalInteractions?: boolean
   useLegacyReadEndpoint?: boolean
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation: GuardedMutationRunner
   readOnly?: boolean
 }
 
@@ -160,12 +160,9 @@ export function TasksSection({
   const t: Translator = React.useMemo(() => translator ?? fallbackTranslator, [translator, fallbackTranslator])
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const runWriteMutation = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
-      if (!runGuardedMutation) {
-        return operation()
-      }
-      return runGuardedMutation(operation, mutationPayload)
-    },
+    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => (
+      runGuardedMutation(operation, mutationPayload)
+    ),
     [runGuardedMutation],
   )
 

@@ -50,7 +50,7 @@ export type ActivitiesSectionProps = {
   dealOptions?: Array<{ id: string; label: string }>
   entityOptions?: Array<{ id: string; label: string }>
   defaultEntityId?: string | null
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation: GuardedMutationRunner
   refreshKey?: number
   onEditActivity?: (activity: InteractionSummary) => void
   /** Hides the row write actions for a user who cannot manage interactions. */
@@ -398,15 +398,11 @@ export function ActivitiesSection({
             body: JSON.stringify({ id: activityId, occurredAt: new Date().toISOString() }),
           }),
         )
-      if (runGuardedMutation) {
-        await runGuardedMutation(operation, {
-          id: activityId,
-          status: 'done',
-          operation: 'completeActivity',
-        })
-      } else {
-        await operation()
-      }
+      await runGuardedMutation(operation, {
+        id: activityId,
+        status: 'done',
+        operation: 'completeActivity',
+      })
       flash(t('customers.activities.actions.markDoneSuccess', 'Activity marked done'), 'success')
       await loadActivities()
     } catch (err) {

@@ -45,6 +45,7 @@ export default async function handle(
       ),
     ])
   } catch (err) {
-    logger.error('sales.reconcile-on-address-delete Failed to null address references on sales documents', { err })
+    logger.error('sales.reconcile-on-address-delete Failed to null address references on sales documents', { err, addressId, tenantId })
+    throw err
   }
 }

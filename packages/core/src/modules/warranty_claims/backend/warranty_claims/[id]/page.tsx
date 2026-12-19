@@ -426,6 +426,12 @@ function formatTriageMessage(value: TriageMessageValue, t: TranslateFn): string 
   return t(value.messageKey, value.params)
 }
 
+function formatClaimLineRemovalLabel(line: ClaimLine, t: TranslateFn): string {
+  const name = line.productName?.trim() || line.sku?.trim() || line.serialNumber?.trim() || null
+  const label = name ?? t('warranty_claims.detail.lines.unnamed', 'Unnamed line')
+  return line.lineNo !== null && line.lineNo !== undefined ? `#${line.lineNo} ${label}` : label
+}
+
 function triageLineHeading(
   suggestedLine: ClaimTriageSuggestion['lines'][number],
   lines: ClaimLine[],
@@ -1496,8 +1502,10 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
 
   const deleteLine = React.useCallback(async (line: ClaimLine) => {
     if (!claim || !linesInlineEditable) return
+    const lineLabel = formatClaimLineRemovalLabel(line, t)
     const confirmed = await confirm({
       title: t('warranty_claims.form.lines.remove'),
+      description: t('warranty_claims.detail.lines.confirm.removeDescription', { line: lineLabel }),
       variant: 'destructive',
     })
     if (!confirmed) return

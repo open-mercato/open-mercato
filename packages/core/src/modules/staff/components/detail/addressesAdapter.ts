@@ -10,7 +10,24 @@ type Translator = (key: string, fallback?: string, params?: Record<string, strin
 
 type ApiAddressPayload = Record<string, unknown>
 
-export function createStaffAddressAdapter(translator: Translator): AddressDataAdapter {
+export type StaffAddressesGuardedMutation = <T>(
+  runner: () => Promise<T>,
+  payload?: Record<string, unknown>,
+) => Promise<T>
+
+export type CreateStaffAddressAdapterOptions = {
+  runMutation: StaffAddressesGuardedMutation
+}
+
+export function createStaffAddressAdapter(
+  translator: Translator,
+  options: CreateStaffAddressAdapterOptions,
+): AddressDataAdapter {
+  const runWrite = async <T,>(
+    runner: () => Promise<T>,
+    payload: Record<string, unknown>,
+  ): Promise<T> => options.runMutation(runner, payload)
+
   return {
     list: async ({ entityId }) => {
       if (!entityId) return []
@@ -89,19 +106,22 @@ export function createStaffAddressAdapter(translator: Translator): AddressDataAd
         .filter((value): value is NonNullable<typeof value> => value !== null)
     },
     create: async ({ entityId, payload }) => {
-      const response = await apiCallOrThrow<Record<string, unknown>>(
-        '/api/staff/addresses',
-        {
-          // optimistic-lock-exempt: address create-only (no prior version to compare)
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            entityId,
-            ...payload,
-            country: payload.country ? payload.country.toUpperCase() : undefined,
-          }),
-        },
-        { errorMessage: translator('staff.teamMembers.detail.addresses.error', 'Failed to save address.') },
+      const response = await runWrite(
+        () => apiCallOrThrow<Record<string, unknown>>(
+          '/api/staff/addresses',
+          {
+            // optimistic-lock-exempt: address create-only (no prior version to compare)
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              entityId,
+              ...payload,
+              country: payload.country ? payload.country.toUpperCase() : undefined,
+            }),
+          },
+          { errorMessage: translator('staff.teamMembers.detail.addresses.error', 'Failed to save address.') },
+        ),
+        { operation: 'createAddress', entityId },
       )
       return response.result ?? {}
     },
@@ -109,35 +129,41 @@ export function createStaffAddressAdapter(translator: Translator): AddressDataAd
       // Send the optimistic-lock header (address's loaded updatedAt) so a stale
       // edit fails with a 409; the shared AddressesSection host surfaces it through
       // surfaceRecordConflict instead of silently overwriting.
-      await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(updatedAt ?? null),
-        () => apiCallOrThrow(
-          '/api/staff/addresses',
-          {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              id,
-              ...payload,
-              country: payload.country ? payload.country.toUpperCase() : undefined,
-            }),
-          },
-          { errorMessage: translator('staff.teamMembers.detail.addresses.error', 'Failed to save address.') },
+      await runWrite(
+        () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(updatedAt ?? null),
+          () => apiCallOrThrow(
+            '/api/staff/addresses',
+            {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                id,
+                ...payload,
+                country: payload.country ? payload.country.toUpperCase() : undefined,
+              }),
+            },
+            { errorMessage: translator('staff.teamMembers.detail.addresses.error', 'Failed to save address.') },
+          ),
         ),
+        { operation: 'updateAddress', id },
       )
     },
     delete: async ({ id, updatedAt }) => {
-      await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(updatedAt ?? null),
-        () => apiCallOrThrow(
-          '/api/staff/addresses',
-          {
-            method: 'DELETE',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id }),
-          },
-          { errorMessage: translator('staff.teamMembers.detail.addresses.error', 'Failed to delete address.') },
+      await runWrite(
+        () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(updatedAt ?? null),
+          () => apiCallOrThrow(
+            '/api/staff/addresses',
+            {
+              method: 'DELETE',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id }),
+            },
+            { errorMessage: translator('staff.teamMembers.detail.addresses.error', 'Failed to delete address.') },
+          ),
         ),
+        { operation: 'deleteAddress', id },
       )
     },
   }

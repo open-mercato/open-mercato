@@ -6,7 +6,24 @@ import type { ActivitiesDataAdapter, ActivitySummary } from '@open-mercato/ui/ba
 
 type Translator = (key: string, fallback?: string, params?: Record<string, string | number>) => string
 
-export function createStaffActivitiesAdapter(translator: Translator): ActivitiesDataAdapter {
+export type StaffActivitiesGuardedMutation = <T>(
+  runner: () => Promise<T>,
+  payload?: Record<string, unknown>,
+) => Promise<T>
+
+export type CreateStaffActivitiesAdapterOptions = {
+  runMutation: StaffActivitiesGuardedMutation
+}
+
+export function createStaffActivitiesAdapter(
+  translator: Translator,
+  options: CreateStaffActivitiesAdapterOptions,
+): ActivitiesDataAdapter {
+  const runWrite = async <T,>(
+    runner: () => Promise<T>,
+    payload: Record<string, unknown>,
+  ): Promise<T> => options.runMutation(runner, payload)
+
   return {
     list: async ({ entityId }) => {
       const params = new URLSearchParams({
@@ -23,35 +40,44 @@ export function createStaffActivitiesAdapter(translator: Translator): Activities
       return Array.isArray(payload?.items) ? (payload.items as ActivitySummary[]) : []
     },
     create: async ({ entityId, activityType, subject, body, occurredAt, customFields }) => {
-      await createCrud('staff/activities', {
-        entityId,
-        activityType,
-        subject: subject ?? undefined,
-        body: body ?? undefined,
-        occurredAt: occurredAt ?? undefined,
-        ...(customFields ? { customFields } : {}),
-      }, {
-        errorMessage: translator('staff.teamMembers.detail.activities.error', 'Failed to save activity'),
-      })
+      await runWrite(
+        () => createCrud('staff/activities', {
+          entityId,
+          activityType,
+          subject: subject ?? undefined,
+          body: body ?? undefined,
+          occurredAt: occurredAt ?? undefined,
+          ...(customFields ? { customFields } : {}),
+        }, {
+          errorMessage: translator('staff.teamMembers.detail.activities.error', 'Failed to save activity'),
+        }),
+        { operation: 'createActivity', entityId, activityType },
+      )
     },
     update: async ({ id, patch }) => {
-      await updateCrud('staff/activities', {
-        id,
-        entityId: patch.entityId,
-        activityType: patch.activityType,
-        subject: patch.subject ?? undefined,
-        body: patch.body ?? undefined,
-        occurredAt: patch.occurredAt ?? undefined,
-        ...(patch.customFields ? { customFields: patch.customFields } : {}),
-      }, {
-        errorMessage: translator('staff.teamMembers.detail.activities.error', 'Failed to save activity'),
-      })
+      await runWrite(
+        () => updateCrud('staff/activities', {
+          id,
+          entityId: patch.entityId,
+          activityType: patch.activityType,
+          subject: patch.subject ?? undefined,
+          body: patch.body ?? undefined,
+          occurredAt: patch.occurredAt ?? undefined,
+          ...(patch.customFields ? { customFields: patch.customFields } : {}),
+        }, {
+          errorMessage: translator('staff.teamMembers.detail.activities.error', 'Failed to save activity'),
+        }),
+        { operation: 'updateActivity', id },
+      )
     },
     delete: async ({ id }) => {
-      await deleteCrud('staff/activities', {
-        id,
-        errorMessage: translator('staff.teamMembers.detail.activities.deleteError', 'Failed to delete activity.'),
-      })
+      await runWrite(
+        () => deleteCrud('staff/activities', {
+          id,
+          errorMessage: translator('staff.teamMembers.detail.activities.deleteError', 'Failed to delete activity.'),
+        }),
+        { operation: 'deleteActivity', id },
+      )
     },
   }
 }

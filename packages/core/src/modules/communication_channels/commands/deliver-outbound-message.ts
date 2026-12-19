@@ -32,7 +32,7 @@ import {
   reportAcceptedOutboundFailure,
   type AcceptedOutboundDelivery,
 } from '../lib/accepted-outbound-delivery'
-import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
+import type { ChannelAdapter, ChannelNativeContent, SendMessageInput, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { Message, MessageObject } from '../../messages/data/entities'
@@ -58,6 +58,60 @@ import { isChannelEmailDeliveryDisabled } from '../lib/email-delivery-policy'
 
 const moduleLogger = createLogger('communication_channels').child({ component: 'deliver-outbound-message' })
 const MAX_EMAIL_REPLY_REFERENCES = 40
+export const DEFAULT_CHANNEL_SEND_TIMEOUT_MS = 60_000
+export const MIN_CHANNEL_SEND_TIMEOUT_MS = 5_000
+export const CHANNEL_SEND_TIMEOUT_CODE = 'send_timeout'
+
+export class ChannelSendTimeoutError extends Error {
+  readonly code = CHANNEL_SEND_TIMEOUT_CODE
+  readonly transient = true
+  readonly timeoutMs: number
+
+  constructor(providerKey: string, timeoutMs: number) {
+    super(`Outbound channel send via '${providerKey}' timed out after ${timeoutMs}ms (${CHANNEL_SEND_TIMEOUT_CODE})`)
+    this.name = 'ChannelSendTimeoutError'
+    this.timeoutMs = timeoutMs
+  }
+}
+
+export function resolveChannelSendTimeoutMs(): number {
+  const parsed = Number.parseInt(process.env.OM_CHANNEL_SEND_TIMEOUT_MS ?? '', 10)
+  return Number.isFinite(parsed) && parsed >= MIN_CHANNEL_SEND_TIMEOUT_MS
+    ? parsed
+    : DEFAULT_CHANNEL_SEND_TIMEOUT_MS
+}
+
+async function sendAdapterMessageWithTimeout(
+  adapter: Pick<ChannelAdapter, 'providerKey' | 'sendMessage'>,
+  input: Omit<SendMessageInput, 'signal'>,
+  timeoutMs: number,
+): Promise<SendMessageResult> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let settled = false
+  const sendPromise = Promise.resolve().then(() =>
+    adapter.sendMessage({
+      ...input,
+      signal: controller.signal,
+    }),
+  )
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      if (settled) return
+      const err = new ChannelSendTimeoutError(adapter.providerKey, timeoutMs)
+      controller.abort(err)
+      // Suppress an unhandled rejection if the hung adapter rejects after timeout.
+      sendPromise.catch(() => {})
+      reject(err)
+    }, timeoutMs)
+  })
+  try {
+    return await Promise.race([sendPromise, timeoutPromise])
+  } finally {
+    settled = true
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 /**
  * Sentinel — `Message.threadId` of an internal-only (no channel link) message
@@ -715,16 +769,20 @@ const deliverOutboundMessageCommand: CommandHandler<
       // duplicate. This is deliberate: email providers (Gmail/SMTP) expose no
       // idempotent-send key nor a reliable "did message X send?" query, so
       // re-sending is preferred over risking a dropped message.
-      sendResult = await adapter.sendMessage({
-        conversationId: mapping.externalThreadRef,
-        content: converted.content,
-        credentials,
-        scope: {
-          tenantId: input.scope.tenantId,
-          organizationId: channel.organizationId ?? input.scope.tenantId,
+      sendResult = await sendAdapterMessageWithTimeout(
+        adapter,
+        {
+          conversationId: mapping.externalThreadRef,
+          content: converted.content,
+          credentials,
+          scope: {
+            tenantId: input.scope.tenantId,
+            organizationId: channel.organizationId ?? input.scope.tenantId,
+          },
+          metadata: converted.metadata,
         },
-        metadata: converted.metadata,
-      })
+        resolveChannelSendTimeoutMs(),
+      )
 
       if (sendResult.status === 'failed') {
         failedSendResult = sendResult

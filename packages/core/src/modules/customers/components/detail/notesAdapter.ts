@@ -15,25 +15,20 @@ export type CreateCustomerNotesAdapterOptions = {
   /**
    * Threads writes through a guarded mutation runner (typically
    * `useGuardedMutation(...).runMutation` wrapped with retry context).
-   * When provided, the runner enables record-lock conflict retry and
-   * ensures global injection modules receive the mutation lifecycle.
+   * Required so record-lock conflict retry and global injection modules
+   * receive the mutation lifecycle.
    */
-  runMutation?: CustomerNotesGuardedMutation
+  runMutation: CustomerNotesGuardedMutation
 }
 
 export function createCustomerNotesAdapter(
   translator: Translator,
-  options: CreateCustomerNotesAdapterOptions = {},
+  options: CreateCustomerNotesAdapterOptions,
 ): NotesDataAdapter {
   const runWrite = async <T>(
     runner: () => Promise<T>,
     payload: Record<string, unknown>,
-  ): Promise<T> => {
-    if (options.runMutation) {
-      return options.runMutation(runner, payload)
-    }
-    return runner()
-  }
+  ): Promise<T> => options.runMutation(runner, payload)
   return {
     list: async ({ entityId, dealId }) => {
       const params = new URLSearchParams()

@@ -246,4 +246,56 @@ describe('customers.deals.update closure event scope', () => {
     expect(findClosureEmit(emitCalls, 'customers.deal.won')).toBeUndefined()
     expect(findClosureEmit(emitCalls, 'customers.deal.lost')).toBeUndefined()
   })
+
+  it('emits customers.deal.won once on case-variant open -> WON transition (#11100)', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('open')
+    const { ctx, emitCalls } = createHarness(deal)
+
+    await handler.execute!({ id: DEAL_ID, status: 'WON' }, ctx)
+
+    const wonEmits = emitCalls.filter((call) => call.event === 'customers.deal.won')
+    expect(wonEmits).toHaveLength(1)
+    expect(findClosureEmit(emitCalls, 'customers.deal.lost')).toBeUndefined()
+  })
+
+  it.each([
+    ['win', 'won'],
+    ['won', 'win'],
+    ['win', 'WON'],
+    ['loose', 'lost'],
+    ['lost', 'loose'],
+    ['lost', 'LOST'],
+  ])('does not emit a duplicate closure event on alias-only update %s -> %s (#11100)', async (fromStatus, toStatus) => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal(fromStatus)
+    const { ctx, emitCalls } = createHarness(deal)
+
+    await handler.execute!({ id: DEAL_ID, status: toStatus }, ctx)
+
+    expect(findClosureEmit(emitCalls, 'customers.deal.won')).toBeUndefined()
+    expect(findClosureEmit(emitCalls, 'customers.deal.lost')).toBeUndefined()
+  })
+
+  it('emits customers.deal.lost once when moving from won alias to lost (#11100)', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('won')
+    const { ctx, emitCalls } = createHarness(deal)
+
+    await handler.execute!({ id: DEAL_ID, status: 'lost' }, ctx)
+
+    expect(findClosureEmit(emitCalls, 'customers.deal.won')).toBeUndefined()
+    expect(emitCalls.filter((call) => call.event === 'customers.deal.lost')).toHaveLength(1)
+  })
+
+  it('emits no closure event when moving to an unknown tenant neutral status (#11100)', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('open')
+    const { ctx, emitCalls } = createHarness(deal)
+
+    await handler.execute!({ id: DEAL_ID, status: 'negotiation_custom' }, ctx)
+
+    expect(findClosureEmit(emitCalls, 'customers.deal.won')).toBeUndefined()
+    expect(findClosureEmit(emitCalls, 'customers.deal.lost')).toBeUndefined()
+  })
 })

@@ -12,22 +12,17 @@ export type ResourceActivitiesGuardedMutation = <T>(
 ) => Promise<T>
 
 export type CreateResourceActivitiesAdapterOptions = {
-  runMutation?: ResourceActivitiesGuardedMutation
+  runMutation: ResourceActivitiesGuardedMutation
 }
 
 export function createResourceActivitiesAdapter(
   translator: Translator,
-  options: CreateResourceActivitiesAdapterOptions = {},
+  options: CreateResourceActivitiesAdapterOptions,
 ): ActivitiesDataAdapter {
   const runWrite = async <T,>(
     runner: () => Promise<T>,
     payload: Record<string, unknown>,
-  ): Promise<T> => {
-    if (options.runMutation) {
-      return options.runMutation(runner, payload)
-    }
-    return runner()
-  }
+  ): Promise<T> => options.runMutation(runner, payload)
 
   return {
     list: async ({ entityId }) => {

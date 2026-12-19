@@ -312,7 +312,7 @@ export type DealsSectionProps = {
   onLoadingChange?: (isLoading: boolean) => void
   onDataRefresh?: () => Promise<void> | void
   translator?: Translator
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation: GuardedMutationRunner
 }
 
 export function DealsSection({
@@ -373,12 +373,9 @@ export function DealsSection({
     [t],
   )
   const runWriteMutation = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
-      if (!runGuardedMutation) {
-        return operation()
-      }
-      return runGuardedMutation(operation, mutationPayload)
-    },
+    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => (
+      runGuardedMutation(operation, mutationPayload)
+    ),
     [runGuardedMutation],
   )
   const refreshParentData = React.useCallback(async () => {

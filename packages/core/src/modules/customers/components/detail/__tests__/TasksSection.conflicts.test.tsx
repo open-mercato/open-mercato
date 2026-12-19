@@ -144,6 +144,7 @@ async function renderTasks() {
         emptyState={{ title: 'No tasks yet', actionLabel: 'Add task' }}
         useCanonicalInteractions
         onDataRefresh={onDataRefreshMock}
+        runGuardedMutation={(operation) => operation()}
       />
     </>,
   )

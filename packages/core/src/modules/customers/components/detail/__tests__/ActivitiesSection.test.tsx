@@ -120,7 +120,7 @@ describe('Customer ActivitiesSection wrapper', () => {
       },
     }
 
-    renderWithProviders(<CustomerActivitiesSection {...props} />)
+    renderWithProviders(<CustomerActivitiesSection {...props} runGuardedMutation={(operation) => operation()} />)
 
     await waitFor(() => {
       expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
@@ -182,6 +182,7 @@ describe('Customer ActivitiesSection wrapper', () => {
           title: 'No activities logged yet',
           actionLabel: 'Log activity',
         }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -248,6 +249,7 @@ describe('Customer ActivitiesSection wrapper', () => {
           title: 'No activities logged yet',
           actionLabel: 'Log activity',
         }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -285,6 +287,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -329,6 +332,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -352,6 +356,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -394,6 +399,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions={false}
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -434,6 +440,7 @@ describe('Customer ActivitiesSection wrapper', () => {
           useCanonicalInteractions
           addActionLabel="Log activity"
           emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+          runGuardedMutation={(operation) => operation()}
           {...overrides}
         />,
       )
@@ -540,6 +547,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -574,6 +582,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -601,11 +610,11 @@ describe('Customer ActivitiesSection wrapper', () => {
       emptyState: { title: 'No activities logged yet', actionLabel: 'Log activity' },
     }
 
-    const { rerender } = renderWithProviders(<CustomerActivitiesSection {...props} refreshKey={0} />)
+    const { rerender } = renderWithProviders(<CustomerActivitiesSection {...props} refreshKey={0} runGuardedMutation={(operation) => operation()} />)
     await waitFor(() => expect(activityTimelineFiltersMock).toHaveBeenCalled())
     const countsKeyBeforeCreate = activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey
 
-    rerender(<CustomerActivitiesSection {...props} refreshKey={1} />)
+    rerender(<CustomerActivitiesSection {...props} refreshKey={1} runGuardedMutation={(operation) => operation()} />)
 
     await waitFor(() =>
       expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey).not.toBe(countsKeyBeforeCreate),
@@ -634,6 +643,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
         onDataRefresh={onDataRefresh}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
     await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalled())
@@ -688,6 +698,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions={false}
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 
@@ -721,6 +732,7 @@ describe('Customer ActivitiesSection wrapper', () => {
         useCanonicalInteractions
         addActionLabel="Log activity"
         emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        runGuardedMutation={(operation) => operation()}
       />,
     )
 

@@ -12,22 +12,17 @@ export type ResourceNotesGuardedMutation = <T>(
 ) => Promise<T>
 
 export type CreateResourceNotesAdapterOptions = {
-  runMutation?: ResourceNotesGuardedMutation
+  runMutation: ResourceNotesGuardedMutation
 }
 
 export function createResourceNotesAdapter(
   translator: Translator,
-  options: CreateResourceNotesAdapterOptions = {},
+  options: CreateResourceNotesAdapterOptions,
 ): NotesDataAdapter {
   const runWrite = async <T,>(
     runner: () => Promise<T>,
     payload: Record<string, unknown>,
-  ): Promise<T> => {
-    if (options.runMutation) {
-      return options.runMutation(runner, payload)
-    }
-    return runner()
-  }
+  ): Promise<T> => options.runMutation(runner, payload)
 
   return {
     list: async ({ entityId }) => {

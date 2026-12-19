@@ -33,11 +33,11 @@ type ActivityLogTabProps = {
   onEditActivity: (activity: InteractionSummary) => void
   onCancelActivity?: (id: string) => void | Promise<void>
   /**
-   * Guarded-mutation runner from the parent page. When provided, composer saves and
-   * per-row mutations route through `useGuardedMutation` so the global injection
+   * Guarded-mutation runner from the parent page. Routes composer saves and
+   * per-row mutations through `useGuardedMutation` so the global injection
    * contract and retry-last-mutation context apply.
    */
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation: GuardedMutationRunner
   refreshKey?: number
   useCanonicalInteractions?: boolean
   canViewLegacyActivities?: boolean

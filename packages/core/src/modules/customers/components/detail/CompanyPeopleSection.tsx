@@ -49,7 +49,7 @@ export type CompanyPeopleSectionProps = {
   translator?: Translator
   onLoadingChange?: (isLoading: boolean) => void
   onDataRefresh?: () => Promise<void> | void
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation: GuardedMutationRunner
 }
 
 function normalizeCompanyPerson(record: Record<string, unknown>): CompanyPersonSummary | null {
@@ -210,12 +210,7 @@ export function CompanyPeopleSection({
     async <T,>(
       operation: () => Promise<T>,
       mutationPayload?: Record<string, unknown>,
-    ): Promise<T> => {
-      if (!runGuardedMutation) {
-        return operation()
-      }
-      return runGuardedMutation(operation, mutationPayload)
-    },
+    ): Promise<T> => runGuardedMutation(operation, mutationPayload),
     [runGuardedMutation],
   )
 
