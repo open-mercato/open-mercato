@@ -321,6 +321,7 @@ function makeContainer(opts: ContextOptions) {
       }
       if (token === 'catalogScopedProductService') return opts.catalogScopedProductService ?? allVisibleScopedService()
       if (token === 'promotionCodeService') return opts.codeService
+      if (token === 'customerGroupsService') return undefined
       throw new Error(`Unexpected DI token: ${token}`)
     },
   }
