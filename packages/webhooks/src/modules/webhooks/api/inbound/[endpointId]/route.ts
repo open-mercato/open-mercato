@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -84,7 +85,11 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   if (rateLimiterService) {
     const rateLimitResponse = await checkRateLimit(
       rateLimiterService,
-      { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
+      readEndpointRateLimitConfig('WEBHOOKS_INBOUND', {
+        points: 60,
+        duration: 60,
+        keyPrefix: `webhooks:inbound:${params.endpointId}`,
+      }),
       buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
       translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
     )
