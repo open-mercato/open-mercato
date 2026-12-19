@@ -25,6 +25,7 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Boxes, Layers, MapPinned, Warehouse } from 'lucide-react'
 import { E } from '#generated/entities.ids.generated'
+import { INVENTORY_PROFILE_QUANTITY_MAX } from '../../data/validators'
 import {
   buildQuery,
   loadCatalogVariantOptions,
@@ -144,7 +145,7 @@ const zoneFormSchema = z.object({
   priority: z.coerce.number().int().min(0).optional(),
 }).passthrough()
 
-function buildInventoryProfileFormSchema(fefoRequiredMsg: string) {
+function buildInventoryProfileFormSchema(fefoRequiredMsg: string, quantityTooLargeMsg: string) {
   return z.object({
     catalogProductId: z.string().uuid(),
     catalogVariantId: z.string().uuid().optional().or(z.literal('')),
@@ -153,8 +154,8 @@ function buildInventoryProfileFormSchema(fefoRequiredMsg: string) {
     trackLot: z.boolean().default(false),
     trackSerial: z.boolean().default(false),
     trackExpiration: z.boolean().default(false),
-    reorderPoint: z.coerce.number().min(0).optional(),
-    safetyStock: z.coerce.number().min(0).optional(),
+    reorderPoint: z.coerce.number().min(0).max(INVENTORY_PROFILE_QUANTITY_MAX, quantityTooLargeMsg).optional(),
+    safetyStock: z.coerce.number().min(0).max(INVENTORY_PROFILE_QUANTITY_MAX, quantityTooLargeMsg).optional(),
   }).superRefine((payload, ctx) => {
     if (payload.trackExpiration && payload.defaultStrategy !== 'fefo') {
       ctx.addIssue({
@@ -976,7 +977,10 @@ export function InventoryProfilesSection() {
   const [submitting, setSubmitting] = React.useState(false)
   const [dialog, setDialog] = React.useState<DialogMode<InventoryProfileRow> | null>(null)
   const inventoryProfileFormSchema = React.useMemo(
-    () => buildInventoryProfileFormSchema(t('wms.backend.config.profiles.validation.fefoRequired', 'FEFO is required when expiration tracking is enabled.')),
+    () => buildInventoryProfileFormSchema(
+      t('wms.backend.config.profiles.validation.fefoRequired', 'FEFO is required when expiration tracking is enabled.'),
+      t('wms.validation.inventoryProfile.quantityTooLarge', 'Enter a value no greater than 999,999,999,999.9999.'),
+    ),
     [t],
   )
 

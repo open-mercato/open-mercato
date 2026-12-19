@@ -9,6 +9,7 @@ import {
   inventoryAdjustSchema,
   inventoryCycleCountSchema,
   productInventoryProfileCreateSchema,
+  productInventoryProfileUpdateSchema,
   putawayTaskCompleteSchema,
   putawayTaskCreateFromBalanceSchema,
   putawayTaskCreateSchema,
@@ -56,6 +57,38 @@ describe('wms validator rules', () => {
       trackExpiration: true,
     })
   })
+
+  it.each(['reorderPoint', 'safetyStock'] as const)(
+    'rejects a %s the numeric(16,4) column cannot store with a translatable issue',
+    (field) => {
+      const profile = {
+        ...scoped,
+        catalogProductId: '33333333-3333-4333-8333-333333333333',
+        defaultUom: 'pcs',
+        defaultStrategy: 'fifo',
+      }
+      const created = productInventoryProfileCreateSchema.safeParse({ ...profile, [field]: 1e12 })
+      const updated = productInventoryProfileUpdateSchema.safeParse({
+        id: '66666666-6666-4666-8666-666666666666',
+        [field]: '10000000000000',
+      })
+
+      for (const result of [created, updated]) {
+        expect(result.success).toBe(false)
+        if (result.success) continue
+        expect(result.error.issues).toEqual([
+          expect.objectContaining({
+            path: [field],
+            params: expect.objectContaining({ i18nKey: 'wms.validation.inventoryProfile.quantityTooLarge' }),
+          }),
+        ])
+      }
+
+      expect(
+        productInventoryProfileCreateSchema.parse({ ...profile, [field]: 999999999999.9999 })[field],
+      ).toBe(999999999999.9999)
+    },
+  )
 
   it('rejects negative location capacities', () => {
     expect(() =>

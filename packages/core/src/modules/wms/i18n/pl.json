@@ -1296,6 +1296,7 @@
   "wms.validation.catalogProduct.deleteHasStock": "Wariant tego produktu nadal ma zapasy lub otwarte rezerwacje w magazynie. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed usunięciem produktu.",
   "wms.validation.catalogVariant.deleteHasStock": "Ten wariant nadal ma zapasy lub otwarte rezerwacje w magazynie. Zwolnij jego rezerwacje i alokacje, a następnie skoryguj stan do zera przed jego usunięciem.",
   "wms.validation.inventoryProfile.productNotFound": "Wybierz produkt dostępny w tej organizacji.",
+  "wms.validation.inventoryProfile.quantityTooLarge": "Wpisz wartość nie większą niż 999 999 999 999,9999.",
   "wms.validation.inventoryProfile.variantProductMismatch": "Wybrany wariant nie należy do wybranego produktu.",
   "wms.validation.location.deleteHasChildren": "Ta lokalizacja nadal ma lokalizacje podrzędne. Przenieś je lub usuń przed archiwizacją.",
   "wms.validation.location.deleteHasStock": "Ta lokalizacja nadal zawiera zapasy. Zwolnij jej rezerwacje i alokacje, a następnie przenieś lub skoryguj stan do zera przed archiwizacją.",

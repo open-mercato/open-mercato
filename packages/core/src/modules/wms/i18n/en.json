@@ -1296,6 +1296,7 @@
   "wms.validation.catalogProduct.deleteHasStock": "A variant of this product still has stock or open reservations in a warehouse. Release its reservations and allocations, then adjust its stock to zero before deleting the product.",
   "wms.validation.catalogVariant.deleteHasStock": "This variant still has stock or open reservations in a warehouse. Release its reservations and allocations, then adjust its stock to zero before deleting it.",
   "wms.validation.inventoryProfile.productNotFound": "Select a product available in this organization.",
+  "wms.validation.inventoryProfile.quantityTooLarge": "Enter a value no greater than 999,999,999,999.9999.",
   "wms.validation.inventoryProfile.variantProductMismatch": "The selected variant does not belong to the selected product.",
   "wms.validation.location.deleteHasChildren": "This location still has child locations. Move or delete them before archiving it.",
   "wms.validation.location.deleteHasStock": "This location still holds inventory. Release its reservations and allocations, then move or adjust its stock to zero before archiving it.",
