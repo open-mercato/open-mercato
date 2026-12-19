@@ -30,7 +30,7 @@ interface AclData {
 
 /**
  * `tenantWide` asks for the grants that hold in every organization of the tenant:
- * role ACLs limited to specific organizations contribute nothing. It differs from
+ * grants limited to specific organizations contribute nothing. It differs from
  * `organizationId: null`, which merges the features of all roles.
  */
 interface AclScope {
@@ -961,6 +961,10 @@ export class RbacService {
           || organizations.some((organizationId) => keyScope?.has(organizationId))
           ? [keyOrganizationId]
           : []
+        if (scope.tenantWide) {
+          isSuperAdmin = false
+          features.length = 0
+        }
       }
       if (isSuperAdmin && organizations !== null && !features.includes('*')) features.push('*')
       return this.limitDelegatedKeyAcl(
@@ -989,6 +993,13 @@ export class RbacService {
       { orderBy: { createdAt: 'desc', id: 'desc' } },
     )
     if (userAcl) {
+      if (scope.tenantWide && !userAclHasGlobalOrganizationScope(userAcl)) {
+        return {
+          isSuperAdmin: false,
+          features: [],
+          organizations: Array.isArray(userAcl.organizationsJson) ? [...userAcl.organizationsJson] : [],
+        }
+      }
       const userOrganizationScope = userAclHasGlobalOrganizationScope(userAcl)
         ? null
         : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, scope.organizationId)

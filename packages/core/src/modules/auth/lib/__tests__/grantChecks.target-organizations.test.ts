@@ -199,6 +199,19 @@ describe('grants are authorized in the organizations where they take effect', ()
       ...context, features: [manageRates], organizations: null,
     })).resolves.toBeUndefined()
   })
+
+  test('does not let a non-superadmin global wildcard satisfy target-organization grants', async () => {
+    const { context } = createFixture([
+      { features: [manageRates], organizations: [homeOrgId] },
+      { features: ['*'], organizations: null },
+    ])
+    await expect(assertActorCanGrantAcl({
+      ...context, features: [manageRates], organizations: null,
+    })).rejects.toMatchObject(forbidden)
+    await expect(assertActorCanGrantAcl({
+      ...context, features: [manageRates], organizations: [otherOrgId],
+    })).rejects.toMatchObject(forbidden)
+  })
 })
 
 describe('RbacService tenant-wide ACL projection', () => {
@@ -231,5 +244,24 @@ describe('RbacService tenant-wide ACL projection', () => {
     await expect(context.rbacService.loadAcl('api_key:key-one', {
       tenantId, organizationId: null, tenantWide: true,
     })).resolves.toMatchObject({ isSuperAdmin: false, features: [viewPeople] })
+  })
+
+  test('excludes organization-bound API keys and per-user overrides', async () => {
+    const { context, rows } = createFixture(grants)
+    rows(ApiKey).push({
+      id: 'key-org', tenantId, organizationId: homeOrgId, deletedAt: null, expiresAt: null,
+      rolesJson: ['role-1', 'role-2'],
+    })
+    await expect(context.rbacService.loadAcl('api_key:key-org', {
+      tenantId, organizationId: null, tenantWide: true,
+    })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [homeOrgId] })
+
+    rows(UserAcl).push({
+      id: 'uacl-org', user: actorId, tenantId, deletedAt: null, isSuperAdmin: false,
+      featuresJson: [manageRates], organizationsJson: [homeOrgId],
+    })
+    await expect(context.rbacService.loadAcl(actorId, {
+      tenantId, organizationId: null, tenantWide: true,
+    })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [homeOrgId] })
   })
 })

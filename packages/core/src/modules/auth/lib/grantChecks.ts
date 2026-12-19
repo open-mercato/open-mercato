@@ -699,7 +699,8 @@ function findFeatureNotHeld(acl: ActorAcl, organizationId: string | null, featur
   const reachesTarget = isUnrestrictedOrganizationList(acl.organizations)
     || (organizationId !== null && !!acl.organizations?.includes(organizationId))
   if (!reachesTarget) return features[0] ?? null
-  return features.find((feature) => !hasFeature(acl.features, feature)) ?? null
+  const grantableFeatures = acl.features.filter((grant) => grant !== '*')
+  return features.find((feature) => !hasFeature(grantableFeatures, feature)) ?? null
 }
 
 function isUnrestrictedOrganizationList(organizations: string[] | null): boolean {
