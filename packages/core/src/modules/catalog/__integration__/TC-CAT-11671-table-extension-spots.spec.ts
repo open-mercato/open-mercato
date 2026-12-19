@@ -19,9 +19,11 @@ test.describe('TC-CAT-11671: Catalog DataTable extension spots', () => {
     await page.goto('/backend/config/catalog')
     await expect(page.getByRole('heading', { name: /price kinds|rodzaje cen/i })).toBeVisible({ timeout: 15_000 })
     await expect(page.getByRole('button', { name: /add price kind|dodaj rodzaj ceny/i })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('button', { name: /views|widoki/i }).first()).toBeVisible({ timeout: 15_000 })
 
     await page.goto('/backend/catalog/category-suggestions')
     await expect(page.getByRole('heading', { name: /ai category suggestions|sugestie kategorii ai/i })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('button', { name: /views|widoki/i }).first()).toBeVisible({ timeout: 15_000 })
 
     expect(consoleErrors).toEqual([])
   })

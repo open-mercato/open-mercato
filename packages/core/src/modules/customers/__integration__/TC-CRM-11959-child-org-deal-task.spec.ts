@@ -110,6 +110,7 @@ test.describe('TC-CRM-11959: Child-organization deal task creation under parent 
       expect(postRes.status(), 'UI task save should return 201, not 404 Customer not found').toBe(201)
       uiInteractionId = ((await postRes.json().catch(() => null)) as { id?: string } | null)?.id ?? null
 
+      await expect(page.locator('[role="dialog"]')).toBeHidden({ timeout: 15_000 })
       await expect(page.getByText(uiTaskTitle)).toBeVisible({ timeout: 15_000 })
     } finally {
       if (uiInteractionId) {
