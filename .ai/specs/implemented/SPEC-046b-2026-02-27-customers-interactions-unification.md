@@ -612,22 +612,12 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Fully compliant**: Approved for implementation planning.
 
 ## Changelog
-<<<<<<< HEAD
-=======
-### 2026-12-09
-
-- Declared `customers.interactions.view` on the legacy todos reader and preserved `customers.view` there for existing roles, user ACLs and API keys through 0.12.x (#11192). Migrate principals intended to read CRM interactions before 0.13.0.
-
 ### 2026-12-04
 - Document the legacy activity API's authorization and type-validation changes, client and operator migration, and pending compatibility waiver (#9158).
-
-### 2026-11-25
-- Record the format when the activity dialog writes a note body and apply it in legacy and V2 activity previews (#10328). Browser coverage checks a Markdown edit, trailing whitespace, and literal entity text across person, company, and deal views.
 
 ### 2026-11-21
 - Enforce canonical interaction permissions on compatibility activity writes (#9158). Preserve writes to legacy activities and restrict newly selected activity types to the legacy activity catalog.
 
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 ### 2026-10-29
 - Preserve verified historical authors during legacy activity promotion and unchanged update references, with focused command and HTTP regressions. New assignments still require live same-tenant users.
 
@@ -681,11 +671,9 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Risks**: Passed
 - **Verdict**: Approved
 
-<<<<<<< HEAD
+### 2026-12-11
+- Preserved legacy activity client and operator migration guidance in the unreleased fragment layout. The named waiver remains pending.
+
 ### 2026-11-02 — Release privacy prerequisite
 
 The author/owner scope backport integrates the existing #8037 private-email mutation repair because the inherited email-privacy regressions exercise that prerequisite. Both privacy and scoped-user assertions remain intact; obsolete calendar mocks for the absent main-only calendar resolver are removed. Local evidence: 119 interaction/privacy/undo tests passed.
-=======
-### 2026-12-11
-- Preserved legacy activity client and operator migration guidance in the unreleased fragment layout. The named waiver remains pending.
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))

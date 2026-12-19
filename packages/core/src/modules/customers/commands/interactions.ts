@@ -12,14 +12,9 @@ import {
 import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-<<<<<<< HEAD
-import { CustomerActivity, CustomerInteraction, CustomerEntity } from '../data/entities'
-=======
 import { CustomerActivity, CustomerDictionaryEntry, CustomerInteraction, CustomerEntity } from '../data/entities'
-import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import {
   interactionCreateSchema,
   interactionUpdateSchema,
@@ -45,7 +40,7 @@ import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
 } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
-import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceRecordGoneIsConflict, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
@@ -61,8 +56,9 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findInteractionUserInScope, requireInteractionUsersInScope } from '../lib/interactionUsers'
-import { ACTIVITY_TYPE_DEFAULTS } from '../lib/dictionaryDefaults'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE, isTaskInteractionType, LEGACY_ACTIVITY_WRITE } from '../lib/interactionCompatibility'
+
+const LEGACY_ACTIVITY_TYPE_DEFAULTS = new Set(['call', 'email', 'event', 'meeting', 'note'])
 
 const logger = createLogger('customers')
 
@@ -177,13 +173,6 @@ async function ensureInteractionMutationAccess(
     channelId: interaction.channelId,
   }
   const scope = { tenantId: interaction.tenantId, organizationId: interaction.organizationId }
-<<<<<<< HEAD
-  const sharedConversations = await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
-  const sharedChannelIds = await listSharedChannelIds(em, scope, currentUserId)
-  if (isEmailHiddenFrom({ ...visibility, sharedConversations, sharedChannelIds })) {
-    const { translate } = await resolveTranslations()
-    throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
-=======
   if (isEmailHiddenFrom(visibility)) {
     const sharedConversations = personEntityId
       ? await listGrantsForViewerOnPerson(em, scope, currentUserId, personEntityId)
@@ -193,7 +182,6 @@ async function ensureInteractionMutationAccess(
       const { translate } = await resolveTranslations()
       throw notFound(translate('customers.errors.entity_not_found', 'Entity not found'))
     }
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
   }
 
   if (LEGACY_ACTIVITY_WRITE in ctx && interaction.source !== CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE) {
@@ -209,13 +197,21 @@ async function ensureLegacyActivityType(
   ctx: CommandRuntimeContext,
   em: EntityManager,
   scope: { tenantId: string; organizationId: string },
-  organizationIds: string[],
   interactionType: string,
 ): Promise<void> {
   if (!(LEGACY_ACTIVITY_WRITE in ctx)) return
   const normalizedValue = interactionType.trim().toLowerCase()
   if (!isTaskInteractionType(normalizedValue)) {
-    if (ACTIVITY_TYPE_DEFAULTS.some(({ value }) => value === normalizedValue)) return
+    if (LEGACY_ACTIVITY_TYPE_DEFAULTS.has(normalizedValue)) return
+    let ancestors: string[] | null = []
+    try {
+      const hierarchy = ctx.container.resolve('organizationHierarchyService') as OrganizationHierarchyService
+      ancestors = await hierarchy.resolveAncestorIds(scope)
+    } catch {
+      ancestors = []
+    }
+    if (ancestors === null) throw notFound('Organization not found')
+    const organizationIds = [scope.organizationId, ...ancestors.slice().reverse()]
     const configured = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
@@ -339,50 +335,6 @@ async function setInteractionCustomFields(
   })
 }
 
-<<<<<<< HEAD
-=======
-function requestsSelectableTypeEnforcement(input: unknown): boolean {
-  return input !== null && typeof input === 'object'
-    && 'enforceSelectableType' in input && input.enforceSelectableType === true
-}
-
-async function resolveInteractionTypeBehavior(
-  ctx: CommandRuntimeContext,
-  em: EntityManager,
-  tenantId: string,
-  organizationId: string,
-  key: string,
-  unchangedType: boolean,
-  enforceSelectableType: boolean,
-): Promise<{ behavior: CalendarEventTypeBehavior; organizationIds: string[] }> {
-  const hierarchy = ctx.container.resolve('organizationHierarchyService') as OrganizationHierarchyService
-  const ancestors = await hierarchy.resolveAncestorIds({ tenantId, organizationId })
-  if (ancestors === null) throw notFound('Organization not found')
-  const organizationIds = [organizationId, ...ancestors.slice().reverse()]
-  let catalog
-  try {
-    catalog = await resolveScopedCalendarEventTypes({
-      em,
-      tenantId,
-      organizationId,
-      readableOrganizationIds: organizationIds,
-    })
-  } catch {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(503, {
-      error: translate('customers.calendar.activityTypes.errors.loadFailed', 'Failed to load activity types'),
-      code: 'activity_type_catalog_unavailable',
-      retryable: true,
-    })
-  }
-  const selected = resolveCatalogEventType(catalog, key, { includeHistorical: unchangedType || !enforceSelectableType })
-  if (selected && (unchangedType || !enforceSelectableType || selected.selectable)) {
-    return { behavior: selected.behavior, organizationIds }
-  }
-  if (unchangedType) return { behavior: calendarEventTypes[0]!.behavior, organizationIds }
-  throw await activityTypeUnavailable()
-}
-
 async function activityTypeUnavailable(): Promise<CrudHttpError> {
   const { translate } = await resolveTranslations()
   return new CrudHttpError(400, {
@@ -390,44 +342,6 @@ async function activityTypeUnavailable(): Promise<CrudHttpError> {
     code: 'activity_type_unavailable',
   })
 }
-
-async function loadApplicableCustomFieldKeys(
-  em: EntityManager,
-  tenantId: string,
-  organizationIds: string[],
-  behavior: CalendarEventTypeBehavior,
-): Promise<{ defined: ReadonlySet<string>; allowed: ReadonlySet<string> }> {
-  const options = { em, entityIds: [INTERACTION_ENTITY_ID], tenantId, organizationIds }
-  const all = await loadCustomFieldDefinitionIndex(options)
-  const fieldsets = behavior.customFieldsetIds.map((id) => id === '__general__' ? '' : id)
-  const applicable = fieldsets.length
-    ? await loadCustomFieldDefinitionIndex({ ...options, fieldset: fieldsets })
-    : all
-  return {
-    defined: new Set([...all.keys()].map((key) => key.toLowerCase())),
-    allowed: new Set([...applicable.keys()].map((key) => key.toLowerCase())),
-  }
-}
-
-function inapplicableCustomFieldKeys(
-  values: Readonly<Record<string, unknown>>,
-  keys: { defined: ReadonlySet<string>; allowed: ReadonlySet<string> },
-): string[] {
-  return Object.entries(values)
-    .filter(([key, value]) => keys.defined.has(key.toLowerCase()) && !keys.allowed.has(key.toLowerCase())
-      && value !== null && value !== undefined && value !== '' && (!Array.isArray(value) || value.length > 0))
-    .map(([key]) => key)
-}
-
-function inapplicableFieldError(fields: string[], message: string): CrudHttpError {
-  return new CrudHttpError(400, {
-    error: message,
-    code: 'activity_type_field_not_applicable',
-    fields,
-  })
-}
-
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 async function emitLifecycleEvent(
   ctx: CommandRuntimeContext,
   eventId: string,
@@ -633,30 +547,9 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           : null
 
       if (parsed.dealId) {
-<<<<<<< HEAD
         await requireDealInScope(trx, parsed.dealId, entity.tenantId, entity.organizationId)
-=======
-        await requireDealInScope(trx, parsed.dealId, scope.tenantId, scope.organizationId)
       }
-
-      const enforceSelectableType = requestsSelectableTypeEnforcement(rawInput)
-      const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
-        ctx, trx, scope.tenantId, scope.organizationId, parsed.interactionType, false, enforceSelectableType,
-      )
-      await ensureLegacyActivityType(ctx, trx, scope, organizationIds, parsed.interactionType)
-      const inapplicableCore = findInapplicableCoreFields(behavior, parsed)
-      const customKeys = Object.keys(customValues).length
-        ? await loadApplicableCustomFieldKeys(trx, scope.tenantId, organizationIds, behavior)
-        : null
-      const inapplicableCustom = customKeys ? inapplicableCustomFieldKeys(customValues, customKeys) : []
-      if (enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length)) {
-        const { translate } = await resolveTranslations()
-        throw inapplicableFieldError(
-          [...inapplicableCore, ...inapplicableCustom.map((key) => `cf_${key}`)],
-          translate('customers.calendar.activityTypes.errors.fieldNotApplicable', 'Field is not applicable to this activity type'),
-        )
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
-      }
+      await ensureLegacyActivityType(ctx, trx, entity, parsed.interactionType)
 
       const interaction = buildInteractionGraph(trx, {
         ...(parsed.id ? { id: parsed.id } : {}),
@@ -936,7 +829,11 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
 
       await requireInteractionUsersInScope(trx, interaction, parsed, interaction)
 
-<<<<<<< HEAD
+      const nextType = parsed.interactionType ?? interaction.interactionType
+      if (nextType !== interaction.interactionType) {
+        await ensureLegacyActivityType(ctx, trx, interaction, nextType)
+      }
+
       // Re-link to a different person/company (#5938). Resolved before any scalar
       // mutation below so the lookup never lands between a mutation and `trx.flush()`
       // (packages/core/AGENTS.md → Entity Update Safety). `requireTimelineParentEntity`
@@ -950,98 +847,6 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
               organizationId: interaction.organizationId,
             })
           : null
-=======
-      const nextType = parsed.interactionType ?? interaction.interactionType
-      const changingType = nextType !== interaction.interactionType
-      const enforceSelectableType = requestsSelectableTypeEnforcement(rawInput)
-      const { behavior, organizationIds } = await resolveInteractionTypeBehavior(
-        ctx, trx, interaction.tenantId, interaction.organizationId, nextType, !changingType, enforceSelectableType,
-      )
-      if (changingType) await ensureLegacyActivityType(ctx, trx, interaction, organizationIds, nextType)
-      const currentCoreValues = {
-        durationMinutes: interaction.durationMinutes,
-        timezone: interaction.timezone ?? null,
-        allDay: interaction.allDay,
-        recurrenceRule: interaction.recurrenceRule,
-        recurrenceEnd: interaction.recurrenceEnd,
-        location: interaction.location,
-        meetingUrl: interaction.meetingUrl ?? null,
-        meetingProvider: interaction.meetingProvider ?? null,
-        meetingDetails: interaction.meetingDetails ?? null,
-        participants: interaction.participants,
-        priority: interaction.priority,
-        linkedEntities: interaction.linkedEntities,
-      }
-      const typeChangeFields = changingType && enforceSelectableType ? omitHiddenCoreClears(behavior, parsed) : parsed
-      const coreValues = { ...currentCoreValues, ...typeChangeFields }
-      const inapplicableCore = findInapplicableCoreFields(behavior, changingType ? coreValues : parsed)
-      const confirmsDiscard = parsed.confirmDiscardInapplicableValues === true
-      const currentCustom = changingType && (enforceSelectableType || confirmsDiscard)
-        ? await loadCustomFieldSnapshot(trx, {
-          entityId: INTERACTION_ENTITY_ID,
-          recordId: interaction.id,
-          tenantId: interaction.tenantId,
-          organizationId: interaction.organizationId,
-        })
-        : {}
-      const customValues = changingType ? { ...currentCustom, ...custom } : custom
-      const customKeys = Object.keys(customValues).length
-        ? await loadApplicableCustomFieldKeys(trx, interaction.tenantId, organizationIds, behavior)
-        : null
-      const inapplicableCustom = customKeys ? inapplicableCustomFieldKeys(customValues, customKeys) : []
-      if (!changingType && enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length)) {
-        const { translate } = await resolveTranslations()
-        throw inapplicableFieldError(
-          [...inapplicableCore, ...inapplicableCustom.map((key) => `cf_${key}`)],
-          translate('customers.calendar.activityTypes.errors.fieldNotApplicable', 'Field is not applicable to this activity type'),
-        )
-      }
-      if (changingType && enforceSelectableType && (inapplicableCore.length || inapplicableCustom.length) && !confirmsDiscard) {
-        const { translate } = await resolveTranslations()
-        throw new CrudHttpError(409, {
-          error: translate('customers.calendar.activityTypes.errors.changeConfirmationRequired', 'Changing type will clear existing values'),
-          code: 'calendar_type_change_confirmation_required',
-          fields: [...inapplicableCore, ...inapplicableCustom.map((key) => `cf_${key}`)],
-        })
-      }
-      // The type-change 409 is scoped to the selectable-type opt-in, and stored
-      // values are cleared only on an explicit `confirmDiscardInapplicableValues`.
-      // A legacy caller (the schedule dialog, the deal composer, the kanban quick
-      // actions, a direct API client) sends a partial payload and does not handle
-      // the 409, so judging it on the merged stored row rejected switches it has
-      // always been able to make — e.g. a Task carrying a priority becoming a
-      // Meeting. Those callers keep the pre-catalog behavior exactly: the fields
-      // they sent are written and nothing stored is cleared, even when the new
-      // type cannot display it.
-      const discardsInapplicableValues = changingType && confirmsDiscard
-      const clearedCore = discardsInapplicableValues
-        ? clearInapplicableCoreFields(behavior, coreValues)
-        : {}
-      const clearedCustom = discardsInapplicableValues
-        ? Object.fromEntries(inapplicableCustom.map((key) => [key, Array.isArray(customValues[key]) ? [] : null]))
-        : {}
-      // Narrowing a same-type edit (ignoring explicit clears of hidden core fields,
-      // dropping custom fields outside the type's fieldsets) is part of the opt-in
-      // contract too: a legacy caller's write is accepted as sent.
-      const sameTypeFields = changingType
-        ? typeChangeFields
-        : preserveHiddenCoreValuesOnSameTypeEdit(behavior, currentCoreValues, parsed, {
-          ignoreHiddenClears: enforceSelectableType,
-        })
-      const sameTypeCustom = changingType || !customKeys || !enforceSelectableType
-        ? custom
-        : Object.fromEntries(Object.entries(custom).filter(([key]) =>
-          !customKeys.defined.has(key.toLowerCase()) || customKeys.allowed.has(key.toLowerCase())))
-
-      const previousEntityId = interactionParentId(interaction.entity)
-      const entityId = parsed.entityId === undefined ? previousEntityId : parsed.entityId?.toLowerCase() ?? null
-      if (!entityId && (nextType === 'email' || interaction.interactionType === 'email')) {
-        await requireEmailInteractionParent('email', entityId)
-      }
-      const nextEntity = entityId !== previousEntityId && entityId
-        ? await requireTimelineParentEntity(trx, entityId, interaction)
-        : null
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 
       if (parsed.dealId !== undefined) {
         if (parsed.dealId) {

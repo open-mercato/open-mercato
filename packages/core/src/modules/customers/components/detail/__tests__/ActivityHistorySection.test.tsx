@@ -13,13 +13,9 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('../ActivityCard', () => ({
-<<<<<<< HEAD
-  ActivityCard: () => null,
-=======
   ActivityCard: ({ activity }: { activity: { title: string; updatedAt?: string | null } }) => (
     <div data-updated-at={activity.updatedAt ?? ''}>{activity.title}</div>
   ),
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 }))
 
 describe('ActivityHistorySection', () => {

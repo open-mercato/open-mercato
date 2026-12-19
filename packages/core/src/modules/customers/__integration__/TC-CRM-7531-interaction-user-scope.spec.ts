@@ -1,17 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-<<<<<<< HEAD
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-=======
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 
 const INTERACTIONS = '/api/customers/interactions'
 const ACTIVITIES = '/api/customers/activities'
@@ -33,11 +26,8 @@ type Fixtures = {
   marker: string
   actor: Scope
   home: Scope
-<<<<<<< HEAD
-=======
   siblingScope: Scope
   foreignScope: Scope
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
   local: UserFixture
   sibling: UserFixture
   foreign: UserFixture[]
@@ -88,17 +78,11 @@ async function withFixtures(request: APIRequestContext, run: (fixtures: Fixtures
       name: `${marker}-foreign`, tenantId,
     })
     const local = await createUser(home, 'local')
-<<<<<<< HEAD
-    const sibling = await createUser({ token: superadminToken, tenantId: context.tenantId, organizationId: siblingOrganizationId }, 'sibling')
-    const foreign = await createUser({ token: superadminToken, tenantId, organizationId: foreignOrganizationId }, 'foreign')
-    await run({ marker, actor, home, local, sibling, foreign: [foreign], create })
-=======
     const siblingScope = { ...home, organizationId: siblingOrganizationId }
     const sibling = await createUser(siblingScope, 'sibling')
     const foreignScope = { token: superadminToken, tenantId, organizationId: foreignOrganizationId }
     const foreign = await createUser(foreignScope, 'foreign')
     await run({ marker, actor, home, siblingScope, foreignScope, local, sibling, foreign: [foreign], create })
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
   } finally {
     const errors: string[] = []
     for (const record of records.reverse()) {

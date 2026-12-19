@@ -23,11 +23,7 @@ import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkRes
 import {
   mapInteractionRecordToActivitySummary,
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
-<<<<<<< HEAD
-=======
   LEGACY_ACTIVITY_WRITE,
-  CUSTOMER_INTERACTION_ENTITY_ID,
->>>>>>> b8ae5ba3af (fix(customers): enforce legacy activity write permissions (#13052))
 } from '../../lib/interactionCompatibility'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
