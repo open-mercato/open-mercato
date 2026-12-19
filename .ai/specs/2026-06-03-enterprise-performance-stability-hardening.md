@@ -289,12 +289,12 @@ Both `mercato server dev` and `mercato server start` pass their runtime environm
 | Setting | Behavior |
 | --- | --- |
 | `OM_AUTO_SPAWN_WORKERS_IDLE_EXIT_MS` | Send `SIGTERM` after consecutive empty probes span this many milliseconds. Ready, active or delayed work and failed probes reset the window. Keep the child registered until its graceful exit, then start a worker when work returns. |
-| `OM_AUTO_SPAWN_WORKERS_MAX_SPAWNS_PER_TICK` | Limit launch attempts in each poll, including eager external consumers and retries. Rotate which queue gets the next opportunity so a repeatedly failing child cannot take all the starts. |
+| `OM_AUTO_SPAWN_WORKERS_MAX_SPAWNS_PER_TICK` | Limit launch attempts in each poll, including initial external consumers, failed launches, and retries. External consumers get their first attempt before stock queue probes. Later polls rotate launch opportunities across queues. |
 | `OM_WORKER_MAX_OLD_SPACE_MB` | Set the child Node old-space limit in MiB while preserving inherited preloads and other Node options. |
 
 Unset, zero or invalid settings leave the corresponding controls disabled. Shared mode can host the scheduler, so all three controls apply exclusively to the per-queue mode. External provider queues still start eagerly and stay resident because their backlog counts may be approximate. With idle exit enabled, delayed BullMQ work can also wake an absent worker because a consumer must promote due jobs. The local queue probe reports a delayed job as ready once its timestamp arrives. Idle exit uses POSIX graceful shutdown. Native Windows keeps workers resident because Node signals terminate child processes abruptly there. [Node.js child process signals](https://nodejs.org/download/release/latest-v24.x/docs/api/child_process.html#subprocesskillsignal)
 
-Verify the supervisor with disposable Node children and probe fixtures. Cover the default lifecycle, independent controls, burst rotation and restart accounting, activity and probe failures resetting idle time, delayed work waking an async consumer, scheduler-triggered shared startup, inherited Node options, and waiting for a signaled child before respawn or shutdown completion. Check the delayed wake-up against a disposable BullMQ instance.
+Verify the supervisor with disposable Node children and probe fixtures. Cover the default lifecycle, independent controls, burst rotation, external startup before slow stock probes, failed launches and restart accounting, activity and probe failures resetting idle time, delayed work waking an async consumer, scheduler-triggered shared startup, inherited Node options, and waiting for a signaled child before respawn or shutdown completion. Check the delayed wake-up against a disposable BullMQ instance.
 
 ## Migration & Backward Compatibility
 

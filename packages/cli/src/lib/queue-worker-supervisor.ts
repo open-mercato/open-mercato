@@ -158,6 +158,7 @@ export function startLazyWorkerSupervisor(
   const startingQueues = new Set<string>()
   const idleSince = new WeakMap<ChildProcess, number>()
   const reapingChildren = new WeakSet<ChildProcess>()
+  const pendingEagerStarts = maxSpawnsPerTick === undefined ? [] : [...eagerQueues]
   let nextSpawnIndex = 0
   let activeSharedChild: ChildProcess | undefined
   let startingSharedWorker = false
@@ -254,6 +255,10 @@ export function startLazyWorkerSupervisor(
     startingQueues.add(queueName)
 
     logger.log(`[lazy-supervisor] Pending job detected — starting worker for queue "${queueName}"`)
+    const logSpawnFailure = (err: unknown): void => {
+      const message = err instanceof Error ? err.message : String(err)
+      logger.error(`[lazy-supervisor] Failed to spawn worker for "${queueName}": ${message}`)
+    }
     let child: ChildProcess
     try {
       child = spawnFn(
@@ -266,15 +271,18 @@ export function startLazyWorkerSupervisor(
         },
       )
     } catch (err) {
+      logSpawnFailure(err)
+      return
+    } finally {
       startingQueues.delete(queueName)
-      const message = err instanceof Error ? err.message : String(err)
-      logger.error(`[lazy-supervisor] Failed to spawn worker for "${queueName}": ${message}`)
+    }
+    if (child.pid === undefined) {
+      child.once('error', logSpawnFailure)
       return
     }
 
     activeChildren.set(queueName, child)
     startedQueues.add(queueName)
-    startingQueues.delete(queueName)
     if (options.onSpawn) {
       try {
         options.onSpawn(queueName, child)
@@ -417,6 +425,10 @@ export function startLazyWorkerSupervisor(
     if (stopping) return
     if (groups.length === 0) return
     if (spawnMode === 'shared' && (activeSharedChild || startingSharedWorker)) return
+    if (maxSpawnsPerTick !== undefined && pendingEagerStarts.length > 0) {
+      for (const queueName of pendingEagerStarts.splice(0, maxSpawnsPerTick)) spawnQueueWorker(queueName)
+      return
+    }
 
     const toCheck = groups.filter(({ queueName }) => {
       if (startingQueues.has(queueName)) return false

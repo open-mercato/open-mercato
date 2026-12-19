@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -80,7 +80,7 @@ describe('lazy worker CLI lifecycle with disposable children', () => {
   afterEach(async () => {
     try {
       for (const { child } of children) {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       }
       await supervisor?.close()
     } finally {
@@ -129,6 +129,32 @@ describe('lazy worker CLI lifecycle with disposable children', () => {
     expect(children.every(({ child }) => !child.killed)).toBe(true)
   })
 
+  it('starts capped external consumers before probing a slow stock queue', async () => {
+    let finishProbe: () => void = () => undefined
+    probeFn.mockImplementationOnce((queueName, strategy) => new Promise((resolve) => {
+      finishProbe = () => resolve({ queueName, strategy, ready: 0, active: 0, delayedFuture: 0, error: false })
+    }))
+    start(['broker-one', 'broker-two', 'stock'], {
+      runtimeEnv: {
+        ...BURST_ENV,
+        QUEUE_STRATEGY: 'npm:@fixture/provider',
+        QUEUE_ROUTES: JSON.stringify({ baseline: 'async', queues: { 'broker-one': {}, 'broker-two': {} } }),
+      },
+    })
+
+    try {
+      await jest.advanceTimersByTimeAsync(0)
+      expect(children.map(({ queueName }) => queueName)).toEqual(['broker-one'])
+      await jest.advanceTimersByTimeAsync(POLL_MS)
+      expect(children.map(({ queueName }) => queueName)).toEqual(['broker-one', 'broker-two'])
+      expect(probeFn).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(POLL_MS)
+      expect(probeFn).toHaveBeenCalledWith('stock', 'async')
+    } finally {
+      finishProbe()
+    }
+  })
+
   it('rotates a bounded spawn budget across a crashing child and a required external consumer', async () => {
     pending.set('alpha', { ready: 1 })
     pending.set('zulu', { ready: 1 })
@@ -141,20 +167,43 @@ describe('lazy worker CLI lifecycle with disposable children', () => {
       },
     })
     await jest.advanceTimersByTimeAsync(0)
-    expect(children.map(({ queueName }) => queueName)).toEqual(['alpha'])
-    await eventually(() => children[0].boot)
-    children[0].child.send('crash')
+    expect(children.map(({ queueName }) => queueName)).toEqual(['broker'])
+    await jest.advanceTimersByTimeAsync(POLL_MS)
+    expect(children.map(({ queueName }) => queueName)).toEqual(['broker', 'alpha'])
+    await eventually(() => children[1].boot)
+    children[1].child.send('crash')
     await eventually(() => handle.getActiveChild('alpha') === undefined || undefined)
-    expect(children).toHaveLength(1)
+    expect(children).toHaveLength(2)
 
     await jest.advanceTimersByTimeAsync(POLL_MS)
-    expect(children.map(({ queueName }) => queueName)).toEqual(['alpha', 'broker'])
-    await jest.advanceTimersByTimeAsync(POLL_MS)
-    expect(children.map(({ queueName }) => queueName)).toEqual(['alpha', 'broker', 'zulu'])
+    expect(children.map(({ queueName }) => queueName)).toEqual(['broker', 'alpha', 'zulu'])
     await jest.advanceTimersByTimeAsync(POLL_MS * 5)
-    expect(children.map(({ queueName }) => queueName)).toEqual(['alpha', 'broker', 'zulu', 'alpha'])
+    expect(children.map(({ queueName }) => queueName)).toEqual(['broker', 'alpha', 'zulu', 'alpha'])
     expect(probeFn).not.toHaveBeenCalledWith('broker', 'local')
     expect(handle.getActiveChild('broker')?.killed).toBe(false)
+  })
+
+  it('charges a failed OS launch to the poll budget and retries without tracking a child', async () => {
+    const missingDir = join(appDir, 'worker-cwd')
+    const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() }
+    pending.set('alpha', { ready: 1 })
+    pending.set('beta', { ready: 1 })
+    const handle = start(['alpha', 'beta'], { appDir: missingDir, runtimeEnv: BURST_ENV, logger })
+
+    await jest.advanceTimersByTimeAsync(0)
+    expect(children).toHaveLength(1)
+    expect(children[0].child.pid).toBeUndefined()
+    expect(handle.getActiveChild('alpha')).toBeUndefined()
+    expect(handle.startedQueues.size).toBe(0)
+    await eventually(() => logger.error.mock.calls[0])
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Failed to spawn worker for "alpha"'))
+
+    mkdirSync(missingDir)
+    await jest.advanceTimersByTimeAsync(POLL_MS)
+    expect(children.map(({ queueName }) => queueName)).toEqual(['alpha', 'beta'])
+    await jest.advanceTimersByTimeAsync(POLL_MS)
+    expect(children.map(({ queueName }) => queueName)).toEqual(['alpha', 'beta', 'alpha'])
+    expect(handle.getActiveChild('alpha')).toBe(children[2].child)
   })
 
   POSIX_TEST('resets idle time on activity or probe errors, drains once and wakes on delayed BullMQ work', async () => {
