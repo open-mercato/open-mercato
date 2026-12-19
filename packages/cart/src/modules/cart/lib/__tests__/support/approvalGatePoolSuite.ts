@@ -20,11 +20,13 @@ import {
   CustomerGroup,
   CustomerGroupMembership,
   CustomerGroupTerms,
+  CustomerPurchaseApproval,
 } from '@open-mercato/customer-groups/modules/customer_groups/data/entities'
 import { register as registerCustomerGroups } from '@open-mercato/customer-groups/modules/customer_groups/di'
 import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { register as registerCurrencies } from '@open-mercato/core/modules/currencies/di'
-import { resolveCartRequiresApproval } from '../../approvalGate'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { resolveCartRequiresApproval, tryResolveTransactionBoundApprovalService } from '../../approvalGate'
 import type { CartForApprovalGate } from '../../approvalGate'
 
 const EXPLICIT_URL = process.env.OM_CART_PG_URL ?? ''
@@ -77,7 +79,7 @@ export function describeApprovalGatePoolSuite(title: string, options: SuiteOptio
       orm = await MikroORM.init({
         contextName: options.contextName,
         clientUrl: acquired.url,
-        entities: [CustomerGroup, CustomerGroupMembership, CustomerGroupTerms, Currency],
+        entities: [CustomerGroup, CustomerGroupMembership, CustomerGroupTerms, CustomerPurchaseApproval, MoneyColumns, Currency],
         pool: { min: 0, max: CONCURRENCY },
         driverOptions: { connectionTimeoutMillis: 1_500 },
       })
@@ -180,6 +182,56 @@ export function describeApprovalGatePoolSuite(title: string, options: SuiteOptio
 
       expect(results).toEqual(Array.from({ length: CONCURRENCY }, () => expected))
     }, 30_000)
+
+    if (!options.baseCurrencyFallback) {
+      it('every lock holder reads the cart approval through the factory on its own connection', async () => {
+        const cart = await seedTenant()
+        const cartId = randomUUID()
+        const seedEm = database().em.fork()
+        const approval = seedEm.create(CustomerPurchaseApproval, {
+          tenantId: cart.tenantId,
+          organizationId: cart.organizationId,
+          customerId: randomUUID(),
+          requestedByActorType: 'customer_user',
+          requestedByActorId: randomUUID(),
+          subjectType: 'cart',
+          subjectId: cartId,
+          amountGross: Object.assign(new MoneyColumns(), { amount: '150.00', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
+          approvalPolicy: 'buyer',
+          status: 'approved',
+          buyerDecision: 'approved',
+          merchantDecision: 'not_required',
+          decidedAt: new Date(),
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        })
+        seedEm.persist(approval)
+        await seedEm.flush()
+        const lockKey = `cart:lines:${cartId}`
+        const scope = { tenantId: cart.tenantId, organizationId: cart.organizationId }
+
+        const statuses = await Promise.all(
+          Array.from({ length: CONCURRENCY }, async () => {
+            const container = buildRequestContainer()
+            const em = database().em.fork()
+            await em.begin()
+            try {
+              await em.execute('select pg_advisory_xact_lock(hashtextextended(?::text, 0))', [lockKey])
+              const reader = tryResolveTransactionBoundApprovalService(container, em)
+              const view = await reader?.getApproval({ scope, approvalId: approval.id })
+              await em.commit()
+              return view ? `${view.status}:${view.subjectId}` : null
+            } catch (error) {
+              await em.rollback().catch(() => undefined)
+              throw error
+            } finally {
+              await container.dispose()
+            }
+          }),
+        )
+
+        expect(statuses).toEqual(Array.from({ length: CONCURRENCY }, () => `approved:${cartId}`))
+      }, 30_000)
+    }
 
     it('control: resolved from the request container, the lock holders exhaust the pool', async () => {
       const cart = await seedTenant()

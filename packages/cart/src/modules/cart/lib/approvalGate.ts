@@ -21,14 +21,20 @@ export type CartTermsReader = {
   }): Promise<{ approvalRequiredAbove: number | null; termsCurrencyCode?: string | null }>
 }
 
-export type CartApprovalView = { id: string; status: string; amountGross: Money }
+export type CartGateApprovalView = {
+  id: string
+  status: string
+  amountGross: Money
+  subjectType: string
+  subjectId: string
+}
 
 /** The part of `customer_groups`' purchase-approval service the gate reads (§9a.3). */
 export type CartApprovalReader = {
   getApproval(input: {
     scope: { tenantId: string; organizationId: string }
     approvalId: string
-  }): Promise<CartApprovalView | null>
+  }): Promise<CartGateApprovalView | null>
 }
 
 type CartApprovalReaderFactory = (em: EntityManager) => CartApprovalReader
@@ -77,7 +83,7 @@ export function computeRequiresApproval(input: {
  * is compared first, so comparing the amounts cannot throw on a precision change.
  */
 export function approvalQualifies(input: {
-  approval: Pick<CartApprovalView, 'status' | 'amountGross'> | null
+  approval: Pick<CartGateApprovalView, 'status' | 'amountGross'> | null
   cartCurrencyCode: string
   goodsGrossExact: string
 }): boolean {
@@ -149,6 +155,18 @@ export async function resolveCartRequiresApproval(
  * The approval reader bound to the lock's `em` (§9a.3). There is no fallback to the
  * request-root service: it would take a second pooled connection under the lock (#8414).
  */
+/**
+ * §9a.4: only this cart's own approval counts. An approval of another subject, read through a
+ * stale or foreign `approvalId`, is treated as no approval.
+ */
+export function approvalForCart(
+  approval: CartGateApprovalView | null,
+  cartId: string,
+): CartGateApprovalView | null {
+  if (!approval) return null
+  return approval.subjectType === 'cart' && approval.subjectId === cartId ? approval : null
+}
+
 export function tryResolveTransactionBoundApprovalService(
   container: SoftResolver,
   em: EntityManager,

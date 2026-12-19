@@ -1959,7 +1959,7 @@ describe('cart.lock — approval gate (§9a.3)', () => {
     input?: Partial<CartLockInput>
     cart?: FakeRow
     threshold?: number | null
-    approval?: { status: string; amount: string; currency?: typeof USD } | null
+    approval?: { status: string; amount: string; currency?: typeof USD; subjectType?: string; subjectId?: string } | null
     withFactory?: boolean
     em?: ReturnType<typeof makeEm>
     trace?: string[]
@@ -1998,6 +1998,8 @@ describe('cart.lock — approval gate (§9a.3)', () => {
           id: APPROVAL_ID,
           status: options.approval.status,
           amountGross: createMoney(options.approval.amount, options.approval.currency ?? USD),
+          subjectType: options.approval.subjectType ?? 'cart',
+          subjectId: options.approval.subjectId ?? String(row.id),
         }
     const approvalReader = {
       getApproval: jest.fn(async () => {
@@ -2090,6 +2092,16 @@ describe('cart.lock — approval gate (§9a.3)', () => {
       scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
       approvalId: APPROVAL_ID,
     })
+  })
+
+  it.each([
+    ['another cart', { subjectId: 'another-cart-id' }],
+    ['another subject type', { subjectType: 'quote' }],
+  ])('treats an approved approval of %s as no approval (§9a.4)', async (_label, subject) => {
+    const attempt = await attemptGatedLock({ approval: { status: 'approved', amount: '1000', ...subject } })
+    expect(attempt.error?.status).toBe(409)
+    expect(attempt.error?.body).toMatchObject({ code: 'cart_requires_approval', approval: null, amountGross: '24' })
+    expect(lockAcquiredEmits()).toHaveLength(0)
   })
 
   it('locks when the approval is approved for at least the goods gross', async () => {
@@ -2197,7 +2209,7 @@ describe('cart.lock — approval gate (§9a.3)', () => {
     const approvalReader = {
       getApproval: jest.fn(async () => {
         trace.push('approval')
-        return { id: APPROVAL_ID, status: 'approved', amountGross: createMoney('30', USD) }
+        return { id: APPROVAL_ID, status: 'approved', amountGross: createMoney('30', USD), subjectType: 'cart', subjectId: String(seededCarts[0].id) }
       }),
     }
     const approvalFactory = jest.fn(() => approvalReader)

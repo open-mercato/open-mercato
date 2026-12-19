@@ -29,6 +29,7 @@
 | 2 | 2.4 | Playwright TC-CART-APR-01 requires-approval flag on a tenant of its own | inline | done | f4675cb0f0 |
 | 2 | 2.5 | Module AGENTS.md and upgrade note | inline | done | be2ed9c1ca |
 | 2 | 2.6-merge-fix | After merging origin/main (CA8 #13312): proposal unit container answers `customerGroupsService` | inline | done | 06822ab79c |
+| 2 | 2.7-review-fix | Review: only the cart's own approval qualifies; approval read on a full pool; lapsed-lock and no-backfill notes; guard regex; type rename | inline | done | b4de50af2f |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session and the Steps share `lib/approvalGate.ts` and the race harness.
 

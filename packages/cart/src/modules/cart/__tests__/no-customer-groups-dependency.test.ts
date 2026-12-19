@@ -4,7 +4,7 @@ import path from 'node:path'
 import { metadata } from '../index'
 
 const MODULE_ROOT = path.resolve(__dirname, '..')
-const IMPORTS_CUSTOMER_GROUPS = /@open-mercato\/core\/modules\/customer_groups|modules\/customer_groups\//
+const IMPORTS_CUSTOMER_GROUPS = /@open-mercato\/core\/modules\/customer_groups|modules\/customer_groups\/|@open-mercato\/customer-groups(['"/])/
 const RESOLVES_CUSTOMER_GROUPS_SERVICE = /resolve(?:<[^>]*>)?\(\s*['"]customerGroups?[A-Za-z]*['"]/
 const CUSTOMER_GROUPS_DI_NAMES = ['customerGroupsService', 'customerPurchaseApprovalService', 'customerPurchaseApprovalServiceFactory']
 const SOFT_READER_FILE = path.join('lib', 'approvalGate.ts')

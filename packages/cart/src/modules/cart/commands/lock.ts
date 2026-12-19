@@ -23,7 +23,12 @@ import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { warnMissingSessionBinding } from '../lib/sessionBinding'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
-import { approvalQualifies, computeGoodsGrossExact, tryResolveTransactionBoundApprovalService } from '../lib/approvalGate'
+import {
+  approvalForCart,
+  approvalQualifies,
+  computeGoodsGrossExact,
+  tryResolveTransactionBoundApprovalService,
+} from '../lib/approvalGate'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveCartLockTimeoutMs } from '../lib/sweepConfig'
 import { assertCartNotLocked } from '../lib/lockGuard'
@@ -339,7 +344,7 @@ async function findApprovalGateRefusal(
   const goodsGrossExact = computeGoodsGrossExact(cart.totals)
   const approvalService = tryResolveTransactionBoundApprovalService(container, em)
   const approval = cart.approvalId && approvalService
-    ? await approvalService.getApproval({ scope, approvalId: cart.approvalId })
+    ? approvalForCart(await approvalService.getApproval({ scope, approvalId: cart.approvalId }), cart.id)
     : null
   if (approvalQualifies({ approval, cartCurrencyCode: cart.currencyCode, goodsGrossExact })) return null
   return new CrudHttpError(409, {

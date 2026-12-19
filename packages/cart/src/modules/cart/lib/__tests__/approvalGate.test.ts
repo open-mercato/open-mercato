@@ -2,6 +2,7 @@ import { asFunction, asValue, createContainer, InjectionMode } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createMoney, restoreMoney } from '@open-mercato/shared/lib/money'
 import {
+  approvalForCart,
   approvalQualifies,
   computeGoodsGrossExact,
   computeRequiresApproval,
@@ -78,6 +79,32 @@ describe('computeRequiresApproval (§9a.2)', () => {
     expect(
       computeRequiresApproval({ approvalRequiredAbove, termsCurrencyCode, cartCurrencyCode: 'USD', goodsGrossExact }),
     ).toBe(expected)
+  })
+})
+
+describe('approvalForCart (§9a.4)', () => {
+  const view = (subjectType: string, subjectId: string) => ({
+    id: 'approval-1',
+    status: 'approved',
+    amountGross: createMoney('100', USD),
+    subjectType,
+    subjectId,
+  })
+
+  it("keeps the cart's own approval", () => {
+    const approval = view('cart', 'cart-1')
+    expect(approvalForCart(approval, 'cart-1')).toBe(approval)
+  })
+
+  it.each([
+    ['another cart', view('cart', 'cart-2')],
+    ['another subject type', view('quote', 'cart-1')],
+  ])('drops an approval of %s', (_label, approval) => {
+    expect(approvalForCart(approval, 'cart-1')).toBeNull()
+  })
+
+  it('passes a missing approval through', () => {
+    expect(approvalForCart(null, 'cart-1')).toBeNull()
   })
 })
 
