@@ -12,6 +12,8 @@ import { DataTable, type DataTableExportConfig, type DataTableExportFormat } fro
 import type { FilterDef } from '@open-mercato/ui/backend/FilterBar'
 import { ContextHelp } from '@open-mercato/ui/backend/ContextHelp'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import Link from 'next/link'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -78,6 +80,9 @@ export default function RecordsPage({ params }: { params: { entityId?: string } 
 
 function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const t = useT()
+  const { payload } = useBackendChrome()
+  const canManageDefinitions = hasFeature(payload?.grantedFeatures, 'entities.definitions.manage')
+  const canManageRecords = hasFeature(payload?.grantedFeatures, 'entities.records.manage')
   const entityId = decodeURIComponent(params?.entityId || '')
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'id', desc: false }])
   const [page, setPage] = React.useState(1)
@@ -248,12 +253,14 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (
     <>
-      <Button asChild variant="outline" size="sm">
-        <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
-          {t('entities.userEntities.records.actions.editDefinition', 'Edit Entity Definition')}
-        </Link>
-      </Button>
-      {hasAnyFormFields && (
+      {canManageDefinitions && (
+        <Button asChild variant="outline" size="sm">
+          <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
+            {t('entities.userEntities.records.actions.editDefinition', 'Edit Entity Definition')}
+          </Link>
+        </Button>
+      )}
+      {canManageRecords && hasAnyFormFields && (
         <Button asChild>
           <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}/records/create`}>
             {t('entities.userEntities.records.form.submitCreate', 'Create')}
@@ -373,7 +380,7 @@ export RECORD_ID="<record uuid>"`}</code></pre>
             exporter={exportConfig}
             filters={baseFilters}
             filterValues={filterValues}
-            rowActions={(row) => (
+            rowActions={canManageRecords ? (row) => (
               <RowActions
                 items={[
                   { id: 'edit', label: t('entities.userEntities.records.actions.edit', 'Edit'), href: `/backend/entities/user/${encodeURIComponent(entityId)}/records/${encodeURIComponent(String((row as any).id))}` },
@@ -424,7 +431,7 @@ export RECORD_ID="<record uuid>"`}</code></pre>
                   } },
                 ]}
               />
-            )}
+            ) : undefined}
             sortable
             sorting={sorting}
             onSortingChange={setSorting}

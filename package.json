@@ -183,7 +183,7 @@
     "react-email": "^6.9.3",
     "remark-gfm": "^4.0.1",
     "resend": "^6.24.0",
-    "semver": "^7.8.5",
+    "semver": "^7.8.6",
     "tailwind-merge": "^3.6.0",
     "ts-pattern": "^5.9.0",
     "zod": "^4.6.6"
@@ -234,6 +234,10 @@
     "yaml": "2.9.0"
   },
   "resolutions": {
+    "semver@npm:7.8.5": "7.8.6",
+    "semver@npm:~7.7.0": "7.8.6",
+    "semver@npm:^6.3.1": "6.3.2",
+    "css-what": "8.1.0",
     "@xmldom/xmldom": "0.8.15",
     "tmp": "0.2.7",
     "@hono/node-server": "2.1.6",

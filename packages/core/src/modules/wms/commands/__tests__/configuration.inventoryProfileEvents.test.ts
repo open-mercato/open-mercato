@@ -60,6 +60,7 @@ function buildCtx(record: Record<string, unknown>) {
           return {
             fork: () => ({
               findOne: jest.fn(async (_entity: unknown, filters: any) => (filters?.id === record.id ? record : null)),
+              getConnection: () => ({ execute: async () => [{ id: record.catalogProductId }] }),
               flush: jest.fn(async () => undefined),
             }),
           }

@@ -16,7 +16,7 @@ export const BLOCK_NAME_PATTERNS = [
   },
 ]
 
-const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*$/
+const COMPONENT_NAME = /^[A-Z][A-Z0-9]*[a-z][A-Za-z0-9]*$/
 const PINNED_POSITION = /^(?:sticky|fixed)$/
 const BOTTOM_EDGE = /^-?bottom-/
 const DIRTY_IDENTIFIER = /dirty|unsaved/i
@@ -35,8 +35,10 @@ function normalizePath(filename) {
 }
 
 function componentFileName(filename) {
-  const match = /([^/]+)\.tsx$/.exec(normalizePath(filename))
-  return match ? match[1] : null
+  const normalized = normalizePath(filename)
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1)
+  if (!base.endsWith('.tsx') || base.length <= 4) return null
+  return base.slice(0, -4)
 }
 
 function isFunctionLike(node) {

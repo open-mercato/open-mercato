@@ -1,3 +1,4 @@
+import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
 import { ensureAttachmentPartitionProtection } from './access-protection'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -36,7 +37,7 @@ export async function assertAttachmentOwnerAccess(input: {
     await throwAttachmentAccessError(404)
   }
   if (input.persistProtection) await ensureAttachmentPartitionProtection(input.em, partition!)
-  const result = await evaluateAttachmentAccess({ ...input, partition: partition!, requireAuthForPublic: true })
+  const result = await evaluateAttachmentAccess({ ...input, partition: partition!, requireAuthForPublic: true, requireParentEntityAccess: true })
   if (!result.ok) await throwAttachmentAccessError(result.status)
 }
 
@@ -61,13 +62,16 @@ export async function scanAuthorizedAttachments(input: {
     for (let batchOffset = 0; ; batchOffset += 100) {
       if (Date.now() >= deadline) await throwAttachmentAccessError(504)
       const batch = await input.loadBatch(batchOffset, 100)
+      if (input.context.parentFeatureCache) {
+        await primeAttachmentParentFeatures(input.context.container, batch, input.context.parentFeatureCache, 'view')
+      }
       for (const attachment of batch) {
         if (Date.now() >= deadline) await throwAttachmentAccessError(504)
         const partition = partitions(attachment.partitionCode, attachment)
         if (!partition) continue
         const access = await evaluateAttachmentAccess({
           auth: input.auth, attachment, partition, action: 'metadata', context: input.context,
-          requireAuthForPublic: true,
+          requireAuthForPublic: true, requireParentEntityAccess: true,
         })
         if (Date.now() >= deadline || (!access.ok && access.status === 504)) await throwAttachmentAccessError(504)
         if (!access.ok) continue
