@@ -230,14 +230,14 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
 
   const fetchJobStatus = React.useCallback(async (jobId: string) => {
     const requestSession = dialogSessionRef.current
-    const response = await apiCall<ProgressJobPayload>(`/api/progress/jobs/${encodeURIComponent(jobId)}`)
+    const response = await apiCall<ProgressJobPayload>(`/api/eudr/plots/import/${encodeURIComponent(jobId)}`)
     if (
       dialogSessionRef.current !== requestSession
       || activeJobIdRef.current !== jobId
       || handledJobIdRef.current === jobId
     ) return
     if (!response.ok) {
-      if (response.status === 403 || response.status === 404) {
+      if (response.status === 403 || response.status === 404 || response.status === 503) {
         setProgressUnavailable(true)
       }
       return

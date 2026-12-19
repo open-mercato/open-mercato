@@ -150,6 +150,7 @@ describe('PlotImportDialog', () => {
     await waitFor(() => {
       expect(screen.getByText('eudr.plots.import.createdCount:{"count":2}')).toBeInTheDocument()
     })
+    expect(mockApiCall).toHaveBeenCalledWith(`/api/eudr/plots/import/${JOB_ID}`)
   })
 
   it('shows failure message and re-enables submit when job fails', async () => {

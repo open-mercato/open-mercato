@@ -183,6 +183,35 @@ test.describe('TC-EUDR-024: EUDR plot import background job', () => {
       expect(explicitSummary?.failed).toHaveLength(1)
       expect(explicitSummary?.failed?.[0]?.index).toBe(2)
 
+      // EUDR-owned status route (avoids coupling PlotImportDialog to /api/progress/jobs/*)
+      const statusResponse = await apiRequest(
+        request,
+        'GET',
+        `${PLOTS_IMPORT_PATH}/${explicitBody!.progressJobId!}`,
+        { token: adminToken },
+      )
+      expect(statusResponse.status(), 'GET /api/eudr/plots/import/[jobId] status').toBe(200)
+      const statusBody = await readJsonSafe<{ status?: string; resultSummary?: ImportResultSummary }>(statusResponse)
+      expect(statusBody?.status).toBe('completed')
+      expect(statusBody?.resultSummary?.created).toBe(2)
+      expect(statusBody?.resultSummary?.failed?.[0]?.index).toBe(2)
+
+      const missingJobResponse = await apiRequest(
+        request,
+        'GET',
+        `${PLOTS_IMPORT_PATH}/${randomUUID()}`,
+        { token: adminToken },
+      )
+      expect(missingJobResponse.status(), 'unknown jobId should return 404').toBe(404)
+
+      const employeeStatusResponse = await apiRequest(
+        request,
+        'GET',
+        `${PLOTS_IMPORT_PATH}/${explicitBody!.progressJobId!}`,
+        { token: employeeToken },
+      )
+      expect(employeeStatusResponse.status(), 'employee without eudr.plots.manage should get 403').toBe(403)
+
       // 2. Over-threshold batch (26 features) automatically runs asynchronously without async=true
       const overThresholdFeatures = [
         ...Array.from({ length: 25 }, (_, idx) => pointFeature(`TC-EUDR-024 Batch ${idx + 1} ${stamp}`, idx * 0.0005, 1.5)),
