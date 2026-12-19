@@ -13,3 +13,8 @@
 - Decision: the conversion redo emits the initial status's event (#13306); deviation from the part file's "emits nothing", recorded in PLAN.md Deviations and the spec.
 - Decision: custom field values are left by the create undo, like the delete (owner rule); commented on #13307.
 - Skipped UI pass: API-only change; Playwright spec TC-SALES-R5-SA4d not run locally (no app environment running); CI ephemeral integration runs it.
+
+## 2026-12-19T18:06:00Z — run complete
+- Final gate recorded in final-gate-checks.md (pre-existing/environmental failures only); TC-SALES-R5-SA4d passed in an ephemeral env.
+- om-auto-review-pr: APPROVED as a comment review (self-approval blocked), one Low pre-existing note (convert undo indexes only the order). No autofix needed.
+- PR flipped to ready: https://github.com/open-mercato/open-mercato/pull/13313 — labels review, bug, needs-qa, priority-medium, risk-medium.

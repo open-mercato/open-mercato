@@ -1,9 +1,9 @@
 # Handoff — 2026-12-19-r5-sa4d-order-create-undo-lifecycle
 
-**Last updated:** 2026-12-19T16:08:25Z
+**Last updated:** 2026-12-19T18:06:00Z
 **Branch:** fix/r5-sa4d-order-create-undo-lifecycle
-**PR:** #13313 (draft until the review pass)
-**Current phase/step:** all Steps done (1.1–3.3); checkpoint 1 written; final gate running
+**PR:** https://github.com/open-mercato/open-mercato/pull/13313 (ready, `review`)
+**Current phase/step:** complete — all Steps done, final gate recorded, review pass done
 **Last commit:** 97aecc55bb (3.3)
 
 ## What just happened
@@ -12,13 +12,13 @@
 - Commented on #13307 about custom field values (left, as the delete leaves them).
 
 ## Next concrete action
-- Finish the final gate (full yarn test, build:app), refresh the PR body, labels, om-auto-review-pr, ready, tracker #13311 row.
+- None for this run. Needs an independent approval and manual QA (QA comment on the PR); CI `test`/`guard`/CodeQL were pending at hand-off.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: no app running locally (only Postgres on 5432); the Playwright spec was not run locally and is left to CI ephemeral integration.
+- Dev runtime: TC-SALES-R5-SA4d passed in a one-shot ephemeral env (`yarn test:integration:ephemeral TC-SALES-R5-SA4d`).
 - Browser / UI checks: no UI in this change.
 - Database/migration state: clean (no migration). Real-PG suites use their own testcontainers Postgres.
 
