@@ -105,11 +105,7 @@ export default function DirectoryOrganizationsPage() {
     return params.toString()
   }, [page, status, search])
 
-<<<<<<< HEAD
-  const { data, isLoading } = useQuery<OrganizationsResponse>({
-=======
   const { data, isLoading, isError, isFetching, refetch } = useQuery<OrganizationsResponse>({
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
     queryKey: ['directory-organizations', queryParams, scopeVersion],
     queryFn: async () => {
       return readApiResultOrThrow<OrganizationsResponse>(

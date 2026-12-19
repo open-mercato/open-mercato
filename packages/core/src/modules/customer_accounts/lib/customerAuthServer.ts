@@ -14,7 +14,6 @@ import { tryNormalizeHostname } from '@open-mercato/core/modules/customer_accoun
 import { platformDomains } from '@open-mercato/core/modules/customer_accounts/lib/platformDomains'
 import { validateUserState } from './customerAuth'
 import type { CustomerAuthContext } from './customerAuth'
-import { isCustomerPortalAccessError } from './portalAccess'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customer_accounts').child({ component: 'customer-auth-server' })
@@ -82,43 +81,11 @@ export async function getCustomerAuthFromCookies(
     })
     if (!stillActive) return null
 
-<<<<<<< HEAD
     const userState = await validateUserState(
       userId,
       tenantId,
       organizationId,
       payload.iat,
-=======
-          const userState = await validateUserState(
-            userId,
-            tenantId,
-            organizationId,
-            payload.iat,
-            session.createdAt,
-          )
-          if (!userState.valid || !userState.tenantId || !userState.organizationId) return null
-
-          return {
-            sub: userId,
-            sid,
-            type: 'customer',
-            // Authorization scope comes from userState (re-derived from the DB in validateUserState),
-            // not from the JWT's own tenantId/orgId/customerEntityId/personEntityId claims (#2244).
-            tenantId: userState.tenantId,
-            orgId: userState.organizationId,
-            email: String(payload.email || ''),
-            displayName: String(payload.displayName || ''),
-            customerEntityId: userState.customerEntityId ?? null,
-            personEntityId: userState.personEntityId ?? null,
-            resolvedFeatures: userState.resolvedFeatures,
-            isPortalAdmin: userState.isPortalAdmin,
-          }
-        } catch (error) {
-          if (isCustomerPortalAccessError(error) && error.status === 403) return null
-          throw new CustomerAuthUnavailableError(error)
-        }
-      },
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
     )
     if (!userState.valid || !userState.tenantId || !userState.organizationId) return null
 

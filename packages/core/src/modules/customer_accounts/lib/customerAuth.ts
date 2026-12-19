@@ -1,10 +1,5 @@
-<<<<<<< HEAD
 import { NextResponse } from 'next/server'
-=======
-import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
-import { NextResponse } from 'next/server.js'
 import { isCustomerPortalAccessError, requireCustomerPortalEnabled } from './portalAccess'
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 import { verifyAudienceJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -151,7 +146,7 @@ export async function validateUserState(
   }
 }
 
-export async function getCustomerAuthFromRequest(req: Request): Promise<CustomerAuthContext | null> {
+async function readCustomerAuthFromRequest(req: Request): Promise<CustomerAuthContext | null> {
   const cookieHeader = req.headers.get('cookie') || ''
   const authHeader = (req.headers.get('authorization') || '').trim()
 
@@ -203,7 +198,6 @@ export async function getCustomerAuthFromRequest(req: Request): Promise<Customer
       : await assertUserStillHasActiveSession({ userId, tenantId, organizationId })
     if (!stillActive) return null
 
-<<<<<<< HEAD
     const userState = await validateUserState(
       userId,
       tenantId,
@@ -227,59 +221,17 @@ export async function getCustomerAuthFromRequest(req: Request): Promise<Customer
       resolvedFeatures: userState.resolvedFeatures,
       isPortalAdmin: userState.isPortalAdmin,
     }
-  } catch {
-=======
-          const userState = await validateUserState(
-            userId,
-            tenantId,
-            organizationId,
-            payload.iat,
-            session?.createdAt,
-          )
-          if (!userState.valid || !userState.tenantId || !userState.organizationId) return null
-
-          return {
-            sub: userId,
-            sid,
-            type: 'customer',
-            // Authorization scope comes from userState (re-derived from the DB in validateUserState),
-            // not from the JWT's own tenantId/orgId/customerEntityId/personEntityId claims (#2244).
-            tenantId: userState.tenantId,
-            orgId: userState.organizationId,
-            email: String(payload.email || ''),
-            displayName: String(payload.displayName || ''),
-            customerEntityId: userState.customerEntityId ?? null,
-            personEntityId: userState.personEntityId ?? null,
-            resolvedFeatures: userState.resolvedFeatures,
-            isPortalAdmin: userState.isPortalAdmin,
-          }
-        } catch (error) {
-          if (isCustomerPortalAccessError(error)) throw error
-          throw new CustomerAuthUnavailableError(error)
-        }
-      },
-    )
   } catch (error) {
-    if (isCustomerPortalAccessError(error) || error instanceof CustomerAuthUnavailableError) throw error
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
+    if (isCustomerPortalAccessError(error)) throw error
     // Invalid or expired JWT — treat as unauthenticated
     return null
   }
 }
 
-<<<<<<< HEAD
-=======
 export type CustomerAuthResolution = Readonly<{
   auth: CustomerAuthContext | null
   status: 'authenticated' | 'unauthenticated' | 'error'
 }>
-
-export class CustomerAuthUnavailableError extends Error {
-  constructor(cause: unknown) {
-    super('[internal] Customer identity validation unavailable', { cause })
-    this.name = 'CustomerAuthUnavailableError'
-  }
-}
 
 type CustomerAuthRequestOptions = { throwOnPortalUnavailable?: boolean }
 
@@ -305,8 +257,6 @@ export async function getCustomerAuthFromRequest(
 ): Promise<CustomerAuthContext | null> {
   return (await resolveCustomerAuthFromRequestDetailed(req, options)).auth
 }
-
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 export async function requireCustomerAuth(req: Request): Promise<CustomerAuthContext> {
   const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {

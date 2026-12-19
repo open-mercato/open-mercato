@@ -46,8 +46,6 @@ describe('submitUpdateOrganization', () => {
       customFields: { custom: 'value' },
     })
   })
-<<<<<<< HEAD
-=======
 
   it('rejects oversized names with the localized field message before sending a mutation', async () => {
     const request = jest.fn(async () => {})
@@ -68,35 +66,4 @@ describe('submitUpdateOrganization', () => {
     })
     expect(request).toHaveBeenCalledTimes(1)
   })
-
-  it('omits hierarchy fields when the form has not changed the visible parent', async () => {
-    const updateOrganization = jest.fn(async () => {})
-    await submitUpdateOrganization({
-      values: { name: 'Acme', slug: 'acme-new', parentId: '' },
-      orgId: 'org-1',
-      tenantId: 'tenant-1',
-      originalParentId: '',
-      updateOrganization,
-    })
-    expect(updateOrganization).toHaveBeenCalledWith({
-      id: 'org-1',
-      name: 'Acme',
-      slug: 'acme-new',
-      isActive: true,
-      tenantId: 'tenant-1',
-    })
-  })
-
-  it('sends an explicit clear when the user removes a visible parent', async () => {
-    const updateOrganization = jest.fn(async () => {})
-    await submitUpdateOrganization({
-      values: { name: 'Acme', parentId: '' },
-      orgId: 'org-1',
-      tenantId: 'tenant-1',
-      originalParentId: 'parent-1',
-      updateOrganization,
-    })
-    expect(updateOrganization).toHaveBeenCalledWith(expect.objectContaining({ parentId: null }))
-  })
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 })

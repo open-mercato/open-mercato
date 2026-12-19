@@ -205,66 +205,20 @@ export class CustomerInvitationService {
     token: string,
     password: string,
     displayName: string,
-<<<<<<< HEAD
-=======
-    authorizePrivilegedRoles?: (
+    _authorizePrivilegedRoles?: (
       inviterUserId: string,
       scope: { tenantId: string; organizationId: string },
       transactionEm?: EntityManager,
     ) => Promise<boolean>,
     beforeConsume?: (tenantId: string) => Promise<void>,
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
   ): Promise<{ user: CustomerUser; invitation: CustomerUserInvitation } | null> {
     const invitation = await this.findByToken(token)
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
 
-<<<<<<< HEAD
-    const emailHash = hashForLookup(invitation.email)
-=======
     await beforeConsume?.(invitation.tenantId)
 
-    const passwordHash = await getPasswordHasher().hash(password)
-    try {
-      const result = await this.em.transactional(async (transactionEm) => {
-        const scope = { tenantId: invitation.tenantId, organizationId: invitation.organizationId }
-        const customerEntityId = invitation.customerEntityId || null
-        if (customerEntityId && !await isOwnedCompanyEntity(transactionEm, customerEntityId, scope)) {
-          return null
-        }
-        const roleIds = Array.isArray(invitation.roleIdsJson) ? invitation.roleIdsJson : []
-        const roles = roleIds.length > 0
-          ? await findWithDecryption(
-              transactionEm,
-              CustomerRole,
-              {
-                id: { $in: roleIds },
-                tenantId: invitation.tenantId,
-                organizationId: invitation.organizationId,
-                deletedAt: null,
-              },
-              { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
-              scope,
-            )
-          : []
-        if (roles.some((role) => role.customerAssignable === false)) {
-          const inviterUserId = invitation.invitedByUserId
-          if (!inviterUserId || !authorizePrivilegedRoles || !await authorizePrivilegedRoles(inviterUserId, scope, transactionEm)) {
-            return null
-          }
-        }
-        const acceptedAt = new Date()
-        const changed = await transactionEm.nativeUpdate(CustomerUserInvitation, {
-          id: invitation.id,
-          tenantId: invitation.tenantId,
-          organizationId: invitation.organizationId,
-          token: hashToken(token),
-          acceptedAt: null,
-          cancelledAt: null,
-          expiresAt: { $gt: acceptedAt },
-        }, { acceptedAt })
-        if (changed !== 1) return null
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
+    const emailHash = hashForLookup(invitation.email)
 
     // A soft-deleted CustomerUser row does not block re-invitation (the unique
     // index only applies to non-deleted rows), but an active account with the

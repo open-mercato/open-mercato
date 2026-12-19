@@ -36,11 +36,7 @@
   "directory.nav.tenants.create": "Crear inquilino",
   "directory.organizations.common.none": "—",
   "directory.organizations.errors.deleteFailed": "No se pudo eliminar la organización",
-<<<<<<< HEAD
-=======
-  "directory.organizations.errors.invalidQuery": "Consulta no válida",
   "directory.organizations.errors.nameTooLong": "El nombre debe contener como máximo 200 caracteres",
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
   "directory.organizations.errors.orgIdRequired": "Se requiere el identificador de la organización",
   "directory.organizations.errors.replayCycle": "La jerarquía de organizaciones ha cambiado desde esta acción, por lo que no se puede revertir sin que una organización pase a ser su propio ancestro.",
   "directory.organizations.errors.slugUnavailable": "El identificador de esta organización ya está en uso.",

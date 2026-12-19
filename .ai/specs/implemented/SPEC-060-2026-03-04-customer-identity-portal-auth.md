@@ -1636,10 +1636,6 @@ The following capabilities are explicitly deferred from the current scope. They 
 - Exceeded limits trigger workflow engine (SPEC workflows module) for approval routing.
 - **No changes to `customer_accounts` RBAC needed**: Purchase limits are separate from feature-based RBAC. They operate on financial thresholds, not access permissions.
 
-<<<<<<< HEAD
-## Changelog
-
-=======
 ## Portal availability at API boundaries (#9162)
 
 The existing tenant-scoped `portal_enabled` boolean also gates customer authentication.
@@ -1686,36 +1682,11 @@ See the [security exception record](../../../upgrade-notes/security-exceptions/2
   fixtures exercise HTTP 403 across auth routes and existing sessions, verify unused
   tokens/unaccepted invitations/no signup, and prove a second enabled tenant still works.
 
-## Signup verification compatibility
-
-Signup and verification keep their existing response shapes, routes, and event IDs. The signup password becomes optional. The verification route accepts an optional new password. Integrations using token-only verification can send the customer to the existing password-reset or magic-link path. No schema migration is required.
-
-Invitation acceptance can retire an active, unverified registration that has never signed in within the invitation's organization. Acceptance creates a separate verified identity with the invitation's roles and scope. Verified, previously used, inactive, and other-organization accounts still conflict. Previously verified accounts retain their existing credentials.
-
 ## Changelog
-
-### 2026-12-14 — Reset link retirement on password changes (#12569)
-
-Customer password changes retire the customer's unused password reset links in the same transaction, and issuing a reset link retires earlier unused ones. Reset confirmation now locks the user row before its link, so all customer credential flows lock the user row first. Renamed the migration section to Migration & Backward Compatibility.
-
-### 2026-12-10 — Scoped customer role validation (#7620)
-
-Role provisioning and both ACL sync paths safely collect module grants for custom role slugs. Registration respects an unmarked or retired local Buyer, and scoped grant synchronization covers tenant and organization isolation in the PostgreSQL CI suite.
-
-### 2026-12-07 — Organization-scoped default roles (#7620)
-
-Customer role lookups already use tenant and organization scope. Default role provisioning now follows that scope for organization creation, existing organizations, and self-signup. Existing role IDs and slugs and the tenant-wide uniqueness constraint are preserved. Additional built-in roles use reserved organization-specific slugs, and module default-feature declarations keep their canonical keys.
-
-The data backfill provisions missing role definitions and preserves existing role assignments. Staff can review historical cross-organization Buyer links and explicitly assign an appropriate local role after confirming intended access.
-
-### 2026-11-21 — Verified signup credentials (#9107)
-
-- Set the signup password through the verification link. Revoke previous sessions on first verification, defer CRM linking until verification, and let staff invitations replace pending registrations in their organization.
 
 ### 2026-11-15
 - Enforce the existing portal availability setting at customer API/auth boundaries (#9162).
 
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 ### 2026-04-29 (v5 — Portal signup messaging alignment)
 - **Portal signup success UX fix**: The portal signup page no longer promises immediate login after a `202 Accepted` response. It now tells users to check email for next steps before signing in, which stays compatible with anti-enumeration responses, email verification, and tenants that require manual activation.
 - **Inactive login feedback**: The portal login page now surfaces inactive-account failures with a dedicated message instead of collapsing them into generic invalid-credentials feedback.

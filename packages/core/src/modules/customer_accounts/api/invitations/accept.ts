@@ -45,31 +45,8 @@ export async function POST(req: Request) {
       parsed.data.token,
       parsed.data.password,
       parsed.data.displayName,
-<<<<<<< HEAD
-=======
-      async (inviterUserId, scope, transactionEm) => {
-        if (!transactionEm) return false
-        try {
-          await lockAuthorizationState(transactionEm, { userIds: [inviterUserId] })
-        } catch (error) {
-          if (isCrudHttpError(error) && error.status === 409) return false
-          throw error
-        }
-        const inviter = await findOneWithDecryption(
-          transactionEm,
-          User,
-          { id: inviterUserId, deletedAt: null, isConfirmed: true },
-          { fields: ['id'], refresh: true },
-        )
-        return !!inviter && await container.resolve<RbacService>('rbacService').userHasAllFeaturesWithEntityManager(
-          transactionEm,
-          inviterUserId,
-          ['customer_accounts.invite', 'customer_accounts.roles.manage'],
-          scope,
-        )
-      },
+      undefined,
       (tenantId) => requireCustomerPortalEnabled(container, tenantId),
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
     )
   } catch (error) {
     if (isCustomerInvitationEmailConflictError(error)) {

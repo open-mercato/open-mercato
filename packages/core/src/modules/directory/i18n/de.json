@@ -36,11 +36,7 @@
   "directory.nav.tenants.create": "Mandanten erstellen",
   "directory.organizations.common.none": "—",
   "directory.organizations.errors.deleteFailed": "Organisation konnte nicht gelöscht werden",
-<<<<<<< HEAD
-=======
-  "directory.organizations.errors.invalidQuery": "Ungültige Abfrage",
   "directory.organizations.errors.nameTooLong": "Der Name darf höchstens 200 Zeichen enthalten",
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
   "directory.organizations.errors.orgIdRequired": "Organisationskennung ist erforderlich",
   "directory.organizations.errors.replayCycle": "Die Organisationshierarchie hat sich seit dieser Aktion geändert, daher kann die Aktion nicht rückgängig gemacht werden, ohne dass eine Organisation sich selbst übergeordnet wird.",
   "directory.organizations.errors.slugUnavailable": "Dieser Organisations-Slug wird bereits verwendet.",

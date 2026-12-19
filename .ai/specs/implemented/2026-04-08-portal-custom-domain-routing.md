@@ -1406,23 +1406,12 @@ These handles are declared via `useRegisteredComponent(handle, FallbackComponent
 
 ## Migration & Compatibility
 
-<<<<<<< HEAD
-=======
-### Migration & Backward Compatibility — mapping ownership (#9146)
-
-- Staff create and list responses can include `ownershipRecord` with a TXT `name` and `value` and `verificationExpiresAt` for unverified mappings. Clients publish the record and keep their routing configuration. Registrations expire 48 hours after creation and the existing two-domain organization limit is enforced transactionally.
-- A released verified or active hostname is unavailable to other tenants for seven days. The releasing tenant may register it again with a new mapping ID and TXT record. A failed attempt carries the original reservation through to its deadline. Unverified registrations without a prior reservation are reclaimed on expiry or deletion.
-- New hostnames must leave room for the `_om-verify.` label within the 253-character DNS limit. The migration returns legacy `active`, `verified` and `tls_failed` rows to pending and clears their verification. They cannot route or authorize TLS until mapping-specific TXT proof succeeds. Creation timestamps are retained; mappings more than 48 hours old must be registered again with a fresh TXT value. The migration reserves the hostname to its prior tenant for seven days and prevents pruning during that window so same-organization re-registration can rebind storefronts. Plan custom-domain downtime and use the platform portal URL while re-verifying. Restart all app, edge and worker instances before reopening traffic; versioned service cache keys ignore stored pre-TXT routing entries.
-- Retaining shared-target-only verification would preserve the security defect. See [the compatibility exception](../../../BACKWARD_COMPATIBILITY.md) and [upgrade instructions](../../../UPGRADE_NOTES.md#custom-domains-require-dns-ownership-proof-9146). Pause older app and worker writers during migration and cutover. Rollback must keep custom-domain traffic, TLS authorization and DNS/TLS workers disabled at the deployment boundary until a TXT-capable version is restored; pending status alone does not constrain an older verifier.
-- Regression coverage exercises TXT success and failure, concurrent registration, expired mappings, replacement reservations, staff list scoping, and migration and re-verification of legacy active/TLS candidates, expired legacy refusal, and pre-TXT cache rejection. The settings panel shows copyable DNS instructions and the registration deadline.
-
 ### Migration & Backward Compatibility — organization slug ownership (#9140)
 
 The directory migration adds a case-insensitive unique index for undeleted organization slugs. It keeps the oldest organization for each colliding slug, using organization ID to break timestamp ties. It suffixes the other slugs while respecting existing live slugs and same-tenant deleted rows. The repair runs in a transaction that blocks organization writes until the index is in place.
 
 Directory create, update, and default seeding continue to suffix unavailable slugs. Explicit CLI provisioning continues to return `ORG_SLUG_EXISTS` for an unavailable slug, including a reservation made after its initial check. Operators should confirm which organizations keep their URLs, update links for renamed organizations, and refresh domain-routing caches. Rolling back the index preserves the repaired slugs.
 
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 ### Migration & Backward Compatibility — bundled edge ports (#7833)
 
 The opt-in `starters/docker/compose.fullapp.traefik.yml` overlay resets the

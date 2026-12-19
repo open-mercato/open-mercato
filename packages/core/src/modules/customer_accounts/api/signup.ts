@@ -27,16 +27,7 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext'
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-<<<<<<< HEAD
-=======
 import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
-import { pendingSignup, signupExpiryCutoff } from '../lib/pendingSignup'
-import { provisionDefaultCustomerRoles } from '../lib/defaultCustomerRoles'
-import { organizationCustomerRoleSlug } from '../lib/customerRoleSlugs'
-import { runWithContainerWritePin } from '@open-mercato/shared/lib/encryption/writeKeyPin'
-import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeError'
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 
 const logger = createLogger('customer_accounts').child({ component: 'signup' })
 
@@ -112,20 +103,14 @@ export async function POST(req: Request) {
     throw error
   }
 
-<<<<<<< HEAD
   const container = await createRequestContainer()
+  await requireCustomerPortalEnabled(container, tenantId)
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const { translate } = await resolveTranslations()
 
   const orgRow = await findOrganizationInTenant(em, organizationId, tenantId)
-=======
-  const bootstrapContainer = await createRequestContainer()
-  await requireCustomerPortalEnabled(bootstrapContainer, tenantId)
-  const bootstrapEm = bootstrapContainer.resolve('em') as import('@mikro-orm/postgresql').EntityManager
-  const orgRow = await findOrganizationInTenant(bootstrapEm, organizationId, tenantId)
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
   if (!orgRow) {
     return NextResponse.json({ ok: false, error: 'Registration could not be completed' }, { status: 400 })
   }

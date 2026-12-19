@@ -3,12 +3,8 @@ import Link from 'next/link'
 import { PortalLayoutShell } from '@open-mercato/ui/portal/PortalLayoutShell'
 import { getCustomerAuthFromCookies } from '@open-mercato/core/modules/customer_accounts/lib/customerAuthServer'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-<<<<<<< HEAD
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-=======
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { resolvePortalOrganization } from '@open-mercato/core/modules/directory/lib/resolvePortalOrganization'
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -80,43 +76,6 @@ export default async function FrontendLayout({ children }: LayoutProps) {
   let customerAuthMatchesUrlOrg = false
 
   try {
-<<<<<<< HEAD
-    const container = await createRequestContainer()
-    const em = container.resolve('em') as EntityManager
-
-    const authOrg = customerAuth
-      ? await em.findOne(Organization, {
-          id: customerAuth.orgId,
-          slug: orgSlug,
-          deletedAt: null,
-        } as any)
-      : null
-    customerAuthMatchesUrlOrg = !!customerAuth
-      && !!authOrg
-      && String(authOrg.id) === customerAuth.orgId
-
-    const org = customerAuthMatchesUrlOrg
-      ? authOrg
-      : (!customerAuth || isPublic)
-        ? await em.findOne(Organization, { slug: orgSlug, deletedAt: null }, { populate: ['tenant'] })
-        : null
-
-    if (org) {
-      orgName = org.name
-      organizationId = String(org.id)
-      tenantId = customerAuthMatchesUrlOrg && customerAuth ? customerAuth.tenantId : getOrganizationTenantId(org)
-    }
-
-    if (customerAuth && !isPublic && !customerAuthMatchesUrlOrg) {
-      portalAccessDenied = true
-    }
-
-    if (!portalAccessDenied && tenantId) {
-      const featureTogglesService = container.resolve('featureTogglesService') as FeatureTogglesService
-      const result = await featureTogglesService.getBoolConfig('portal_enabled', tenantId)
-      if (result.ok && result.value === false) {
-        portalEnabled = false
-=======
     await runInOwnedRequestScope(async () => {
       const container = await createRequestContainer()
       const org = await resolvePortalOrganization(container, orgSlug, headerStore.get('host'))
@@ -128,25 +87,10 @@ export default async function FrontendLayout({ children }: LayoutProps) {
         orgName = org.name
         organizationId = org.id
         tenantId = org.tenantId
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
       }
-    }
 
-    if (!portalAccessDenied && customerAuthMatchesUrlOrg && customerAuth) {
-      const user = await em.findOne(CustomerUser, { id: customerAuth.sub } as any)
-      if (user) {
-        userName = user.displayName || customerAuth.email
-        userEmail = user.email || customerAuth.email
-      } else {
-        userName = customerAuth.displayName || customerAuth.email
-        userEmail = customerAuth.email
-      }
-<<<<<<< HEAD
-    }
-=======
-
-      if (!portalAccessDenied && tenantId) {
-        dateLocaleSettings = await resolveDateLocaleSettingsForScope(container, { tenantId })
+      if (customerAuth && !isPublic && !customerAuthMatchesUrlOrg) {
+        portalAccessDenied = true
       }
 
       if (!portalAccessDenied && tenantId) {
@@ -155,15 +99,6 @@ export default async function FrontendLayout({ children }: LayoutProps) {
         if (result.ok && result.value === false) {
           portalEnabled = false
         }
-      }
-
-      if (!portalAccessDenied && portalEnabled && tenantId) {
-        tenantBranding = await resolveTenantBranding(container, {
-          tenantId,
-          organizationId,
-          surface: 'portal',
-          host,
-        })
       }
 
       if (!portalAccessDenied && customerAuthMatchesUrlOrg && customerAuth) {
@@ -179,7 +114,6 @@ export default async function FrontendLayout({ children }: LayoutProps) {
         }
       }
     })
->>>>>>> 36a74be52c (fix(portal): enforce organization slug ownership and tenant portal access (#13028))
   } catch {
     if (customerAuth && !isPublic && !organizationId) {
       portalAccessDenied = true
