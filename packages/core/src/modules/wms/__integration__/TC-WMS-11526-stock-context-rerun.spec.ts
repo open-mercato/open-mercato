@@ -69,27 +69,33 @@ test('TC-WMS-11526: a reservation rerun refreshes stock on the open sales order'
     const initialReservations = await fetchReservations(request, token, reservationQuery)
     expect(initialReservations).toHaveLength(1)
     expect(toNumber(initialReservations[0]?.quantity)).toBe(3)
-    const reservationId = expectId(initialReservations[0]?.id, 'Initial order reservation')
-    await postAction(request, token, '/api/wms/inventory/release', { ...scope, reservationId, reason: 'Release for rerun' })
 
     await login(page, 'admin')
     await page.goto(`/backend/sales/orders/${orderId}`)
     await expect(page.getByText('WMS stock context', { exact: true })).toBeVisible()
+    const restoredQuantity = page.getByText('Reserved: 3', { exact: true })
+    await expect(restoredQuantity).toBeVisible()
+    const documentStart = await page.evaluate(() => performance.timeOrigin)
+    await page.getByRole('button', { name: 'Release', exact: true }).click()
+    const releaseDialog = page.getByRole('dialog', { name: 'Release reservation' })
+    await releaseDialog.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'Manual release', exact: true }).click()
+    await releaseDialog.getByRole('button', { name: 'Release reservation', exact: true }).click()
+    await expect(releaseDialog).toBeHidden()
     const releasedQuantity = page.getByText('Reserved: 0', { exact: true })
     await expect(releasedQuantity).toBeVisible()
-    const documentStart = await page.evaluate(() => performance.timeOrigin)
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart)
     if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
       await releasedQuantity.scrollIntoViewIfNeeded()
       await testInfo.attach('before-reservation-rerun', { body: await page.screenshot(), contentType: 'image/png' })
     }
 
     const rerunPath = `/api/wms/sales-orders/${orderId}/re-run-reservation`
-    const rerunResponse = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === rerunPath && response.request().method() === 'POST',
-    )
-    await page.getByRole('button', { name: 'Re-run reservation', exact: true }).click()
-    expect((await rerunResponse).ok(), 'Re-run the reservation from the stock panel').toBe(true)
-    const restoredQuantity = page.getByText('Reserved: 3', { exact: true })
+    const [rerunResponse] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === rerunPath && response.request().method() === 'POST'),
+      page.getByRole('button', { name: 'Re-run reservation', exact: true }).click(),
+    ])
+    expect(rerunResponse.ok(), 'Re-run the reservation from the stock panel').toBe(true)
     await expect(restoredQuantity).toBeVisible()
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart)
     if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
@@ -107,9 +113,15 @@ test('TC-WMS-11526: a reservation rerun refreshes stock on the open sales order'
         }
       }
     } finally {
-      if (assignmentPath) await apiRequest(request, 'DELETE', assignmentPath, { token, data: scope }).catch(() => undefined)
-      await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
-      await deleteInventoryImportFixtures(request, token, { productId, variantId, warehouseId, locationId })
+      try {
+        if (assignmentPath) await apiRequest(request, 'DELETE', assignmentPath, { token, data: scope })
+      } finally {
+        try {
+          await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
+        } finally {
+          await deleteInventoryImportFixtures(request, token, { productId, variantId, warehouseId, locationId })
+        }
+      }
     }
   }
 })
