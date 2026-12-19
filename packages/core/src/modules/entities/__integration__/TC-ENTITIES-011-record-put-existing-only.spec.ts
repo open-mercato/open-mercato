@@ -171,9 +171,10 @@ test.describe('TC-ENTITIES-011: record PUT updates existing, non-deleted records
         (response) => response.url().includes('/api/entities/records') && response.request().method() === 'PUT',
       );
       await page.getByRole('button', { name: 'Save' }).first().click();
-      expect((await saveResponse).status(), 'edit-form PUT refused with 404').toBe(404);
-
-      await expect(page.getByText('Record not found').first()).toBeVisible();
+      const refused = await saveResponse;
+      expect(refused.status(), 'stale edit-form PUT is refused by the version check').toBe(409);
+      expect(await refused.json()).toMatchObject({ code: 'optimistic_lock_conflict' });
+      await expect(page.getByTestId('record-conflict-banner')).toBeVisible();
       expect(new URL(page.url()).pathname, 'form stays on the edit page').toBe(editPath);
 
       for (const missingId of [recordId, randomUUID()]) {

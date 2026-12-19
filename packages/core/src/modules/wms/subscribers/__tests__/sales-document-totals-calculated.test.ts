@@ -14,9 +14,17 @@ it.each([
   { tenantId: 'another-tenant' },
   { organizationId: 'another-org' },
   { organizationId: null },
+  { tenantId: null },
+  { organizationId: undefined },
+  { tenantId: undefined },
   { databaseTenantInferred: true },
 ])('ignores totals without matching trusted event scope %j', async (override) => {
   await handleOrderTotals(payload, { resolve: jest.fn(), ...scope, ...override })
+  expect(reconcileInventoryForUpdatedOrder).not.toHaveBeenCalled()
+})
+
+it('does not trust a payload without an event scope', async () => {
+  await handleOrderTotals(payload, { resolve: jest.fn() })
   expect(reconcileInventoryForUpdatedOrder).not.toHaveBeenCalled()
 })
 

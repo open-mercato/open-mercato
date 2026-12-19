@@ -719,6 +719,7 @@ describe('sales.orders.lines.upsert_many', () => {
     expect(caught).toBeUndefined()
     const totalsEmissions = emitEvent.mock.calls.filter(([eventId]) => eventId === TOTALS_EVENT)
     expect(totalsEmissions).toHaveLength(1)
+    expect(totalsEmissions[0][2]).toEqual({ tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(totalsEmissions[0][1]).toMatchObject({
       documentKind: 'order',
       documentId: ORDER_ID,

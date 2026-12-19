@@ -12,8 +12,8 @@ export default async function handle(
 ) {
   if (payload.documentKind !== 'order' || !payload.documentId || !payload.tenantId || !payload.organizationId) return
   if (context.databaseTenantInferred) return
-  if ('tenantId' in context && context.tenantId !== payload.tenantId) return
-  if ('organizationId' in context && context.organizationId !== payload.organizationId) return
+  if (context.tenantId !== payload.tenantId) return
+  if (context.organizationId !== payload.organizationId) return
   await reconcileInventoryForUpdatedOrder({
     orderId: payload.documentId,
     tenantId: payload.tenantId,
