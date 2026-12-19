@@ -4,9 +4,9 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AssistedSellingThread } from '../data/entities'
-import { emitAssistedSellingEvent } from '../events'
 import {
   anonymizeAssistedSellingRepParticipants,
+  emitAssistedSellingThreadErased,
   eraseAssistedSellingThread,
   type AssistedSellingThreadScope,
 } from './retention'
@@ -72,19 +72,6 @@ function forkEm(ctx: AssistedSellingErasureSubscriberContext): EntityManager {
   return ctx.resolve<EntityManager>('em').fork()
 }
 
-async function emitErasedClose(scope: AssistedSellingThreadScope, threadId: string): Promise<void> {
-  try {
-    await emitAssistedSellingEvent(
-      'assisted_selling.thread.closed',
-      { threadId, tenantId: scope.tenantId, organizationId: scope.organizationId, reason: 'erased' },
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    )
-  } catch (error) {
-    logger.warn('[assisted_selling] failed to emit thread.closed after erasure', { threadId, err: error })
-    reportTelemetryError(error, { module: 'assisted_selling', code: 'assisted_selling.erased_thread_closed_emit_failed' })
-  }
-}
-
 async function eraseMatchingThreads(
   em: EntityManager,
   scope: AssistedSellingThreadScope,
@@ -101,7 +88,7 @@ async function eraseMatchingThreads(
   for (const thread of threads) {
     const result = await eraseAssistedSellingThread(em, scope, thread.id)
     if (result.erased) erased += 1
-    if (result.closedOpenThread) await emitErasedClose(scope, thread.id)
+    if (result.closedOpenThread) await emitAssistedSellingThreadErased(scope, thread.id)
   }
   return erased
 }

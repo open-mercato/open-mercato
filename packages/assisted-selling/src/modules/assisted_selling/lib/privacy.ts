@@ -1,12 +1,19 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   getLookupValuesByKind,
+  resolveEffectiveEraseMode,
   type PrivacyCountResult,
+  type PrivacyEraseBlocker,
+  type PrivacyEraseOptions,
+  type PrivacyEraseResult,
+  type PrivacyEraseTableBreakdown,
   type PrivacyExportResult,
   type PrivacyExportSection,
   type PrivacyHandler,
   type PrivacyLookup,
+  type PrivacyRecordRef,
   type PrivacyRequest,
+  type PrivacyRetainedEntry,
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
@@ -17,6 +24,13 @@ import {
   AssistedSellingProposal,
   AssistedSellingThread,
 } from '../data/entities'
+import {
+  anonymizeAssistedSellingRepParticipants,
+  emitAssistedSellingThreadErased,
+  eraseAssistedSellingThread,
+  findNamedRepParticipants,
+  type AssistedSellingThreadScope,
+} from './retention'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -28,6 +42,29 @@ const THREADS_SECTION = 'assisted_selling_threads'
 const PARTICIPANTS_SECTION = 'assisted_selling_participants'
 const MESSAGES_SECTION = 'assisted_selling_messages'
 const PROPOSALS_SECTION = 'assisted_selling_proposals'
+
+const THREAD_ENTITY = 'assisted_selling:assisted_selling_thread'
+const PARTICIPANT_ENTITY = 'assisted_selling:assisted_selling_participant'
+const MESSAGE_ENTITY = 'assisted_selling:assisted_selling_message'
+const PROPOSAL_ENTITY = 'assisted_selling:assisted_selling_proposal'
+
+function emptyEraseResult(): PrivacyEraseResult {
+  return {
+    deleted: 0,
+    anonymized: 0,
+    retained: [],
+    touched: [],
+    filesToDelete: [],
+    deletedRefs: [],
+    anonymizedRefs: [],
+    blockers: [],
+    tableBreakdown: [],
+  }
+}
+
+function recordRef(entityType: string, row: { id: string; organizationId?: string | null }): PrivacyRecordRef {
+  return { entityType, recordId: row.id, organizationId: row.organizationId ?? null }
+}
 
 function scopeWhere(scope: PrivacyScope): { tenantId: string; organizationId?: string } {
   return scope.organizationId
@@ -127,7 +164,7 @@ function groupByThread<Row extends { threadId: string }>(rows: Row[]): Map<strin
   return grouped
 }
 
-export function createAssistedSellingPrivacyHandler(em: EntityManager): PrivacyHandler {
+function createConversationQueries(em: EntityManager) {
   const findThreads = (scope: PrivacyScope, where: Record<string, unknown>) =>
     findWithDecryption(
       em,
@@ -176,6 +213,12 @@ export function createAssistedSellingPrivacyHandler(em: EntityManager): PrivacyH
     })
   }
 
+  return { findThreads, findParticipants, findMessages, findProposals, buyerThreads }
+}
+
+export function createAssistedSellingPrivacyHandler(em: EntityManager): PrivacyHandler {
+  const { findThreads, findParticipants, findMessages, findProposals, buyerThreads } = createConversationQueries(em)
+
   async function staffRows(scope: PrivacyScope, userId: string) {
     const participants = await findParticipants(scope, { actorType: 'rep', actorId: userId })
     const participantIds = participants.map((participant) => participant.id)
@@ -223,6 +266,127 @@ export function createAssistedSellingPrivacyHandler(em: EntityManager): PrivacyH
       { key: PROPOSALS_SECTION, records: proposals.map(exportProposal) },
     ]
     return { sections: sections.filter((section) => section.records.length > 0) }
+  }
+
+  type ClosedThread = AssistedSellingThreadScope & { threadId: string }
+
+  async function eraseBuyer(
+    ownerEm: EntityManager,
+    request: PrivacyRequest,
+    subject: PrivacySubject,
+    dryRun: boolean,
+    closedThreads: ClosedThread[],
+  ): Promise<PrivacyEraseResult> {
+    const queries = createConversationQueries(ownerEm)
+    const threads = await queries.buyerThreads(request.scope, subject)
+    if (threads.length === 0) return emptyEraseResult()
+    const threadIds = threads.map((thread) => thread.id)
+    const [participants, messages, proposals] = await Promise.all([
+      queries.findParticipants(request.scope, { threadId: { $in: threadIds } }),
+      queries.findMessages(request.scope, { threadId: { $in: threadIds } }),
+      queries.findProposals(request.scope, { threadId: { $in: threadIds } }),
+    ])
+    const reasonedProposals = proposals.filter((proposal) => Boolean(proposal.rejectionReason))
+    const deletedRefs = [
+      ...threads.map((row) => recordRef(THREAD_ENTITY, row)),
+      ...participants.map((row) => recordRef(PARTICIPANT_ENTITY, row)),
+      ...messages.map((row) => recordRef(MESSAGE_ENTITY, row)),
+    ]
+    const anonymizedRefs = reasonedProposals.map((row) => recordRef(PROPOSAL_ENTITY, row))
+    const tableBreakdown: PrivacyEraseTableBreakdown[] = [
+      { table: 'assisted_selling_threads', action: 'delete' as const, count: threads.length },
+      { table: 'assisted_selling_participants', action: 'delete' as const, count: participants.length },
+      { table: 'assisted_selling_messages', action: 'delete' as const, count: messages.length },
+      { table: 'assisted_selling_proposals', action: 'anonymize' as const, count: reasonedProposals.length },
+    ].filter((entry) => entry.count > 0)
+
+    if (!dryRun) {
+      for (const thread of threads) {
+        const scope = { tenantId: thread.tenantId, organizationId: thread.organizationId }
+        const result = await eraseAssistedSellingThread(ownerEm, scope, thread.id)
+        if (result.closedOpenThread) closedThreads.push({ ...scope, threadId: thread.id })
+      }
+    }
+    return {
+      deleted: deletedRefs.length,
+      anonymized: anonymizedRefs.length,
+      retained: [],
+      touched: [...deletedRefs, ...anonymizedRefs],
+      filesToDelete: [],
+      deletedRefs,
+      anonymizedRefs,
+      blockers: [],
+      tableBreakdown,
+    }
+  }
+
+  /**
+   * Spec §5.10: a staff subject's rep names are cleared. `assigned_actor_id` and the proposal
+   * author/approver ids stay for commission reporting, reported as retained references (blockers
+   * under strict `hard_delete`, none with `fallbackToAnonymize`).
+   */
+  async function eraseStaff(
+    ownerEm: EntityManager,
+    request: PrivacyRequest,
+    subject: PrivacySubject,
+    opts: PrivacyEraseOptions,
+  ): Promise<PrivacyEraseResult> {
+    const queries = createConversationQueries(ownerEm)
+    const [participants, assignedThreads, proposals] = await Promise.all([
+      findNamedRepParticipants(ownerEm, request.scope, subject.id),
+      queries.findThreads(request.scope, { assignedActorId: subject.id }),
+      queries.findProposals(request.scope, { $or: [{ authoredByActorId: subject.id }, { approvedByActorId: subject.id }] }),
+    ])
+    const retained: PrivacyRetainedEntry[] = [
+      { table: 'assisted_selling_threads', count: assignedThreads.length },
+      { table: 'assisted_selling_proposals', count: proposals.length },
+    ]
+      .filter((entry) => entry.count > 0)
+      .map((entry) => ({
+        ...entry,
+        reason: 'other_party' as const,
+        retainedUntil: null,
+        subject,
+        disposition: 'retained_personal_data' as const,
+        requiresRootRef: subject,
+      }))
+    const strictHardDelete = resolveEffectiveEraseMode(opts, 'delete') === 'hard_delete' && !opts.fallbackToAnonymize
+    const blockers: PrivacyEraseBlocker[] = strictHardDelete
+      ? retained.map(({ table, count }) => ({
+        table,
+        count,
+        reason: 'referential_integrity' as const,
+        canFallbackAnonymize: true,
+        subject,
+        requiresRootRef: subject,
+      }))
+      : []
+    const retainBreakdown: PrivacyEraseTableBreakdown[] = [
+      ...retained.map(({ table, count, reason }) => ({ table, count, reason, action: 'retain' as const })),
+      ...blockers.map(({ table, count, reason }) => ({ table, count, reason, action: 'blocked' as const })),
+    ]
+    if (blockers.length > 0) return { ...emptyEraseResult(), retained, blockers, tableBreakdown: retainBreakdown }
+
+    const anonymizedRefs = participants.map((row) => recordRef(PARTICIPANT_ENTITY, row))
+    if (!opts.dryRun && participants.length > 0) {
+      await anonymizeAssistedSellingRepParticipants(ownerEm, request.scope, subject.id)
+    }
+    return {
+      deleted: 0,
+      anonymized: anonymizedRefs.length,
+      retained,
+      touched: anonymizedRefs,
+      filesToDelete: [],
+      deletedRefs: [],
+      anonymizedRefs,
+      blockers: [],
+      tableBreakdown: [
+        ...(anonymizedRefs.length > 0
+          ? [{ table: 'assisted_selling_participants', action: 'anonymize' as const, count: anonymizedRefs.length }]
+          : []),
+        ...retainBreakdown,
+      ],
+    }
   }
 
   function requestSubject(request: PrivacyRequest): PrivacySubject | null {
@@ -299,6 +463,21 @@ export function createAssistedSellingPrivacyHandler(em: EntityManager): PrivacyH
       if (!subject) return { sections: [] }
       if (subject.kind === STAFF_USER_KIND) return staffExport(request.scope, subject.id)
       return buyerExport(request.scope, subject)
+    },
+
+    async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
+      const subject = requestSubject(request)
+      if (!subject) return emptyEraseResult()
+      const closedThreads: ClosedThread[] = []
+      const erase = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> => {
+        const ownerEm = ownerTx ?? em
+        if (subject.kind === STAFF_USER_KIND) return eraseStaff(ownerEm, request, subject, opts)
+        return eraseBuyer(ownerEm, request, subject, opts.dryRun, closedThreads)
+      }
+      const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
+      const result = withReceipt ? await withReceipt('erase', erase) : await erase()
+      for (const { threadId, ...scope } of closedThreads) await emitAssistedSellingThreadErased(scope, threadId)
+      return result
     },
   }
 }

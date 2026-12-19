@@ -1,11 +1,16 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   AssistedSellingMessage,
   AssistedSellingParticipant,
   AssistedSellingProposal,
   AssistedSellingThread,
 } from '../data/entities'
+import { emitAssistedSellingEvent } from '../events'
+
+const logger = createLogger('assisted_selling').child({ component: 'retention' })
 
 export type AssistedSellingThreadScope = { tenantId: string; organizationId: string }
 
@@ -50,6 +55,20 @@ export async function eraseAssistedSellingThread(
     await tx.nativeUpdate(AssistedSellingProposal, { ...where, threadId }, { rejectionReason: null, updatedAt: now })
     return { erased: true, closedOpenThread: closedOpen > 0 }
   })
+}
+
+/** Spec §6.8: emitted after the erase committed, only for a thread the erase moved from `open`. */
+export async function emitAssistedSellingThreadErased(scope: AssistedSellingThreadScope, threadId: string): Promise<void> {
+  try {
+    await emitAssistedSellingEvent(
+      'assisted_selling.thread.closed',
+      { threadId, tenantId: scope.tenantId, organizationId: scope.organizationId, reason: 'erased' },
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
+  } catch (error) {
+    logger.warn('[assisted_selling] failed to emit thread.closed after erasure', { threadId, err: error })
+    reportTelemetryError(error, { module: 'assisted_selling', code: 'assisted_selling.erased_thread_closed_emit_failed' })
+  }
 }
 
 /**

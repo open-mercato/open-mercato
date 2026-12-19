@@ -20,8 +20,8 @@
 | 2 | 2.2 | Three persistent erasure subscribers under the trusted scope rule | inline | done | 5e748352c7 |
 | 2 | 2.3 | Idle-close and retention sweepers with their workers | inline | done | ea788d5843 |
 | 2 | 2.4 | Best-effort schedule registration in seedDefaults and onOrganizationCreated | inline | done | 143ab2c3ac |
-| 2 | 2.5 | Upgrade action assisted_selling.register-schedules with five locales | inline | done | 14c307e84d |
-| 2 | 2.6 | Privacy class erasure through the erase routine | inline | todo | — |
+| 2 | 2.5 | Upgrade action assisted_selling.register-schedules with five locales | inline | done | 67d68e762e |
+| 2 | 2.6 | Privacy class erasure through the erase routine | inline | done | 12fddc7702 |
 | 3 | 3.1 | Playwright TC-ASSIST-004 erasure triggers | inline | todo | — |
 | 3 | 3.2 | Playwright TC-ASSIST-005 schedules and upgrade action | inline | todo | — |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-retention-erasure | inline | todo | — |
