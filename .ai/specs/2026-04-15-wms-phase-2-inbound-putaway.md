@@ -284,6 +284,7 @@ Member routes:
   "qcStatus": "passed"
 }
 ```
+- A QC-failed receipt requires a non-blank `rejectionReason`; without one the route returns 400 `rejection_reason_required`.
 - Both QC outcomes require absolute `targetReceivedQty`. Clients may identify a batch with `idempotencyKey` and reuse that ID if a response is lost. Each line retains its last 32 committed IDs. A recorded ID always replays the original attempt, even if a retry sends a higher target. Use a new ID for a new batch.
 - Response:
 ```json
@@ -590,6 +591,10 @@ None.
 - See pre-implement analysis: `.ai/specs/analysis/ANALYSIS-2026-08-12-wms-phase-2-inbound-putaway.md`
 
 ## Changelog
+
+### 2026-12-20 (rev 51) — QC-fail rejection reason
+
+- ASN receive and scan receive require a non-blank `rejectionReason` for QC-failed receipts, matching the receive dialog. Covered by `TC-WMS-ASN-QCFAIL-002` and the validator unit tests.
 
 ### 2026-12-18 (rev 50) — ASN receiving and putaway QA corrections
 

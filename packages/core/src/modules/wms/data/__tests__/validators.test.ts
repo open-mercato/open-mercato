@@ -269,6 +269,7 @@ describe('wms validator rules', () => {
       receivedQty: 4,
       performedBy: '99999999-9999-4999-8999-999999999999',
       targetStagingLocationId: '66666666-6666-4666-8666-666666666666',
+      rejectionReason: 'Damaged carton',
     }
     for (const qcStatus of ['passed', 'failed'] as const) {
       const missingTarget = asnReceiveLineSchema.safeParse({ ...base, qcStatus })

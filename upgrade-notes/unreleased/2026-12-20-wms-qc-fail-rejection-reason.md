@@ -1,3 +1,7 @@
+---
+spec: .ai/specs/2026-04-15-wms-phase-2-inbound-putaway.md
+---
+
 ## WMS QC-failed ASN receipts require a rejection reason
 
 No database migration.
