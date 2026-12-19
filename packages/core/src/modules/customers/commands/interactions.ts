@@ -163,7 +163,7 @@ async function ensureInteractionMutationAccess(
   const currentUserId = ctx.auth?.isApiKey ? null : ctx.auth?.sub ?? null
   const personEntityId = 'entityId' in interaction
     ? interaction.entityId
-    : typeof interaction.entity === 'string' ? interaction.entity : interaction.entity.id
+    : typeof interaction.entity === 'string' ? interaction.entity : interaction.entity?.id ?? null
   const visibility = {
     interactionType: interaction.interactionType,
     visibility: interaction.visibility,
