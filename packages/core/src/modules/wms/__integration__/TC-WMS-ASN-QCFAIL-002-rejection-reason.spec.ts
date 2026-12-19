@@ -118,6 +118,13 @@ test.describe('TC-WMS-ASN-QCFAIL-002: QC-fail receipt requires a rejection reaso
       expect(missingReason.status()).toBe(400)
       expectRejectionReasonIssue(await readJsonSafe<ValidationErrorBody>(missingReason))
 
+      const blankReason = await apiRequest(request, 'POST', `/api/wms/asns/${asnId}/receive`, {
+        token: adminToken,
+        data: { ...failedReceipt, rejectionReason: '   ' },
+      })
+      expect(blankReason.status()).toBe(400)
+      expectRejectionReasonIssue(await readJsonSafe<ValidationErrorBody>(blankReason))
+
       const scanMissingReason = await apiRequest(request, 'POST', '/api/wms/scan/receive', {
         token: adminToken,
         data: { ...failedReceipt, asnId, locationCode: `NOLOC-${suffix}` },
