@@ -61,7 +61,7 @@ test.describe('TC-AGENT-5979: Agent Orchestrator Polish residual labels', () => 
       await expect(page.locator('main').getByText('Token usage', { exact: true })).toHaveCount(0)
       await expect(page.locator('main').getByText('Result kind', { exact: true })).toHaveCount(0)
     } finally {
-      await context.addCookies([{ name: 'locale', value: 'en', url: origin }])
+      await context.addCookies([{ name: 'locale', value: 'en', url: origin }]).catch(() => {})
     }
   })
 })

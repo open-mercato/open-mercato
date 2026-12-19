@@ -597,6 +597,9 @@ export default function TimeTrackingEntriesPage() {
 
   React.useEffect(() => {
     void loadEntries()
+    return () => {
+      loadSeqRef.current += 1
+    }
   }, [loadEntries, scopeVersion, reloadToken])
 
   React.useEffect(() => {

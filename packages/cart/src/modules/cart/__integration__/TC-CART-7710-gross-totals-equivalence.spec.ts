@@ -200,10 +200,11 @@ test.describe('TC-CART-7710: gross-mode cart totals match backoffice order witho
       });
       expect(applyPromo.status, applyPromo.text).toBe(200);
       const discountedBody = applyPromo.body as {
-        cart: { totals: { subtotalGrossAmount: number; grandTotalGrossAmount: number } };
+        cart: { totals: { subtotalGrossAmount: number; grandTotalGrossAmount: number; discountTotalAmount: number } };
       };
-      expect(discountedBody.cart.totals.subtotalGrossAmount).toBe(100);
+      expect(discountedBody.cart.totals.subtotalGrossAmount).toBe(90);
       expect(discountedBody.cart.totals.grandTotalGrossAmount).toBe(90);
+      expect(discountedBody.cart.totals.discountTotalAmount).toBe(8.1301);
     } finally {
       await deleteIfExists(request, adminToken, PROMOTIONS_PATH, promotionId);
       await deleteIfExists(request, adminToken, CODES_PATH, codeId);

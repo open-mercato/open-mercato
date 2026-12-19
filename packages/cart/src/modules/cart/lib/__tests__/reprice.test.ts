@@ -501,8 +501,8 @@ describe('buildRecomputeCartTotalsPhase', () => {
       taxRate: '23',
     })
     const container = {
-      resolve: (token: string): any => {
-        if (token === 'salesCalculationService') return realSalesCalc
+      resolve: <T = unknown>(token: string): T => {
+        if (token === 'salesCalculationService') return realSalesCalc as T
         throw new Error(`Unexpected DI token: ${token}`)
       },
     }
