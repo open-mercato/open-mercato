@@ -1,4 +1,7 @@
 {
+  "customers.deals.kanban.filter.fromLabel": "부터",
+  "customers.deals.kanban.filter.dateRange.applied": "범위 설정됨",
+  "customers.deals.kanban.filter.closeDate": "마감일",
   "audit_logs.resource_kind.customers.activity": "활동",
   "audit_logs.resource_kind.customers.address": "주소",
   "audit_logs.resource_kind.customers.comment": "댓글",

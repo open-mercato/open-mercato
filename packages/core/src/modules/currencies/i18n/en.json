@@ -1,4 +1,5 @@
 {
+  "currencies.errors.codeChangeHasRates": "This currency's code can't be changed while active exchange rates use it. Delete or deactivate those exchange rates first.",
   "audit_logs.resource_kind.currencies.exchange_rate": "Exchange Rate",
   "currencies.audit.create": "Create currency",
   "currencies.audit.delete": "Delete currency",

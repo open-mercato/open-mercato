@@ -1,4 +1,7 @@
 {
+  "customers.deals.kanban.filter.fromLabel": "Desde",
+  "customers.deals.kanban.filter.dateRange.applied": "Rango establecido",
+  "customers.deals.kanban.filter.closeDate": "Cierre",
   "audit_logs.resource_kind.customers.activity": "Actividad",
   "audit_logs.resource_kind.customers.address": "Dirección",
   "audit_logs.resource_kind.customers.comment": "Comentario",
@@ -1301,7 +1304,7 @@
   "customers.deals.kanban.filter.aria.chip": "Filter by {label}",
   "customers.deals.kanban.filter.cancel": "Cancel",
   "customers.deals.kanban.filter.clear": "Clear",
-  "customers.deals.kanban.filter.close": "Close",
+  "customers.deals.kanban.filter.close": "Cerrar",
   "customers.deals.kanban.filter.close.title": "Filter · Expected close",
   "customers.deals.kanban.filter.companies": "Companies",
   "customers.deals.kanban.filter.from": "From {date}",

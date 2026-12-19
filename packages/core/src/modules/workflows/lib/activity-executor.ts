@@ -562,6 +562,8 @@ export async function enqueueConditionCheckJob(params: {
 // Main Activity Execution Functions
 // ============================================================================
 
+class CallApiRefusalError extends Error {}
+
 /**
  * Execute a single activity with retry logic and timeout
  *
@@ -622,7 +624,7 @@ export async function executeActivity(
       // A dry-run refusal is not a failure — nothing was attempted — so retrying
       // it would only re-log the same refusal N times before reaching the same
       // answer.
-      if (isDryRunRefusal(error)) break
+      if (isDryRunRefusal(error) || error instanceof CallApiRefusalError) break
 
       // Log activity retry attempt with context
       if (attempt < retryPolicy.maxAttempts - 1) {
@@ -1726,7 +1728,7 @@ export async function executeCallApi(
   const resolvedRoleIds = await resolveCallApiRoleIds(apiKeyEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
-    throw new Error(
+    throw new CallApiRefusalError(
       `[CALL_API] Refusing to execute CALL_API for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user roles could be resolved from the workflow instance or definition. ` +
       `CALL_API activities must run under the identity of the user who triggered them.`
@@ -1785,7 +1787,7 @@ export async function executeCallApi(
       // Validate tenant match (security check)
       if (validateTenantMatch && responseBody && typeof responseBody === 'object') {
         if (responseBody.tenantId && responseBody.tenantId !== context.workflowInstance.tenantId) {
-          throw new Error(
+          throw new CallApiRefusalError(
             `Tenant ID mismatch: workflow expects ${context.workflowInstance.tenantId} but API returned ${responseBody.tenantId}`
           )
         }
@@ -2030,6 +2032,12 @@ function resolveInterpolationBaseValue(
   if (path.startsWith('workflow.') && workflowInstance) {
     const workflowKey = path.substring('workflow.'.length)
     switch (workflowKey) {
+      case 'initiatedBy': {
+        const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
+          ? workflowInstance.metadata.initiatedBy.trim()
+          : ''
+        return { status: 'resolved', value: initiator.startsWith('trigger:') || initiator.startsWith('api_key:') ? '' : initiator }
+      }
       case 'instanceId':
         return { status: 'resolved', value: workflowInstance.id }
       case 'tenantId':

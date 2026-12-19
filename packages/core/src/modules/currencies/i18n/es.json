@@ -1,4 +1,5 @@
 {
+  "currencies.errors.codeChangeHasRates": "No se puede cambiar el código de esta moneda mientras haya tipos de cambio activos que lo usen. Elimine o desactive primero esos tipos de cambio.",
   "audit_logs.resource_kind.currencies.exchange_rate": "Tipo de cambio",
   "currencies.audit.create": "Crear moneda",
   "currencies.audit.delete": "Eliminar moneda",

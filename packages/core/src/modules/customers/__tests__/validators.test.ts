@@ -4,6 +4,8 @@ import {
   interactionUpdateSchema,
   personUpdateSchema,
   companyUpdateSchema,
+  tagCreateSchema,
+  tagUpdateSchema,
 } from '../data/validators'
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111'
@@ -450,5 +452,26 @@ describe('company clearable plain-text & revenue update fields (#3050)', () => {
       expect('annualRevenue' in result.data).toBe(false)
       expect('description' in result.data).toBe(false)
     }
+  })
+})
+describe('tag clearable nullable fields (TC-CRM-100)', () => {
+  const tagBase = { organizationId: ORG_ID, tenantId: TENANT_ID, slug: 'vip', label: 'VIP' }
+
+  it('tagCreateSchema accepts null for description and color', () => {
+    const parsed = tagCreateSchema.parse({ ...tagBase, description: null, color: null })
+    expect(parsed.description).toBeNull()
+    expect(parsed.color).toBeNull()
+  })
+
+  it('tagUpdateSchema accepts null for description and color so they can be cleared', () => {
+    const parsed = tagUpdateSchema.parse({ id: ENTITY_ID, description: null, color: null })
+    expect(parsed.description).toBeNull()
+    expect(parsed.color).toBeNull()
+  })
+
+  it('tagUpdateSchema leaves omitted description and color undefined', () => {
+    const parsed = tagUpdateSchema.parse({ id: ENTITY_ID, label: 'VIP' })
+    expect('description' in parsed).toBe(false)
+    expect('color' in parsed).toBe(false)
   })
 })

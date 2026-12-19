@@ -3718,8 +3718,9 @@ export default function SalesDocumentDetailPage({
     [canEditNumber, kind, record, t, updateDocument]
   )
 
+  const quoteCanceled = record?.status === 'canceled' || record?.status === 'cancelled'
   const handleConvert = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || quoteCanceled) return
     setConverting(true)
     try {
       await runMutationWithContext(async () => {
@@ -3747,7 +3748,7 @@ export default function SalesDocumentDetailPage({
     } finally {
       setConverting(false)
     }
-  }, [kind, record, router, runMutationWithContext, t])
+  }, [quoteCanceled, kind, record, router, runMutationWithContext, t])
 
   const handleSendQuote = React.useCallback(async () => {
     if (!record || kind !== 'quote') return
@@ -4679,7 +4680,7 @@ export default function SalesDocumentDetailPage({
             </Badge>
           ) : undefined}
           menuActions={kind === 'quote' ? ([
-            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting, loading: converting },
+            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting || quoteCanceled, loading: converting },
             { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => setSendOpen(true), disabled: !contactEmail || sending, loading: sending },
           ] satisfies ActionItem[]) : undefined}
           onDelete={() => void handleDelete()}

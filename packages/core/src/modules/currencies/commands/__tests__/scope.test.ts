@@ -19,6 +19,7 @@ const FOREIGN_TENANT = '44444444-4444-4444-8444-444444444444'
 const RECORD_ID = '55555555-5555-4555-8555-555555555555'
 
 type RegisteredCommand = {
+  undo: (args: unknown) => Promise<unknown>
   execute: (input: Record<string, unknown>, ctx: ReturnType<typeof buildCtx>['ctx']) => Promise<unknown>
   prepare?: (input: Record<string, unknown>, ctx: ReturnType<typeof buildCtx>['ctx']) => Promise<unknown>
 }
@@ -420,5 +421,41 @@ describe('currency command tenant and organization scope', () => {
     await expect(command.execute({ id: RECORD_ID, name: 'Changed' }, ctx)).resolves.toEqual({
       currencyId: RECORD_ID,
     })
+  })
+})
+
+describe('currency codes referenced by active rates', () => {
+  const scope = { tenantId: ACTOR_TENANT, organizationId: ACTOR_ORG }
+  const rate = { ...scope, id: RECORD_ID, fromCurrencyCode: 'USD', toCurrencyCode: 'EUR', isActive: false }
+
+  beforeEach(() => { registerCommand.mockClear() })
+
+  it('refuses to rename a currency when either side of an active rate uses its code', async () => {
+    const em = buildEm({ ...scope, id: RECORD_ID, code: 'USD' })
+    em.count.mockResolvedValue(1)
+    const { ctx } = buildCtx(em)
+    const command = loadCommand('currencies', 'currencies.currencies.update')
+    await expect(command.execute({ id: RECORD_ID, code: 'CAD' }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(em.count).toHaveBeenCalledWith(expect.anything(), {
+      ...scope, isActive: true, deletedAt: null, $or: [{ fromCurrencyCode: 'USD' }, { toCurrencyCode: 'USD' }],
+    })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('checks both codes when only isActive is patched', async () => {
+    const em = buildEm({ ...rate })
+    const { ctx } = buildCtx(em)
+    const command = loadCommand('exchange-rates', 'currencies.exchange_rates.update')
+    await expect(command.execute({ id: RECORD_ID, isActive: true }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it.each(['update', 'delete'])('checks codes before undoing rate %s', async (action) => {
+    const em = buildEm({ ...rate })
+    const { ctx } = buildCtx(em)
+    const command = loadCommand('exchange-rates', `currencies.exchange_rates.${action}`)
+    const before = { ...rate, isActive: true }
+    await expect(command.undo({ ctx, logEntry: { commandPayload: { undo: { before } } } })).rejects.toMatchObject({ status: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

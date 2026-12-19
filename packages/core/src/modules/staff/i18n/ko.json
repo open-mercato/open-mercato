@@ -1,4 +1,5 @@
 {
+  "staff.timesheets.errors.segmentEndBeforeStart": "구간은 시작하기 전에 끝날 수 없습니다.",
   "audit_logs.resource_kind.staff.leave_request": "휴가 신청",
   "audit_logs.resource_kind.staff.teamMemberTagAssignment": "태그",
   "audit_logs.resource_kind.staff.team_member_activity": "활동",

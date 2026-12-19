@@ -1,4 +1,12 @@
 {
+  "wms.backend.inventory.cycleCount.form.serial": "일련번호",
+  "wms.validation.inventoryProfile.variantProductMismatch": "선택한 변형이 선택한 제품에 속하지 않습니다.",
+  "wms.backend.sku.distribution.status.empty": "비어 있음",
+  "wms.backend.sku.distribution.filters.showEmpty": "빈 항목 표시",
+  "wms.backend.sku.distribution.filters.hideEmpty": "빈 항목 숨기기",
+  "wms.backend.inventory.balances.filter.showEmpty": "빈 항목 표시",
+  "wms.backend.inventory.balances.filter.hideEmpty": "빈 항목 숨기기",
+  "wms.backend.inventory.balances.empty.descriptionEmptyHidden": "재고가 있는 잔고가 없습니다. 비워진 잔고를 포함하려면 \"빈 항목 표시\"를 선택하세요.",
   "notifications.categories.wms": "창고",
   "search.entityType.wms.inventory_lot": "재고 로트",
   "search.entityType.wms.product_inventory_profile": "재고 프로필",

@@ -1,4 +1,12 @@
 {
+  "wms.backend.inventory.cycleCount.form.serial": "Número de serie",
+  "wms.validation.inventoryProfile.variantProductMismatch": "La variante seleccionada no pertenece al producto seleccionado.",
+  "wms.backend.sku.distribution.status.empty": "Vacío",
+  "wms.backend.sku.distribution.filters.showEmpty": "Mostrar vacíos",
+  "wms.backend.sku.distribution.filters.hideEmpty": "Ocultar vacíos",
+  "wms.backend.inventory.balances.filter.showEmpty": "Mostrar vacíos",
+  "wms.backend.inventory.balances.filter.hideEmpty": "Ocultar vacíos",
+  "wms.backend.inventory.balances.empty.descriptionEmptyHidden": "No hay saldos con existencias. Elija «Mostrar vacíos» para incluir los saldos vaciados.",
   "notifications.categories.wms": "Almacén",
   "search.entityType.wms.inventory_lot": "Lote de inventario",
   "search.entityType.wms.product_inventory_profile": "Perfil de inventario",

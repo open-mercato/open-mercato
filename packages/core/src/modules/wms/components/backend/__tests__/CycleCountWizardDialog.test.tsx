@@ -1,8 +1,10 @@
 /**
  * @jest-environment jsdom
  */
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fetchBalanceOnHand } from '../inventoryMutationLoaders'
 import { CycleCountWizardDialog } from '../CycleCountWizardDialog'
 
 const UUID_WAREHOUSE = '11111111-1111-4111-8111-111111111111'
@@ -16,7 +18,7 @@ const UUID_LOCATION = '55555555-5555-4555-8555-555555555555'
 // context value is) — a fresh arrow function on every call previously caused
 // effects keyed on `t` to re-fire every render, masking the actual bug this
 // suite targets behind an unrelated infinite-loop test artifact.
-const mockT = (_key: string, fallback: string) => fallback ?? _key
+const mockT = (_key: string, fallback: string, values?: { delta?: string }) => values?.delta ? fallback.replace('{delta}', values.delta) : fallback ?? _key
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockT,
 }))
@@ -213,6 +215,23 @@ describe('CycleCountWizardDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     for (const key of Object.keys(mockComboboxCaptures)) delete mockComboboxCaptures[key]
+  })
+
+  it('announces the server adjustment when the balance changed after review', async () => {
+    await advanceToCountingStep()
+    mockRunMutation.mockResolvedValueOnce({ adjustmentDelta: '37' })
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Commit & count next' }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(expect.stringContaining('+37'), 'success'))
+  })
+
+  it('looks up the counted serial in the selected location', async () => {
+    await advanceToCountingStep()
+    const field = screen.getByLabelText('Serial number')
+    fireEvent.change(field, { target: { value: 'SN-1' } })
+    await waitFor(() => expect(fetchBalanceOnHand).toHaveBeenLastCalledWith(expect.objectContaining({
+      serialNumber: 'SN-1', locationId: UUID_LOCATION, catalogVariantId: UUID_VARIANT_1,
+    })))
   })
 
   it('reaches the counting step with variant and location scoped', async () => {

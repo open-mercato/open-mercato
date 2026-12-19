@@ -1,4 +1,7 @@
 {
+  "customers.deals.kanban.filter.fromLabel": "Von",
+  "customers.deals.kanban.filter.dateRange.applied": "Zeitraum festgelegt",
+  "customers.deals.kanban.filter.closeDate": "Abschluss",
   "audit_logs.resource_kind.customers.activity": "Aktivität",
   "audit_logs.resource_kind.customers.address": "Adresse",
   "audit_logs.resource_kind.customers.comment": "Kommentar",
@@ -1301,7 +1304,7 @@
   "customers.deals.kanban.filter.aria.chip": "Filter by {label}",
   "customers.deals.kanban.filter.cancel": "Cancel",
   "customers.deals.kanban.filter.clear": "Clear",
-  "customers.deals.kanban.filter.close": "Close",
+  "customers.deals.kanban.filter.close": "Schließen",
   "customers.deals.kanban.filter.close.title": "Filter · Expected close",
   "customers.deals.kanban.filter.companies": "Companies",
   "customers.deals.kanban.filter.from": "From {date}",

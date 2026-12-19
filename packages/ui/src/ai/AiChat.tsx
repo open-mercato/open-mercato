@@ -1429,7 +1429,7 @@ export function AiChat({
 
   const handleSendMessage = React.useCallback(
     (text: string) => {
-      if (!text.trim() || isBusy) return
+      if (!text.trim() || isBusy || chat.isOwner === false || chat.isHydratingOwnership) return
       // Block send while any attachment is still uploading. Without this guard
       // the message would ship with an empty attachmentIds list (the chip is
       // visible but the server hasn't returned an id yet), the model would
@@ -1721,7 +1721,7 @@ export function AiChat({
         </div>
       ) : null}
       <form
-        className={cn('flex min-w-0 flex-col gap-2', chat.isOwner === false && 'hidden')}
+        className={cn('flex min-w-0 flex-col gap-2', (chat.isOwner === false || chat.isHydratingOwnership) && 'hidden')}
         onSubmit={(event) => {
           event.preventDefault()
           handleSubmit()

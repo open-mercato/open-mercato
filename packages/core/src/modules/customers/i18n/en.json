@@ -1,4 +1,7 @@
 {
+  "customers.deals.kanban.filter.fromLabel": "From",
+  "customers.deals.kanban.filter.dateRange.applied": "Range set",
+  "customers.deals.kanban.filter.closeDate": "Close",
   "audit_logs.resource_kind.customers.activity": "Activity",
   "audit_logs.resource_kind.customers.address": "Address",
   "audit_logs.resource_kind.customers.comment": "Comment",

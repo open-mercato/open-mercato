@@ -49,6 +49,7 @@ const BALANCE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 function createEm() {
   const em = {
+    getConnection: () => ({ execute: jest.fn(async () => []) }),
     findOne: jest.fn(),
     create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => ({
       id: 'generated-id',

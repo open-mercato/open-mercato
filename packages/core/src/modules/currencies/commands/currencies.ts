@@ -209,6 +209,20 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, { currencyId: s
   }),
 }
 
+async function ensureCodeCanChange(em: EntityManager, record: Currency) {
+  const count = await em.count(ExchangeRate, {
+    organizationId: record.organizationId,
+    tenantId: record.tenantId,
+    deletedAt: null,
+    isActive: true,
+    $or: [{ fromCurrencyCode: record.code }, { toCurrencyCode: record.code }],
+  })
+  if (count > 0) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, { error: translate('currencies.errors.codeChangeHasRates', "This currency's code can't be changed while active exchange rates use it. Delete or deactivate those exchange rates first.") })
+  }
+}
+
 const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, { currencyId: string }> = {
   id: 'currencies.currencies.update',
   async prepare(input, ctx) {
@@ -233,6 +247,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, { currencyId: s
 
     // Check code uniqueness if changing code
     if (parsed.code && parsed.code !== record.code) {
+      await ensureCodeCanChange(em, record)
       const existing = await em.findOne(Currency, {
         code: parsed.code,
         organizationId: record.organizationId,
@@ -326,8 +341,10 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, { currencyId: s
     const before = payload?.before ?? null
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(Currency, { id: before.id })
+    const record = await em.findOne(Currency, buildCurrencyCommandWhere<Currency>(ctx, { id: before.id }))
     if (!record) return
+    ensureCurrencyCommandScope(ctx, record)
+    if (before.code !== record.code) await ensureCodeCanChange(em, record)
     Object.assign(record, {
       code: before.code,
       name: before.name,

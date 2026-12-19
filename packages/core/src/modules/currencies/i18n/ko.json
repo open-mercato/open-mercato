@@ -1,4 +1,5 @@
 {
+  "currencies.errors.codeChangeHasRates": "활성 환율이 이 통화의 코드를 사용하는 동안에는 코드를 변경할 수 없습니다. 먼저 해당 환율을 삭제하거나 비활성화하세요.",
   "audit_logs.resource_kind.currencies.exchange_rate": "환율",
   "currencies.audit.create": "통화 생성",
   "currencies.audit.delete": "통화 삭제",

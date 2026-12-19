@@ -1,4 +1,12 @@
 {
+  "wms.backend.inventory.cycleCount.form.serial": "Seriennummer",
+  "wms.validation.inventoryProfile.variantProductMismatch": "Die ausgewählte Variante gehört nicht zum ausgewählten Produkt.",
+  "wms.backend.sku.distribution.status.empty": "Leer",
+  "wms.backend.sku.distribution.filters.showEmpty": "Leere anzeigen",
+  "wms.backend.sku.distribution.filters.hideEmpty": "Leere ausblenden",
+  "wms.backend.inventory.balances.filter.showEmpty": "Leere anzeigen",
+  "wms.backend.inventory.balances.filter.hideEmpty": "Leere ausblenden",
+  "wms.backend.inventory.balances.empty.descriptionEmptyHidden": "Keine Bestände mit Menge. Wählen Sie „Leere anzeigen“, um geleerte Bestände einzubeziehen.",
   "notifications.categories.wms": "Lager",
   "search.entityType.wms.inventory_lot": "Lagerbestand",
   "search.entityType.wms.product_inventory_profile": "Bestandsprofil",

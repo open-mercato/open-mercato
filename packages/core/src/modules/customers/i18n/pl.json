@@ -1,4 +1,7 @@
 {
+  "customers.deals.kanban.filter.fromLabel": "Od",
+  "customers.deals.kanban.filter.dateRange.applied": "Zakres ustawiony",
+  "customers.deals.kanban.filter.closeDate": "Zamknięcie",
   "audit_logs.resource_kind.customers.activity": "Aktywność",
   "audit_logs.resource_kind.customers.address": "Adres",
   "audit_logs.resource_kind.customers.comment": "Komentarz",
@@ -1301,7 +1304,7 @@
   "customers.deals.kanban.filter.aria.chip": "Filtruj po: {label}",
   "customers.deals.kanban.filter.cancel": "Anuluj",
   "customers.deals.kanban.filter.clear": "Wyczyść",
-  "customers.deals.kanban.filter.close": "Zamknięcie",
+  "customers.deals.kanban.filter.close": "Zamknij",
   "customers.deals.kanban.filter.close.title": "Filtr · Planowane zamknięcie",
   "customers.deals.kanban.filter.companies": "Firmy",
   "customers.deals.kanban.filter.from": "Od {date}",

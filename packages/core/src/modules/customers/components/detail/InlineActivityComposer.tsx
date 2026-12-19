@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { resolveTaskTitle } from './taskTitle'
 import { SquarePen, Calendar, Check, ChevronDown, ChevronUp } from 'lucide-react'
 import { z } from 'zod'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -126,6 +127,7 @@ export function InlineActivityComposer({
         dealId,
         interactionType: selectedType,
         body: description.trim(),
+        ...(selectedType === 'task' ? { title: resolveTaskTitle(null, description) } : {}),
         status: scheduledAt ? 'planned' : 'done',
         occurredAt: scheduledAt ? null : new Date(occurredAt).toISOString(),
         scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,

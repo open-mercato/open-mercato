@@ -1,6 +1,7 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
+import { assertTenantEncryptionKeyConfigured, DEV_SERVER_CHILD_ENV } from '@open-mercato/shared/lib/encryption/keyRequirement'
 import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
@@ -2288,6 +2289,7 @@ export async function run(argv = process.argv) {
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -2490,6 +2492,8 @@ export async function run(argv = process.argv) {
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
           const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
           const runtimeEnv = buildServerProcessEnvironment(process.env)
+          delete runtimeEnv[DEV_SERVER_CHILD_ENV]
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
           // runs no events worker, keeping process.env and runtimeEnv in sync.
@@ -2566,7 +2570,9 @@ export async function run(argv = process.argv) {
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const hostname = runtimeEnv.OM_SERVER_HOSTNAME?.trim()
+            const nextArgs = hostname ? [nextBin, 'start', '--hostname', hostname] : [nextBin, 'start']
+            const nextProcess = spawn('node', nextArgs, {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
@@ -2739,6 +2745,9 @@ export async function run(argv = process.argv) {
   const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
   console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
   try {
+    if (['queue:worker', 'scheduler:start', 'search:worker', 'ai_assistant:mcp:serve', 'ai_assistant:mcp:serve-http', 'workflows:start-worker', 'channel_discord:start-gateway'].includes(`${modName}:${cmdName}`) && !rest.some(arg => arg === '--help' || arg === '-h')) {
+      assertTenantEncryptionKeyConfigured()
+    }
     await cmd.run(rest)
     if (modName !== 'deploy' || cmdName !== 'railway') {
       const ms = Date.now() - started

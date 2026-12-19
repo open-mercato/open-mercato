@@ -249,3 +249,14 @@ describe('loadLotOptionsForBalanceLocation', () => {
     expect(mockApiCall).not.toHaveBeenCalled()
   })
 })
+
+it('loads the on-hand quantity of the requested serial only', async () => {
+  mockApiCall.mockResolvedValue({
+    ok: true, result: { items: [{ quantity_on_hand: 12 }, { serial_number: 'SN-1', quantity_on_hand: 1 }] },
+  } as never)
+  const quantity = await fetchBalanceOnHand({
+    warehouseId: 'wh', locationId: 'loc', catalogVariantId: 'variant', serialNumber: ' SN-1 ',
+  })
+  expect(quantity).toBe(1)
+  expect(mockApiCall.mock.calls.at(-1)?.[0]).toContain('serialNumber=SN-1')
+})

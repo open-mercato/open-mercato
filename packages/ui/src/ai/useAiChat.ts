@@ -161,6 +161,7 @@ export interface UseAiChatResult {
    * `false` for shared participants (read-only view), `null` while unresolved.
    */
   isOwner: boolean | null
+  isHydratingOwnership: boolean
   sendMessage: (input: string, files?: AiChatMessageFile[]) => Promise<void>
   cancel: () => void
   reset: () => void
@@ -942,13 +943,16 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
 
     async function hydrateFromServer(): Promise<void> {
       const transcriptResult = await loadAiServerTranscript(effectiveConversationId, { limit: 100 })
-      if (cancelled || latestStatusRef.current !== 'idle') return
+      if (cancelled) return
+      setOwnership({
+        conversationId: effectiveConversationId,
+        isOwner: transcriptResult.ok ? transcriptResult.data.conversation.isOwner ?? null : null,
+      })
+      if (latestStatusRef.current !== 'idle') return
 
       if (transcriptResult.ok) {
         const transcript = transcriptResult.data
-        if (typeof transcript.conversation.isOwner === 'boolean') {
-          setIsOwner(transcript.conversation.isOwner)
-        }
+
         const serverMessages = transcript.messages
           .map(serverMessageToChatMessage)
           .filter((message): message is AiChatMessage => message !== null)
@@ -1018,7 +1022,9 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
   >(null)
 
   const [lastLoopTrace, setLastLoopTrace] = React.useState<LoopTracePanelTrace | null>(null)
-  const [isOwner, setIsOwner] = React.useState<boolean | null>(null)
+  const [ownership, setOwnership] = React.useState<{ conversationId: string; isOwner: boolean | null } | null>(null)
+  const isOwner = ownership?.conversationId === effectiveConversationId ? ownership.isOwner : null
+  const isHydratingOwnership = Boolean(conversationIdInput) && ownership?.conversationId !== effectiveConversationId
 
   const abortRef = React.useRef<AbortController | null>(null)
   const onErrorRef = React.useRef(onError)
@@ -1369,6 +1375,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     conversationId: effectiveConversationId,
     lastLoopTrace,
     isOwner,
+    isHydratingOwnership,
     sendMessage,
     cancel,
     reset,

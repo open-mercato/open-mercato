@@ -31,7 +31,7 @@ if (typeof (globalThis as unknown as { ReadableStream?: unknown }).ReadableStrea
 }
 
 import * as React from 'react'
-import { act, cleanup, fireEvent, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-transport', () => ({
@@ -147,6 +147,7 @@ describe('<AiChat> conversationId threading (Step 5.15)', () => {
     )
 
     const textarea = screen.getByLabelText('Message composer') as HTMLTextAreaElement
+    await waitFor(() => expect(textarea.closest('form')).not.toHaveClass('hidden'))
     fireEvent.change(textarea, { target: { value: 'hi' } })
     await act(async () => {
       fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
@@ -263,6 +264,7 @@ describe('<AiChat> conversationId threading (Step 5.15)', () => {
       json: async () => ({
         conversation: {
           conversationId: 'conv-server-xyz',
+          isOwner: false,
           agentId: 'customers.account_assistant',
           title: null,
           status: 'open',
@@ -315,7 +317,11 @@ describe('<AiChat> conversationId threading (Step 5.15)', () => {
         { dict },
       )
 
+      const form = screen.getByLabelText('Message composer').closest('form')
+      expect(form).toHaveClass('hidden')
       expect(await screen.findByText('Server question')).toBeInTheDocument()
+      expect(form).toHaveClass('hidden')
+      expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
       const image = await screen.findByRole('img', { name: 'IMG_5328.JPEG' })
       expect(image).toHaveAttribute(
         'src',

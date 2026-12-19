@@ -1,4 +1,5 @@
 {
+  "currencies.errors.codeChangeHasRates": "Nie można zmienić kodu tej waluty, dopóki używają go aktywne kursy wymiany. Najpierw usuń lub dezaktywuj te kursy wymiany.",
   "audit_logs.resource_kind.currencies.exchange_rate": "Kurs wymiany",
   "currencies.audit.create": "Utwórz walutę",
   "currencies.audit.delete": "Usuń walutę",

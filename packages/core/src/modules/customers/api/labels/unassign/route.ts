@@ -3,8 +3,8 @@ import { CustomerEntity } from '../../../data/entities'
 import { labelUnassignCommandSchema, labelAssignmentSchema, type LabelUnassignCommandInput } from '../../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveWriteOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -63,7 +63,10 @@ export async function POST(req: Request) {
       request: req,
       selectedId: body.organizationId ?? undefined,
     })
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveWriteOrganizationIdOrDeny(scope, auth, {
+      requestedOrganizationId: body.organizationId ?? getSelectedOrganizationFromRequest(req),
+      translate,
+    })
     if (!organizationId) {
       throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
     }
@@ -186,7 +189,7 @@ export async function POST(req: Request) {
 }
 
 const responseSchema = z.object({ id: z.string().uuid().nullable() })
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Customers',
@@ -200,6 +203,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 404, description: 'Label or entity not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },

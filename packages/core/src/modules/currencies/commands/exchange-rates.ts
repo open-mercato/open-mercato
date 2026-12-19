@@ -197,6 +197,12 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
   },
   redo: makeCreateRedo<ExchangeRate, ExchangeRateSnapshot, ExchangeRateCreateInput, { exchangeRateId: string }>({
     entityClass: ExchangeRate,
+    beforeRestore: async ({ ctx, snapshot, em }) => {
+      ensureCurrencyCommandScope(ctx, snapshot)
+      if (snapshot.isActive) {
+        await validateCurrenciesExist(em, snapshot.fromCurrencyCode, snapshot.toCurrencyCode, snapshot.organizationId, snapshot.tenantId)
+      }
+    },
     dateFields: ['createdAt', 'updatedAt', 'deletedAt', 'date'],
     buildResult: (entity) => ({ exchangeRateId: entity.id }),
     events: exchangeRateCrudEvents,
@@ -228,7 +234,7 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, { excha
     // Validate currencies if changed
     const fromCode = parsed.fromCurrencyCode ?? record.fromCurrencyCode
     const toCode = parsed.toCurrencyCode ?? record.toCurrencyCode
-    if (parsed.fromCurrencyCode || parsed.toCurrencyCode) {
+    if (parsed.fromCurrencyCode || parsed.toCurrencyCode || (parsed.isActive === true && !record.isActive)) {
       await validateCurrenciesExist(em, fromCode, toCode, record.organizationId, record.tenantId)
     }
 
@@ -325,8 +331,12 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, { excha
     const before = payload?.before ?? null
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(ExchangeRate, { id: before.id })
+    const record = await em.findOne(ExchangeRate, buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: before.id }))
     if (!record) return
+    ensureCurrencyCommandScope(ctx, record)
+    if (before.isActive) {
+      await validateCurrenciesExist(em, before.fromCurrencyCode, before.toCurrencyCode, record.organizationId, record.tenantId)
+    }
     Object.assign(record, {
       fromCurrencyCode: before.fromCurrencyCode,
       toCurrencyCode: before.toCurrencyCode,
@@ -401,8 +411,12 @@ const deleteExchangeRateCommand: CommandHandler<ExchangeRateDeleteInput, { excha
     const before = payload?.before ?? null
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(ExchangeRate, { id: before.id })
+    const record = await em.findOne(ExchangeRate, buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: before.id }))
     if (!record) return
+    ensureCurrencyCommandScope(ctx, record)
+    if (before.isActive) {
+      await validateCurrenciesExist(em, record.fromCurrencyCode, record.toCurrencyCode, record.organizationId, record.tenantId)
+    }
     record.deletedAt = null
     record.isActive = before.isActive
     record.updatedAt = new Date()

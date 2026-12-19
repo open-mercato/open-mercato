@@ -1,4 +1,5 @@
 {
+  "staff.timesheets.errors.segmentEndBeforeStart": "Un segmento no puede terminar antes de empezar.",
   "audit_logs.resource_kind.staff.leave_request": "Solicitud de permiso",
   "audit_logs.resource_kind.staff.teamMemberTagAssignment": "Etiqueta",
   "audit_logs.resource_kind.staff.team_member_activity": "Actividad",
