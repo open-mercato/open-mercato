@@ -318,6 +318,11 @@ describe.each([
     })
     await flushMicrotasks()
 
+    // Seed lastIdRef on a fresh hook, then unmount while a refresh with a new item is in flight
+    const { result: unmountResult, unmount } = renderHook(useHook, { wrapper })
+    await flushMicrotasks()
+    expect(unmountResult.current.notifications.map((n) => n.id)).toEqual(['n-1'])
+
     let resolveLate: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
     mockApiCall.mockImplementation(async (url) => {
       if (url === '/api/notifications/unread-count') {
@@ -327,12 +332,13 @@ describe.each([
     })
     const setTimeoutSpy = jest.spyOn(window, 'setTimeout')
     const dispatchBefore = mockDispatch.mock.calls.length
-    const { unmount } = renderHook(useHook, { wrapper })
-    await flushMicrotasks()
+    await act(async () => {
+      unmountResult.current.refresh()
+    })
     unmount()
     const timersBefore = setTimeoutSpy.mock.calls.length
     await act(async () => {
-      resolveLate({ ok: true, result: { items: [makeNotification('n-late')] } } as Awaited<ReturnType<typeof apiCall>>)
+      resolveLate({ ok: true, result: { items: [makeNotification('n-late'), makeNotification('n-1')] } } as Awaited<ReturnType<typeof apiCall>>)
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -599,11 +605,12 @@ describe('useNotificationsSse transport', () => {
     }
   })
 
-  it('clears isLoading if an optimistic SSE insert supersedes the initial in-flight fetch', async () => {
+  it('merges optimistic SSE inserts with an in-flight initial fetch instead of dropping server items', async () => {
     let resolveInitial: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+    const existing = Array.from({ length: 15 }, (_, index) => makeNotification(`n-${index + 1}`, 'unread'))
     mockApiCall.mockImplementation(async (url) => {
       if (url === '/api/notifications/unread-count') {
-        return { ok: true, result: { unreadCount: 0 } } as Awaited<ReturnType<typeof apiCall>>
+        return { ok: true, result: { unreadCount: existing.length } } as Awaited<ReturnType<typeof apiCall>>
       }
       return new Promise((resolve) => { resolveInitial = resolve }) as ReturnType<typeof apiCall>
     })
@@ -625,11 +632,44 @@ describe('useNotificationsSse transport', () => {
     expect(result.current.unreadCount).toBe(1)
 
     await act(async () => {
-      resolveInitial({ ok: true, result: { items: [] } } as Awaited<ReturnType<typeof apiCall>>)
+      resolveInitial({ ok: true, result: { items: existing } } as Awaited<ReturnType<typeof apiCall>>)
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(result.current.notifications.map((n) => n.id)).toEqual(['n-first'])
+    expect(result.current.notifications).toHaveLength(16)
+    expect(result.current.notifications[0]?.id).toBe('n-first')
+    expect(result.current.notifications[1]?.id).toBe('n-1')
+    expect(result.current.notifications[15]?.id).toBe('n-15')
+    expect(result.current.unreadCount).toBe(16)
+  })
+
+  it('keeps an active item warm in the seen-ID LRU cache across 200+ newer notifications', async () => {
+    const activeItem = makeNotification('n-sticky', 'unread')
+    listItems = [activeItem]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+
+    // Flood 205 transient items alongside n-sticky so LRU refreshes n-sticky on each fetch
+    for (let batch = 0; batch < 21; batch += 1) {
+      const transient = Array.from({ length: 10 }, (_, idx) => makeNotification(`n-t-${batch}-${idx}`, 'read'))
+      listItems = [...transient, activeItem]
+      await act(async () => {
+        result.current.refresh()
+      })
+      await flushMicrotasks()
+    }
+
+    // Re-delivering activeItem over SSE must still recognize it as already seen
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: {
+          id: 'notifications.notification.created',
+          payload: { notification: activeItem },
+        },
+      }))
+    })
+    await flushMicrotasks()
     expect(result.current.unreadCount).toBe(1)
   })
 })

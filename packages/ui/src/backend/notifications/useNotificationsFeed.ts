@@ -33,10 +33,9 @@ export type UseNotificationsFeedOptions = {
 export type UseNotificationsFeedInternal = {
   result: UseNotificationsFeedResult
   fetchNotifications: () => Promise<void>
-  invalidatePendingFetch: () => void
+  recordOptimisticNotification: (notification: NotificationDto) => void
   lastIdRef: React.MutableRefObject<string | null>
   seenIdsRef: React.MutableRefObject<Set<string>>
-  recordSeenId: (id: string) => void
   setNotifications: React.Dispatch<React.SetStateAction<NotificationDto[]>>
   setUnreadCount: React.Dispatch<React.SetStateAction<number>>
   triggerPulse: () => void
@@ -45,6 +44,7 @@ export type UseNotificationsFeedInternal = {
 
 const PULSE_DURATION_MS = 3000
 const MAX_SEEN_NOTIFICATION_IDS = 200
+const MAX_NOTIFICATIONS = 50
 
 export function useNotificationsFeed(
   options: UseNotificationsFeedOptions = {},
@@ -61,6 +61,7 @@ export function useNotificationsFeed(
   React.useEffect(() => { translateRef.current = translate }, [translate])
   const lastIdRef = React.useRef<string | null>(null)
   const seenIdsRef = React.useRef<Set<string>>(new Set())
+  const optimisticEntriesRef = React.useRef<Array<{ notification: NotificationDto; atSeq: number }>>([])
   const prevUnreadRef = React.useRef(0)
   const pulseTimeoutRef = React.useRef<number | null>(null)
   const fetchSeqRef = React.useRef(0)
@@ -79,7 +80,11 @@ export function useNotificationsFeed(
 
   const recordSeenId = React.useCallback((id: string) => {
     const seen = seenIdsRef.current
-    if (seen.has(id)) return
+    if (seen.has(id)) {
+      seen.delete(id)
+      seen.add(id)
+      return
+    }
     if (seen.size >= MAX_SEEN_NOTIFICATION_IDS) {
       const oldest = seen.values().next().value
       if (oldest !== undefined) {
@@ -89,10 +94,14 @@ export function useNotificationsFeed(
     seen.add(id)
   }, [])
 
-  const invalidatePendingFetch = React.useCallback(() => {
-    fetchSeqRef.current += 1
+  const recordOptimisticNotification = React.useCallback((notification: NotificationDto) => {
+    const atSeq = fetchSeqRef.current
+    const remaining = optimisticEntriesRef.current.filter((entry) => entry.notification.id !== notification.id)
+    remaining.unshift({ notification, atSeq })
+    optimisticEntriesRef.current = remaining.slice(0, MAX_NOTIFICATIONS)
+    recordSeenId(notification.id)
     setIsLoading(false)
-  }, [])
+  }, [recordSeenId])
 
   const clearPulseTimeout = React.useCallback(() => {
     if (pulseTimeoutRef.current !== null && typeof window !== 'undefined') {
@@ -145,28 +154,40 @@ export function useNotificationsFeed(
 
       if (!mountedRef.current || seq !== fetchSeqRef.current) return
 
+      let missingOptimisticUnread = 0
+      const pendingOptimistic = optimisticEntriesRef.current.filter((entry) => entry.atSeq >= seq)
+
       if (notifResult.ok && notifResult.result) {
         const fetched = Array.isArray(notifResult.result.items) ? notifResult.result.items : []
+        const fetchedIds = new Set(fetched.map((item) => item.id))
+        const missingOptimistic = pendingOptimistic
+          .map((entry) => entry.notification)
+          .filter((item) => !fetchedIds.has(item.id))
+        missingOptimisticUnread = missingOptimistic.filter((item) => item.status === 'unread').length
+        const merged = [...missingOptimistic, ...fetched].slice(0, MAX_NOTIFICATIONS)
 
-        if (fetched.length > 0) {
-          const firstId = fetched[0].id
-          if (lastIdRef.current && firstId !== lastIdRef.current && !seenIdsRef.current.has(firstId)) {
-            triggerPulse()
-          }
-          for (const item of fetched) {
-            recordSeenId(item.id)
-          }
-          lastIdRef.current = firstId
+        if (fetched.length > 0 && lastIdRef.current && fetched[0].id !== lastIdRef.current && !seenIdsRef.current.has(fetched[0].id)) {
+          triggerPulse()
+        }
+        for (let i = merged.length - 1; i >= 0; i -= 1) {
+          recordSeenId(merged[i].id)
+        }
+        if (merged.length > 0) {
+          lastIdRef.current = merged[0].id
         }
 
-        setNotifications(fetched)
+        // Only retain entries from fetches at least as new as this one that were not yet returned.
+        optimisticEntriesRef.current = pendingOptimistic.filter((entry) => !fetchedIds.has(entry.notification.id))
+        setNotifications(merged)
         dispatchNotifications(fetched)
+      } else {
+        missingOptimisticUnread = pendingOptimistic.filter((entry) => entry.notification.status === 'unread').length
       }
 
       if (countResult.ok && countResult.result) {
         const nextCount = Number(countResult.result.unreadCount ?? 0)
         if (Number.isFinite(nextCount)) {
-          setUnreadCount(Math.max(0, nextCount))
+          setUnreadCount(Math.max(0, nextCount) + missingOptimisticUnread)
         }
       }
 
@@ -237,10 +258,9 @@ export function useNotificationsFeed(
   return {
     result,
     fetchNotifications,
-    invalidatePendingFetch,
+    recordOptimisticNotification,
     lastIdRef,
     seenIdsRef,
-    recordSeenId,
     setNotifications,
     setUnreadCount,
     triggerPulse,

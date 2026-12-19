@@ -217,18 +217,24 @@ describe.each([
     expect(result.current.unreadCount).toBe(2)
     expect(result.current.hasNew).toBe(false)
 
-    // Unmount during in-flight fetch must not schedule a pulse timer
+    // Unmount during in-flight refresh (with lastMessageIdRef already seeded) must not schedule a pulse timer
+    mockMessagesResponses([makeMessage('msg-seed')], 1)
+    const { result: unmountResult, unmount } = renderHook(useHook)
+    await flushMicrotasks()
+    expect(unmountResult.current.messages.map((m) => m.id)).toEqual(['msg-seed'])
+
     let resolveLate: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
     mockApiCall
       .mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve }))
       .mockImplementationOnce(async () => ({ ok: true, result: { unreadCount: 3 } } as Awaited<ReturnType<typeof apiCall>>))
     const setTimeoutSpy = jest.spyOn(window, 'setTimeout')
-    const { result: unmountResult, unmount } = renderHook(useHook)
-    await flushMicrotasks()
+    await act(async () => {
+      void unmountResult.current.refresh()
+    })
     unmount()
     const callsBeforeLate = setTimeoutSpy.mock.calls.length
     await act(async () => {
-      resolveLate({ ok: true, result: { items: [makeMessage('msg-3')] } } as Awaited<ReturnType<typeof apiCall>>)
+      resolveLate({ ok: true, result: { items: [makeMessage('msg-3'), makeMessage('msg-seed')] } } as Awaited<ReturnType<typeof apiCall>>)
       await Promise.resolve()
       await Promise.resolve()
     })
