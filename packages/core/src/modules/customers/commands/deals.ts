@@ -954,7 +954,7 @@ const updateDealCommand = {
       phases: [
         async () => {
           let reopenPipelineId: string | null = null
-          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed, vocabulary)
+          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
           if (reopen || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
             const { translate } = await resolveTranslations()
             const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
@@ -966,17 +966,17 @@ const updateDealCommand = {
             if (!current) throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
             record = current
             if (!reopen) {
-              if (isDealClosedForReopen(record, vocabulary)) {
+              if (isDealClosedForReopen(record)) {
                 const nextStatus = parsed.status ?? record.status
                 const clearsOutcome = parsed.status !== undefined
                   && !requestedClosureOutcome
-                  && !isClosedDealStatus(canonicalDealStatus(parsed.status, vocabulary), vocabulary)
+                  && !isClosedDealStatus(canonicalDealStatus(parsed.status))
                 const nextOutcome = parsed.closureOutcome !== undefined
                   ? parsed.closureOutcome
                   : requestedClosureOutcome && parsed.pipelineStageId === undefined
                     ? requestedClosureOutcome
                     : clearsOutcome ? null : record.closureOutcome
-                if (!isDealClosedForReopen({ status: nextStatus, closureOutcome: nextOutcome }, vocabulary)) {
+                if (!isDealClosedForReopen({ status: nextStatus, closureOutcome: nextOutcome })) {
                   await ensureReopenAccess(ctx, em, record)
                 }
               }
@@ -1253,7 +1253,6 @@ const updateDealCommand = {
     const restoredPipelineStageId = revertedStageSnapshot ? before.deal.pipelineStageId : null
     const restoredPipelineStageValue = await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal)
     const scope = { tenantId: before.deal.tenantId, organizationId: before.deal.organizationId }
-    const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
     const existingDeal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id, ...scope })
     const isNewDeal = existingDeal === null
     let deal: CustomerDeal
@@ -1305,7 +1304,7 @@ const updateDealCommand = {
           throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
         }
         deal = current
-        if (isDealClosedForReopen(deal, vocabulary) && !isDealClosedForReopen(before.deal, vocabulary)) {
+        if (isDealClosedForReopen(deal) && !isDealClosedForReopen(before.deal)) {
           await ensureReopenAccess(ctx, em, deal)
         }
       },
