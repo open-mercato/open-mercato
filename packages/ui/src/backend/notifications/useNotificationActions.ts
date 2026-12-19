@@ -156,7 +156,7 @@ export function useNotificationActions(
     }
 
     return { href: result.result?.href }
-  }, [notifications, runMutation, retryLastMutation, setNotifications, setUnreadCount, t])
+  }, [runMutation, retryLastMutation, setNotifications, setUnreadCount, t])
 
   const dismiss = React.useCallback(
     async (id: string) => {

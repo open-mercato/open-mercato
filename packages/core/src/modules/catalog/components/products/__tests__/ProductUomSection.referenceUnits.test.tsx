@@ -31,7 +31,7 @@ jest.mock('@open-mercato/ui/primitives/select', () => ({
   SelectValue: ({ placeholder }: { placeholder?: string }) => <span>{placeholder}</span>,
   SelectContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => (
-    <div role="option" data-option-value={value}>{children}</div>
+    <div role="option" aria-selected={false} data-option-value={value}>{children}</div>
   ),
 }))
 
