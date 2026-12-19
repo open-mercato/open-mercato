@@ -80,6 +80,8 @@ import type {
   CartProposalBuyerContext,
   CartProposalCreateInput,
   CartProposalCreateResult,
+  CartProposalRejectInput,
+  CartProposalRejectResult,
 } from '../proposal'
 import '../proposal'
 import '../cart'
@@ -843,3 +845,170 @@ describe('every basket-only command still refuses a kind = proposal cart (regres
   })
 })
 
+
+describe('cart.proposal.reject', () => {
+  const PROPOSAL_ID = '00000000-0000-4000-8000-000000000800'
+  const SECOND_AUTHOR = '00000000-0000-4000-8000-000000000801'
+  const rejectHandler = () => getHandler<CartProposalRejectInput, CartProposalRejectResult>('cart.proposal.reject')
+  const rejectInput = (rejectedBy: 'buyer' | 'author'): CartProposalRejectInput => ({
+    proposalCartId: PROPOSAL_ID,
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    rejectedBy,
+  })
+  const proposalLine = (overrides: Row): Row => ({
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    cartId: PROPOSAL_ID,
+    productId: PRODUCT_1,
+    variantId: null,
+    origin: 'customer',
+    addedByActorType: 'rep',
+    addedByActorId: AUTHOR_USER_ID,
+    deletedAt: null,
+    ...overrides,
+  })
+
+  beforeEach(() => {
+    resetFixtures()
+    seededCarts.push(makeCartFixture({ id: PROPOSAL_ID, kind: 'proposal', proposedToCartId: TARGET_CART_ID }))
+    seededCartLines.push(
+      proposalLine({ id: 'line-gift', lineNumber: 1, origin: 'promotion', addedByActorType: 'system', addedByActorId: null }),
+      proposalLine({ id: 'line-3', lineNumber: 3, addedByActorId: SECOND_AUTHOR }),
+      proposalLine({ id: 'line-2', lineNumber: 2 }),
+      proposalLine({ id: 'line-deleted', lineNumber: 4, deletedAt: new Date() }),
+    )
+  })
+
+  it('buyer side: abandons the proposal under its cart lock, sets resolvedAt, leaves the target untouched and emits a persistent, scoped event', async () => {
+    const targetBefore = JSON.stringify(seededCarts[0])
+    const em = makeEm()
+    const result = await rejectHandler().execute(rejectInput('buyer'), makeCtx({ em, auth: null }))
+
+    expect(result).toEqual({ proposalCartId: PROPOSAL_ID, status: 'abandoned', alreadyResolved: false })
+    const proposal = seededCarts.find((cart) => cart.id === PROPOSAL_ID)!
+    expect(proposal.status).toBe('abandoned')
+    expect(proposal.resolvedAt).toBeInstanceOf(Date)
+    expect(JSON.stringify(seededCarts[0])).toBe(targetBefore)
+    expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('pg_try_advisory_xact_lock'), [`cart:lines:${PROPOSAL_ID}`])
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      Cart,
+      expect.objectContaining({ id: PROPOSAL_ID, kind: 'proposal', status: 'active', tenantId: TENANT_ID, organizationId: ORG_ID }),
+      expect.objectContaining({ status: 'abandoned' }),
+    )
+    expect(emitCartEventMock).toHaveBeenCalledWith(
+      'cart.proposal.rejected',
+      {
+        proposalCartId: PROPOSAL_ID,
+        targetCartId: TARGET_CART_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        authoredByActorType: 'rep',
+        authoredByActorId: AUTHOR_USER_ID,
+        lineCount: 2,
+        rejectedBy: 'buyer',
+      },
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+  })
+
+  it('author side: checks cart.proposals.author in the proposal organization and records rejectedBy author', async () => {
+    const rbacService = makeRbacService()
+    await rejectHandler().execute(rejectInput('author'), makeCtx({ em: makeEm(), rbacService }))
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(AUTHOR_USER_ID, ['cart.proposals.author'], { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.proposal.rejected', expect.objectContaining({ rejectedBy: 'author' }), expect.any(Object))
+  })
+
+  it('author side: refuses a principal without the feature, another tenant’s principal and a context with neither auth nor systemActor (403)', async () => {
+    const contexts = [
+      makeCtx({ em: makeEm(), rbacService: makeRbacService(false) }),
+      makeCtx({ em: makeEm(), auth: { sub: AUTHOR_USER_ID, tenantId: '00000000-0000-4000-8000-000000000999', orgId: ORG_ID } }),
+      makeCtx({ em: makeEm(), auth: null }),
+      makeCtx({ em: makeEm(), auth: null, systemActor: false }),
+    ]
+    for (const ctx of contexts) {
+      expectCrudHttpError(await captureError(() => rejectHandler().execute(rejectInput('author'), ctx)), 403)
+    }
+    expect(seededCarts.find((cart) => cart.id === PROPOSAL_ID)!.status).toBe('active')
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('author side: accepts a trusted system context of the proposal tenant, and refuses one of another tenant', async () => {
+    const otherTenant = buildTrustedCommandContext({ tenantId: '00000000-0000-4000-8000-000000000999', organizationId: ORG_ID, actorType: 'system', reason: 'test' })
+    expectCrudHttpError(
+      await captureError(() => rejectHandler().execute(rejectInput('author'), { ...otherTenant.ctx, container: makeContainer({ em: makeEm() }) as any })),
+      403,
+    )
+    const trusted = buildTrustedCommandContext({ tenantId: TENANT_ID, organizationId: ORG_ID, actorType: 'system', reason: 'assisted_selling.withdraw' })
+    const rbacService = makeRbacService(false)
+    const result = await rejectHandler().execute(rejectInput('author'), { ...trusted.ctx, container: makeContainer({ em: makeEm(), rbacService }) as any })
+    expect(result.status).toBe('abandoned')
+    expect(rbacService.userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it('is a no-op that returns the current status for a proposal that is not active', async () => {
+    seededCarts.find((cart) => cart.id === PROPOSAL_ID)!.status = 'merged'
+    const em = makeEm()
+    const result = await rejectHandler().execute(rejectInput('buyer'), makeCtx({ em, auth: null }))
+    expect(result).toEqual({ proposalCartId: PROPOSAL_ID, status: 'merged', alreadyResolved: true })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('the loser of a race reports the winner status and emits nothing', async () => {
+    const em = makeEm()
+    em.nativeUpdate.mockImplementationOnce(async () => {
+      seededCarts.find((cart) => cart.id === PROPOSAL_ID)!.status = 'merged'
+      return 0
+    })
+    const codeService = { releaseCode: jest.fn(async () => undefined) }
+    const result = await rejectHandler().execute(rejectInput('buyer'), makeCtx({ em, auth: null, codeService }))
+    expect(result).toEqual({ proposalCartId: PROPOSAL_ID, status: 'merged', alreadyResolved: true })
+    expect(em.refresh).toHaveBeenCalled()
+    expect(codeService.releaseCode).not.toHaveBeenCalled()
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 404 for a basket id, another organization and an unknown id', async () => {
+    for (const input of [
+      { ...rejectInput('buyer'), proposalCartId: TARGET_CART_ID },
+      { ...rejectInput('buyer'), organizationId: '00000000-0000-4000-8000-000000000777' },
+      { ...rejectInput('buyer'), proposalCartId: UNKNOWN_PRODUCT },
+    ]) {
+      expectCrudHttpError(await captureError(() => rejectHandler().execute(input, makeCtx({ em: makeEm(), auth: null }))), 404)
+    }
+  })
+
+  it('releases the proposal code reservations after the transition, with the proposal scope', async () => {
+    seededPromotionApplications = [
+      { id: 'app-1', cartId: PROPOSAL_ID, codeId: 'code-1', tenantId: TENANT_ID, organizationId: ORG_ID },
+      { id: 'app-2', cartId: PROPOSAL_ID, codeId: 'code-1', tenantId: TENANT_ID, organizationId: ORG_ID },
+    ]
+    const codeService = { releaseCode: jest.fn(async () => undefined) }
+    await rejectHandler().execute(rejectInput('buyer'), makeCtx({ em: makeEm(), auth: null, codeService }))
+    expect(codeService.releaseCode).toHaveBeenCalledTimes(1)
+    expect(codeService.releaseCode).toHaveBeenCalledWith(expect.anything(), 'code-1', PROPOSAL_ID, { tenantId: TENANT_ID, organizationId: ORG_ID })
+  })
+
+  it('reports a failed code release and still completes the rejection', async () => {
+    seededPromotionApplications = [{ id: 'app-1', cartId: PROPOSAL_ID, codeId: 'code-1', tenantId: TENANT_ID, organizationId: ORG_ID }]
+    const codeService = { releaseCode: jest.fn(async () => { throw new Error('promotions down') }) }
+    const result = await rejectHandler().execute(rejectInput('buyer'), makeCtx({ em: makeEm(), auth: null, codeService }))
+    expect(result.status).toBe('abandoned')
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(expect.any(Error), { module: 'cart', code: 'cart.code_reservation_release_failed' })
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.proposal.rejected', expect.any(Object), expect.any(Object))
+  })
+
+  it('reports a code service that fails to construct and still completes the rejection', async () => {
+    const em = makeEm()
+    const ctx = makeCtx({ em, auth: null })
+    const resolve = ctx.container.resolve.bind(ctx.container)
+    ;(ctx.container as any).resolve = (token: string, options?: unknown) => {
+      if (token === 'promotionCodeService') throw new Error('construction failed')
+      return resolve(token, options as never)
+    }
+    const result = await rejectHandler().execute(rejectInput('buyer'), ctx)
+    expect(result.status).toBe('abandoned')
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(expect.any(Error), { module: 'cart', code: 'cart.code_reservation_release_failed' })
+  })
+})

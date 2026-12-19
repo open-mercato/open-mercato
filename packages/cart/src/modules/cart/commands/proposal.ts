@@ -536,6 +536,146 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
   },
 }
 
-registerCommand(createProposalCommand)
+/**
+ * The author of a proposal is read from its lines (§4.1, §11): the author of the
+ * lowest-numbered live customer line. Promotion gift lines never count.
+ */
+export async function resolveProposalAuthor(
+  em: EntityManager,
+  scope: ProposalScope,
+  proposalCartId: string,
+): Promise<CartProposalAuthor> {
+  const customerLines = (await findWithDecryption(
+    em,
+    CartLine,
+    { cartId: proposalCartId, origin: 'customer' as const, deletedAt: null, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { orderBy: { lineNumber: 'ASC' } },
+    scope,
+  )) as CartLine[]
+  const first = customerLines[0] ?? null
+  return {
+    actorType: first?.addedByActorType ?? null,
+    actorId: first?.addedByActorId ?? null,
+    lineCount: customerLines.length,
+  }
+}
 
-export { createProposalCommand }
+function resolveTrustedSystemTenantId(ctx: CommandRuntimeContext): string | null {
+  return ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null
+}
+
+async function assertMayRejectAsAuthor(ctx: CommandRuntimeContext, scope: ProposalScope): Promise<void> {
+  if (ctx.systemActor === true) {
+    if (resolveTrustedSystemTenantId(ctx) !== scope.tenantId) {
+      throw forbidden('[internal] cart.proposal.reject system context does not match the proposal tenant')
+    }
+    return
+  }
+  const auth = ctx.auth
+  if (!auth?.sub) {
+    throw forbidden(`[internal] An author-side cart.proposal.reject requires a principal holding "${PROPOSAL_AUTHOR_FEATURE}" or a trusted system context`)
+  }
+  if (auth.tenantId !== scope.tenantId) throw forbidden('[internal] cart.proposal.reject principal does not match the proposal tenant')
+  await assertHoldsProposalAuthorFeature(ctx, auth.sub, scope)
+}
+
+async function releaseProposalCodes(ctx: CommandRuntimeContext, em: EntityManager, proposal: Cart): Promise<void> {
+  try {
+    const codeService = tryResolve<CartCodeServiceLike>(ctx.container, 'promotionCodeService')
+    if (!codeService) return
+    await releaseCartCodeReservations(em, codeService, proposal, 'cart.proposal.reject')
+  } catch (error) {
+    logger.warn('cart.proposal.reject could not release the proposal code reservations', { cartId: proposal.id, err: error })
+    reportTelemetryError(error, { module: 'cart', code: 'cart.code_reservation_release_failed' })
+  }
+}
+
+const rejectProposalCommand: CommandHandler<CartProposalRejectInput, CartProposalRejectResult> = {
+  id: 'cart.proposal.reject',
+  isUndoable: false,
+  async execute(input, ctx) {
+    const scope: ProposalScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    if (input.rejectedBy !== 'buyer' && input.rejectedBy !== 'author') {
+      throw badRequest('[internal] cart.proposal.reject rejectedBy must be "buyer" or "author"')
+    }
+    if (input.rejectedBy === 'author') await assertMayRejectAsAuthor(ctx, scope)
+
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const proposal = await findOneWithDecryption(
+      em,
+      Cart,
+      { id: input.proposalCartId, tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'proposal' as const },
+      {},
+      scope,
+    )
+    if (!proposal) throw notFound('[internal] proposal cart not found')
+    if (proposal.status !== 'active') {
+      return { proposalCartId: proposal.id, status: proposal.status, alreadyResolved: true }
+    }
+
+    let won = false
+    await withCartLineMutationLock(
+      em,
+      proposal.id,
+      [
+        async () => {
+          const now = new Date()
+          const affected = await em.nativeUpdate(
+            Cart,
+            { id: proposal.id, tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'proposal', status: 'active' },
+            { status: 'abandoned', resolvedAt: now, updatedAt: now },
+          )
+          await em.refresh(proposal)
+          won = affected > 0
+        },
+      ],
+      'cart.proposal.reject',
+    )
+    if (!won) return { proposalCartId: proposal.id, status: proposal.status, alreadyResolved: true }
+
+    await releaseProposalCodes(ctx, em, proposal)
+    const author = await resolveProposalAuthor(em, scope, proposal.id)
+
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    await emitCrudSideEffects({
+      dataEngine,
+      action: 'updated',
+      entity: proposal,
+      identifiers: getEntityIdentifiers(proposal),
+      events: cartCrudEvents,
+      indexer: cartCrudIndexer,
+    })
+    await emitCartEvent(
+      'cart.proposal.rejected',
+      {
+        proposalCartId: proposal.id,
+        targetCartId: proposal.proposedToCartId ?? null,
+        tenantId: proposal.tenantId,
+        organizationId: proposal.organizationId,
+        authoredByActorType: author.actorType,
+        authoredByActorId: author.actorId,
+        lineCount: author.lineCount,
+        rejectedBy: input.rejectedBy,
+      },
+      { persistent: true, ...organizationEventScope(proposal) },
+    )
+
+    return { proposalCartId: proposal.id, status: 'abandoned', alreadyResolved: false }
+  },
+  buildLog: async ({ result, input }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('cart.audit.proposal.reject', 'Reject proposal cart'),
+      resourceKind: 'cart.cart',
+      resourceId: result.proposalCartId,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      payload: { rejectedBy: input.rejectedBy },
+    }
+  },
+}
+
+registerCommand(createProposalCommand)
+registerCommand(rejectProposalCommand)
+
+export { createProposalCommand, rejectProposalCommand }
