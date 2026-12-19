@@ -128,7 +128,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
   const flashShownRef = React.useRef(false)
 
   const mutationContextId = React.useMemo(
-    () => (memberId ? `staff.team_member:${memberId}` : 'staff.team_member:pending'),
+    () => (memberId ? `staff.teamMember:${memberId}` : 'staff.teamMember:pending'),
     [memberId],
   )
   const { runMutation, retryLastMutation } = useGuardedMutation<TeamMemberDetailMutationContext>({
@@ -138,7 +138,7 @@ export default function StaffTeamMemberDetailPage({ params }: { params?: { id?: 
   const mutationContext = React.useMemo<TeamMemberDetailMutationContext>(
     () => ({
       formId: mutationContextId,
-      resourceKind: 'staff.team_member',
+      resourceKind: 'staff.teamMember',
       resourceId: memberId,
       data: initialValues,
       retryLastMutation,

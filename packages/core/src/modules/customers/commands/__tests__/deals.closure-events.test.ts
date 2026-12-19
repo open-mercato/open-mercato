@@ -298,4 +298,16 @@ describe('customers.deals.update closure event scope', () => {
     expect(findClosureEmit(emitCalls, 'customers.deal.won')).toBeUndefined()
     expect(findClosureEmit(emitCalls, 'customers.deal.lost')).toBeUndefined()
   })
+
+  it('does not duplicate a closure event when a deal already has closureOutcome won and status is normalized to win (#11100)', async () => {
+    const handler = commandRegistry.get('customers.deals.update') as CommandHandler
+    const deal = createDeal('open')
+    deal.closureOutcome = 'won'
+    const { ctx, emitCalls } = createHarness(deal)
+
+    await handler.execute!({ id: DEAL_ID, status: 'win' }, ctx)
+
+    expect(findClosureEmit(emitCalls, 'customers.deal.won')).toBeUndefined()
+    expect(findClosureEmit(emitCalls, 'customers.deal.lost')).toBeUndefined()
+  })
 })
