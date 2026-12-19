@@ -95,6 +95,7 @@
   "planner.audit.teams.create": "Utwórz zespół",
   "planner.audit.teams.delete": "Usuń zespół",
   "planner.audit.teams.update": "Zaktualizuj zespół",
+  "planner.availability.errors.dateSpecificReplacementLimit": "Zmieniaj dostępność w mniejszych partiach obejmujących do {{dates}} dat i {{rules}} reguł.",
   "planner.availability.errors.invalidWindow": "Godziny muszą mieścić się między 00:00 a 23:59, a koniec musi być późniejszy niż początek.",
   "planner.availability.errors.organizationRequired": "Wymagany jest kontekst organizacji.",
   "planner.availability.errors.unauthorized": "Brak autoryzacji",

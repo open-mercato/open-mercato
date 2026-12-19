@@ -95,6 +95,7 @@
   "planner.audit.teams.create": "Create team",
   "planner.audit.teams.delete": "Delete team",
   "planner.audit.teams.update": "Update team",
+  "planner.availability.errors.dateSpecificReplacementLimit": "Replace availability in smaller batches of up to {{dates}} dates and {{rules}} rules.",
   "planner.availability.errors.invalidWindow": "Window times must be between 00:00 and 23:59, with the end after the start.",
   "planner.availability.errors.organizationRequired": "Organization context is required.",
   "planner.availability.errors.unauthorized": "Unauthorized",
