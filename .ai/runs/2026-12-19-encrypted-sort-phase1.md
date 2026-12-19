@@ -53,6 +53,8 @@ Eliminate per-row decryption wrapper overhead, full in-memory sorting, and conti
 
 ## Progress
 
+PR: #13368
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared encryption decrypt plan and createFieldDecryptor
@@ -71,4 +73,4 @@ Eliminate per-row decryption wrapper overhead, full in-memory sorting, and conti
 
 - [x] 3.1 Add encryption decrypt-paths parity and field-decryptor unit tests — 04bc8f3c0ae
 - [x] 3.2 Add top-k, collator-tie, property, lean-decrypt, proxy, and engine tests — 37e78e42324
-- [ ] 3.3 Run configured validation gate and om-auto-review-pr autofix pass
+- [x] 3.3 Run configured validation gate and om-auto-review-pr autofix pass — e0648c77e8d
