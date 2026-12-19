@@ -137,6 +137,56 @@ describe('<AiChat> conversationId threading (Step 5.15)', () => {
     unmountB()
   })
 
+  it('removes the rejected turn and blocks retries after a read-only response', async () => {
+    const dispatch = apiFetch as unknown as jest.Mock
+    dispatch.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      clone: () => ({ json: async () => ({ code: 'conversation_read_only', error: 'Denied' }) }),
+    })
+    renderWithProviders(<AiChat agent="customers.account_assistant" conversationId="conv-denied" />, { dict })
+    const textarea = screen.getByLabelText('Message composer')
+    await waitFor(() => expect(textarea.closest('form')).not.toHaveClass('hidden'))
+    fireEvent.change(textarea, { target: { value: 'Rejected reply' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument())
+    expect(textarea.closest('form')).toHaveClass('hidden')
+    expect(screen.queryByText('Rejected reply')).toBeNull()
+    fireEvent.change(textarea, { target: { value: 'Retry' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the active conversation writable after a late denial for a previous one', async () => {
+    const dispatch = apiFetch as unknown as jest.Mock
+    let deny!: () => void
+    dispatch.mockImplementationOnce(() => new Promise((resolve) => {
+      deny = () => resolve({
+        ok: false,
+        status: 403,
+        clone: () => ({ json: async () => ({ code: 'conversation_read_only' }) }),
+      })
+    }))
+    const { rerender } = renderWithProviders(
+      <AiChat agent="customers.account_assistant" conversationId="conv-old" />, { dict },
+    )
+    const textarea = screen.getByLabelText('Message composer')
+    await waitFor(() => expect(textarea.closest('form')).not.toHaveClass('hidden'))
+    fireEvent.change(textarea, { target: { value: 'Old reply' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1))
+    rerender(<AiChat agent="customers.account_assistant" conversationId="conv-new" />)
+    await act(async () => deny())
+    expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeNull()
+    dispatch.mockResolvedValueOnce(createStreamingResponse(['ok']))
+    const active = screen.getByLabelText('Message composer')
+    await waitFor(() => expect(active.closest('form')).not.toHaveClass('hidden'))
+    fireEvent.change(active, { target: { value: 'New reply' } })
+    await act(async () => { fireEvent.keyDown(active, { key: 'Enter', metaKey: true }) })
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    expect(dispatch.mock.calls[1][1].body).not.toContain('Old reply')
+  })
+
   it('includes conversationId in the POST body forwarded to the dispatcher', async () => {
     const fetchMock = apiFetch as unknown as jest.Mock
     fetchMock.mockResolvedValueOnce(createStreamingResponse(['ok']))
