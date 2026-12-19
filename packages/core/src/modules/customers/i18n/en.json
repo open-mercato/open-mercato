@@ -2195,13 +2195,7 @@
   "customers.errors.primaryPersonMustBeLinked": "Primary person must be linked to the deal",
   "customers.errors.profile_must_be_object": "profile must be an object",
   "customers.errors.profile_unsupported_field": "Unsupported profile field: {{field}}",
-<<<<<<< HEAD
-=======
-  "customers.errors.relationship_health_filter_operator": "This filter operator is not supported for relationship health.",
-  "customers.errors.relationship_health_filter_unavailable": "Filtering by relationship health is unavailable. Contact your administrator.",
-  "customers.errors.relationship_health_filter_value": "Relationship health filter values must be text of at most 150 characters, with at least one non-blank value.",
   "customers.errors.role_already_assigned": "Role type already assigned for this entity",
->>>>>>> 3d263f3a29 (fix(customers): surface role save errors, refresh stale cards, and validate roleType/userId (#8880) (#13334))
   "customers.errors.role_not_found": "Role not found",
   "customers.errors.save_failed": "Failed to save customer record.",
   "customers.errors.tag_not_found": "Tag not found",
