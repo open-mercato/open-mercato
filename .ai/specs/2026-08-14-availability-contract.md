@@ -540,7 +540,8 @@ The guard sits in the commands, so it covers the public routes (`POST /api/wms/i
 - `sales.order.cancelled` releases the order's active `order` rows when the order is cancelled now or no longer exists (unchanged).
 - `sales.order.deleted` releases the order's active `order` rows with reason `sales.order.deleted`, but only when the order row no longer exists. A delivery that arrives after the undo of the delete restored the order does nothing.
 - `sales.order.revived` holds them again. When the order exists, is not cancelled, and has at least one `order` row released with reason `sales.order.cancelled` or `sales.order.deleted`, the handler reserves `required − active` per variant with the confirmed automation's warehouse rules (assigned warehouse, then primary; staging and dock excluded). An order that held no stock before its cancel or delete gets no hold, for example a draft, and neither does an order whose holds staff released by hand (owner decision RL-24). A revival to `confirmed` also runs the confirmed handler. Both fill only the missing quantity, so the order is held once.
-- The undo of a delete restores the order with its id. Restored to `confirmed`, it is held again by the `sales.order.confirmed` handler. Restored to another live status, it is held again by the `sales.order.revived` handler, once `sales` emits that event for a restore (`previousStatus: null`).
+- The undo of a delete restores the order with its id. Restored to `confirmed`, it is held again by the `sales.order.confirmed` handler. Restored to another live status, it is held again by the `sales.order.revived` handler; `sales` emits that event for a restore with `previousStatus: null` (#12644).
+- The undo of the order's create, or of the quote conversion that made it, removes the order and emits `sales.order.deleted`, so its `order` holds are released as on a delete; a checkout draft holds stock from commit (D-R5-8), so this matters before any confirm. The redo of an undone create restores the order with its id and emits `sales.order.revived` (and `sales.order.confirmed` when confirmed), so the released rows are held again. A quote conversion emits the event of the order's initial status (`sales.order.confirmed` for a confirmed order, #13306), and the redo of a conversion runs the conversion again and emits the same (step SA4d).
 
 **Short stock on a re-hold (owner decision RL-25).** A re-hold holds what is available now and never fails, blocks or cancels the order. The missing part is reported once by `wms.inventory.reservation_shortfall` (staff notification). Stock that arrives later tops up only `confirmed` orders; an order in another status keeps its shortfall until staff re-run the reservation from the order page (`wms.sales-order.re-run-reservation`).
 
@@ -868,7 +869,8 @@ Each repair runs in its own transaction with the same CAS guards as §5.3, insid
 - Deleting a confirmed order releases its active `order` rows with reason `sales.order.deleted` and returns the balance's reserved quantity; a `sales.order.deleted` redelivered after the undo restored the order releases nothing
 - Cancel, then set `on_hold`: the released quantity is held again; set `confirmed` afterwards: held once, not twice
 - A draft that never held stock, cancelled and revived, gets no hold; so does an order whose holds staff released by hand
-- The undo of a delete restored to `confirmed` holds the stock again; restored to another live status, it does once `sales` emits `sales.order.revived` for the restore
+- The undo of a delete restored to `confirmed` holds the stock again; restored to another live status, the `sales.order.revived` emitted for the restore holds it again
+- Undoing the create of a confirmed order releases its active `order` rows; the redo holds them again, once (step SA4d, `TC-SALES-R5-SA4d`)
 - A re-hold with short stock holds what is available, emits one `wms.inventory.reservation_shortfall`, and the order stays live
 - Real Postgres: a handler waits while another connection holds the order's lock; a re-hold racing a new cancel of the same order ends with no active row and reserved quantity 0; the command's rows commit while the lock is held
 - A payload naming another organization than the trusted event scope changes nothing outside the trusted scope
@@ -1117,6 +1119,9 @@ Ops/support keep abandoned holds from locking up stock.
 ---
 
 ## 18) Changelog
+
+### 2026-12-19 (SA4d: create-undo and redo emit the order lifecycle events, #13313)
+- §4.4: the undo of an order's create or quote conversion removes the order and emits `sales.order.deleted` after the commit, so its `order` holds are released as on a delete; the redo of an undone create restores the order with its id and emits `sales.order.revived` (and `.confirmed` when confirmed), so they are held again. A quote conversion emits the event of its initial status (#13306). The stale "once `sales` emits that event for a restore" text in §4.4 and §12 is fixed: #12644 is merged.
 
 ### 2026-12-18 (AV2b: commit and conversion, #13108)
 - Owner decision AV2b-D1 (option A): conversion and recovery take #13011's order demand lock (`reservationDemandLockKey(scope, { sourceType: 'order', sourceId: orderId, catalogVariantId })`) and rely on its `requiredQuantity` cap; a partly covered checkout row shrinks through `releaseInTransaction({ quantity })`. The reference's source-variant lock, `sourceTargetQuantity`, try-lock with `source_reservation_busy` retries and private bucket shrink are not ported, and `wms.inventory.reserve`, `wms.inventory.release` and the `wms_sales` automation are unchanged. D-R5-AV2 is marked superseded (§4.4, §15).
