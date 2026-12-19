@@ -49,9 +49,43 @@ const PORTAL_FEATURES = [
   { id: 'portal.security.mfa.manage', labelKey: 'customer_accounts.admin.portalFeatures.security.mfa.manage', fallback: 'Manage two-step verification', descriptionKey: 'customer_accounts.admin.portalFeatures.security.mfa.manage.description', descriptionFallback: 'Allows setting up and removing two-step verification methods on the portal Security page' },
 ]
 
-const FEATURE_GROUPS: Array<{ id: string; labelKey: string; fallback: string; features: string[] }> = (() => {
+type PortalFeatureOption = {
+  id: string
+  labelKey: string
+  fallback: string
+  descriptionKey: string
+  descriptionFallback: string
+}
+
+type DeclaredPortalFeature = {
+  id: string
+  title: string
+}
+
+type PortalFeatureGroup = { id: string; labelKey: string; fallback: string; features: string[] }
+
+const PORTAL_FEATURES_API = '/api/customer_accounts/admin/portal-features'
+
+function toPortalFeatureOption(feature: DeclaredPortalFeature): PortalFeatureOption {
+  const scope = feature.id.startsWith('portal.') ? feature.id.slice('portal.'.length) : feature.id
+  return {
+    id: feature.id,
+    labelKey: `customer_accounts.admin.portalFeatures.${scope}`,
+    fallback: feature.title,
+    descriptionKey: `customer_accounts.admin.portalFeatures.${scope}.description`,
+    descriptionFallback: '',
+  }
+}
+
+function mergePortalFeatures(declared: DeclaredPortalFeature[]): PortalFeatureOption[] {
+  const known = new Set(PORTAL_FEATURES.map((feature) => feature.id))
+  const extra = declared.filter((feature) => !known.has(feature.id)).map(toPortalFeatureOption)
+  return [...PORTAL_FEATURES, ...extra]
+}
+
+function buildFeatureGroups(features: PortalFeatureOption[]): PortalFeatureGroup[] {
   const groups = new Map<string, string[]>()
-  for (const feature of PORTAL_FEATURES) {
+  for (const feature of features) {
     const parts = feature.id.split('.')
     const groupKey = parts.length >= 2 ? `${parts[0]}.${parts[1]}` : parts[0]
     const existing = groups.get(groupKey)
@@ -61,17 +95,44 @@ const FEATURE_GROUPS: Array<{ id: string; labelKey: string; fallback: string; fe
       groups.set(groupKey, [feature.id])
     }
   }
-  return Array.from(groups.entries()).map(([groupId, features]) => {
+  return Array.from(groups.entries()).map(([groupId, groupFeatures]) => {
     const scope = groupId.split('.').slice(1).join('')
-    const fallback = scope.replace(/^\w/, (ch) => ch.toUpperCase())
+    const fallback = scope.replace(/_/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase())
     return {
       id: groupId,
       labelKey: `customer_accounts.admin.portalFeatures.groups.${scope}`,
       fallback,
-      features,
+      features: groupFeatures,
     }
   })
-})()
+}
+
+function readDeclaredPortalFeatures(result: unknown): DeclaredPortalFeature[] {
+  const items = (result as { items?: unknown } | null)?.items
+  if (!Array.isArray(items)) return []
+  return items.flatMap((item) => {
+    const id = (item as { id?: unknown } | null)?.id
+    const title = (item as { title?: unknown } | null)?.title
+    if (typeof id !== 'string' || !id) return []
+    return [{ id, title: typeof title === 'string' && title ? title : id }]
+  })
+}
+
+function useDeclaredPortalFeatures(): DeclaredPortalFeature[] {
+  const [declared, setDeclared] = React.useState<DeclaredPortalFeature[]>([])
+  React.useEffect(() => {
+    let cancelled = false
+    async function load() {
+      const call = await apiCall(PORTAL_FEATURES_API)
+      if (!cancelled && call?.ok) setDeclared(readDeclaredPortalFeatures(call.result))
+    }
+    load().catch(() => {
+      if (!cancelled) setDeclared([])
+    })
+    return () => { cancelled = true }
+  }, [])
+  return declared
+}
 
 function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentProps) {
   const t = useT()
@@ -79,6 +140,9 @@ function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentPro
     () => Array.isArray(values.features) ? values.features as string[] : [],
     [values.features],
   )
+  const declared = useDeclaredPortalFeatures()
+  const portalFeatures = React.useMemo(() => mergePortalFeatures(declared), [declared])
+  const featureGroups = React.useMemo(() => buildFeatureGroups(portalFeatures), [portalFeatures])
 
   const handleFeatureToggle = React.useCallback((featureId: string) => {
     const next = features.includes(featureId)
@@ -103,7 +167,7 @@ function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentPro
 
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      {FEATURE_GROUPS.map((group) => {
+      {featureGroups.map((group) => {
         const groupFeatures = group.features
         const allSelected = groupFeatures.every((featureId) => features.includes(featureId))
         const someSelected = groupFeatures.some((featureId) => features.includes(featureId))
@@ -121,7 +185,8 @@ function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentPro
             </div>
             <div className="divide-y">
               {groupFeatures.map((featureId) => {
-                const feature = PORTAL_FEATURES.find((portalFeature) => portalFeature.id === featureId)
+                const feature = portalFeatures.find((portalFeature) => portalFeature.id === featureId)
+                const description = feature ? t(feature.descriptionKey, feature.descriptionFallback) : ''
                 return (
                   <label key={featureId} className="flex items-start gap-3 px-4 py-3 cursor-pointer hover:bg-muted/50 transition-colors">
                     <Checkbox
@@ -131,8 +196,8 @@ function PortalPermissionsEditor({ values, setValue }: CrudFormGroupComponentPro
                     />
                     <div className="space-y-0.5">
                       <div className="text-sm font-medium">{feature ? t(feature.labelKey, feature.fallback) : featureId}</div>
-                      {feature && (
-                        <div className="text-xs text-muted-foreground">{t(feature.descriptionKey, feature.descriptionFallback)}</div>
+                      {description && (
+                        <div className="text-xs text-muted-foreground">{description}</div>
                       )}
                     </div>
                   </label>
