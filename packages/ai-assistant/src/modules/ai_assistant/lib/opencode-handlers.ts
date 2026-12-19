@@ -16,6 +16,7 @@ import {
   type OpenCodeClient,
   type OpenCodeQuestion,
 } from './opencode-client'
+import { reportAiAssistantError } from './report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant').child({ component: 'opencode' })
 
@@ -700,10 +701,8 @@ export async function handleOpenCodeMessageStreaming(
                     cleanup()
                     clearTimeout(timeout)
                     unsubscribe?.()
-                    await onEvent({
-                      type: 'error',
-                      error: `${info.error.name}: ${info.error.message || 'Unknown error'}`,
-                    })
+                    reportAiAssistantError(info.error, 'ai_assistant.opencode_provider_failed')
+                    await onEvent({ type: 'error', error: 'OpenCode request failed' })
                     resolve()
                     return
                   }
@@ -831,10 +830,8 @@ export async function handleOpenCodeMessageStreaming(
     // Wait for SSE to indicate completion (session.status: idle or error)
     await eventPromise
   } catch (error) {
-    await onEvent({
-      type: 'error',
-      error: error instanceof Error ? error.message : 'OpenCode request failed',
-    })
+    reportAiAssistantError(error, 'ai_assistant.opencode_request_failed')
+    await onEvent({ type: 'error', error: 'OpenCode request failed' })
   }
 }
 

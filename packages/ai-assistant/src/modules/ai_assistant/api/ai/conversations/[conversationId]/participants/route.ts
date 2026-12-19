@@ -15,6 +15,7 @@ import {
   AiChatConversationDuplicateParticipantError,
 } from '../../../../../lib/conversation-storage'
 import { emitAiAssistantEvent } from '../../../../../events'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const REQUIRED_FEATURE = 'ai_assistant.view'
 const MANAGE_CONVERSATIONS_FEATURE = 'ai_assistant.conversations.manage'
@@ -192,6 +193,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     if (err instanceof AiChatConversationAccessError) {
       return jsonError(403, 'Access denied.', 'forbidden')
     }
+    reportAiAssistantError(err, 'ai_assistant.conversation_participant_list_failed')
     return jsonError(500, 'Internal server error.', 'internal_error')
   }
 }
@@ -306,9 +308,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     if (err instanceof AiChatConversationAccessError) {
       return jsonError(404, 'Conversation not found.', 'conversation_not_found')
     }
-    if (err instanceof Error && err.message.toLowerCase().includes('owner')) {
-      return jsonError(403, err.message, 'forbidden')
-    }
+    reportAiAssistantError(err, 'ai_assistant.conversation_participant_add_failed')
     return jsonError(500, 'Internal server error.', 'internal_error')
   }
 }

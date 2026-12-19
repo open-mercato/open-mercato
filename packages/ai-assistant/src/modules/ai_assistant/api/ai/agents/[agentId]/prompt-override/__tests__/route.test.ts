@@ -1,3 +1,4 @@
+import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
 import type { AiAgentDefinition } from '../../../../../../lib/ai-agent-definition'
 import {
   resetAgentRegistryForTests,
@@ -10,6 +11,8 @@ const createRequestContainerMock = jest.fn()
 const repoGetLatestMock = jest.fn()
 const repoSaveMock = jest.fn()
 const repoListVersionsMock = jest.fn()
+
+jest.mock('../../../../../../lib/report-ai-assistant-error')
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -104,6 +107,31 @@ describe('prompt-override route (Step 5.3)', () => {
 
   afterAll(() => {
     resetAgentRegistryForTests()
+  })
+
+  it.each([
+    ['GET', GET, repoGetLatestMock, 'load'],
+    ['POST', POST, repoSaveMock, 'save'],
+  ] as const)('returns a generic 500 for an unexpected %s failure', async (method, handler, repository, operation) => {
+    seedAgentRegistryForTests([makeAgent({
+      id: 'catalog.assistant',
+      moduleId: 'catalog',
+      mutationPolicy: 'confirm-required',
+    })])
+    const failure = new Error('Mock repository failure')
+    repository.mockRejectedValueOnce(failure)
+
+    const response = await handler(
+      buildRequest({ sections: { context: 'Test context' } }, method) as Parameters<typeof handler>[0],
+      buildParams('catalog.assistant'),
+    )
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: `Failed to ${operation} prompt override.`,
+      code: 'internal_error',
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, `ai_assistant.prompt_override_${operation}_failed`)
   })
 
   describe('POST', () => {
