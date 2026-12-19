@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -125,6 +126,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     transactionId: string,
     scope: { organizationId: string; tenantId: string },
     targetEm: EntityManager = em,
+    options?: { lockMode?: LockMode },
   ): Promise<GatewayTransaction> {
     const transaction = await findOneWithDecryption(
       targetEm,
@@ -135,7 +137,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         tenantId: scope.tenantId,
         deletedAt: null,
       },
-      undefined,
+      options,
       scope,
     )
     if (!transaction) {
@@ -143,6 +145,12 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       throw transactionNotFound(translate('payment_gateways.errors.transactionNotFound', 'Transaction not found'))
     }
     return transaction
+  }
+
+  async function withFreshCancelIdentityMap<TResult>(
+    run: (transactionEm: EntityManager) => Promise<TResult>,
+  ): Promise<TResult> {
+    return em.fork({ clear: true }).transactional(run)
   }
 
   function readProviderSessionId(transaction: GatewayTransaction): string {
@@ -266,24 +274,47 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         transaction.providerKey,
         { organizationId: transaction.organizationId, tenantId: transaction.tenantId },
       )
-      const result = await input.invoke({
-        adapter,
-        credentials,
-        transaction,
-        idempotencyKey: prepared.claim.providerIdempotencyKey,
-      })
-      providerInvoked = true
-      const statusChanged = await completePaymentOperation(
-        em,
-        prepared.claim,
-        result as unknown as Record<string, unknown>,
-        async (tx) => {
-          const current = await findTransactionOrThrow(input.transactionId, input.scope, tx)
-          const changed = applyAdapterResultStatus(input.action, current, result.status)
-          input.applyResult(current, result)
-          return changed
-        },
-      )
+      const invokeAndComplete = async (targetEm: EntityManager, currentTransaction: GatewayTransaction) => {
+        const result = await input.invoke({
+          adapter,
+          credentials,
+          transaction: currentTransaction,
+          idempotencyKey: prepared.claim.providerIdempotencyKey,
+        })
+        providerInvoked = true
+        const statusChanged = await completePaymentOperation(
+          targetEm,
+          prepared.claim,
+          result as unknown as Record<string, unknown>,
+          async (tx) => {
+            const current = await findTransactionOrThrow(input.transactionId, input.scope, tx)
+            const changed = applyAdapterResultStatus(input.action, current, result.status)
+            input.applyResult(current, result)
+            return changed
+          },
+        )
+        return { result, statusChanged }
+      }
+      const { result, statusChanged } = input.action === 'cancel'
+        ? await withFreshCancelIdentityMap(async (tx) => {
+          const current = await findTransactionOrThrow(input.transactionId, input.scope, tx, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+          })
+          assertManualActionAllowed(input.action, current)
+          if (parseAmountUnits(current.capturedAmount) > 0n) {
+            const translate = await resolveConflictTranslator()
+            throw new CrudHttpError(409, {
+              code: 'payment_cancel_captured_funds',
+              error: translate(
+                'payment_gateways.errors.cancelCaptureConflict',
+                'Cannot cancel a payment with captured funds or an outstanding capture reservation.',
+              ),
+            })
+          }
+          input.assertInitialAllowed?.(current)
+          return invokeAndComplete(tx, current)
+        })
+        : await invokeAndComplete(em, transaction)
       settled = true
       if (statusChanged) {
         await emitStatusEvent(result.status, {
