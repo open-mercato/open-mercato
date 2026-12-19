@@ -18,8 +18,8 @@
 | 1 | 1.1 | Spec rev 6.7: scope cross-check, erased close, scheduling bullets, AS6 tests, changelog | inline | done | b588b2f946 |
 | 2 | 2.1 | Erase routine and staff anonymisation in lib/retention.ts | inline | done | cedb0b84b2 |
 | 2 | 2.2 | Three persistent erasure subscribers under the trusted scope rule | inline | done | 5e748352c7 |
-| 2 | 2.3 | Idle-close and retention sweepers with their workers | inline | done | aa2b79e13a |
-| 2 | 2.4 | Best-effort schedule registration in seedDefaults and onOrganizationCreated | inline | todo | — |
+| 2 | 2.3 | Idle-close and retention sweepers with their workers | inline | done | ea788d5843 |
+| 2 | 2.4 | Best-effort schedule registration in seedDefaults and onOrganizationCreated | inline | done | fa17fccd84 |
 | 2 | 2.5 | Upgrade action assisted_selling.register-schedules with five locales | inline | todo | — |
 | 2 | 2.6 | Privacy class erasure through the erase routine | inline | todo | — |
 | 3 | 3.1 | Playwright TC-ASSIST-004 erasure triggers | inline | todo | — |
