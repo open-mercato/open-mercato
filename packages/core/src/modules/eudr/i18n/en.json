@@ -121,6 +121,7 @@
   "eudr.errors.plotSupplierMismatch": "Plot supplier does not match the submission supplier.",
   "eudr.errors.plot_import_async_required": "Collections with more than {limit} features must be imported as a background job.",
   "eudr.errors.plot_import_failed": "Failed to import plot.",
+  "eudr.errors.plot_import_job_not_found": "Not found",
   "eudr.errors.plot_import_progress_unavailable": "Background plot import is unavailable because the progress module is not enabled.",
   "eudr.errors.plot_required": "Plot id is required",
   "eudr.errors.pointAreaRequired": "Point plots require a positive area.",

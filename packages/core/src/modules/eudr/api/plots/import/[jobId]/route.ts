@@ -52,7 +52,7 @@ export async function GET(
   const params = await context.params
   const parsedId = jobIdSchema.safeParse(params?.jobId)
   if (!parsedId.success) {
-    return Response.json({ error: 'Not found' }, { status: 404 })
+    return Response.json({ error: translate('eudr.errors.plot_import_job_not_found', 'Not found') }, { status: 404 })
   }
 
   const progressService = resolveEudrProgressService(container)
@@ -79,7 +79,7 @@ export async function GET(
     || job.tenantId !== auth.tenantId
     || job.organizationId !== organizationId
   ) {
-    return Response.json({ error: 'Not found' }, { status: 404 })
+    return Response.json({ error: translate('eudr.errors.plot_import_job_not_found', 'Not found') }, { status: 404 })
   }
 
   return Response.json({

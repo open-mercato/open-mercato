@@ -2,7 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { isQueuePublicationTimeoutError } from '@open-mercato/queue/publication'
-import type { CommandBus, CommandLogMetadata, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandBus, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
 import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -11,6 +11,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
 import { plotCreateSchema } from '../data/validators'
+import { deriveImportedPlotId, importedPlotId, type PlotImportCommandContext } from './plotImportIdentity'
 import { tryResolve } from './tryResolve'
 
 const logger = createLogger('eudr').child({ component: 'plot-import' })
@@ -361,7 +362,7 @@ export async function importPlotsWithProgress(params: {
     actorType: 'system',
     reason: EUDR_PLOT_IMPORT_PROGRESS_JOB_TYPE,
   })
-  const commandContext: CommandRuntimeContext = {
+  const commandContext: PlotImportCommandContext = {
     container,
     ...trusted.ctx,
   }
@@ -376,8 +377,6 @@ export async function importPlotsWithProgress(params: {
   const buildSummary = (): PlotImportResult => ({ created, failed })
 
   const checkpoint = async (index: number) => {
-    // Pass every item through updateProgress so ProgressService's built-in coalescer
-    // persists at >=1% or 250ms (max 4-row retry gap on 500 features instead of 19).
     await progressService.updateProgress(
       progressJobId,
       {
@@ -434,11 +433,15 @@ export async function importPlotsWithProgress(params: {
         supplierDisplayName,
         scope: { tenantId: scope.tenantId, organizationId: scope.organizationId },
       })
+      const featureContext: PlotImportCommandContext = {
+        ...commandContext,
+        [importedPlotId]: deriveImportedPlotId(scope, progressJobId, index),
+      }
       const { result } = await commandBus.execute<typeof input, CommandCreateResult>(
         'eudr.plots.create',
         {
           input,
-          ctx: commandContext,
+          ctx: featureContext,
           metadata: commandMetadata,
         },
       )

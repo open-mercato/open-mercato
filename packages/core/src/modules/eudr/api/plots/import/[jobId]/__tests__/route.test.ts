@@ -29,7 +29,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ translate: (key: string, fallback?: string) => fallback ?? key })),
+  resolveTranslations: jest.fn(async () => ({ translate: (key: string) => key })),
 }))
 
 import { GET } from '../route'
@@ -86,6 +86,7 @@ describe('GET /api/eudr/plots/import/[jobId]', () => {
   it('returns 404 for a malformed jobId', async () => {
     const res = await GET(req(), { params: { jobId: 'not-a-uuid' } })
     expect(res.status).toBe(404)
+    await expect(res.json()).resolves.toEqual({ error: 'eudr.errors.plot_import_job_not_found' })
     expect(mockGetJob).not.toHaveBeenCalled()
   })
 
@@ -97,7 +98,9 @@ describe('GET /api/eudr/plots/import/[jobId]', () => {
 
   it('returns 404 for missing, foreign-org, or non-EUDR jobs', async () => {
     mockGetJob.mockResolvedValueOnce(null)
-    expect((await GET(req(), { params: { jobId: JOB_ID } })).status).toBe(404)
+    const missing = await GET(req(), { params: { jobId: JOB_ID } })
+    expect(missing.status).toBe(404)
+    await expect(missing.json()).resolves.toEqual({ error: 'eudr.errors.plot_import_job_not_found' })
 
     mockGetJob.mockResolvedValueOnce({
       id: JOB_ID,
