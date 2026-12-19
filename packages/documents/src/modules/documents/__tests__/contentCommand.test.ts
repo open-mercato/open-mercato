@@ -122,6 +122,7 @@ function makeContext(
   }
   return {
     container: {
+      hasRegistration: (name: string) => name === 'em' || name === 'tenantEncryptionService' || Object.prototype.hasOwnProperty.call(dependencies, name),
       resolve: (name: string) => {
         if (name === 'em') return em
         if (Object.prototype.hasOwnProperty.call(dependencies, name)) return dependencies[name]
