@@ -78,7 +78,7 @@ For server-side bulk work:
 
 Progress HTTP routes resolve the current tenant and organization access through the request-scoped public `OrganizationScopeService`; nullable token organization fields are not authorization scope. Every resolution pins the service's supported `tenantId` input to the normalized authenticated tenant and fails closed unless the normalized returned tenant matches it. A finite `filterIds` list is applied to list, detail, update, cancellation, active/recent, and stale-sweep queries. An explicit empty list denies all access and must never be normalized to an omitted organization predicate. `filterIds: null` remains the canonical unrestricted scope for superadmins and explicitly unrestricted principals. Trusted worker/system callers that omit the finite list retain their exact `organizationId` or intentional tenant-wide behavior.
 
-Creating a job requires a concrete resolved `selectedId` whenever the caller has finite organization access. A rejected explicit selection or finite scope without a concrete write target fails closed. Detail and mutation routes return non-disclosing not-found responses for inaccessible jobs; collection/active reads return empty payloads for deny-all scope.
+Creating a job requires a concrete resolved `selectedId` whenever the caller has finite organization access. A rejected explicit selection or finite scope without a concrete write target fails closed. Detail and mutation routes return non-disclosing not-found responses for inaccessible jobs; collection/active reads return empty payloads for deny-all scope. Job updates and cancellation require job ownership or `progress.manage` in the job’s organization.
 
 `ProgressService.createJob` enforces an explicitly supplied finite `organizationIds` set before entity construction or persistence: an empty set denies creation, and a non-empty set requires a concrete `organizationId` contained in it. An omitted `organizationIds` preserves legacy single-organization callers, while explicit `null` preserves canonical unrestricted/system callers.
 
@@ -131,6 +131,9 @@ Use stable `jobType` values:
 ### Migration & Backward Compatibility
 
 - Additive only: existing `ProgressJob` API contracts remain unchanged.
+- `GET /api/progress/active` applies the current actor’s ownership and management scope before limiting active and recent jobs. The active response carries `canCancel` for each job the authenticated caller can cancel.
+- The top bar obtains visible job IDs from the active endpoint. An event for an unknown job prompts reconciliation. The shared UI offers Cancel only when the authenticated response grants the capability.
+- Server producers can create a job using their existing transaction and defer its creation event until after commit. WMS uses this path to persist a job before submitting it to the queue.
 - Additive only: `ProgressUpdateDetail` may gain optional fields, but existing required fields remain stable.
 - Existing DataTable `bulkActions` that return `void` or `boolean` continue to work, but new mutating bulk actions MUST use progress.
 - Existing injected bulk actions returning `progressJobId` remain valid.
@@ -219,6 +222,7 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 - Unit: `runBulkDelete` emits start, step, and terminal progress events.
 - Unit: future `runBulkOperation` handles success, partial failure, full failure, and empty input.
 - Unit: `ProgressTopBar` hooks retain `client:*` jobs while merging `/api/progress/active` results.
+- Integration checks job mutation permissions in `TC-PROG-011`, active job visibility in `TC-PROG-014`, and browser cancellation controls in `TC-PROG-015`.
 - Unit: DataTable prop bulk action handles `{ progressJobId }` by clearing selection and showing the standard “started” flash.
 - Integration: catalog products selected bulk delete returns `progressJobId` and appears in the top bar.
 - Integration: customers people/companies/deals selected bulk delete emits visible progress and preserves undo banner metadata.
@@ -231,7 +235,7 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 | Server bulk jobs bypass undo/audit metadata | High | Destructive mutations | Require command handlers from workers; do not mutate ORM rows directly. | Bulk undo may need coalescing per module. |
 | Progress top bar becomes noisy | Medium | Backoffice shell | Hide only system/internal jobs with `meta.hiddenFromTopBar`; user-initiated bulk jobs must remain visible. | High-volume operators may see several recent jobs. |
 | Queue worker retries duplicate mutations | High | Data integrity | Workers must be idempotent; commands should tolerate already-mutated records or record failures per item. | Some legacy commands may need hardening. |
-| Progress ACLs block cancellation | Low | Cancellable jobs | Grant `progress.cancel` where modules expose cancellable jobs or provide module-specific cancel routes. | Existing roles may need sync. |
+| Progress ACLs block cancellation | Low | Cancellable jobs | Grant `progress.cancel` for owned jobs. Management of another user’s job also requires `progress.manage`. | Existing roles may need sync. |
 | Nullable session organization widens reads or mutations | Critical | Progress APIs and service queries | Resolve request scope through `OrganizationScopeService`, preserve explicit finite/empty filters, and reserve omitted predicates for canonical unrestricted/system contexts. | Trusted non-HTTP callers must continue passing their concrete job organization. |
 
 ## Final Compliance Report
@@ -249,6 +253,7 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 
 | Date | Change |
 |------|--------|
+| 2026-12-19 | Ported Progress job ownership and top-bar visibility (#8130, #12356) and made WMS job creation and queue failure handling transaction-safe (#11955). |
 | 2026-10-04 | Defined fail-closed request-resolved organization scoping for every progress API/service query and service-local throttle cache reuse, including explicit empty, finite multi-org, tenant mismatch, and canonical unrestricted behavior. |
 | 2026-07-27 | Documented multi-instance CAS transitions, post-increment winner reloads, stale-pending recovery, and concurrency regression coverage. |
 | 2026-05-13 | Created framework spec to make progress mandatory for bulk and future long-running operations. |

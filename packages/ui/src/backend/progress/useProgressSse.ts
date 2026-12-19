@@ -21,23 +21,13 @@ function isTerminalStatus(status: ProgressJobDto['status']): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled'
 }
 
-function upsertJob(list: ProgressJobDto[], job: ProgressJobDto): ProgressJobDto[] {
-  if (!isVisibleProgressJob(job)) {
-    return list.filter((item) => item.id !== job.id)
-  }
-  const next = [job, ...list.filter((item) => item.id !== job.id)]
-  return next.sort(
-    (a, b) =>
-      new Date(b.startedAt ?? b.finishedAt ?? 0).getTime()
-      - new Date(a.startedAt ?? a.finishedAt ?? 0).getTime(),
-  )
-}
-
 export function useProgressSse(): UseProgressPollResult {
   const [activeJobs, setActiveJobs] = React.useState<ProgressJobDto[]>([])
   const [recentlyCompleted, setRecentlyCompleted] = React.useState<ProgressJobDto[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+
+  const nextUpdateRefreshAt = React.useRef(0)
 
   const fetchJobs = React.useCallback(async () => {
     try {
@@ -121,37 +111,30 @@ export function useProgressSse(): UseProgressPollResult {
     (event) => {
       const payload = event.payload as Partial<ProgressJobDto> & { jobId?: string }
       const jobId = payload?.jobId
-      if (!jobId) {
-        void fetchJobs()
-        return
-      }
-      const status = (payload.status as ProgressJobDto['status']) ?? 'running'
-      const job: ProgressJobDto = {
-        id: jobId,
-        jobType: payload.jobType ?? 'progress',
-        name: payload.name ?? payload.jobType ?? 'Progress job',
-        description: payload.description ?? null,
-        meta: (payload.meta && typeof payload.meta === 'object') ? payload.meta as Record<string, unknown> : null,
-        status,
-        progressPercent: payload.progressPercent ?? 0,
-        processedCount: payload.processedCount ?? 0,
-        totalCount: payload.totalCount ?? null,
-        etaSeconds: payload.etaSeconds ?? null,
-        cancellable: payload.cancellable ?? false,
-        startedAt: payload.startedAt ?? null,
-        finishedAt: payload.finishedAt ?? null,
-        errorMessage: payload.errorMessage ?? null,
-      }
-
-      if (isTerminalStatus(status)) {
-        setActiveJobs((prev) => prev.filter((item) => item.id !== jobId))
-        setRecentlyCompleted((prev) => upsertJob(prev, job).slice(0, 10))
+      const knownJob = activeJobs.some((job) => job.id === jobId && !isLocalProgressJob(job))
+      if (!knownJob || (payload.status && isTerminalStatus(payload.status))) {
+        const now = Date.now()
+        if (now >= nextUpdateRefreshAt.current) {
+          nextUpdateRefreshAt.current = now + SSE_PROGRESS_SYNC_INTERVAL
+          void fetchJobs()
+        }
         return
       }
 
-      setActiveJobs((prev) =>
-        upsertJob(prev, job),
-      )
+      setActiveJobs((prev) => prev.flatMap((job) => {
+        if (job.id !== jobId || isLocalProgressJob(job)) return [job]
+        if (payload.meta?.hiddenFromTopBar === true) return []
+        return [{
+          ...job,
+          status: payload.status ?? job.status,
+          progressPercent: payload.progressPercent ?? job.progressPercent,
+          processedCount: payload.processedCount ?? job.processedCount,
+          totalCount: payload.totalCount === undefined ? job.totalCount : payload.totalCount,
+          etaSeconds: payload.etaSeconds === undefined ? job.etaSeconds : payload.etaSeconds,
+          startedAt: payload.startedAt ?? job.startedAt,
+          cancellable: payload.cancellable ?? job.cancellable,
+        }]
+      }))
     },
     [fetchJobs],
   )
