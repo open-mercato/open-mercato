@@ -17,7 +17,7 @@ test.describe('TC-CAT-8866: Catalog price kinds read access for variant/pricing 
     let variantId: string | null = null
     const noCatalogUser = await createMinimalRoleUser(request, {
       label: `cat-8866-no-catalog-${stamp}`,
-      features: ['customers.people.view'],
+      features: ['auth.roles.list'],
       organizations: 'home',
     })
 
