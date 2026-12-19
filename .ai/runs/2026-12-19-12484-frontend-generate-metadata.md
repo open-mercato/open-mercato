@@ -35,8 +35,10 @@ Skip page `generateMetadata` for any guarded route (`requireAuth`, `requireCusto
 ### Phase 1: Generator and manifest contract
 
 - [x] 1.1 Add optional loadMetadata to FrontendRouteManifestEntry and emit it from the generator with tests — 8a57c611ec
+- [x] 1.2 Track generateMetadata presence in the dev watcher page fingerprint — df2f1972c3
 
 ### Phase 2: Catch-all and template
 
 - [x] 2.1 Call page generateMetadata in the frontend catch-all for unprotected routes, mirror template, add tests — 6816cbe4fc
 - [x] 2.2 Document dynamic frontend page metadata — 67488196b0
+- [x] 2.3 Add integration coverage for the example blog page title — 9204b2a42d
