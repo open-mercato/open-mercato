@@ -105,11 +105,12 @@ test.describe('TC-NOTIF-7556: Undo dismiss after in-flight action keeps notifica
       await expect(bellButton).toBeVisible({ timeout: 15_000 })
       await bellButton.click()
 
-      const notifHeading = page.getByText(uiNotifTitle, { exact: true }).first()
-      await expect(notifHeading).toBeVisible({ timeout: 15_000 })
-      const notifCard = notifHeading.locator('xpath=ancestor::div[.//button][1]')
+      const dialog = page.getByRole('dialog', { name: /notifications|powiadomienia/i })
+      await expect(dialog).toBeVisible({ timeout: 15_000 })
+      const notifCard = dialog.locator('[role="button"]', { hasText: uiNotifTitle }).first()
+      await expect(notifCard).toBeVisible({ timeout: 15_000 })
 
-      const approveButton = notifCard.getByRole('button', { name: /approve/i })
+      const approveButton = notifCard.getByRole('button', { name: /^approve$/i })
       const dismissButton = notifCard.getByRole('button', { name: /dismiss|odrzuć|ukryj/i }).first()
       await expect(approveButton).toBeVisible()
       await expect(dismissButton).toBeVisible()
@@ -120,7 +121,7 @@ test.describe('TC-NOTIF-7556: Undo dismiss after in-flight action keeps notifica
       await dismissButton.click()
 
       // Wait for the undo banner, let the action complete on the server, then click Undo.
-      const undoButton = page.getByRole('button', { name: /undo|cofnij/i }).first()
+      const undoButton = dialog.getByRole('button', { name: /undo|cofnij/i }).first()
       await expect(undoButton).toBeVisible({ timeout: 10_000 })
       releaseAction()
       await page.waitForResponse(
@@ -136,11 +137,10 @@ test.describe('TC-NOTIF-7556: Undo dismiss after in-flight action keeps notifica
       expect(uiRestoreBody.status).toBe('actioned')
 
       // Notification returns in the panel WITHOUT Approve/Reject buttons.
-      const restoredHeading = page.getByText(uiNotifTitle, { exact: true }).first()
-      await expect(restoredHeading).toBeVisible({ timeout: 10_000 })
-      const restoredCard = restoredHeading.locator('xpath=ancestor::div[contains(@class, "border") or contains(@class, "rounded")][1]')
-      await expect(restoredCard.getByRole('button', { name: /approve/i })).toHaveCount(0)
-      await expect(restoredCard.getByRole('button', { name: /reject/i })).toHaveCount(0)
+      const restoredCard = dialog.locator('[role="button"]', { hasText: uiNotifTitle }).first()
+      await expect(restoredCard).toBeVisible({ timeout: 10_000 })
+      await expect(restoredCard.getByRole('button', { name: /^approve$/i })).toHaveCount(0)
+      await expect(restoredCard.getByRole('button', { name: /^reject$/i })).toHaveCount(0)
     } finally {
       await dismissNotificationIfExists(request, token, apiNotifId)
       await dismissNotificationIfExists(request, token, uiNotifId)

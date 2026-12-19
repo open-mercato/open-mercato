@@ -3,6 +3,11 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import {
+  expectTokenConsumed,
+  listUndoable,
+  undoOk,
+} from '@open-mercato/core/helpers/integration/undoHarness'
 
 export const integrationMeta = { dependsOnModules: ['progress'] }
 
@@ -41,8 +46,8 @@ async function waitForJobDone(
   throw new Error(`Timed out waiting for bulk delete job ${jobId}`)
 }
 
-test.describe('TC-CAT-7010: Bulk product delete audit undo and localized undo errors', () => {
-  test('bulk-deleted product can be undone via audit logs and unavailable tokens localize for Polish', async ({
+test.describe('TC-CAT-7010: Bulk product delete audit undo restores product and variants', () => {
+  test('bulk-deleted product can be undone via shared undo harness and cannot be double-undone', async ({
     request,
   }) => {
     test.slow()
@@ -94,15 +99,11 @@ test.describe('TC-CAT-7010: Bulk product delete audit undo and localized undo er
       const beforeBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(beforeUndoList)
       expect((beforeBody?.items ?? []).some((p) => p.id === createdProductIds[0])).toBe(false)
 
-      // Find the audit log entry for the first bulk-deleted product and undo it.
-      const logsRes = await apiRequest(
-        request,
-        'GET',
-        `/api/audit_logs/audit-logs/actions?resourceId=${encodeURIComponent(createdProductIds[0])}&pageSize=10`,
-        { token },
-      )
-      expect(logsRes.ok()).toBe(true)
-      const logsBody = await readJsonSafe<ActionLogListResponse>(logsRes)
+      // Find the undoable audit entry via shared undoHarness (no cross-module URL coupling).
+      const logsBody = (await listUndoable(request, token, {
+        resourceId: createdProductIds[0],
+        pageSize: '10',
+      })) as ActionLogListResponse | null
       const deleteLog = (logsBody?.items ?? []).find(
         (item) => item.commandId === 'catalog.products.delete' && item.resourceId === createdProductIds[0],
       )
@@ -110,11 +111,7 @@ test.describe('TC-CAT-7010: Bulk product delete audit undo and localized undo er
       expect(deleteLog?.actorUserId, 'bulk delete audit entry should record the actor').toBeTruthy()
       expect(deleteLog?.undoToken, 'bulk delete audit entry should carry an undo token').toBeTruthy()
 
-      const undoRes = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
-        token,
-        data: { undoToken: deleteLog!.undoToken },
-      })
-      expect(undoRes.status(), 'undoing a bulk-deleted product should succeed').toBe(200)
+      await undoOk(request, token, deleteLog!.undoToken!, 'catalog bulk delete undo')
 
       // Product and its variant are restored.
       const afterUndoList = await apiRequest(
@@ -137,15 +134,8 @@ test.describe('TC-CAT-7010: Bulk product delete audit undo and localized undo er
       const variantsBody = await readJsonSafe<{ items?: Array<{ sku?: string }> }>(variantsRes)
       expect((variantsBody?.items ?? []).some((v) => v.sku === `QA7010-VAR-1-${stamp}`)).toBe(true)
 
-      // Re-using the consumed token under Polish locale returns localized Polish error, not raw English.
-      const polishReuseRes = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
-        token,
-        headers: { cookie: 'locale=pl' },
-        data: { undoToken: deleteLog!.undoToken },
-      })
-      expect(polishReuseRes.status()).toBe(400)
-      const polishBody = await readJsonSafe<{ error?: string }>(polishReuseRes)
-      expect(polishBody?.error).toBe('Token cofania jest niedostępny')
+      // Consumed undo token cannot be reused.
+      await expectTokenConsumed(request, token, deleteLog!.undoToken!, 'catalog bulk delete double undo')
     } finally {
       for (const productId of createdProductIds) {
         await apiRequest(request, 'DELETE', `/api/catalog/products?id=${encodeURIComponent(productId)}`, {

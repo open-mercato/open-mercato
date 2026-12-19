@@ -13,30 +13,53 @@ test.describe('TC-AI-7774: AI chat already-executed tool result renders no appro
     const fakeActionId = '00000000-0000-4000-8000-000000007774'
 
     await login(page, 'admin')
-    await page.goto('/backend/catalog/products', { waitUntil: 'domcontentloaded' })
+
+    await page.route('**/api/ai_assistant/ai/agents', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          agents: [
+            {
+              id: 'ai_assistant.qa_7774_agent',
+              moduleId: 'ai_assistant',
+              label: 'QA Mutation Assistant',
+              description: 'Regression fixture for already-executed mutation replies.',
+              executionMode: 'chat',
+              mutationPolicy: 'confirm-required',
+              allowedTools: ['ai_assistant.qa_update_item'],
+              requiredFeatures: ['ai_assistant.view'],
+              acceptedMediaTypes: [],
+              hasOutputSchema: false,
+            },
+          ],
+          total: 1,
+        }),
+      })
+    })
 
     const sseBody = [
       `data: ${JSON.stringify({ type: 'start', messageId: 'msg-7774' })}\n\n`,
       `data: ${JSON.stringify({
         type: 'tool-input-available',
         toolCallId: 'tc-7774',
-        toolName: 'catalog__bulk_update_products',
-        input: { updates: [{ recordId: 'prod-1', title: 'QA7774 Alpha v1' }] },
+        toolName: 'ai_assistant__qa_update_item',
+        input: { recordId: 'item-1', title: 'QA7774 Alpha v1' },
       })}\n\n`,
       `data: ${JSON.stringify({
         type: 'tool-output-available',
         toolCallId: 'tc-7774',
         output: JSON.stringify({
           status: 'already-executed',
-          agentId: 'catalog.merchandising_assistant',
-          toolName: 'catalog.bulk_update_products',
+          agentId: 'ai_assistant.qa_7774_agent',
+          toolName: 'ai_assistant.qa_update_item',
           pendingActionId: fakeActionId,
           alreadyApplied: true,
           approvalCardShown: false,
           awaitingConfirmation: false,
           executionResult: { updatedCount: 1 },
           message:
-            'Mutation "catalog.bulk_update_products" was ALREADY applied by a prior confirmed call (idempotency key reused). No approval card was shown and nothing awaits confirmation.',
+            'Mutation "ai_assistant.qa_update_item" was ALREADY applied by a prior confirmed call (idempotency key reused). No approval card was shown and nothing awaits confirmation.',
         }),
       })}\n\n`,
       `data: ${JSON.stringify({ type: 'text-start', id: 'txt-7774' })}\n\n`,
@@ -50,7 +73,7 @@ test.describe('TC-AI-7774: AI chat already-executed tool result renders no appro
       `data: [DONE]\n\n`,
     ].join('')
 
-    await page.route('**/api/ai_assistant/chat', async (route) => {
+    await page.route('**/api/ai_assistant/ai/chat**', async (route) => {
       if (route.request().method() !== 'POST') {
         await route.continue()
         return
@@ -65,22 +88,20 @@ test.describe('TC-AI-7774: AI chat already-executed tool result renders no appro
       })
     })
 
-    const aiTrigger = page.getByRole('button', { name: /\bAI\b|assistant|asystent/i }).first()
-    await expect(aiTrigger).toBeVisible({ timeout: 15_000 })
-    await aiTrigger.click()
+    await page.goto('/backend/config/ai-assistant/playground', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('[data-ai-playground]')).toBeVisible({ timeout: 30_000 })
 
-    const chatInput = page.locator('textarea, input[type="text"]').filter({ hasNotText: '' }).last()
-    await expect(chatInput).toBeVisible({ timeout: 10_000 })
-    await chatInput.fill('Update product title to QA7774 Alpha v1')
-    await chatInput.press('Enter')
+    const composer = page.locator('#ai-chat-composer')
+    await expect(composer).toBeVisible({ timeout: 15_000 })
+    await composer.fill('Update item title to QA7774 Alpha v1')
+    await composer.press('Enter')
 
     await expect(
       page.getByText(/already applied earlier/i),
     ).toBeVisible({ timeout: 15_000 })
 
-    // No approval card (Confirm / Potwierdź button) should appear for already-executed.
-    await expect(
-      page.locator('[data-pending-action-id="00000000-0000-4000-8000-000000007774"]'),
-    ).toHaveCount(0)
+    // No approval card or confirm button should appear for already-executed.
+    await expect(page.locator('[data-ai-mutation-preview-confirm]')).toHaveCount(0)
+    await expect(page.locator(`[data-pending-action-id="${fakeActionId}"]`)).toHaveCount(0)
   })
 })
