@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
+import { getPgSessionConfig, resolveDbSessionTimeZone } from '../../db/session'
 import type { QueryEngine, QueryOptions } from '../types'
 
 const tenant = '11111111-1111-4111-8111-111111111111'
@@ -40,8 +41,12 @@ export function membershipContract(url: string | undefined, plan: 'base' | 'inde
     let created = false
 
     beforeAll(async () => {
+      const connection = new URL(url!)
+      const session = getPgSessionConfig()
+      const options = [connection.searchParams.get('options'), session.options, `-c search_path=${schema}`].filter(Boolean).join(' ')
+      connection.searchParams.delete('options')
       db = new Kysely({
-        dialect: new PostgresDialect({ pool: new Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 2 }) }),
+        dialect: new PostgresDialect({ pool: new Pool({ connectionString: connection.toString(), ...session, options, max: 2 }) }),
         log(event) { statements.push(event.query.sql) },
       })
       await sql`create schema ${sql.id(schema)}`.execute(db)
@@ -97,6 +102,15 @@ export function membershipContract(url: string | undefined, plan: 'base' | 'inde
       } finally {
         await db?.destroy()
       }
+    })
+
+    test('preserves the configured time zone and isolates the schema', async () => {
+      const result = await sql<{ zone: string; namespace: string }>`
+        select current_setting('TimeZone') as zone, current_schema() as namespace
+      `.execute(db)
+      expect(result.rows[0].namespace).toBe(schema)
+      const zone = resolveDbSessionTimeZone()
+      if (zone) expect(result.rows[0].zone).toBe(zone)
     })
 
     test.each(cases)('$name', async ({ filters, ids }) => {
