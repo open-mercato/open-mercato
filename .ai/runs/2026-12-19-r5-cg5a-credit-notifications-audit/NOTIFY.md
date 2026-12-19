@@ -20,3 +20,9 @@
 - Steps 2.1–3.2 done; customer-groups unit 974 + PG 80 pass, core compat/eligibility/decoupling 508 pass, docs registry 7/7, coupling, money, i18n green.
 - Decision: TC-CGRP-040 waits up to 120 s for `onOrganizationCreated` (persistent subscriber), as TC-CHANNEL-API-012 does.
 - Decision: the upgrade action registers with `{ em, afterCommit }` only when the runner supplies `deferAfterCommit`, otherwise plain `register`, mirroring #13242.
+
+## 2026-12-19T23:01:23Z — final gate, review and run end
+- Final gate: validation.commands pass except pre-existing cli/core Polish-locale asserts (pass with LANG=C.UTF-8) and create-mercato-app bwrap. TC-CGRP-039 + TC-CGRP-040 pass in an ephemeral app; browser QA (bell card, companies-v2/people-v2 Credit tab, upgrade banner) passed.
+- Delegated an independent code review to a subagent (read-only).
+- Review fixes 4.1–4.4 (merge of main for #13332 first). Decision: recipient fallback on a 404 from the notification service instead of reading `users` (no new module coupling).
+- PR flipped to ready; lock released. PR: https://github.com/open-mercato/open-mercato/pull/13351

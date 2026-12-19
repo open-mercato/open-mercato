@@ -27,10 +27,10 @@
 | 2 | 2.4 | Playwright TC-CGRP-040 audit schedule per organization | inline | done | `0ea37bec84` |
 | 3 | 3.1 | Docs: notification registry row and count, upgrade-notes fragment | inline | done | `28543e5537` |
 | 3 | 3.2 | Spec changelog: CG5a implemented | inline | done | `aa83c3a5ee` |
-| 4 | 4.1-review-fix | Fall back to credit managers when the account manager is refused as a recipient (both notifiers) | inline | done | pending |
-| 4 | 4.2-review-fix | Audit registration keeps the operator's enabled flag | inline | done | pending |
-| 4 | 4.3-review-fix | Report invalid audit jobs and invalid credit.limit_exceeded payloads | inline | done | pending |
-| 4 | 4.4-review-fix | Spec: recipient fallback, logged counts, tie and clock notes; drop inline comments | inline | done | pending |
+| 4 | 4.1-review-fix | Fall back to credit managers when the account manager is refused as a recipient (both notifiers) | inline | done | `5b698c322e` |
+| 4 | 4.2-review-fix | Audit registration keeps the operator's enabled flag | inline | done | `0c9bd0a0b1` |
+| 4 | 4.3-review-fix | Report invalid audit jobs and invalid credit.limit_exceeded payloads | inline | done | `72551276c0` |
+| 4 | 4.4-review-fix | Spec: recipient fallback, logged counts, tie and clock notes; drop inline comments | inline | done | `88ab47ce71` |
 
 ## Goal
 

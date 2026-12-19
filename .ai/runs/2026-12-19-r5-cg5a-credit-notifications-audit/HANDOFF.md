@@ -1,25 +1,23 @@
 # Handoff — 2026-12-19-r5-cg5a-credit-notifications-audit
 
-**Last updated:** 2026-12-19T19:06:29Z
+**Last updated:** 2026-12-19T23:01:23Z
 **Branch:** feat/r5-cg5a-credit-notifications-audit
-**PR:** https://github.com/open-mercato/open-mercato/pull/13351 (draft)
-**Current phase/step:** final gate
-**Last commit:** aa83c3a5ee — docs(customer_groups): record CG5a in the spec changelog
+**PR:** https://github.com/open-mercato/open-mercato/pull/13351 (ready for review)
+**Current phase/step:** complete
+**Last code commit:** 88ab47ce71 — docs(customer_groups): document the recipient fallback, logged audit counts and created_at ordering
 
 ## What just happened
-- Phases 2 and 3 landed: audit schedule (seedDefaults + onOrganizationCreated), 0.12.0 organization-scoped upgrade action, real-PG audit suite, TC-CGRP-040, docs registry row, upgrade-notes fragment, spec changelog. Checkpoint 2 green.
+- Final gate green except pre-existing environment failures (Polish locale, bwrap). TC-CGRP-039/040 and browser QA passed in an ephemeral app.
+- om-auto-review-pr --autofix: merged main (conflict with #13332 in lib/scheduling.ts), fixed one major (account-manager recipient fallback) and three minors (schedule flag, invalid-input reporting, spec accuracy). Only nits remain.
 
 ## Next concrete action
-- Final gate (validation.commands with --force), TC-CGRP-040 + TC-CGRP-039 one-shot ephemeral, browser QA, then om-auto-review-pr --autofix.
+- Independent reviewer approval (the author identity cannot approve); CI runs now that the PR is ready.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: ephemeral integration runtime only (own database); never the shared DB
-- Browser / UI checks: final gate
-- Database/migration state: clean (no migration)
+- Browser QA ran in the ephemeral integration runtime (own database) with upgrade_actions registered temporarily; reverted.
 
 ## Worktree
-- Path: .ai/tmp/om-auto-create-pr-loop/r5-cg5a-credit-notifications-audit-20261219-192310
-- Created this run: yes
+- Removed at run end.
