@@ -28,4 +28,4 @@ No database rewrite, token rotation or stored-credential format change is requir
 
 ## Required human acknowledgment
 
-A human listed in `.github/core-team.json` must personally comment or review on PR #12984 acknowledging the named surface, qualifying bridge argument and waiver of steps 1–3. Once that exists, record the member name and durable comment/review link here. Until then this PR remains changes-requested and is not merge-ready. An agent operating a core member's account cannot supply that acknowledgment.
+Piotr Karwatka (`@pkarw`) personally acknowledged the named surface, qualifying bridge argument and waiver of steps 1–3 on 2026-12-18 in [the source PR acknowledgment](https://github.com/open-mercato/open-mercato/pull/12984#issuecomment-7838919816). Steps 4–5 remain required. This source waiver does not supply release-head QA for manually resolved backport hunks.

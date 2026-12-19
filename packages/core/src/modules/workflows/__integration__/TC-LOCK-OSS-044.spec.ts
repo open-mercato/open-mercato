@@ -324,8 +324,6 @@ test.describe('TC-LOCK-OSS-044: workflows definition + custom-entity optimistic-
       if (entityCreated) {
         await apiRequest(page.request, 'DELETE', '/api/entities/entities', { token, data: { entityId } }).catch(() => {})
       }
-<<<<<<< HEAD
-=======
       if (parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true) {
         if (!process.env.DATABASE_URL) throw new Error('[internal] Managed fixture cleanup requires DATABASE_URL')
         await withClient(async (client) => {
@@ -343,7 +341,6 @@ test.describe('TC-LOCK-OSS-044: workflows definition + custom-entity optimistic-
           expect(remaining.rows[0]?.count, 'Exact ENT-01 fixture storage must not contaminate later privacy cases').toBe('0')
         })
       }
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
     }
   })
 })

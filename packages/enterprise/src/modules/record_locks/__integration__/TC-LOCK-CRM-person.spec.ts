@@ -1,8 +1,3 @@
-<<<<<<< HEAD
-import { expect, test } from '@playwright/test';
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
-import { createPersonFixture } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
-=======
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import {
@@ -16,7 +11,6 @@ import { getTokenContext } from '@open-mercato/core/helpers/integration/generalF
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { createPersonFixture } from '@open-mercato/core/helpers/integration/crmFixtures';
 import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures';
->>>>>>> e705e64393 (fix(security): enforce record-lock target read access and sales widget document permissions (#12984))
 import {
   acquireRecordLock,
   buildScopeCookieFromToken,
