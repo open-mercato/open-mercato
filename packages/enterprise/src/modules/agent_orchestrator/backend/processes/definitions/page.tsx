@@ -448,21 +448,32 @@ export default function ProcessDefinitionsPage() {
           .filter((option) => option.value !== ''),
       )
     })
-    void apiCall<{ items?: Array<Record<string, unknown>> }>(
-      '/api/workflows/definitions?pageSize=100',
+    void apiCall<{ data?: Array<Record<string, unknown>> }>(
+      '/api/workflows/definitions?limit=100',
       undefined,
-      { fallback: { items: [] } },
+      { fallback: { data: [] } },
     ).then((call) => {
       if (cancelled || !call.ok) return
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
+      const items = Array.isArray(call.result?.data) ? call.result.data : []
+      const seen = new Set<string>()
       setWorkflows(
         items
           .map((item) => {
             const id = typeof item.workflowId === 'string' ? item.workflowId : ''
-            const label = typeof item.name === 'string' && item.name ? `${item.name} (${id})` : id
+            const name =
+              typeof item.workflowName === 'string' && item.workflowName
+                ? item.workflowName
+                : typeof item.name === 'string' && item.name
+                  ? item.name
+                  : ''
+            const label = name ? `${name} (${id})` : id
             return { value: id, label }
           })
-          .filter((option) => option.value !== ''),
+          .filter((option) => {
+            if (!option.value || seen.has(option.value)) return false
+            seen.add(option.value)
+            return true
+          }),
       )
     })
     void apiCall<{ items?: Array<Record<string, unknown>> }>(
