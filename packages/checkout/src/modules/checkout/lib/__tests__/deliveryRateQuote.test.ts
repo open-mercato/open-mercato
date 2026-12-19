@@ -201,6 +201,26 @@ describe('computeDeliveryOptions (§5.3)', () => {
     expect(options.map((option) => option.source)).toEqual(['flat_rate'])
   })
 
+  it('skips and reports a provider whose integration state cannot be read', async () => {
+    const isEnabled = jest.fn(async (integrationId: string) => {
+      if (integrationId === 'carrier_inpost') throw new Error('state read failed')
+      return true
+    })
+    const { container, calculateRates } = makeContainer({
+      integrationStateService: { isEnabled },
+      carrierRates: { inpost: [rate()], mock_carrier: [rate({ serviceCode: 'standard' })] },
+    })
+
+    const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(calculateRates).toHaveBeenCalledTimes(1)
+    expect(options.map((option) => option.deliveryMethodCode)).toEqual(['mock_carrier:standard'])
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: 'checkout.delivery_integration_state_failed', attributes: expect.objectContaining({ integrationId: 'carrier_inpost' }) }),
+    )
+  })
+
   it('offers only the flat rate without wms, and when the warehouse lookup throws', async () => {
     const withoutWms = makeContainer({ wmsWarehouseLookupService: undefined, carrierRates: { inpost: [rate()] } })
     await expect(computeDeliveryOptions(withoutWms.container, { session: makeSession(), storeContext: plnFlatRate }))
@@ -214,6 +234,10 @@ describe('computeDeliveryOptions (§5.3)', () => {
     await expect(computeDeliveryOptions(throwing.container, { session: makeSession(), storeContext: plnFlatRate }))
       .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
     expect(throwing.calculateRates).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'checkout', code: 'checkout.delivery_origin_read_failed' }),
+    )
   })
 
   it('offers only the flat rate when the primary warehouse has no full address', async () => {
@@ -246,6 +270,10 @@ describe('computeDeliveryOptions (§5.3)', () => {
     const oneFails = makeContainer({ carrierRates: { inpost: new Error('timeout'), mock_carrier: [rate({ serviceCode: 'standard' })] } })
     const options = await computeDeliveryOptions(oneFails.container, { session: makeSession(), storeContext: plnFlatRate })
     expect(options.map((option) => option.deliveryMethodCode)).toEqual(['mock_carrier:standard'])
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: 'checkout.delivery_carrier_quote_failed', attributes: expect.objectContaining({ providerKey: 'inpost' }) }),
+    )
   })
 
   it('answers 422 delivery_unavailable when neither a carrier rate nor a flat rate exists', async () => {

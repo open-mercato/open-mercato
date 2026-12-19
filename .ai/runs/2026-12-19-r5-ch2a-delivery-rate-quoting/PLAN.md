@@ -24,7 +24,8 @@
 | 2 | 2.1 | checkout lib/deliveryRateQuote.ts: computeDeliveryOptions; store context on resolveCurrentSession | inline | done | 42f77f309c |
 | 2 | 2.2 | checkout lib/deliveryRateCache.ts: best-effort 5-minute cache | inline | done | f54abd38fc |
 | 2 | 2.3 | Route GET /api/checkout/sessions/current/delivery-options with openapi and tests | inline | done | 9851550576 |
-| 2 | 2.4 | Integration spec TC-CHKT-057, upgrade-notes fragment, spec changelog v2.4.18 | inline | done | (next commit) |
+| 2 | 2.4 | Integration spec TC-CHKT-057, upgrade-notes fragment, spec changelog v2.4.19 | inline | done | 4bb70d69c4 |
+| 2 | 2.4-review-fix | Review M1/N1: report swallowed delivery-quote and cache errors; tolerate an unparsable cart updatedAt | inline | done | (this commit) |
 
 ## Goal
 

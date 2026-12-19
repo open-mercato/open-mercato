@@ -1,6 +1,7 @@
 import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CHECKOUT_DELIVERY_RATE_CACHE_TTL_MS } from './constants'
 import type { QuotedDeliveryOption } from './deliveryRateQuote'
 
@@ -20,6 +21,7 @@ function resolveCache(container: SoftResolver, sessionId: string): CacheStrategy
   try {
     return tryResolve<CacheStrategy>(container, 'cache') ?? null
   } catch (error) {
+    reportTelemetryError(error, { module: 'checkout', code: 'checkout.delivery_cache_unavailable', attributes: { sessionId } })
     logger.warn('[internal] the cache service could not be resolved; delivery rates are recomputed', { err: error, sessionId })
     return null
   }
@@ -49,6 +51,7 @@ export async function getOrComputeDeliveryOptions(
       const cached = await runWithCacheTenant(scope.tenantId, () => cache.get(key))
       if (isCachedOptionList(cached)) return cached
     } catch (error) {
+      reportTelemetryError(error, { module: 'checkout', code: 'checkout.delivery_cache_read_failed', attributes: { sessionId: scope.sessionId } })
       logger.warn('[internal] the delivery rate cache read failed; recomputing', { err: error, sessionId: scope.sessionId })
     }
   }
@@ -61,6 +64,7 @@ export async function getOrComputeDeliveryOptions(
         cache.set(key, options, { ttl: CHECKOUT_DELIVERY_RATE_CACHE_TTL_MS, tags: [buildDeliveryRateCacheTag(scope.tenantId)] }),
       )
     } catch (error) {
+      reportTelemetryError(error, { module: 'checkout', code: 'checkout.delivery_cache_write_failed', attributes: { sessionId: scope.sessionId } })
       logger.warn('[internal] the delivery rate cache write failed', { err: error, sessionId: scope.sessionId })
     }
   }

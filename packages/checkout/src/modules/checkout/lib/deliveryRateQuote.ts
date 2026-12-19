@@ -152,6 +152,7 @@ async function resolveOrigin(container: SoftResolver, session: DeliveryQuoteSess
     const address = await lookup.getPrimaryWarehouseAddress(scope)
     return address ? toCarrierAddress(address) : null
   } catch (error) {
+    reportTelemetryError(error, { module: 'checkout', code: 'checkout.delivery_origin_read_failed', attributes: { sessionId: session.id } })
     logger.warn('[internal] the primary warehouse address could not be read; carriers are not quoted', {
       err: error,
       sessionId: session.id,
@@ -170,6 +171,11 @@ async function listEnabledShippingProviders(container: SoftResolver, session: De
     try {
       if (await stateService.isEnabled(definition.id, scope)) providerKeys.push(definition.providerKey)
     } catch (error) {
+      reportTelemetryError(error, {
+        module: 'checkout',
+        code: 'checkout.delivery_integration_state_failed',
+        attributes: { integrationId: definition.id, sessionId: session.id },
+      })
       logger.warn('[internal] the shipping integration state could not be read; the provider is skipped', {
         err: error,
         integrationId: definition.id,
@@ -248,6 +254,11 @@ async function quoteCarriers(
         tenantId: scope.tenantId,
       })
     } catch (error) {
+      reportTelemetryError(error, {
+        module: 'checkout',
+        code: 'checkout.delivery_carrier_quote_failed',
+        attributes: { providerKey, sessionId: session.id },
+      })
       logger.warn('[internal] a shipping carrier rate quote failed; the other providers and the flat rate still apply', {
         err: error,
         providerKey,

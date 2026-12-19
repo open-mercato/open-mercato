@@ -4,6 +4,11 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { buildDeliveryRateCacheKey, getOrComputeDeliveryOptions } from '../deliveryRateCache'
 import type { QuotedDeliveryOption } from '../deliveryRateQuote'
 
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1', sessionId: 'session-1' }
 
 const option: QuotedDeliveryOption = {
@@ -70,6 +75,8 @@ describe('getOrComputeDeliveryOptions (§5.3 cache)', () => {
     } as unknown as CacheStrategy
     await expect(getOrComputeDeliveryOptions(containerWith(failing), scope, 'address-a', 'cart-a', compute)).resolves.toEqual([option])
     expect(compute).toHaveBeenCalledTimes(2)
+    const reportedCodes = mockReportTelemetryError.mock.calls.map((call) => (call[1] as { code: string }).code)
+    expect(reportedCodes).toEqual(expect.arrayContaining(['checkout.delivery_cache_read_failed', 'checkout.delivery_cache_write_failed']))
   })
 
   it('keys by tenant, organization and session, and writes with the five-minute TTL and the tenant tag', async () => {

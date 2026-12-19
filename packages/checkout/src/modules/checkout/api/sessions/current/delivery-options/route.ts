@@ -45,8 +45,9 @@ function toResponseOption(option: QuotedDeliveryOption, translate: (key: string,
   }
 }
 
-function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
+function toCartVersion(value: Date | string): string {
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString()
 }
 
 /** §5.3, §13: 30/min per session (keyed by the token hash), fail-closed; binding and scope checked by `resolveCurrentSession`. */
@@ -69,7 +70,7 @@ export async function GET(req: Request) {
     const shippingAddress = (session.shippingAddress as CheckoutSessionAddress | null | undefined) ?? null
     const destination = toCarrierAddress(shippingAddress)
     const addressHash = destination ? hashCarrierAddress(destination) : null
-    const cartHash = hashCartForDeliveryCache({ cartId: session.cartId, updatedAt: toIsoString(view.updatedAt) })
+    const cartHash = hashCartForDeliveryCache({ cartId: session.cartId, updatedAt: toCartVersion(view.updatedAt) })
     const options = await getOrComputeDeliveryOptions(
       container,
       { ...scope, sessionId: session.id },
