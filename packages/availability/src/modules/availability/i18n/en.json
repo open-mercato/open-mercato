@@ -37,6 +37,7 @@
   "availability.nav.group": "Availability",
   "availability.notifications.stockLostAfterPayment.body": "An order lost its reserved stock before it could be held: {sellableCount} line(s) are no longer available. Open the order to decide how to fulfil it.",
   "availability.notifications.stockLostAfterPayment.title": "Order stock could not be held",
+  "availability.optionalRequires.catalog": "Searchable product and variant pickers on availability policy and check screens",
   "availability.optionalRequires.notifications": "Alerts when an order loses its reserved stock before commit",
   "availability.optionalRequires.sales": "Links from stock-lost alerts to the affected order",
   "availability.policies.create.title": "Create Availability Policy",

@@ -37,6 +37,7 @@
   "availability.nav.group": "Dostępność",
   "availability.notifications.stockLostAfterPayment.body": "Zamówienie straciło zarezerwowany zapas, zanim zdążyło go przejąć: liczba niedostępnych pozycji: {sellableCount}. Otwórz zamówienie i zdecyduj, jak je zrealizować.",
   "availability.notifications.stockLostAfterPayment.title": "Nie udało się utrzymać zapasu dla zamówienia",
+  "availability.optionalRequires.catalog": "Wyszukiwalne listy wyboru produktów i wariantów na ekranach polityk i sprawdzania dostępności",
   "availability.optionalRequires.notifications": "Alerty, gdy zamówienie traci zarezerwowany zapas przed przekazaniem",
   "availability.optionalRequires.sales": "Linki z alertów o utracie zapasu do zamówienia, którego dotyczą",
   "availability.policies.create.title": "Utwórz politykę dostępności",

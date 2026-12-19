@@ -37,6 +37,7 @@
   "availability.nav.group": "Verfügbarkeit",
   "availability.notifications.stockLostAfterPayment.body": "Eine Bestellung hat ihren reservierten Bestand verloren, bevor sie ihn übernehmen konnte: {sellableCount} Position(en) sind nicht mehr verfügbar. Öffnen Sie die Bestellung, um über die Erfüllung zu entscheiden.",
   "availability.notifications.stockLostAfterPayment.title": "Bestand für die Bestellung konnte nicht gehalten werden",
+  "availability.optionalRequires.catalog": "Durchsuchbare Produkt- und Variantenauswahl auf den Bildschirmen für Verfügbarkeitsrichtlinien und -prüfungen",
   "availability.optionalRequires.notifications": "Warnungen, wenn eine Bestellung ihren reservierten Bestand vor der Übernahme verliert",
   "availability.optionalRequires.sales": "Links von Warnungen zu verlorenem Bestand auf die betroffene Bestellung",
   "availability.policies.create.title": "Verfügbarkeitsrichtlinie erstellen",

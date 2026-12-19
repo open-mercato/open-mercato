@@ -37,6 +37,7 @@
   "availability.nav.group": "Disponibilidad",
   "availability.notifications.stockLostAfterPayment.body": "Un pedido perdió su stock reservado antes de poder retenerlo: {sellableCount} línea(s) ya no están disponibles. Abre el pedido para decidir cómo atenderlo.",
   "availability.notifications.stockLostAfterPayment.title": "No se pudo retener el stock del pedido",
+  "availability.optionalRequires.catalog": "Selectores con búsqueda de productos y variantes en las pantallas de políticas y comprobación de disponibilidad",
   "availability.optionalRequires.notifications": "Alertas cuando un pedido pierde su stock reservado antes de confirmarse",
   "availability.optionalRequires.sales": "Enlaces desde las alertas de stock perdido al pedido afectado",
   "availability.policies.create.title": "Crear política de disponibilidad",

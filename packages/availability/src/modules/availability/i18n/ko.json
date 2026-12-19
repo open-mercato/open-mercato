@@ -37,6 +37,7 @@
   "availability.nav.group": "가용성",
   "availability.notifications.stockLostAfterPayment.body": "주문이 재고를 확보하기 전에 예약된 재고를 잃었습니다. 더 이상 사용할 수 없는 품목: {sellableCount}개. 주문을 열어 처리 방법을 결정하세요.",
   "availability.notifications.stockLostAfterPayment.title": "주문 재고를 확보하지 못했습니다",
+  "availability.optionalRequires.catalog": "가용성 정책 및 확인 화면의 검색 가능한 상품 및 변형 선택기",
   "availability.optionalRequires.notifications": "주문이 확정 전에 예약 재고를 잃었을 때의 알림",
   "availability.optionalRequires.sales": "재고 손실 알림에서 해당 주문으로 연결되는 링크",
   "availability.policies.create.title": "가용성 정책 생성",

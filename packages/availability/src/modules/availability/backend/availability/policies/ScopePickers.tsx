@@ -5,6 +5,7 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverAnchor, PopoverContent } from '@open-mercato/ui/primitives/popover'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -77,6 +78,7 @@ function SearchableScopeInput({
   onChange,
   disabled,
   autoFocus,
+  lookupEnabled = true,
   placeholder,
   loadSuggestions,
   resolveLabel,
@@ -88,6 +90,7 @@ function SearchableScopeInput({
   onChange: (next: string) => void
   disabled?: boolean
   autoFocus?: boolean
+  lookupEnabled?: boolean
   placeholder: string
   loadSuggestions: (query: string) => Promise<PickerOption[]>
   resolveLabel: (id: string) => Promise<string | null>
@@ -123,7 +126,7 @@ function SearchableScopeInput({
 
   React.useEffect(() => {
     const trimmed = value.trim()
-    if (!isUuid(trimmed) || selectedLabelById[trimmed]) return
+    if (!lookupEnabled || !isUuid(trimmed) || selectedLabelById[trimmed]) return
     let cancelled = false
     void resolveLabel(trimmed).then((label) => {
       if (cancelled || !label) return
@@ -132,10 +135,16 @@ function SearchableScopeInput({
     return () => {
       cancelled = true
     }
-  }, [value, resolveLabel, selectedLabelById])
+  }, [value, lookupEnabled, resolveLabel, selectedLabelById])
 
   const fetchSuggestions = React.useCallback(
     (query: string) => {
+      if (!lookupEnabled) {
+        setOptions([])
+        setActiveIndex(-1)
+        setLoading(false)
+        return
+      }
       const requestId = ++requestIdRef.current
       setLoading(true)
       void loadSuggestions(query).then((results) => {
@@ -145,7 +154,7 @@ function SearchableScopeInput({
         setLoading(false)
       })
     },
-    [loadSuggestions],
+    [lookupEnabled, loadSuggestions],
   )
 
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -187,7 +196,7 @@ function SearchableScopeInput({
   }, [disabled, onChange])
 
   return (
-    <Popover open={open && !disabled} onOpenChange={setOpen}>
+    <Popover open={open && lookupEnabled && !disabled} onOpenChange={setOpen}>
       <PopoverAnchor asChild>
         <div className="relative w-full">
           <Input
@@ -195,8 +204,8 @@ function SearchableScopeInput({
             id={id}
             role="combobox"
             aria-autocomplete="list"
-            aria-expanded={open && !disabled}
-            aria-controls={open ? listboxId : undefined}
+            aria-expanded={open && lookupEnabled && !disabled}
+            aria-controls={open && lookupEnabled ? listboxId : undefined}
             aria-invalid={ariaInvalid}
             aria-describedby={ariaDescribedBy}
             autoFocus={autoFocus}
@@ -205,7 +214,7 @@ function SearchableScopeInput({
             placeholder={placeholder}
             className={inputText && !disabled ? 'pr-8' : undefined}
             onFocus={() => {
-              if (disabled) return
+              if (disabled || !lookupEnabled) return
               if (suppressOpenOnFocusRef.current) {
                 suppressOpenOnFocusRef.current = false
                 return
@@ -214,7 +223,7 @@ function SearchableScopeInput({
               fetchSuggestions(isUuid(value) ? '' : inputText)
             }}
             onClick={() => {
-              if (disabled) return
+              if (disabled || !lookupEnabled) return
               suppressOpenOnFocusRef.current = false
               if (!open) {
                 setOpen(true)
@@ -226,7 +235,7 @@ function SearchableScopeInput({
               isEditingRef.current = true
               setInputText(next)
               onChange(next.trim())
-              if (!disabled) {
+              if (!disabled && lookupEnabled) {
                 setOpen(true)
                 setLoading(true)
                 setActiveIndex(-1)
@@ -330,6 +339,7 @@ export function AvailabilityProductSelect({
   'aria-describedby'?: string
 }) {
   const t = useT()
+  const catalogEnabled = useModuleEnabled('catalog') !== false
   const mapItem = React.useCallback((item: RemoteItem): PickerOption | null => {
     const itemId = pickString(item, 'id')
     if (!itemId) return null
@@ -338,12 +348,16 @@ export function AvailabilityProductSelect({
     return { value: itemId, label: sku ? `${title} (${sku})` : title }
   }, [])
   const loadSuggestions = React.useCallback(
-    (query: string) => loadOptions('/api/catalog/products', buildLookupParams(query, '10'), mapItem),
-    [mapItem],
+    (query: string) =>
+      catalogEnabled
+        ? loadOptions('/api/catalog/products', buildLookupParams(query, '10'), mapItem)
+        : Promise.resolve([]),
+    [catalogEnabled, mapItem],
   )
   const resolveLabel = React.useCallback(
-    (candidate: string) => resolveOne('/api/catalog/products', 'id', candidate, mapItem),
-    [mapItem],
+    (candidate: string) =>
+      catalogEnabled ? resolveOne('/api/catalog/products', 'id', candidate, mapItem) : Promise.resolve(null),
+    [catalogEnabled, mapItem],
   )
 
   return (
@@ -353,6 +367,7 @@ export function AvailabilityProductSelect({
       onChange={onChange}
       disabled={disabled}
       autoFocus={autoFocus}
+      lookupEnabled={catalogEnabled}
       aria-invalid={ariaInvalid}
       aria-describedby={ariaDescribedBy}
       placeholder={t('availability.policies.form.field.productId.placeholder')}
@@ -380,6 +395,7 @@ export function AvailabilityVariantSelect({
   'aria-describedby'?: string
 }) {
   const t = useT()
+  const catalogEnabled = useModuleEnabled('catalog') !== false
   const mapItem = React.useCallback((item: RemoteItem): PickerOption | null => {
     const itemId = pickString(item, 'id')
     if (!itemId) return null
@@ -390,14 +406,15 @@ export function AvailabilityVariantSelect({
   const hasValidProduct = isUuid(productId)
   const loadSuggestions = React.useCallback(
     (query: string) =>
-      hasValidProduct
+      catalogEnabled && hasValidProduct
         ? loadOptions('/api/catalog/variants', { ...buildLookupParams(query, '10'), productId: productId.trim() }, mapItem)
         : Promise.resolve([]),
-    [hasValidProduct, productId, mapItem],
+    [catalogEnabled, hasValidProduct, productId, mapItem],
   )
   const resolveLabel = React.useCallback(
-    (candidate: string) => resolveOne('/api/catalog/variants', 'id', candidate, mapItem),
-    [mapItem],
+    (candidate: string) =>
+      catalogEnabled ? resolveOne('/api/catalog/variants', 'id', candidate, mapItem) : Promise.resolve(null),
+    [catalogEnabled, mapItem],
   )
 
   return (
@@ -406,6 +423,7 @@ export function AvailabilityVariantSelect({
       value={value}
       onChange={onChange}
       disabled={disabled}
+      lookupEnabled={catalogEnabled}
       aria-invalid={ariaInvalid}
       aria-describedby={ariaDescribedBy}
       placeholder={
