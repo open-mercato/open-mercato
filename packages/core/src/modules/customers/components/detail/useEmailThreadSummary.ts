@@ -103,7 +103,7 @@ function describePayloadShape(payload: unknown): PayloadShape {
       okType: 'undefined',
     }
   }
-  const allKeys = Object.keys(payload).sort()
+  const allKeys = Object.keys(payload).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
   return {
     payloadType: 'object',
     keyCount: allKeys.length,
