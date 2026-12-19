@@ -243,6 +243,25 @@ describe('ScheduleActivityDialog', () => {
     expect(payload).not.toHaveProperty('visibility')
   })
 
+  it.each([null, 'Existing title'])('edits a composer task with title %s while preserving its historical schedule', async (title) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="person"
+        editData={{ id: 'composer-task', interactionType: 'task', title,
+          body: 'Call customer\nDiscuss pricing', occurredAt: '2025-11-15T10:00:00.000Z', scheduledAt: null }} />,
+    )
+    expect(screen.getByPlaceholderText('Activity title...')).toHaveValue(title ?? 'Call customer')
+    const updateButton = screen.getByRole('button', { name: /^Update activity$/ })
+    expect(updateButton).toBeEnabled()
+    await act(async () => { fireEvent.click(updateButton) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.title).toBe(title ?? 'Call customer')
+    expect(payload.body).toBe('Call customer\nDiscuss pricing')
+    expect(payload).not.toHaveProperty('status')
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('occurredAt')
+  })
+
   it.each([null, '2025-11-15T10:00:23.456Z'])('preserves the untouched schedule %s on a reminder-only edit', async (scheduledAt) => {
     mockUseRealScheduleState = true
     renderWithProviders(
