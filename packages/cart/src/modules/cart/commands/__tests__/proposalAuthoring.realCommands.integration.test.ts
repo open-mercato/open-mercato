@@ -361,10 +361,19 @@ describeWithPostgres('cart proposal authoring (real commands, PostgreSQL)', () =
 
   it('TC-CART-PROP-17: the author is the principal; a trusted re-author keeps that user, and is 403 once the feature is withdrawn', async () => {
     const fixture = await seedFixture()
-    const first = await createProposal(fixture)
+    const principalCtx = {
+      ...h().requestContext(fixture.scope, { rbacService: fixture.rbac.service }),
+      auth: { sub: fixture.authorId, tenantId: fixture.scope.tenantId, orgId: fixture.scope.organizationId },
+    }
+    const first = await h().runInContext<CartProposalCreateInput, CartProposalCreateResult>(
+      'cart.proposal.create',
+      { targetCartId: fixture.target.cartId, lines: [{ productId: fixture.product.productId, quantity: '1' }], buyerContext: buyerContext() },
+      principalCtx,
+    )
     const [firstLine] = await h().readActiveLines(first.proposalCartId)
     expect(firstLine.addedByActorId).toBe(fixture.authorId)
     expect(fixture.rbac.calls[0]).toMatchObject({ subject: fixture.authorId, required: [AUTHOR_FEATURE], scope: fixture.scope })
+    await rejectProposal(fixture, first.proposalCartId, 'author')
 
     const reauthored = await createProposal(fixture)
     const [reauthoredLine] = await h().readActiveLines(reauthored.proposalCartId)

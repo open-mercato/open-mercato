@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
@@ -28,6 +29,7 @@ import {
   CART_PROPOSAL_DEFAULT_TTL_SECONDS,
   cartProposalCreateLinesSchema,
   cartProposalCreateTtlSecondsSchema,
+  cartProposalIdSchema,
 } from '../data/validators'
 import type { CartProposalCreateLineInput } from '../data/validators'
 import { emitCartEvent } from '../events'
@@ -117,7 +119,7 @@ export type CartProposalRejectedLine = {
 }
 
 export type CartProposalCreateWarning = {
-  code: CartProposalRejectionReason
+  code: CartProposalRejectionReason | 'quantity_capped'
   productId: string
   variantId: string | null
 }
@@ -220,6 +222,7 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
       throw badRequest('[internal] cart.proposal.create requires a server-resolved buyerContext')
     }
 
+    if (!cartProposalIdSchema.safeParse(input.targetCartId).success) throw notFound('[internal] target cart not found')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const target = await findOneWithDecryption(
       em,
@@ -332,8 +335,11 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
       prepared.push({ index, entry, product, variant, quantity: assertCartQuantity(entry.quantity) })
     })
 
-    await emitVisibilityRejectedEvent(target, visibilityRejectedCount, 'proposal_create')
-    if (prepared.length === 0) throw proposalEmpty(rejectedLines)
+    const emitVisibilityRejections = () => emitVisibilityRejectedEvent(target, visibilityRejectedCount, 'proposal_create')
+    if (prepared.length === 0) {
+      await emitVisibilityRejections()
+      throw proposalEmpty(rejectedLines)
+    }
 
     const now = new Date()
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, target)
@@ -391,6 +397,7 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
       : prepared.map(() => null)
 
     const linesByKey = new Map<string, { line: CartLine; rules: QuantityRules }>()
+    const cappedEntries: Array<{ productId: string; variantId: string | null }> = []
     const newLines: CartLine[] = []
     for (let position = 0; position < prepared.length; position += 1) {
       const { entry, product, variant, quantity } = prepared[position]
@@ -398,14 +405,26 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
       const rules = deriveQuantityRules(policies[position] ?? null, product)
       const key = buildMergeKey(product.id, variantId, entry.configuration ?? null)
       const existing = linesByKey.get(key)
-      const requested = existing ? addCartQuantities(existing.line.quantity, quantity) : quantity
-      const check = checkQuantityRule(rules, Number(requested))
+      const check = checkQuantityRule(rules, Number(quantity))
       if (check.status === 'rejected') {
         reject(entry, 'product_unavailable')
         continue
       }
-      const acceptedQuantity = check.quantity
-      const storedQuantity = toWritableCartQuantity(check.status === 'accepted_clamped' ? check.quantity : requested)
+      let clamped = check.status === 'accepted_clamped'
+      const entryQuantity = clamped ? check.quantity : quantity
+      let acceptedQuantity = check.quantity
+      let storedQuantity = toWritableCartQuantity(entryQuantity)
+      if (existing) {
+        const summedQuantity = addCartQuantities(existing.line.quantity, entryQuantity)
+        const sumCheck = checkQuantityRule(rules, Number(summedQuantity))
+        if (sumCheck.status === 'rejected') {
+          reject(entry, 'product_unavailable')
+          continue
+        }
+        if (sumCheck.status === 'accepted_clamped') clamped = true
+        acceptedQuantity = sumCheck.quantity
+        storedQuantity = toWritableCartQuantity(sumCheck.status === 'accepted_clamped' ? sumCheck.quantity : summedQuantity)
+      }
       const rows = filterRowsForVariant(rowsByProduct.get(product.id) ?? [], variantId)
       const resolved = await resolveLinePricing(em, ctx.container, proposalCart, rows, acceptedQuantity, now, currencyDecimalPlaces)
       if (!resolved.priceRow) {
@@ -455,8 +474,12 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
         linesByKey.set(key, { line, rules })
         newLines.push(line)
       }
+      if (clamped) cappedEntries.push({ productId: entry.productId, variantId: entry.variantId ?? null })
     }
-    if (newLines.length === 0) throw proposalEmpty(rejectedLines)
+    if (newLines.length === 0) {
+      await emitVisibilityRejections()
+      throw proposalEmpty(rejectedLines)
+    }
 
     const createdGiftLines: CartLine[] = []
     const removedGiftLines: CartLine[] = []
@@ -483,6 +506,7 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
       ],
       { transaction: true, label: 'cart.proposal.create' },
     )
+    await emitVisibilityRejections()
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -512,12 +536,15 @@ const createProposalCommand: CommandHandler<CartProposalCreateInput, CartProposa
       { persistent: true, ...organizationEventScope(proposalCart) },
     )
 
-    const warnings = rejectedLines.map((line) => ({ code: line.reason, productId: line.productId, variantId: line.variantId }))
+    const warnings: CartProposalCreateWarning[] = [
+      ...rejectedLines.map((line) => ({ code: line.reason, productId: line.productId, variantId: line.variantId })),
+      ...cappedEntries.map((capped) => ({ code: 'quantity_capped' as const, ...capped })),
+    ]
     return {
       proposalCartId: proposalCart.id,
       tenantId: proposalCart.tenantId,
       organizationId: proposalCart.organizationId,
-      lines: newLines.map(toCartLineSnapshot),
+      lines: [...newLines, ...createdGiftLines].map(toCartLineSnapshot),
       totals: proposalCart.totals,
       ...(warnings.length > 0 ? { warnings } : {}),
       rejectedLines,
@@ -595,11 +622,16 @@ const rejectProposalCommand: CommandHandler<CartProposalRejectInput, CartProposa
   isUndoable: false,
   async execute(input, ctx) {
     const scope: ProposalScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    ensureTenantScope(ctx, scope.tenantId)
+    ensureOrganizationScope(ctx, scope.organizationId)
     if (input.rejectedBy !== 'buyer' && input.rejectedBy !== 'author') {
       throw badRequest('[internal] cart.proposal.reject rejectedBy must be "buyer" or "author"')
     }
     if (input.rejectedBy === 'author') await assertMayRejectAsAuthor(ctx, scope)
 
+    for (const id of [input.proposalCartId, scope.tenantId, scope.organizationId]) {
+      if (!cartProposalIdSchema.safeParse(id).success) throw notFound('[internal] proposal cart not found')
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const proposal = await findOneWithDecryption(
       em,
@@ -663,6 +695,7 @@ const rejectProposalCommand: CommandHandler<CartProposalRejectInput, CartProposa
     return { proposalCartId: proposal.id, status: 'abandoned', alreadyResolved: false }
   },
   buildLog: async ({ result, input }) => {
+    if (result.alreadyResolved) return null
     const { translate } = await resolveTranslations()
     return {
       actionLabel: translate('cart.audit.proposal.reject', 'Reject proposal cart'),

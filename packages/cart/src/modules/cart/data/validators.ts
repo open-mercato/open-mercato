@@ -156,6 +156,8 @@ export const cartProposalCreateLineInputSchema = z
 
 export type CartProposalCreateLineInput = z.infer<typeof cartProposalCreateLineInputSchema>
 
+export const cartProposalIdSchema = uuid()
+
 export const cartProposalCreateLinesSchema = z.array(cartProposalCreateLineInputSchema).min(1).max(CART_PROPOSAL_MAX_LINES)
 
 export const cartProposalCreateTtlSecondsSchema = z

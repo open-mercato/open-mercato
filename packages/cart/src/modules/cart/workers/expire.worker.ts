@@ -42,7 +42,16 @@ export default async function handle(job: QueuedJob<CartSweepTickPayload>, ctx: 
   }
 
   const rootEm = ctx.resolve('em') as EntityManager
-  const codeService = ctx.resolve<CartCodeServiceLike>('promotionCodeService')
+  let codeService: CartCodeServiceLike
+  try {
+    codeService = ctx.resolve<CartCodeServiceLike>('promotionCodeService')
+  } catch (error) {
+    logger.error('cart:expire could not resolve promotionCodeService', {
+      tenantId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    throw error
+  }
   const now = new Date()
   let firstError: unknown = null
 

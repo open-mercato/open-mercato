@@ -567,6 +567,59 @@ describe('cart.proposal.create', () => {
     expect(result.lines[0].quantity).toBe('3.5')
   })
 
+  it('answers 404 for a malformed target id without reading', async () => {
+    const em = makeEm()
+    expectCrudHttpError(await captureError(() => createHandler().execute(createInput({ targetCartId: 'not-a-uuid' }), makeCtx({ em }))), 404)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  describe('quantity rules, as cart.lines.bulkAdd applies them', () => {
+    it('caps a merged quantity at the maximum and discloses it as quantity_capped', async () => {
+      seededProducts = seededProducts.map((product) => (product.id === PRODUCT_1 ? { ...product, maxOrderQty: 3 } : product))
+      const result = await createHandler().execute(
+        createInput({ lines: [{ productId: PRODUCT_1, quantity: '2' }, { productId: PRODUCT_1, quantity: '2' }] }),
+        makeCtx({ em: makeEm() }),
+      )
+      expect(result.lines).toHaveLength(1)
+      expect(Number(result.lines[0].quantity)).toBe(3)
+      expect(result.rejectedLines).toEqual([])
+      expect(result.warnings).toEqual([{ code: 'quantity_capped', productId: PRODUCT_1, variantId: null }])
+    })
+
+    it('checks each entry on its own before summing: an entry below the minimum is rejected even if the sum would pass', async () => {
+      seededProducts = seededProducts.map((product) => (product.id === PRODUCT_1 ? { ...product, minOrderQty: 2 } : product))
+      const result = await createHandler().execute(
+        createInput({ lines: [{ productId: PRODUCT_1, quantity: '3' }, { productId: PRODUCT_1, quantity: '1' }] }),
+        makeCtx({ em: makeEm() }),
+      )
+      expect(result.lines).toHaveLength(1)
+      expect(Number(result.lines[0].quantity)).toBe(3)
+      expect(result.rejectedLines).toEqual([{ productId: PRODUCT_1, variantId: null, reason: 'product_unavailable' }])
+    })
+  })
+
+  it('emits the visibility event only after the proposal committed, never for a failed write', async () => {
+    const scoped = {
+      loadScopedProducts: jest.fn(async () => new Map([
+        [PRODUCT_1, { id: PRODUCT_1, categoryIds: ['allowed'], tagIds: [], isActive: true }],
+        [PRODUCT_2, { id: PRODUCT_2, categoryIds: ['blocked'], tagIds: [], isActive: true }],
+      ])),
+    }
+    seededCarts = [makeCartFixture({ channel: 'storefront' })]
+    const em = makeEm()
+    em.flush.mockRejectedValueOnce(new Error('flush failed'))
+    await expect(
+      createHandler().execute(
+        createInput({
+          lines: [{ productId: PRODUCT_1, quantity: '1' }, { productId: PRODUCT_2, variantId: VARIANT_OF_2, quantity: '1' }],
+          buyerContext: makeBuyerContext({ assortmentScope: [{ categoryIds: ['allowed'] }] }),
+        }),
+        makeCtx({ em, catalogScopedProductService: scoped }),
+      ),
+    ).rejects.toThrow('flush failed')
+    expect(emitCartEventMock.mock.calls.some(([eventId]) => eventId === 'cart.line.visibility_rejected')).toBe(false)
+  })
+
   describe('authorization and attribution', () => {
     it('refuses without an authenticated principal (403)', async () => {
       expectCrudHttpError(await captureError(() => createHandler().execute(createInput(), makeCtx({ em: makeEm(), auth: null }))), 403)
@@ -969,14 +1022,41 @@ describe('cart.proposal.reject', () => {
     expect(emitCartEventMock).not.toHaveBeenCalled()
   })
 
-  it('answers 404 for a basket id, another organization and an unknown id', async () => {
+  it('answers 404 for a basket id, an unknown id and a malformed id', async () => {
     for (const input of [
       { ...rejectInput('buyer'), proposalCartId: TARGET_CART_ID },
-      { ...rejectInput('buyer'), organizationId: '00000000-0000-4000-8000-000000000777' },
       { ...rejectInput('buyer'), proposalCartId: UNKNOWN_PRODUCT },
+      { ...rejectInput('buyer'), proposalCartId: 'not-a-uuid' },
     ]) {
       expectCrudHttpError(await captureError(() => rejectHandler().execute(input, makeCtx({ em: makeEm(), auth: null }))), 404)
     }
+  })
+
+  it('refuses either side from a context scoped to another tenant or organization (403), before any read', async () => {
+    const otherOrg = '00000000-0000-4000-8000-000000000777'
+    const otherTenant = '00000000-0000-4000-8000-000000000999'
+    const cases: Array<[CartProposalRejectInput, CommandRuntimeContext]> = [
+      [{ ...rejectInput('buyer'), organizationId: otherOrg }, makeCtx({ em: makeEm(), auth: null })],
+      [rejectInput('buyer'), makeCtx({ em: makeEm(), auth: { sub: AUTHOR_USER_ID, tenantId: otherTenant, orgId: ORG_ID } })],
+    ]
+    const trusted = buildTrustedCommandContext({ tenantId: TENANT_ID, organizationId: otherOrg, actorType: 'system', reason: 'test' })
+    cases.push([rejectInput('author'), { ...trusted.ctx, container: makeContainer({ em: makeEm() }) as any }])
+    for (const [input, ctx] of cases) {
+      expectCrudHttpError(await captureError(() => rejectHandler().execute(input, ctx)), 403)
+    }
+    expect(seededCarts.find((cart) => cart.id === PROPOSAL_ID)!.status).toBe('active')
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('writes no audit entry for a no-op reject', async () => {
+    const handler = rejectHandler()
+    const log = await handler.buildLog!({
+      input: rejectInput('buyer'),
+      result: { proposalCartId: PROPOSAL_ID, status: 'merged', alreadyResolved: true },
+      ctx: makeCtx({ em: makeEm(), auth: null }),
+      snapshots: {},
+    } as never)
+    expect(log).toBeNull()
   })
 
   it('releases the proposal code reservations after the transition, with the proposal scope', async () => {
