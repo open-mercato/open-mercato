@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
-import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   buildMinimalDefinitionPayload,
   createWorkflowDefinitionFixture,
@@ -22,20 +22,31 @@ test('TC-AGENT-12362: create and edit forms offer existing workflows', async ({ 
     ...buildMinimalDefinitionPayload(Date.now(), `-picker-${unique}`),
     workflowName: `001 QA workflow ${unique}`,
   }
+  const disabledWorkflow = {
+    ...buildMinimalDefinitionPayload(Date.now(), `-disabled-${unique}`),
+    workflowName: `001 QA disabled workflow ${unique}`,
+    enabled: false,
+  }
   const workflowDefinitionId = await createWorkflowDefinitionFixture(request, token, workflow)
+  let disabledWorkflowId: string | null = null
   let processId: string | null = null
 
   try {
+    disabledWorkflowId = await createWorkflowDefinitionFixture(request, token, disabledWorkflow)
     await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
     await page.goto('/backend/processes/definitions', { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: en['agent_orchestrator.processDefinitions.actions.new'], exact: true }).click()
-    await page.getByRole('textbox', { name: /^Name\b/ }).fill(name)
-    await page.getByRole('combobox', { name: en['agent_orchestrator.processDefinitions.form.workflowMode'], exact: true }).click()
+    await page.locator('[data-crud-field-id="name"]').getByRole('textbox').fill(name)
+    await page.locator('[data-crud-field-id="workflowMode"] button[role="combobox"]').click()
     await page.getByRole('option', { name: en['agent_orchestrator.processDefinitions.mode.workflow'], exact: true }).click()
 
-    const picker = page.getByRole('combobox', { name: en['agent_orchestrator.processDefinitions.form.workflow'], exact: true })
+    const picker = page.locator('[data-crud-field-id="workflowId"] input[role="combobox"]')
     const workflowLabel = `${workflow.workflowName} (${workflow.workflowId})`
     const workflowOption = page.getByRole('option', { name: workflowLabel, exact: true })
+    await picker.fill(workflow.workflowName)
+    await expect(workflowOption).toBeVisible()
+    await picker.fill(disabledWorkflow.workflowName)
+    await expect(page.getByText('No matches found', { exact: true })).toBeVisible()
     await picker.fill(workflow.workflowName)
     await expect(workflowOption).toBeVisible()
     if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
@@ -50,7 +61,7 @@ test('TC-AGENT-12362: create and edit forms offer existing workflows', async ({ 
       page.getByRole('button', { name: en['agent_orchestrator.processDefinitions.form.submit'], exact: true }).first().click(),
     ])
     expect(created.status()).toBe(201)
-    processId = expectId((await created.json() as { id?: string }).id, 'Created process definition ID')
+    processId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'Created process definition ID')
 
     const row = page.getByRole('row').filter({ hasText: name })
     await row.getByRole('button', { name: 'Open actions', exact: true }).click()
@@ -68,7 +79,10 @@ test('TC-AGENT-12362: create and edit forms offer existing workflows', async ({ 
         expect(deleted.ok(), 'Owned process definition is deleted').toBe(true)
       }
     } finally {
-      await deleteWorkflowDefinitionIfExists(request, token, workflowDefinitionId)
+      await Promise.all([
+        deleteWorkflowDefinitionIfExists(request, token, workflowDefinitionId),
+        deleteWorkflowDefinitionIfExists(request, token, disabledWorkflowId),
+      ])
     }
   }
 })

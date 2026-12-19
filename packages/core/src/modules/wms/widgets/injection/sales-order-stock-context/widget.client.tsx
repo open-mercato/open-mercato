@@ -476,6 +476,7 @@ export default function SalesOrderStockContextWidget(
           reservation={releaseReservation}
           onSuccess={() => {
             setReleaseReservationId(null)
+            if (orderId) emitSalesDocumentDataRefresh({ documentId: orderId, kind: 'order' })
             router.refresh()
           }}
         />
