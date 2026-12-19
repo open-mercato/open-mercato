@@ -536,7 +536,7 @@ The guard sits in the commands, so it covers the public routes (`POST /api/wms/i
 **Interaction with the `sales.order.confirmed` automation.** `wms`'s subscriber tops up only reservations whose `source_type` is `order` and `source_id` is the order id (`wms/lib/salesOrderInventoryAutomation.ts`). A hold still on `'checkout'` is invisible to it. Checkout commits right after creating the order document and before any status that emits `sales.order.confirmed` (D-R5-8, §4.1), so on the checkout path the automation always finds the `order` rows and reserves nothing more.
 
 **Order lifecycle inverses (D-R5-RM3, step WS1).** An order's `order` holds follow its current status, like its credit and its promotion usage (roadmap ADR-4, ADR-6). The handlers are persistent subscribers in `wms_sales` over `wms_sales/lib/salesOrderInventoryAutomation.ts`, and they act only while the `wms_integration_sales_order_inventory` toggle is on:
-- `sales.order.confirmed` reserves the order's missing quantity (unchanged).
+- `sales.order.confirmed` reserves the order's missing quantity. For an order with an explicit warehouse assignment, its active, unallocated `order` rows in other warehouses are released first (reason `wms.sales_order.warehouse_reassigned`, `rejectIfAllocated`) and don't count toward it. The revive handler, the stock-increase re-evaluation and `wms.sales-order.re-run-reservation` run the same reservation. A row released this way is not a lifecycle release for RL-24.
 - `sales.order.cancelled` releases the order's active `order` rows when the order is cancelled now or no longer exists (unchanged).
 - `sales.order.deleted` releases the order's active `order` rows with reason `sales.order.deleted`, but only when the order row no longer exists. A delivery that arrives after the undo of the delete restored the order does nothing.
 - `sales.order.revived` holds them again. When the order exists, is not cancelled, and has at least one `order` row released with reason `sales.order.cancelled` or `sales.order.deleted`, the handler reserves `required − active` per variant with the confirmed automation's warehouse rules (assigned warehouse, then primary; staging and dock excluded). An order that held no stock before its cancel or delete gets no hold, for example a draft, and neither does an order whose holds staff released by hand (owner decision RL-24). A revival to `confirmed` also runs the confirmed handler. Both fill only the missing quantity, so the order is held once.
@@ -1117,6 +1117,9 @@ Ops/support keep abandoned holds from locking up stock.
 ---
 
 ## 18) Changelog
+
+### 2026-12-18 (order holds follow a warehouse reassignment)
+- §4.4 "Order lifecycle inverses": the confirmed-reservation path releases an assigned order's unallocated `order` rows in other warehouses before reserving in the assigned one, so they no longer count as covering its demand. RL-24 is unchanged.
 
 ### 2026-12-18 (AV2b: commit and conversion, #13108)
 - Owner decision AV2b-D1 (option A): conversion and recovery take #13011's order demand lock (`reservationDemandLockKey(scope, { sourceType: 'order', sourceId: orderId, catalogVariantId })`) and rely on its `requiredQuantity` cap; a partly covered checkout row shrinks through `releaseInTransaction({ quantity })`. The reference's source-variant lock, `sourceTargetQuantity`, try-lock with `source_reservation_busy` retries and private bucket shrink are not ported, and `wms.inventory.reserve`, `wms.inventory.release` and the `wms_sales` automation are unchanged. D-R5-AV2 is marked superseded (§4.4, §15).
