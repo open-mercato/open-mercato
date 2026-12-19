@@ -144,24 +144,23 @@ test('TC-UI-8153: Markdown toolbar select, popover, nested dialog, and tooltip w
   await expect(linkPopover.getByRole('button', { name: 'Set URL' })).toBeHidden()
   await expect(dialog).toBeVisible()
   await expect(contentArea.getByRole('link', { name: 'Docs' })).toHaveAttribute('href', 'https://example.com')
-  if (await linkPopover.isVisible()) {
-    await page.keyboard.press('Escape')
-    await expect(linkPopover).toBeHidden()
-    await expect(dialog).toBeVisible()
-  }
 
+  // Escape dismisses any remaining link preview popover before clicking another toolbar control.
   await contentArea.click()
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
+  await expect(linkPopover).toBeHidden()
+
+  // Reopen a fresh link popover and verify Escape closes only the popover.
   await dialog.getByRole('button', { name: 'Create link' }).click()
   await expect(linkPopover).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(linkPopover).toBeHidden()
   await expect(dialog).toBeVisible()
 
-  // 3. Toolbar nested Dialog (Insert image): layering after open animation and Escape ordering.
+  // 3. Toolbar nested Dialog (Insert image): scope strictly to MDXEditor's image dialog (not link popover).
   await dialog.getByRole('button', { name: 'Insert image' }).click()
-  const nestedDialog = dialog.locator('.mdxeditor-popup-container [role="dialog"]').first()
+  const nestedDialog = dialog.locator('.mdxeditor-popup-container [class*="dialogContent"][role="dialog"]').first()
   await expect(nestedDialog).toBeVisible()
   await expect(nestedDialog).toHaveCSS('opacity', '1')
   const imageLayering = await inspectLayering(nestedDialog)
@@ -202,10 +201,7 @@ test('TC-UI-8153: Markdown toolbar select, popover, nested dialog, and tooltip w
   await expect(dialog).toBeHidden()
   await expect(page.locator('body')).toHaveCSS('pointer-events', 'auto')
 
-  if (await hostPopover.isVisible()) {
-    await page.keyboard.press('Escape')
-    await expect(hostPopover).toBeHidden()
-  }
+  await expect(hostPopover).toBeHidden()
   await page.getByRole('button', { name: 'Background action' }).click()
   await expect(page.getByTestId('bg-clicks')).toHaveText('1')
 })
@@ -250,10 +246,7 @@ test('TC-UI-8153: elevated dialog Markdown editor stays usable in Polish locale 
   await expect(page.locator('body')).toHaveCSS('pointer-events', 'auto')
 
   const hostPopover = page.getByTestId('host-popover')
-  if (await hostPopover.isVisible()) {
-    await page.keyboard.press('Escape')
-    await expect(hostPopover).toBeHidden()
-  }
+  await expect(hostPopover).toBeHidden()
   await page.getByRole('button', { name: 'Background action' }).click()
   await expect(page.getByTestId('bg-clicks')).toHaveText('1')
 })

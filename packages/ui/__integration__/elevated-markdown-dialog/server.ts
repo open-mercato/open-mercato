@@ -126,6 +126,7 @@ export async function startElevatedMarkdownServer(): Promise<ElevatedMarkdownSer
   return {
     url: `http://127.0.0.1:${address.port}`,
     close: () => new Promise<void>((resolve, reject) => {
+      server.closeAllConnections?.()
       server.close((error) => (error ? reject(error) : resolve()))
     }),
   }
