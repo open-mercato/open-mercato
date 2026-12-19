@@ -75,16 +75,24 @@ export async function loadDashboardWidgetModule(loaderKey: string): Promise<Load
   const entry = await findEntry(loaderKey)
   if (!entry) return null
   if (!cache.has(loaderKey)) {
-    cache.set(
-      loaderKey,
-      entry
-        .loader()
-        .then((mod) => {
-          const candidate = mod as LoadedWidgetModule
-          const maybeDefault = (mod as { default?: LoadedWidgetModule }).default
-          return maybeDefault ?? candidate
-        })
-    )
+    let rawPromise: Promise<unknown>
+    try {
+      rawPromise = Promise.resolve(entry.loader())
+    } catch (err) {
+      rawPromise = Promise.reject(err)
+    }
+    const promise = rawPromise.then((mod) => {
+      const candidate = mod as LoadedWidgetModule
+      const maybeDefault = (mod as { default?: LoadedWidgetModule }).default
+      return maybeDefault ?? candidate
+    })
+    cache.set(loaderKey, promise)
+    // Match the server dashboard loader policy: evict transient rejections only
+    // when this exact promise is still current so a concurrent re-registration is
+    // never clobbered.
+    promise.catch(() => {
+      if (cache.get(loaderKey) === promise) cache.delete(loaderKey)
+    })
   }
   return cache.get(loaderKey) ?? null
 }
