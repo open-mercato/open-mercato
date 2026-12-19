@@ -152,10 +152,27 @@ async function releaseUnheldReservation(
  * per promotion in that case — the entity is keyed by promotionId specifically so this is
  * representable without inventing a new column).
  */
+function isPromotionWithinScheduleWindow(
+  promotion: Pick<Promotion, 'startsAt' | 'endsAt'>,
+  now: Date,
+): boolean {
+  const nowMs = now.getTime()
+  if (promotion.startsAt != null) {
+    const startsAtMs = promotion.startsAt instanceof Date ? promotion.startsAt.getTime() : new Date(promotion.startsAt).getTime()
+    if (Number.isNaN(startsAtMs) || nowMs < startsAtMs) return false
+  }
+  if (promotion.endsAt != null) {
+    const endsAtMs = promotion.endsAt instanceof Date ? promotion.endsAt.getTime() : new Date(promotion.endsAt).getTime()
+    if (Number.isNaN(endsAtMs) || nowMs > endsAtMs) return false
+  }
+  return true
+}
+
 async function resolvePromotionIdsForCode(
   em: EntityManager,
   codeId: string,
   scope: CartPromotionsScope,
+  now: Date = new Date(),
 ): Promise<string[]> {
   const codeRules = await em.find(Rule, {
     ruleType: 'code',
@@ -173,7 +190,9 @@ async function resolvePromotionIdsForCode(
     active: true,
     deletedAt: null,
   })
-  return activePromotions.map((promotion) => promotion.id)
+  return activePromotions
+    .filter((promotion) => isPromotionWithinScheduleWindow(promotion, now))
+    .map((promotion) => promotion.id)
 }
 
 function toCommandResult(result: CartRepriceResult): CartPromotionsCommandResult {
@@ -251,7 +270,8 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     // Any failure from here on — the promotion lookup, the reservation read, the refused or
     // failed locked write — releases the reservation this call created (§8.1 (c)).
     try {
-      const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope)
+      const evaluationNow = new Date()
+      const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope, evaluationNow)
       if (promotionIds.length === 0) {
         // The code itself is valid (reservation succeeded) but no active promotion's rule
         // tree references it — a data/authoring gap, not a buyer error. Release the

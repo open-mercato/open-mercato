@@ -11,6 +11,7 @@ import type {
 import type { SalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core/modules/sales/lib/types'
 import { Cart, CartLine } from '../data/entities'
+import type { CartTaxMode } from '../data/entities'
 import { absDecimal, decimalToString, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 import { resolvedPriceString, samePrice } from './exactPricing'
 import { applyUnitPriceOverrideSnapshot, pickOverrideTaxRate, readUnitPriceOverride, unitPriceOverrideTotalsInput } from './unitPriceOverride'
@@ -152,20 +153,54 @@ function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedA
   line.pricedAt = pricedAt
 }
 
+export function resolveUnitPriceTotalsInput(
+  params: {
+    unitPriceNet: number | null
+    unitPriceGross: number | null
+    unitPriceNetExact?: string | null
+    unitPriceGrossExact?: string | null
+    taxRate: number | null
+  },
+  taxMode?: CartTaxMode | null,
+) {
+  const hasGross = params.unitPriceGrossExact != null || params.unitPriceGross != null
+  if (taxMode === 'gross' && hasGross) {
+    return {
+      unitPriceNet: null,
+      unitPriceGross: params.unitPriceGross,
+      unitPriceNetExact: null,
+      unitPriceGrossExact: params.unitPriceGrossExact ?? null,
+      taxRate: params.taxRate,
+    }
+  }
+  return {
+    unitPriceNet: params.unitPriceNet,
+    unitPriceGross: params.unitPriceGross,
+    unitPriceNetExact: params.unitPriceNetExact ?? null,
+    unitPriceGrossExact: params.unitPriceGrossExact ?? null,
+    taxRate: params.taxRate,
+  }
+}
+
 /**
  * Release 5, slice CA2b (§4.2) — an override line stores both unit sides, but its totals come
  * from the override side alone, so the derived side never shifts them by a rounding step.
+ * For regular lines in `'gross'` tax mode (#7710), pass gross alone so `salesCalculationService`
+ * derives net at full precision instead of compounding a 4-decimal derived net rounding step.
  */
-function lineUnitPriceInputs(line: CartLine) {
+function lineUnitPriceInputs(line: CartLine, taxMode?: CartTaxMode | null) {
   const override = readUnitPriceOverride(line)
   if (override) return unitPriceOverrideTotalsInput(override, line.taxRate ?? null)
-  return {
-    unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
-    unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
-    unitPriceNetExact: line.unitPriceNet ?? null,
-    unitPriceGrossExact: line.unitPriceGross ?? null,
-    taxRate: line.taxRate != null ? Number(line.taxRate) : null,
-  }
+  return resolveUnitPriceTotalsInput(
+    {
+      unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
+      unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
+      unitPriceNetExact: line.unitPriceNet ?? null,
+      unitPriceGrossExact: line.unitPriceGross ?? null,
+      taxRate: line.taxRate != null ? Number(line.taxRate) : null,
+    },
+    taxMode,
+  )
 }
 
 async function computeLineTotals(
@@ -183,7 +218,7 @@ async function computeLineTotals(
       name: line.name,
       quantity: Number(line.quantity),
       currencyCode: cart.currencyCode,
-      ...lineUnitPriceInputs(line),
+      ...lineUnitPriceInputs(line, cart.taxMode),
       configuration: line.configuration ?? null,
     },
     context: { tenantId: cart.tenantId, organizationId: cart.organizationId, currencyCode: cart.currencyCode, amountDecimalPlaces },
@@ -298,7 +333,11 @@ export function buildCartLineRepricePhases(
  * lines exist yet in this worktree (Phase 3 integrates `promotionsService`), so this is
  * always `null` today, but the mapping already follows the rule rather than deferring it.
  */
-export function toCartTotalsLineSnapshot(line: CartLine, currencyCode: string): SalesLineSnapshot {
+export function toCartTotalsLineSnapshot(
+  line: CartLine,
+  currencyCode: string,
+  taxMode?: CartTaxMode | null,
+): SalesLineSnapshot {
   const discountAmountExact = line.discountTotalNet != null ? decimalToString(absDecimal(line.discountTotalNet)) : null
   const discountAmount = discountAmountExact !== null ? Number(discountAmountExact) : null
   return {
@@ -309,7 +348,7 @@ export function toCartTotalsLineSnapshot(line: CartLine, currencyCode: string): 
     quantity: Number(line.quantity),
     quantityUnit: line.quantityUnit ?? null,
     currencyCode,
-    ...lineUnitPriceInputs(line),
+    ...lineUnitPriceInputs(line, taxMode),
     discountAmount,
     discountAmountExact,
     discountAmountBasis: discountAmount !== null ? 'line' : null,
@@ -345,7 +384,7 @@ export function buildRecomputeCartTotalsPhase(
     const pricableLines = lines.filter((line) => line.flagState == null)
     const result = await salesCalculationService.calculateDocumentTotals({
       documentKind: 'quote',
-      lines: pricableLines.map((line) => toCartTotalsLineSnapshot(line, cart.currencyCode)),
+      lines: pricableLines.map((line) => toCartTotalsLineSnapshot(line, cart.currencyCode, cart.taxMode)),
       adjustments,
       context: {
         tenantId: cart.tenantId,

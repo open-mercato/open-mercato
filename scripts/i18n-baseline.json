@@ -1403,7 +1403,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 64,
+        "count": 58,
         "identical": [
           "agent_orchestrator.agentDetail.fields.model",
           "agent_orchestrator.agentDetail.title",
@@ -1449,17 +1449,11 @@
           "agent_orchestrator.traces.window.24h"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.activity.facetAll",
-          "agent_orchestrator.agentDetail.evaluation.section.runs",
           "agent_orchestrator.agentDetail.evaluation.summary.points",
           "agent_orchestrator.agentDetail.tokens.in",
           "agent_orchestrator.agentDetail.tokens.out",
           "agent_orchestrator.agents.filter.auto",
           "agent_orchestrator.agents.list.autonomy.auto",
-          "agent_orchestrator.evalCases.actions.edit",
-          "agent_orchestrator.evalCases.actions.save",
-          "agent_orchestrator.evalCases.col.name",
-          "agent_orchestrator.evalCases.form.name",
           "agent_orchestrator.evalRuns.detail.valueNull",
           "agent_orchestrator.evalRuns.trigger.ci",
           "agent_orchestrator.overview.stuck.col.id",
@@ -4013,7 +4007,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 52,
+        "count": 44,
         "identical": [
           "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
@@ -4039,22 +4033,14 @@
           "agent_orchestrator.traces.window.30d"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.activity.facetAll",
-          "agent_orchestrator.agentDetail.evaluation.section.runs",
           "agent_orchestrator.agentDetail.evaluation.summary.points",
           "agent_orchestrator.agentDetail.tokens.in",
           "agent_orchestrator.agentDetail.tokens.out",
           "agent_orchestrator.agents.filter.auto",
           "agent_orchestrator.agents.list.autonomy.auto",
           "agent_orchestrator.evalAssertions.scorer.cost",
-          "agent_orchestrator.evalCases.actions.edit",
-          "agent_orchestrator.evalCases.actions.open",
-          "agent_orchestrator.evalCases.actions.save",
-          "agent_orchestrator.evalCases.col.name",
-          "agent_orchestrator.evalCases.form.name",
           "agent_orchestrator.evalRuns.detail.cost",
           "agent_orchestrator.evalRuns.detail.valueNull",
-          "agent_orchestrator.evalRuns.filter.all",
           "agent_orchestrator.evalRuns.severity.gate",
           "agent_orchestrator.evalRuns.severity.warn",
           "agent_orchestrator.evalRuns.trigger.ci",
@@ -8775,7 +8761,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 81,
+        "count": 75,
         "identical": [
           "agent_orchestrator.agentDetail.config.governance",
           "agent_orchestrator.agentDetail.title",
@@ -8827,8 +8813,6 @@
           "agent_orchestrator.traces.window.30d"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.activity.facetAll",
-          "agent_orchestrator.agentDetail.evaluation.section.runs",
           "agent_orchestrator.agentDetail.evaluation.summary.points",
           "agent_orchestrator.agentDetail.tokens.in",
           "agent_orchestrator.agentDetail.tokens.out",
@@ -8837,14 +8821,10 @@
           "agent_orchestrator.agents.list.col.tags",
           "agent_orchestrator.agents.tags.label",
           "agent_orchestrator.evalAssertions.scorer.cost",
-          "agent_orchestrator.evalCases.actions.edit",
-          "agent_orchestrator.evalCases.actions.open",
-          "agent_orchestrator.evalCases.actions.save",
           "agent_orchestrator.evalCases.col.name",
           "agent_orchestrator.evalCases.form.name",
           "agent_orchestrator.evalRuns.detail.cost",
           "agent_orchestrator.evalRuns.detail.valueNull",
-          "agent_orchestrator.evalRuns.filter.all",
           "agent_orchestrator.evalRuns.severity.gate",
           "agent_orchestrator.evalRuns.severity.warn",
           "agent_orchestrator.evalRuns.trigger.ci",
@@ -12526,7 +12506,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 102,
+        "count": 84,
         "identical": [
           "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
@@ -12540,13 +12520,7 @@
           "agent_orchestrator.proposal.options.rank"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.activity.facetAll",
-          "agent_orchestrator.agentDetail.config.save",
-          "agent_orchestrator.agentDetail.copy",
-          "agent_orchestrator.agentDetail.evaluation.section.runs",
           "agent_orchestrator.agentDetail.evaluation.summary.points",
-          "agent_orchestrator.agentDetail.icon.label",
-          "agent_orchestrator.agentDetail.recent.when",
           "agent_orchestrator.agentDetail.tokens.in",
           "agent_orchestrator.agentDetail.tokens.out",
           "agent_orchestrator.agents.filter.all",
@@ -12562,12 +12536,7 @@
           "agent_orchestrator.agents.run",
           "agent_orchestrator.agents.tags.label",
           "agent_orchestrator.audit.col.when",
-          "agent_orchestrator.caseload.col.risk",
-          "agent_orchestrator.caseload.filters.all",
-          "agent_orchestrator.caseload.hotkeys.edit",
-          "agent_orchestrator.caseload.undo.action",
           "agent_orchestrator.caseload.verb.do",
-          "agent_orchestrator.caseload.view.list",
           "agent_orchestrator.evalAssertions.form.key",
           "agent_orchestrator.evalAssertions.form.type",
           "agent_orchestrator.evalAssertions.list.actions.edit",
@@ -12575,15 +12544,9 @@
           "agent_orchestrator.evalAssertions.scorer.cost",
           "agent_orchestrator.evalAssertions.severity.gate",
           "agent_orchestrator.evalAssertions.severity.warn",
-          "agent_orchestrator.evalCases.actions.edit",
-          "agent_orchestrator.evalCases.actions.open",
-          "agent_orchestrator.evalCases.actions.save",
-          "agent_orchestrator.evalCases.col.name",
-          "agent_orchestrator.evalCases.form.name",
           "agent_orchestrator.evalCases.tab.all",
           "agent_orchestrator.evalRuns.detail.cost",
           "agent_orchestrator.evalRuns.detail.valueNull",
-          "agent_orchestrator.evalRuns.filter.all",
           "agent_orchestrator.evalRuns.severity.gate",
           "agent_orchestrator.evalRuns.severity.warn",
           "agent_orchestrator.evalRuns.trigger.ci",
@@ -12602,7 +12565,6 @@
           "agent_orchestrator.playground.eval.pass",
           "agent_orchestrator.playground.eval.severity.gate",
           "agent_orchestrator.playground.eval.severity.warn",
-          "agent_orchestrator.playground.run",
           "agent_orchestrator.process.back",
           "agent_orchestrator.process.facet.all",
           "agent_orchestrator.process.list.col.age",

@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { Cart, CartLine } from '../../data/entities'
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import {
   buildCartLineRepricePhases,
   buildRecomputeCartTotalsPhase,
@@ -488,5 +489,62 @@ describe('buildRecomputeCartTotalsPhase', () => {
       { lineId: 'line-1', productId: 'product-1', oldUnitPriceNet: '10', newUnitPriceNet: '8', oldUnitPriceGross: '12', newUnitPriceGross: '9.6', reason: 'stale_snapshot' },
     ])()
     expect(changedCart.lastPriceChangeAt).toBe(now)
+  })
+
+  it('matches backoffice order totals for 2 x $20.00 gross (23% VAT) without 0.0001 rounding drift (#7710)', async () => {
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const cart = makeCart({ taxMode: 'gross', currencyCode: 'USD' })
+    const line = makeLine({
+      quantity: '2',
+      unitPriceNet: '16.2602',
+      unitPriceGross: '20',
+      taxRate: '23',
+    })
+    const container = {
+      resolve: (token: string): any => {
+        if (token === 'salesCalculationService') return realSalesCalc
+        throw new Error(`Unexpected DI token: ${token}`)
+      },
+    }
+
+    await buildRecomputeCartTotalsPhase(container, cart, [line], new Date('2026-02-01T00:00:00.000Z'), [])()
+
+    expect(cart.totals).toMatchObject({
+      subtotalGrossAmount: 40,
+      grandTotalGrossAmount: 40,
+      subtotalNetAmount: 32.5203,
+      grandTotalNetAmount: 32.5203,
+      taxTotalAmount: 7.4797,
+    })
+
+    // 5 x $20.00 gross with 10% cart discount -> 90.00 gross (not 90.0002)
+    const fiveLine = makeLine({
+      quantity: '5',
+      unitPriceNet: '16.2602',
+      unitPriceGross: '20',
+      taxRate: '23',
+    })
+    await buildRecomputeCartTotalsPhase(
+      container,
+      cart,
+      [fiveLine],
+      new Date('2026-02-01T00:00:00.000Z'),
+      [],
+      [{ scope: 'order', kind: 'discount', amountNet: -8.1301, amountGross: -10, currencyCode: 'USD' }],
+    )()
+    expect(cart.totals).toMatchObject({
+      subtotalGrossAmount: 90,
+      grandTotalGrossAmount: 90,
+      discountTotalAmount: 8.1301,
+    })
+
+    // Net-mode control preserves unitPriceNet as authoritative
+    const netCart = makeCart({ taxMode: 'net', currencyCode: 'USD' })
+    const netSnap = toCartTotalsLineSnapshot(line, 'USD', netCart.taxMode)
+    expect(netSnap.unitPriceNetExact).toBe('16.2602')
+    const grossSnap = toCartTotalsLineSnapshot(line, 'USD', 'gross')
+    expect(grossSnap.unitPriceNet).toBeNull()
+    expect(grossSnap.unitPriceNetExact).toBeNull()
+    expect(grossSnap.unitPriceGrossExact).toBe('20')
   })
 })

@@ -297,4 +297,26 @@ describe('getCartSalesSnapshot (C1 session binding, D-R5-CA14 attempt fence)', (
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
   })
+
+  it('passes gross-only unit prices in sales snapshots for gross-mode carts and keeps net for net-mode carts (#7710)', () => {
+    const line = makeLine({ unitPriceNet: '16.2602', unitPriceGross: '20', taxRate: '23' })
+
+    const grossSnapshot = buildCartSalesSnapshot(makeCart({ taxMode: 'gross' }), [line], [])
+    expect(grossSnapshot.lines[0].snapshot).toMatchObject({
+      unitPriceNet: null,
+      unitPriceNetExact: null,
+      unitPriceGross: 20,
+      unitPriceGrossExact: '20',
+      taxRate: 23,
+    })
+
+    const netSnapshot = buildCartSalesSnapshot(makeCart({ taxMode: 'net' }), [line], [])
+    expect(netSnapshot.lines[0].snapshot).toMatchObject({
+      unitPriceNet: 16.2602,
+      unitPriceNetExact: '16.2602',
+      unitPriceGross: 20,
+      unitPriceGrossExact: '20',
+      taxRate: 23,
+    })
+  })
 })

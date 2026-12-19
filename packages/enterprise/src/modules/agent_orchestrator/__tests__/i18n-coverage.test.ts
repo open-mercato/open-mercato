@@ -112,10 +112,10 @@ describe('agent_orchestrator locale coverage', () => {
   // models.dev source names, and words spelled the same in the locale
   // (pl "Model"/"Agent", de "Median"/"KPIs"/"Standard", es "Total").
   const UNTRANSLATED_CEILING: Record<Exclude<Locale, 'en'>, number> = {
-    pl: 81,
-    de: 98,
-    es: 64,
-    ko: 113,
+    pl: 75,
+    de: 92,
+    es: 56,
+    ko: 95,
   }
 
   it.each(Object.keys(UNTRANSLATED_CEILING) as Exclude<Locale, 'en'>[])(
@@ -134,6 +134,8 @@ describe('agent_orchestrator locale coverage', () => {
    * walked cannot silently go back to English.
    */
   const REPORTED_KEYS = [
+    'agent_orchestrator.agentDetail.activity.facetAll',
+    'agent_orchestrator.agentDetail.evaluation.section.runs',
     'agent_orchestrator.agentDetail.tabs.overview',
     'agent_orchestrator.agentDetail.tabs.activity',
     'agent_orchestrator.agentDetail.tabs.evaluation',
@@ -145,7 +147,10 @@ describe('agent_orchestrator locale coverage', () => {
     'agent_orchestrator.agentDetail.tokens.runtimeTitle',
     'agent_orchestrator.agentDetail.tokens.none',
     'agent_orchestrator.agentDetail.config.resultKind',
+    'agent_orchestrator.caseload.filters.all',
     'agent_orchestrator.errors.no_provider_configured',
+    'agent_orchestrator.evalCases.actions.edit',
+    'agent_orchestrator.evalCases.actions.save',
     'agent_orchestrator.workInbox.disposition.title',
   ]
 
@@ -157,6 +162,18 @@ describe('agent_orchestrator locale coverage', () => {
       )
 
       expect(stillEnglish).toEqual([])
+    },
+  )
+
+  it.each(['pl', 'es', 'ko'] as const)(
+    'locale %s translates evalCases name labels (German "Name" matches English)',
+    (locale) => {
+      expect(dictionaries[locale]['agent_orchestrator.evalCases.col.name']).not.toBe(
+        dictionaries.en['agent_orchestrator.evalCases.col.name'],
+      )
+      expect(dictionaries[locale]['agent_orchestrator.evalCases.form.name']).not.toBe(
+        dictionaries.en['agent_orchestrator.evalCases.form.name'],
+      )
     },
   )
 })
