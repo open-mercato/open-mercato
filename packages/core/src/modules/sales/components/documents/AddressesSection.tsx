@@ -1776,30 +1776,49 @@ export function SalesDocumentAddressesSection({
               </Button>
             </div>
 
-            {hasAvailableAdditionalAddresses ? (
-              <SegmentedControl
-                value={additionalUseCustom ? 'new' : 'saved'}
-                onValueChange={(next) => {
-                  additionalModeTouchedRef.current = true
-                  setAdditionalUseCustom(next === 'new')
-                  if (next === 'saved') previewSelectedAddress(additionalSelectedId, additionalFields, setAdditionalCopySource)
-                  else {
-                    additionalFields.reset()
-                    setAdditionalCopySource(null)
-                  }
-                }}
-                size="sm"
-                disabled={customerRequired || locked}
-                aria-label={t('sales.documents.detail.addresses.mode.label', 'Address source')}
-              >
-                <SegmentedControlItem value="saved">
-                  {t('sales.documents.detail.addresses.mode.saved', 'Saved address')}
-                </SegmentedControlItem>
-                <SegmentedControlItem value="new">
-                  {t('sales.documents.detail.addresses.mode.new', 'New address')}
-                </SegmentedControlItem>
-              </SegmentedControl>
-            ) : null}
+            {hasAvailableAdditionalAddresses ? (() => {
+              const handleAdditionalModeChange = (next: string) => {
+                additionalModeTouchedRef.current = true
+                setAdditionalUseCustom(next === 'new')
+                if (next === 'saved') previewSelectedAddress(additionalSelectedId, additionalFields, setAdditionalCopySource)
+                else {
+                  additionalFieldsReset()
+                  setAdditionalCopySource(null)
+                }
+              }
+              return (
+                <SegmentedControl
+                  value={additionalUseCustom ? 'new' : 'saved'}
+                  onValueChange={handleAdditionalModeChange}
+                  onKeyDown={(event) => {
+                    if (customerRequired || locked) return
+                    if (event.metaKey || event.ctrlKey || event.altKey) return
+                    if (
+                      event.key !== 'ArrowLeft' &&
+                      event.key !== 'ArrowRight' &&
+                      event.key !== 'ArrowUp' &&
+                      event.key !== 'ArrowDown'
+                    ) {
+                      return
+                    }
+                    event.preventDefault()
+                    const next = additionalUseCustom ? 'saved' : 'new'
+                    handleAdditionalModeChange(next)
+                    event.currentTarget.querySelector<HTMLElement>(`[role="radio"][value="${next}"]`)?.focus()
+                  }}
+                  size="sm"
+                  disabled={customerRequired || locked}
+                  aria-label={t('sales.documents.detail.addresses.mode.label', 'Address source')}
+                >
+                  <SegmentedControlItem value="saved">
+                    {t('sales.documents.detail.addresses.mode.saved', 'Saved address')}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="new">
+                    {t('sales.documents.detail.addresses.mode.new', 'New address')}
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              )
+            })() : null}
 
             {!additionalUseCustom
               ? renderAddressSelect(

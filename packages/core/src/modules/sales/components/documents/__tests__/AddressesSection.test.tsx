@@ -1245,4 +1245,24 @@ describe('SalesDocumentAddressesSection issue #8881 fixes', () => {
     ))
     await waitFor(() => expect(documentAddressLoads).toBeGreaterThanOrEqual(2))
   })
+
+  it('selects and focuses the other Address source radio immediately on arrow keys, ignoring modifier combos', async () => {
+    render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
+    await openAdditionalForm()
+    const saved = await screen.findByRole('radio', { name: 'Saved address' })
+    const fresh = screen.getByRole('radio', { name: 'New address' })
+    await waitFor(() => expect(saved).toBeChecked())
+
+    fireEvent.keyDown(saved, { key: 'ArrowRight', altKey: true })
+    expect(saved).toBeChecked()
+    expect(fresh).not.toBeChecked()
+
+    fireEvent.keyDown(saved, { key: 'ArrowRight' })
+    expect(fresh).toBeChecked()
+    expect(document.activeElement).toBe(fresh)
+
+    fireEvent.keyDown(fresh, { key: 'ArrowLeft' })
+    expect(saved).toBeChecked()
+    expect(document.activeElement).toBe(saved)
+  })
 })
