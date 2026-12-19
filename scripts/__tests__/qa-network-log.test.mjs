@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { checkNetworkLog, parseLog } from '../../.ai/qa/harness/check-network-log.mjs'
+import { attachNetworkLog } from '../../.ai/qa/harness/network-log.mjs'
+
+const baseUrl = 'http://127.0.0.1:3000'
+const processesUrl = `${baseUrl}/api/agent_orchestrator/processes`
+const workflowError = 'Invalid input: A process must point at a workflow'
+const processesKey = `PUT /api/agent_orchestrator/processes → 400 "${workflowError}"`
+const allowlistPath = fileURLToPath(new URL('../../.ai/qa/harness/network-allowlist.json', import.meta.url))
+const checkerPath = fileURLToPath(new URL('../../.ai/qa/harness/check-network-log.mjs', import.meta.url))
+const allowlist = JSON.parse(fs.readFileSync(allowlistPath, 'utf8'))
+
+function createSession(t, steps = [{ id: 1 }, { id: 2 }]) {
+  const artifactsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-network-log-'))
+  t.after(() => fs.rmSync(artifactsDir, { recursive: true, force: true }))
+  const writePlan = (planSteps) => fs.writeFileSync(path.join(artifactsDir, 'plan.json'), JSON.stringify({ steps: planSteps }))
+  writePlan(steps)
+  const readEntries = () => parseLog(fs.readFileSync(path.join(artifactsDir, 'network.jsonl'), 'utf8'))
+  const run = async (scenario) => {
+    const context = new EventEmitter()
+    const answer = (url, { method = 'GET', status = 200, body = '' } = {}) => {
+      const request = { method: () => method }
+      context.emit('request', request)
+      return () => context.emit('response', { status: () => status, url: () => url, request: () => request, text: async () => body })
+    }
+    context.request = { fetch: async () => ({ status: () => 400, text: async () => JSON.stringify({ error: 'Invalid input' }) }) }
+    const log = attachNetworkLog(context, { artifactsDir, baseUrl })
+    await scenario({ log, context, answer })
+    await log.flush()
+  }
+  const check = (report) => checkNetworkLog({ entries: readEntries(), report, allowlist })
+  return { artifactsDir, writePlan, readEntries, run, check }
+}
+
+const rejectedSave = { method: 'PUT', status: 400, body: JSON.stringify({ error: 'Invalid input', details: [{ message: 'A process must point at a workflow' }] }) }
+const cleanReport = { verdict: 'PASS', unexpectedErrors: [], deviations: [], scenario: [{ step: 1, result: 'PASS' }, { step: 2, result: 'PASS' }] }
+const failSaveOnce = (session) => session.run(({ log, answer }) => {
+  log.step(2)
+  answer(processesUrl, rejectedSave)()
+})
+
+test('an error from an earlier run blocks PASS after the fixture was changed (#12365)', async (t) => {
+  const session = createSession(t)
+  await failSaveOnce(session)
+  await session.run(({ log, answer }) => {
+    log.step(2)
+    answer(processesUrl, { method: 'PUT', status: 200 })()
+  })
+  const { problems, unresolved } = session.check(cleanReport)
+  assert.equal(problems.length, 1)
+  assert.deepEqual(unresolved, [{ step: '2', error: processesKey, count: 1, sentBy: 'browser' }])
+})
+
+test('a reported FAIL cannot sit under a passing step or verdict', async (t) => {
+  const session = createSession(t)
+  await failSaveOnce(session)
+  const unexpectedErrors = [{ step: 2, error: processesKey, outcome: 'FAIL', why: 'Saving is rejected' }]
+  assert.equal(session.check({ ...cleanReport, unexpectedErrors }).problems.length, 2)
+  const honest = { ...cleanReport, verdict: 'FAIL', unexpectedErrors, scenario: [{ step: 2, result: 'FAIL' }, { step: '2b', result: 'PASS' }] }
+  assert.deepEqual(session.check(honest).problems, [])
+})
+
+test('a pre-existing bug does not fail the PR, but only with full proof', async (t) => {
+  const session = createSession(t)
+  await failSaveOnce(session)
+  const proof = { baseSha: '09b3a4b', baseReproduction: 'Same PUT returns 400 on the base branch', issue: 'https://example.test/issues/12734' }
+  const report = (record) => ({
+    ...cleanReport,
+    unexpectedErrors: [{ step: 2, error: processesKey, outcome: 'PRE_EXISTING', why: 'Detail response omits singleAgent', ...record }],
+    scenario: [{ step: 2, result: 'PRE_EXISTING' }, { step: '2b', result: 'PASS' }],
+  })
+  assert.deepEqual(session.check(report(proof)).problems, [])
+  for (const field of Object.keys(proof)) {
+    assert.match(session.check(report({ ...proof, [field]: '' })).problems[0], new RegExp(field))
+  }
+})
+
+test('an error can be explained away only where that is allowed', async (t) => {
+  const session = createSession(t)
+  await failSaveOnce(session)
+  const explain = (record) => session.check({ ...cleanReport, unexpectedErrors: [{ step: 2, error: processesKey, why: 'reason', ...record }] }).problems
+  assert.match(explain({ outcome: 'SCRIPT_ERROR' })[0], /app itself sent/)
+  assert.match(explain({ outcome: 'EXPECTED' })[0], /only a 401 or 403/)
+  assert.match(explain({ outcome: 'noise' })[0], /productionEvidence/)
+  assert.deepEqual(explain({ outcome: 'noise', productionEvidence: 'Step 2 passes on a production build' }), [])
+  assert.match(explain({ outcome: 'ignored' })[0], /outcome must be/)
+  assert.match(explain({ outcome: 'FAIL', why: ' ' })[0], /"why"/)
+})
+
+test('a direct API call with a bad payload can be a SCRIPT_ERROR', async (t) => {
+  const session = createSession(t)
+  await session.run(({ log }) => log.qaApi('/api/customers/people', { method: 'POST' }))
+  const { unresolved } = session.check(cleanReport)
+  assert.deepEqual(unresolved, [{ step: 'setup', error: 'POST /api/customers/people → 400 "Invalid input"', count: 1, sentBy: 'script' }])
+  const unexpectedErrors = [{ step: 'setup', error: unresolved[0].error, outcome: 'SCRIPT_ERROR', why: 'lastName was missing' }]
+  assert.deepEqual(session.check({ ...cleanReport, unexpectedErrors }).problems, [])
+})
+
+test('expectations are frozen by the first run that had the step', async (t) => {
+  const recordId = '0b9f8a52-37a5-4c5e-8d7b-0a5f3a1c9e11'
+  const session = createSession(t, [{ id: 1, expectedErrors: ['DELETE /api/customers/people/:id 403'] }, { id: 2 }])
+  await session.run(({ log, answer }) => {
+    log.step(1)
+    answer(`${baseUrl}/api/customers/people/${recordId}`, { method: 'DELETE', status: 403 })()
+    log.step(2)
+    answer(processesUrl, rejectedSave)()
+  })
+  session.writePlan([{ id: 1 }, { id: 2, expectedErrors: ['PUT /api/agent_orchestrator/processes 400'] }, { id: 3, expectedErrors: ['nonsense'] }])
+  await session.run(() => undefined)
+  const { problems, unresolved } = session.check(cleanReport)
+  assert.deepEqual(unresolved.map((entry) => entry.error), [processesKey])
+  assert.ok(problems.some((problem) => problem.includes('"nonsense"')))
+})
+
+test('known background noise, other origins and console errors do not block', async (t) => {
+  const session = createSession(t)
+  await session.run(({ answer, context }) => {
+    answer(`${baseUrl}/api/auth/feature-check`, { method: 'POST', status: 401 })()
+    answer(`${baseUrl}/api/dev-runtime/status`, { status: 404 })()
+    answer('https://cdn.example.test/api/x', { status: 500 })()
+    context.emit('console', { type: () => 'error', text: () => 'Refused to apply inline style' })
+    context.emit('console', { type: () => 'log', text: () => 'hello' })
+  })
+  const { problems, review } = session.check(cleanReport)
+  assert.deepEqual(problems, [])
+  assert.deepEqual(review, [{ message: 'Refused to apply inline style', count: 1 }])
+  await session.run(({ answer }) => answer(`${baseUrl}/api/auth/feature-check`, { method: 'POST', status: 500 })())
+  assert.equal(session.check(cleanReport).problems.length, 1)
+})
+
+test('a late response belongs to the step that sent the request', async (t) => {
+  const session = createSession(t)
+  await session.run(({ log, answer }) => {
+    log.step(1)
+    const respond = answer(processesUrl, rejectedSave)
+    log.step(2)
+    respond()
+  })
+  assert.equal(session.check(cleanReport).unresolved[0].step, '1')
+})
+
+test('uncaught page errors need an outcome and query strings are never stored', async (t) => {
+  const session = createSession(t)
+  await session.run(({ log, answer, context }) => {
+    log.step(1)
+    context.emit('weberror', { error: () => new Error('items is undefined') })
+    answer(`${baseUrl}/api/auth/reset?token=raw-token`, { status: 410 })()
+  })
+  assert.deepEqual(session.check(cleanReport).unresolved.map((entry) => entry.error), ['page error: items is undefined', 'GET /api/auth/reset → 410'])
+  assert.doesNotMatch(JSON.stringify(session.readEntries()), /raw-token/)
+})
+
+test('the plan is required and unknown steps are refused', async (t) => {
+  const session = createSession(t)
+  await assert.rejects(session.run(({ log }) => log.step(9)), /not in plan\.json/)
+  fs.rmSync(path.join(session.artifactsDir, 'plan.json'))
+  await assert.rejects(session.run(() => undefined), /freeze the QA plan/)
+})
+
+test('the command blocks a missing log or report and accepts NOT_EXECUTED', async (t) => {
+  const session = createSession(t)
+  const runChecker = () => spawnSync(process.execPath, [checkerPath, session.artifactsDir], { encoding: 'utf8' })
+  const writeReport = (report) => fs.writeFileSync(path.join(session.artifactsDir, 'report.json'), JSON.stringify(report))
+  writeReport(cleanReport)
+  const withoutLog = runChecker()
+  assert.equal(withoutLog.status, 1)
+  assert.match(withoutLog.stderr, /no run was recorded/)
+  writeReport({ verdict: 'NOT_EXECUTED' })
+  assert.equal(runChecker().status, 0)
+  await session.run(() => undefined)
+  writeReport({ verdict: 'PASS' })
+  assert.match(runChecker().stderr, /needs "unexpectedErrors"/)
+  writeReport(cleanReport)
+  assert.equal(runChecker().status, 0)
+})

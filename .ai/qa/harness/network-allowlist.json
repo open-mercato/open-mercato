@@ -1,0 +1,14 @@
+[
+  {
+    "method": "POST",
+    "route": "/api/auth/feature-check",
+    "statuses": [401],
+    "reason": "The sign-in page checks whether a session is already active. 401 is the answer for an anonymous visitor (packages/core/src/modules/auth/frontend/login.tsx)."
+  },
+  {
+    "method": "GET",
+    "route": "/api/dev-runtime/status",
+    "statuses": [403, 404],
+    "reason": "Development only. The diagnostics banner polls with a token that goes stale after a restart, and the route is absent when diagnostics are off (packages/ui/src/backend/dev/DevRuntimeDiagnosticsBanner.tsx)."
+  }
+]

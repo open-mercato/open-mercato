@@ -10,7 +10,43 @@ This file extends the shared `om-auto-qa-pr` skill from [open-mercato/skills](ht
 ## In every run
 
 - Read [`.ai/docs/qa-risk-checklist.md`](../../docs/qa-risk-checklist.md) before writing the scenario, and use the sections for the modules the PR touches. Its "False alarms" section lists environment effects that are not bugs.
-- Check a 500 on a production build before reporting it, because dev mode adds its own failures.
+- A 500 seen on a dev server fails its step until the same step passes on a production build, because dev mode adds its own failures. Report both observations either way.
+- Record and account for every unexpected error as described below.
+
+## Unexpected errors
+
+In #12365 the skill got a `400` when saving a process, switched the fixture to another mode and reported PASS. Human QA found the same `400` later (#12734). These rules stop that.
+
+1. **Freeze the plan.** Before the first run write `$ARTIFACTS_DIR/plan.json`: `{"steps":[{"id":1,"action":"…","fixture":"…","expected":"…","expectedErrors":["DELETE /api/customers/people/:id 403"]}]}`. List every 4xx a negative step should get. Later only add steps; never edit or drop one.
+2. **Record errors.** Attach `.ai/qa/harness/network-log.mjs` to every browser context in every run, call `step(id)` before each step, and send direct API calls through `qaApi()`. Usage: `.ai/browsers/playwright.md`. Use one `$ARTIFACTS_DIR` for the whole QA session, and never delete or edit `network.jsonl`.
+3. **Give every unexpected error one outcome** in `unexpectedErrors` in `report.json`:
+
+   | Outcome | When |
+   |---|---|
+   | `FAIL` | The default. The step fails. |
+   | `PRE_EXISTING` | The same error is reproduced on the base branch, the PR does not claim to fix it, and an issue is linked. Needs `baseSha`, `baseReproduction` and `issue`. The step leaves the verdict, so it does not fail this PR. |
+   | `SCRIPT_ERROR` | Your own `qaApi()` call was malformed. Never for a request the app sent. |
+   | `EXPECTED` | A 401 or 403 on a step that checks a refusal, which the plan forgot to list. |
+   | `noise` | Only dev shows it and the same step passed on a production build (`productionEvidence`). Background noise from `.ai/qa/harness/network-allowlist.json` needs no entry. |
+
+4. **A workaround is a new step.** Another fixture, mode, role or route gets its own step (`2b`) and an entry in `deviations`. The original step keeps its result. Never loosen an expected outcome after it failed; fixing your own wrong locator is fine when `deviations` says so and shows the page was right.
+5. **Run the check before the verdict:** `node .ai/qa/harness/check-network-log.mjs "$ARTIFACTS_DIR"`. While it exits non-zero the verdict cannot be PASS. Exit 0 only means that nothing was left out.
+
+For `PRE_EXISTING`, look for an open issue first and file one through `om-prepare-issue` when there is none. A file missing from the diff is a reason to check the base branch, not proof. Never describe a suspected vulnerability in a public issue or comment: follow `SECURITY.md`, name only the affected step, and keep it `FAIL`. Never create a GitHub Security Advisory without a maintainer's approval.
+
+**Report.** Every report has a `### ⚠️ Deviations and unexpected errors` section: a table with step, what was planned, the error or change, what ran instead, and the outcome. When there is nothing to list, write `None. Every step ran as planned and no unexpected error was observed.` `report.json` always has `unexpectedErrors` (`step`, `error`, `outcome`, `why`) and `deviations` (`step`, `planned`, `ranInstead`, `recordedAs`, `why`), empty or not.
+
+**`NOT_EXECUTED`.** When no step ran at all, for example because no browser is available or the app does not start, the verdict is `NOT_EXECUTED`, not PARTIAL. Post the report anyway, with the blocker and what was tried. In orchestrated mode it is `outcome=blocked`.
+
+**Machine-read result.** End every PR report with this block. `om-qa-batch` uses it to put PRs whose automatic QA failed or never ran into the must-test list:
+
+```markdown
+<!-- qa-result v1
+{"head":"<full head SHA>","verdict":"PASS | FAIL | PARTIAL | NOT_EXECUTED"}
+-->
+```
+
+**Temporary bridge:** once `.ai/skills/tiers.json` bumps `external.ref` past `open-mercato/skills#224`, the shared skill carries the general rule. Then keep only the paths to the harness, the plan format and the checker command here.
 
 ## Complex depth (default)
 

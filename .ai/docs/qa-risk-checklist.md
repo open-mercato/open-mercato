@@ -123,9 +123,9 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 ## False alarms
 
 - A slow first load on dev can look like a render loop. Retry on a warm page or a production build.
-- A 500 on dev needs a check on a production build before it is reported.
+- A 500 on dev fails the step until the same step passes on a production build. Report both observations.
 - Injected tabs can take 20 to 40 seconds on dev. Wait 60 seconds and check the role's permissions.
 - A demo banner at the bottom of the page can intercept clicks.
-- A dev runtime banner appears on expected 409 and 400 answers. It is not a bug.
+- A dev runtime banner appears on 409 and 400 answers that the scenario expected before it ran. The banner is not a bug. A 4xx the scenario did not expect is.
 - Seeded prices can have net equal to gross. Create a correct price before reporting a total.
 - `ENABLE_CRUD_API_CACHE=true` keeps lists stale locally for up to 5 minutes.

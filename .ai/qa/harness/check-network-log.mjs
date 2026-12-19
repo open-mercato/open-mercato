@@ -1,0 +1,155 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { LOG_FILE, normalizeRoute } from './network-log.mjs'
+
+const ALLOWLIST_PATH = fileURLToPath(new URL('./network-allowlist.json', import.meta.url))
+const OUTCOMES = ['FAIL', 'PRE_EXISTING', 'SCRIPT_ERROR', 'EXPECTED', 'noise']
+const PRE_EXISTING_PROOF = ['baseSha', 'baseReproduction', 'issue']
+const REFUSAL_STATUSES = [401, 403]
+
+const isFilled = (value) => typeof value === 'string' && value.trim().length > 0
+
+export function parseLog(text) {
+  return text.split('\n').filter((line) => line.trim().length > 0).map((line) => JSON.parse(line))
+}
+
+function parseExpectedError(value) {
+  const match = /^([A-Z]+)\s+(\S+)\s+(\d{3})$/.exec(String(value).trim())
+  return match ? `${match[1]} ${normalizeRoute(match[2])} ${match[3]}` : null
+}
+
+function readExpectations(entries) {
+  const expectations = new Map()
+  const invalid = new Set()
+  for (const run of entries.filter((entry) => entry.kind === 'run')) {
+    for (const [step, values] of Object.entries(run.expectedErrors ?? {})) {
+      if (expectations.has(step)) continue
+      const parsed = values.map((value) => {
+        const expected = parseExpectedError(value)
+        if (!expected) invalid.add(String(value))
+        return expected
+      })
+      expectations.set(step, new Set(parsed.filter(Boolean)))
+    }
+  }
+  return { expectations, invalid: [...invalid] }
+}
+
+function groupErrors(entries) {
+  const details = new Map(entries.filter((entry) => entry.kind === 'detail').map((entry) => [entry.id, entry.message]))
+  const groups = new Map()
+  for (const entry of entries) {
+    if (entry.kind !== 'http' && entry.kind !== 'pageerror') continue
+    const message = entry.kind === 'http' ? details.get(entry.id) : entry.message
+    const key = entry.kind === 'http'
+      ? `${entry.method} ${entry.route} → ${entry.status}${message ? ` "${message}"` : ''}`
+      : `page error: ${message}`
+    const id = JSON.stringify([key, entry.step, entry.via])
+    const group = groups.get(id) ?? { key, ...entry, count: 0 }
+    group.count += 1
+    groups.set(id, group)
+  }
+  return [...groups.values()]
+}
+
+function checkOutcome(group, record) {
+  if (!OUTCOMES.includes(record.outcome)) return `outcome must be one of ${OUTCOMES.join(', ')}`
+  if (!isFilled(record.why)) return 'explain the outcome in "why"'
+  if (record.outcome === 'PRE_EXISTING') {
+    const missing = PRE_EXISTING_PROOF.filter((field) => !isFilled(record[field]))
+    if (missing.length > 0) return `PRE_EXISTING needs ${missing.join(', ')}; without proof the outcome is FAIL`
+  }
+  if (record.outcome === 'SCRIPT_ERROR' && group.via !== 'script') {
+    return 'the app itself sent this request, so it cannot be a SCRIPT_ERROR'
+  }
+  if (record.outcome === 'EXPECTED' && !(group.kind === 'http' && REFUSAL_STATUSES.includes(group.status))) {
+    return 'only a 401 or 403 can be accepted as EXPECTED after the plan was frozen'
+  }
+  if (record.outcome === 'noise' && !isFilled(record.productionEvidence)) {
+    return 'noise outside the allowlist needs productionEvidence: the same step passing on a production build'
+  }
+  return null
+}
+
+export function checkNetworkLog({ entries, report, allowlist }) {
+  const problems = []
+  const unresolved = []
+  const review = new Map()
+  if (report?.verdict === 'NOT_EXECUTED') return { problems, unresolved, review: [] }
+  if (!entries.some((entry) => entry.kind === 'run')) {
+    return { problems: ['no run was recorded: attach network-log.mjs to every browser context'], unresolved, review: [] }
+  }
+  if (!report) problems.push('report.json is missing')
+  for (const field of ['unexpectedErrors', 'deviations']) {
+    if (report && !Array.isArray(report[field])) problems.push(`report.json needs "${field}" (an empty array when there is nothing to list)`)
+  }
+  const { expectations, invalid } = readExpectations(entries)
+  for (const value of invalid) problems.push(`plan.json expects "${value}", which is not in the form "METHOD /route STATUS"`)
+
+  const records = Array.isArray(report?.unexpectedErrors) ? report.unexpectedErrors : []
+  const steps = new Map((report?.scenario ?? []).map((step) => [String(step.step), step.result]))
+  for (const group of groupErrors(entries)) {
+    if (group.kind === 'http') {
+      if (expectations.get(group.step)?.has(`${group.method} ${group.route} ${group.status}`)) continue
+      if (allowlist.some((item) => item.method === group.method && item.route === group.route && item.statuses.includes(group.status))) continue
+    }
+    const label = `step ${group.step}: ${group.key} (${group.count}×)`
+    const record = records.find((candidate) => candidate.error === group.key && String(candidate.step) === group.step)
+    if (!record) {
+      unresolved.push({ step: group.step, error: group.key, count: group.count, sentBy: group.via ?? 'page' })
+      problems.push(`${label} is not in unexpectedErrors`)
+      continue
+    }
+    const problem = checkOutcome(group, record)
+    if (problem) {
+      problems.push(`${label}: ${problem}`)
+      continue
+    }
+    if (record.outcome === 'FAIL' && report.verdict !== 'FAIL') {
+      problems.push(`${label} is a FAIL, so the verdict cannot be ${report.verdict}`)
+    }
+    if (['FAIL', 'PRE_EXISTING'].includes(record.outcome) && steps.get(group.step) === 'PASS') {
+      problems.push(`${label} is ${record.outcome}, so step ${group.step} cannot be PASS; report a workaround as its own step`)
+    }
+  }
+  for (const entry of entries) {
+    if (entry.kind === 'console') review.set(entry.message, (review.get(entry.message) ?? 0) + 1)
+  }
+  return { problems, unresolved, review: [...review].map(([message, count]) => ({ message, count })) }
+}
+
+function main(artifactsDir) {
+  if (!artifactsDir) {
+    console.error('Usage: node .ai/qa/harness/check-network-log.mjs <artifacts dir>')
+    return 2
+  }
+  const read = (name) => {
+    const filePath = path.join(artifactsDir, name)
+    return fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null
+  }
+  const reportText = read('report.json')
+  const { problems, unresolved, review } = checkNetworkLog({
+    entries: parseLog(read(LOG_FILE) ?? ''),
+    report: reportText ? JSON.parse(reportText) : null,
+    allowlist: JSON.parse(fs.readFileSync(ALLOWLIST_PATH, 'utf8')),
+  })
+  if (review.length > 0) {
+    console.log('Console errors to review (they do not block the verdict):')
+    for (const { message, count } of review) console.log(`  ${count}× ${message}`)
+  }
+  if (problems.length === 0) {
+    console.log('Every recorded error is accounted for. This covers HTTP and page errors only; it is not a PASS by itself.')
+    return 0
+  }
+  console.error(`The verdict cannot be PASS yet (${problems.length}):`)
+  for (const problem of problems) console.error(`  - ${problem}`)
+  if (unresolved.length > 0) {
+    console.error(`Add these to unexpectedErrors, each with an outcome and a "why":\n${JSON.stringify(unresolved, null, 2)}`)
+  }
+  return 1
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+  process.exitCode = main(process.argv[2])
+}

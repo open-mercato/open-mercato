@@ -39,6 +39,22 @@ the browser cannot launch.
 Use Playwright's configured Chromium project and a throwaway spec outside the
 repository's discovered test directories. Navigate to the validated `BASE_URL`.
 
+Attach the repository's error log to every browser context before the first
+navigation. It needs `$ARTIFACTS_DIR/plan.json` and appends to
+`$ARTIFACTS_DIR/network.jsonl`, so errors from earlier runs stay visible:
+
+```js
+import { attachNetworkLog } from '<repository root>/.ai/qa/harness/network-log.mjs'
+
+const log = attachNetworkLog(context, { artifactsDir: process.env.ARTIFACTS_DIR, baseUrl: process.env.BASE_URL })
+log.step(1)
+await log.qaApi('/api/customers/people', { method: 'POST', data: { firstName: 'Ada', lastName: 'QA' } })
+```
+
+Use `log.qaApi()` for direct API calls, because the browser listeners do not see
+them. The log keeps method, route, status and the error message, never request
+bodies or query strings.
+
 ### snapshot
 
 Use the live page's accessibility tree or role/label queries. Record exact
@@ -61,7 +77,9 @@ the PNG exists and is non-empty.
 
 ### close
 
-Close the throwaway page, context, and browser in `finally`. Safe to repeat.
+Call `await log.flush()`, then close the throwaway page, context, and browser in
+`finally`. Safe to repeat. Before writing the verdict run
+`node .ai/qa/harness/check-network-log.mjs "$ARTIFACTS_DIR"`.
 
 ## Rules
 
