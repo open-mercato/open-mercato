@@ -279,7 +279,8 @@ import {
 import { readAddressCustomValues, sealAddressCustomValues } from "@open-mercato/core/modules/entities/lib/addressCustomFields";
 import { notificationTypes } from "../notifications";
 import {
-  REFERENCE_UNIT_CODES,
+  isValidReferenceUnitCode,
+  type ReferenceUnitCode,
   canonicalizeUnitCode,
   toUnitLookupKey,
 } from "@open-mercato/shared/lib/units/unitCodes";
@@ -2827,7 +2828,6 @@ function toNumeric(value: string | number | null | undefined): number {
 }
 
 const UNIT_DICTIONARY_KEYS = ["unit", "units", "measurement_units"] as const;
-const UOM_REFERENCE_UNITS = new Set<string>(REFERENCE_UNIT_CODES);
 const UOM_NORMALIZED_SCALE = 6;
 const UOM_NORMALIZED_MAX = 1_000_000_000_000;
 const UNIT_PRICE_AUTOCONVERT_SCALE = 4;
@@ -2837,7 +2837,7 @@ type ProductUomState = {
   baseUnitCode: string | null;
   defaultSalesUnit: string | null;
   unitPriceEnabled: boolean;
-  unitPriceReferenceUnit: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  unitPriceReferenceUnit: ReferenceUnitCode | null;
   unitPriceBaseQuantity: string | null;
   conversionsByUnitKey: Map<string, CatalogUnitConversion>;
 };
@@ -3061,11 +3061,11 @@ export function convertLineUnitPricesOnUnitChange(params: {
 
 function resolveReferenceUnit(
   value: unknown,
-): "kg" | "l" | "m2" | "m3" | "pc" | null {
+): ReferenceUnitCode | null {
   const normalized = toUnitLookupKey(value);
   if (!normalized) return null;
-  if (!UOM_REFERENCE_UNITS.has(normalized)) return null;
-  return normalized as "kg" | "l" | "m2" | "m3" | "pc";
+  if (!isValidReferenceUnitCode(normalized)) return null;
+  return normalized;
 }
 
 async function resolveUnitDictionaryScoped(
