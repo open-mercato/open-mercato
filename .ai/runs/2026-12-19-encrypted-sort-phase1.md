@@ -57,9 +57,9 @@ Eliminate per-row decryption wrapper overhead, full in-memory sorting, and conti
 
 ### Phase 1: Shared encryption decrypt plan and createFieldDecryptor
 
-- [ ] 1.1 Add prepareEntityDecrypt, openEntityRow, createDecryptTimer, and internal createFieldDecryptor with rotation safety
-- [ ] 1.2 Route decryptEntityPayload through openEntityRow
-- [ ] 1.3 Forward createFieldDecryptor through request and transaction Proxy wrappers
+- [x] 1.1 Add prepareEntityDecrypt, openEntityRow, createDecryptTimer, and internal createFieldDecryptor with rotation safety — b85172ba3a0
+- [x] 1.2 Route decryptEntityPayload through openEntityRow — 0172451979f
+- [x] 1.3 Forward createFieldDecryptor through request and transaction Proxy wrappers — 8a694078d7e
 
 ### Phase 2: Lean phase-1 candidate decrypt and stable top-k selection
 
