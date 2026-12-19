@@ -72,7 +72,6 @@ import {
   type PriceKindSummary,
   type PriceKindApiPayload,
   type ProductUnitConversionDraft,
-  type ProductUnitPriceReferenceUnit,
   type ProductUnitRoundingMode,
   productFormSchema,
   withCanonicalUomFields,
@@ -115,7 +114,10 @@ import {
 } from "@open-mercato/core/modules/catalog/components/products/ProductCategorizeSection";
 import { ProductUomSection } from "@open-mercato/core/modules/catalog/components/products/ProductUomSection";
 import { ProductComplianceSection } from "@open-mercato/core/modules/catalog/components/products/ProductComplianceSection";
-import { canonicalizeUnitCode } from "@open-mercato/core/modules/catalog/lib/unitCodes";
+import {
+  canonicalizeUnitCode,
+  isValidReferenceUnitCode,
+} from "@open-mercato/core/modules/catalog/lib/unitCodes";
 import {
   offerChangesHeader,
   offerChangesProtocol,
@@ -123,7 +125,6 @@ import {
 } from "@open-mercato/core/modules/catalog/lib/offerChangesProtocol";
 import {
   applyProductMarkdownPreference,
-  UNIT_PRICE_REFERENCE_UNITS,
   toTrimmedOrNull,
   parseNumericInput,
   toPositiveNumberOrNull,
@@ -150,6 +151,11 @@ import {
   DialogTitle,
 } from "@open-mercato/ui/primitives/dialog";
 import { SendObjectMessageDialog } from "@open-mercato/ui/backend/messages/SendObjectMessageDialog.tsx";
+import {
+  ProductVariantsDataTable,
+  type ProductVariantPriceSummary,
+  type ProductVariantTableRow,
+} from "../../../../components/products/ProductVariantsDataTable";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -190,16 +196,7 @@ type OptionSchemaTemplateListResponse = {
   items?: OptionSchemaTemplateSummary[];
 };
 
-type VariantSummary = {
-  id: string;
-  name: string;
-  sku: string;
-  isDefault: boolean;
-  defaultMediaId: string | null;
-  prices: VariantPriceSummary[];
-  optionValues: Record<string, string> | null;
-  updatedAt: string | null;
-};
+type VariantSummary = ProductVariantTableRow;
 
 type VariantPriceListResponse = {
   items?: VariantPriceSummaryApi[];
@@ -219,14 +216,7 @@ type VariantPriceSummaryApi = {
   unitPriceGross?: string | null;
 };
 
-type VariantPriceSummary = {
-  id: string;
-  variantId: string;
-  priceKindId: string | null;
-  currencyCode: string | null;
-  amount: string | null;
-  displayMode: "including-tax" | "excluding-tax";
-};
+type VariantPriceSummary = ProductVariantPriceSummary;
 
 type OfferSnapshot = {
   id: string | null;
@@ -792,10 +782,8 @@ export default function EditCatalogProductPage({
           unitPriceEnabled,
           unitPriceReferenceUnit:
             unitPriceReferenceUnit &&
-            UNIT_PRICE_REFERENCE_UNITS.has(
-              unitPriceReferenceUnit as ProductUnitPriceReferenceUnit,
-            )
-              ? (unitPriceReferenceUnit as ProductUnitPriceReferenceUnit)
+            isValidReferenceUnitCode(unitPriceReferenceUnit)
+              ? unitPriceReferenceUnit
               : null,
           unitPriceBaseQuantity:
             unitPriceBaseQuantity === null
@@ -1324,9 +1312,7 @@ export default function EditCatalogProductPage({
       if (unitPriceEnabled) {
         if (
           !unitPriceReferenceUnit ||
-          !UNIT_PRICE_REFERENCE_UNITS.has(
-            unitPriceReferenceUnit as ProductUnitPriceReferenceUnit,
-          )
+          !isValidReferenceUnitCode(unitPriceReferenceUnit)
         ) {
           const message = t(
             "catalog.products.unitPrice.errors.referenceUnit",
@@ -2604,119 +2590,15 @@ function ProductVariantsSection({
             ) : null}
           </div>
         </div>
-        {variants.length ? (
-          <div className="overflow-x-auto rounded-md border">
-            <table className="w-full min-w-[720px] table-fixed text-sm">
-              <thead className="bg-muted/40 text-left text-xs uppercase text-muted-foreground">
-                <tr>
-                  <th className="px-3 py-2 font-normal">
-                    {t("catalog.products.form.variants", "Variant")}
-                  </th>
-                  <th className="w-40 px-3 py-2 font-normal">SKU</th>
-                  <th className="w-48 px-3 py-2 font-normal">
-                    {t(
-                      "catalog.products.edit.variantList.pricesHeading",
-                      "Prices",
-                    )}
-                  </th>
-                  <th className="w-24 px-3 py-2 font-normal">
-                    {t("catalog.products.edit.variants.default", "Default")}
-                  </th>
-                  <th className="w-40 px-3 py-2 font-normal text-right">
-                    {t("catalog.products.edit.variantList.actions", "Actions")}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {variants.map((variant) => (
-                  <tr key={variant.id} className="border-t hover:bg-muted/50">
-                    <td className="px-3 py-2">
-                      <Link
-                        href={`/backend/catalog/products/${productId}/variants/${variant.id}`}
-                        className="block truncate text-sm font-medium hover:underline"
-                        title={variant.name || variant.id}
-                      >
-                        {variant.name || variant.id}
-                      </Link>
-                    </td>
-                    <td className="px-3 py-2 text-muted-foreground">
-                      <span className="block truncate" title={variant.sku || "—"}>
-                        {variant.sku || "—"}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2">
-                      {variant.prices.length ? (
-                        <ul className="space-y-1">
-                          {variant.prices.map((price) => (
-                            <li
-                              key={price.id}
-                              className="text-xs text-muted-foreground"
-                            >
-                              <span className="font-medium text-foreground">
-                                {formatPriceLabel(price)}
-                              </span>{" "}
-                              <span>{formatPriceAmount(price)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {t(
-                            "catalog.products.edit.variantList.pricesEmpty",
-                            "No prices yet.",
-                          )}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2 text-muted-foreground">
-                      {variant.isDefault ? t("common.yes", "Yes") : "—"}
-                    </td>
-                    <td className="px-3 py-2">
-                      <div className="flex justify-end gap-2 whitespace-nowrap">
-                        <Button asChild size="sm" variant="outline">
-                          <Link
-                            href={`/backend/catalog/products/${productId}/variants/${variant.id}`}
-                          >
-                            {t("catalog.products.list.actions.edit", "Edit")}
-                          </Link>
-                        </Button>
-                        {allowVariantActions ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive hover:text-destructive"
-                            disabled={deletingId === variant.id}
-                            onClick={() => {
-                              void handleDeleteVariant(variant);
-                            }}
-                          >
-                            {deletingId === variant.id
-                              ? t(
-                                  "catalog.products.edit.variantList.deleting",
-                                  "Deleting…",
-                                )
-                              : t(
-                                  "catalog.products.list.actions.delete",
-                                  "Delete",
-                                )}
-                          </Button>
-                        ) : null}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            {t(
-              "catalog.products.edit.variants.empty",
-              "No variants defined yet.",
-            )}
-          </p>
-        )}
+        <ProductVariantsDataTable
+          productId={productId}
+          variants={variants}
+          allowVariantActions={allowVariantActions}
+          deletingId={deletingId}
+          formatPriceLabel={formatPriceLabel}
+          formatPriceAmount={formatPriceAmount}
+          onDeleteVariant={handleDeleteVariant}
+        />
       </div>
       {ConfirmDialogElement}
     </>

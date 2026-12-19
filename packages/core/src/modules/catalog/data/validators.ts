@@ -10,7 +10,7 @@ import {
   CATALOG_SERVICE_WORK_TARGET_TYPES,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
-import { REFERENCE_UNIT_CODES } from '../lib/unitCodes'
+import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
 import {
   getCatalogPriceAmountValidationMessage,
   validateCatalogPriceAmountInput,
@@ -175,7 +175,15 @@ const productTypeSchema = z.enum(CATALOG_PRODUCT_TYPES)
 const serviceWorkTargetTypeSchema = z.enum(CATALOG_SERVICE_WORK_TARGET_TYPES)
 const serviceWorkAllocationModeSchema = z.enum(CATALOG_SERVICE_WORK_ALLOCATION_MODES)
 const uomRoundingModeSchema = z.enum(['half_up', 'down', 'up'])
-const unitPriceReferenceUnitSchema = z.enum(REFERENCE_UNIT_CODES)
+const unitPriceReferenceUnitSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50)
+  .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+  .refine((value) => isValidReferenceUnitCode(value), {
+    message: 'catalog.products.unitPrice.errors.referenceUnit',
+  })
 const unitPriceConfigSchema = z.object({
   enabled: z.boolean().optional(),
   referenceUnit: unitPriceReferenceUnitSchema.nullable().optional(),

@@ -588,6 +588,31 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       }
     })
 
+    it('translates undo token unavailable and invalid token errors for the caller locale (#7010)', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      mockLogs.findByUndoToken.mockResolvedValue(null)
+      const translateSpy = jest.spyOn(i18nServer, 'resolveTranslations').mockResolvedValue({
+        translate: (key: string, fallback?: string) => {
+          if (key === 'audit_logs.error.undo_token_unavailable') return 'Token cofania jest niedostępny'
+          if (key === 'audit_logs.error.invalid_undo_token') return 'Nieprawidłowy token cofania'
+          return fallback ?? key
+        },
+      } as Awaited<ReturnType<typeof i18nServer.resolveTranslations>>)
+
+      try {
+        const missingRes = await POST(makeRequest({ undoToken: 'missing-token' }))
+        expect(missingRes.status).toBe(400)
+        await expect(missingRes.json()).resolves.toEqual({ error: 'Token cofania jest niedostępny' })
+
+        const emptyRes = await POST(makeRequest({ undoToken: '   ' }))
+        expect(emptyRes.status).toBe(400)
+        await expect(emptyRes.json()).resolves.toEqual({ error: 'Nieprawidłowy token cofania' })
+      } finally {
+        translateSpy.mockRestore()
+      }
+    })
+
     it('keeps the generic 400 for an unrelated undo failure', async () => {
       await authorizeUndo()
       mockCommandBus.undo.mockRejectedValue(new Error('boom'))

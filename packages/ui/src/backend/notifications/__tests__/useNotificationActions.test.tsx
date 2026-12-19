@@ -288,6 +288,88 @@ describe('useNotificationActions guarded mutations', () => {
     expect(flashMock).not.toHaveBeenCalled()
   })
 
+  it('uses authoritative server status from restore when a dismissed notification was actioned while dismissed (#7556)', async () => {
+    const setNotifications = jest.fn()
+    const setUnreadCount = jest.fn()
+    const notification = { ...makeNotification('n1', 'unread'), readAt: null }
+    const { result } = renderHook(() =>
+      useNotificationActions([notification], setNotifications, setUnreadCount),
+    )
+
+    await act(async () => {
+      await result.current.dismiss('n1')
+    })
+
+    setNotifications.mockClear()
+    setUnreadCount.mockClear()
+    apiCallOrThrowMock.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        ok: true,
+        status: 'actioned',
+        actionTaken: 'approve',
+        readAt: '2026-12-19T10:00:00.000Z',
+        actionedAt: '2026-12-19T10:00:00.000Z',
+      },
+    })
+
+    await act(async () => {
+      await result.current.undoDismiss()
+    })
+
+    expect(setNotifications).toHaveBeenCalledTimes(1)
+    const restore = setNotifications.mock.calls[0][0] as (prev: NotificationDto[]) => NotificationDto[]
+    const [restored] = restore([])
+    expect(restored.id).toBe('n1')
+    expect(restored.status).toBe('actioned')
+    expect(restored.actionTaken).toBe('approve')
+    expect(restored.readAt).toBe('2026-12-19T10:00:00.000Z')
+    expect(setUnreadCount).not.toHaveBeenCalled()
+  })
+
+  it('updates dismissUndo when an in-flight action finishes after dismissal (#7556)', async () => {
+    let resolveAction!: (value: { ok: boolean; result: Record<string, unknown> }) => void
+    apiCallMock.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveAction = resolve
+      }),
+    )
+    const setNotifications = jest.fn()
+    const setUnreadCount = jest.fn()
+    const notification = makeNotification('n1', 'unread')
+    const { result } = renderHook(() =>
+      useNotificationActions([notification], setNotifications, setUnreadCount),
+    )
+
+    let actionPromise!: Promise<{ href?: string }>
+    await act(async () => {
+      actionPromise = result.current.executeAction('n1', 'approve')
+    })
+
+    await act(async () => {
+      await result.current.dismiss('n1')
+    })
+
+    await act(async () => {
+      resolveAction({ ok: true, result: { ok: true } })
+      await actionPromise
+    })
+
+    setNotifications.mockClear()
+    setUnreadCount.mockClear()
+    apiCallOrThrowMock.mockResolvedValueOnce({ ok: true, result: { ok: true } })
+
+    await act(async () => {
+      await result.current.undoDismiss()
+    })
+
+    const restore = setNotifications.mock.calls[0][0] as (prev: NotificationDto[]) => NotificationDto[]
+    const [restored] = restore([])
+    expect(restored.status).toBe('actioned')
+    expect(restored.actionTaken).toBe('approve')
+    expect(setUnreadCount).not.toHaveBeenCalled()
+  })
+
   it('routes markAllRead through the guarded mutation path', async () => {
     const { result } = renderActions([makeNotification('n1')])
     await act(async () => {
