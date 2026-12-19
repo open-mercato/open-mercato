@@ -21,6 +21,8 @@ Show server-side field validation errors from the WMS inventory profile dialog i
 
 ## Progress
 
+PR: #13295
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix and tests
