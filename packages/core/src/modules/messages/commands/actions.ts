@@ -247,6 +247,7 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
       (parsed.previousState as ActionStateSnapshot | undefined) ??
       (snapshots.before as ActionStateSnapshot | undefined) ??
       null
+    // Isolated fork so the undoability check does not touch the caller's unit of work.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await requireActionTarget(em, parsed)
     const replayable = await isTerminalActionUndoable(em, message, parsed.actionId)
@@ -278,6 +279,7 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
       throw await terminalActionNotUndoableError()
     }
     const organizationId = logEntry?.organizationId ?? null
+    // Isolated fork so loading/checking the message stays scoped to this undo run.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await findOneWithDecryption(
       em,
