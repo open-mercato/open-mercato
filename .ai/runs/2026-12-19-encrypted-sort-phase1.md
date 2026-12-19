@@ -63,9 +63,9 @@ Eliminate per-row decryption wrapper overhead, full in-memory sorting, and conti
 
 ### Phase 2: Lean phase-1 candidate decrypt and stable top-k selection
 
-- [ ] 2.1 Add decryptSortCandidatesLean in bounded-decrypt.ts
-- [ ] 2.2 Add stable selectSortedPage and shouldUseTopK in encrypted-sort.ts
-- [ ] 2.3 Wire lean decrypt and top-k selection into BasicQueryEngine and HybridQueryEngine
+- [x] 2.1 Add decryptSortCandidatesLean in bounded-decrypt.ts — 932cf00b24a
+- [x] 2.2 Add stable selectSortedPage and shouldUseTopK in encrypted-sort.ts — 290f22ce935
+- [x] 2.3 Wire lean decrypt and top-k selection into BasicQueryEngine and HybridQueryEngine — 2c189b2e107
 
 ### Phase 3: Tests, validation gate, and authoritative review
 
