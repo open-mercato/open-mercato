@@ -1,6 +1,12 @@
 /** @jest-environment node */
 import { AvailabilityReservation } from '../../data/entities'
-import { expireAvailabilityReservations } from '../reservationSweep'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import {
+  COVERED_BY_ORDER_RELEASE_REASON,
+  expireAvailabilityReservations,
+  reconcileAvailabilityReservations,
+} from '../reservationSweep'
 
 const mockEmitAvailabilityEvent = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock('../../events', () => ({
@@ -148,7 +154,15 @@ function createStore(holds: Row[]) {
 
 type ReleaseBehaviour = (reservationId: string) => Row | Error
 
-function createWms(calls: string[], options: { release?: ReleaseBehaviour } = {}) {
+type WmsOptions = {
+  release?: ReleaseBehaviour
+  rows?: Row[]
+  checkoutRows?: Row[]
+  convert?: (reservationId: string) => Row
+}
+
+function createWms(calls: string[], options: WmsOptions = {}) {
+  const rows = options.rows ?? []
   return {
     releaseInTransaction: jest.fn(async (_trx: unknown, _ctx: unknown, input: Row) => {
       calls.push(`release:${String(input.reservationId)}:${String(input.reason)}`)
@@ -168,10 +182,31 @@ function createWms(calls: string[], options: { release?: ReleaseBehaviour } = {}
     emitSideEffects: jest.fn(async (..._args: unknown[]) => {
       calls.push('emitSideEffects')
     }),
-    findReservationsByIds: jest.fn(async () => []),
-    convertInTransaction: jest.fn(),
-    lockOrderDemandInTransaction: jest.fn(async () => new Map<string, number>()),
-    listActiveReservationsBySourceType: jest.fn(async () => []),
+    findReservationsByIds: jest.fn(async (_trx: unknown, _ctx: unknown, input: Row) => {
+      calls.push(`find:${String(input.organizationId)}`)
+      const ids = input.ids as string[]
+      return rows.filter((row) => ids.includes(row.id as string) && row.organizationId === input.organizationId && row.tenantId === input.tenantId)
+    }),
+    convertInTransaction: jest.fn(async (_trx: unknown, _ctx: unknown, input: Row) => {
+      calls.push(`convert:${String(input.reservationId)}`)
+      return {
+        reservationId: input.reservationId,
+        reservationEntity: { id: input.reservationId, catalogVariantId: VARIANT_ID, warehouse: { id: 'warehouse-1' } },
+        outcome: 'converted',
+        touchedBalances: [],
+        ...(options.convert?.(input.reservationId as string) ?? {}),
+      }
+    }),
+    lockOrderDemandInTransaction: jest.fn(async () => {
+      calls.push('lock')
+      return new Map<string, number>()
+    }),
+    listActiveReservationsBySourceType: jest.fn(async (_trx: unknown, input: Row) => {
+      const cursor = input.cursor as string | null | undefined
+      return (options.checkoutRows ?? [])
+        .filter((row) => !cursor || (row.id as string) > cursor)
+        .slice(0, input.limit as number)
+    }),
     reserveLinesForCheckout: jest.fn(),
   }
 }
@@ -358,17 +393,371 @@ describe('expireAvailabilityReservations', () => {
 
 describe('event-id discipline', () => {
   it('emits only availability.reservation.* ids, never a shortfall id', async () => {
-    const store = createStore([makeHold(1), makeHold(2)])
+    const store = createStore([makeHold(1), makeHold(2), makeHold(3, { expiresAt: FUTURE })])
+    const wms = createWms(store.calls, { rows: [wmsRow('wms-3-a')] })
 
-    await expireAvailabilityReservations(createContainer(store.em, createWms(store.calls)), { tenantId: TENANT }, NOW)
+    await expireAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+    await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
 
     const ids = mockEmitAvailabilityEvent.mock.calls.map((call) => call[0] as string)
-    expect(ids.length).toBeGreaterThan(0)
+    expect(ids).toEqual(['availability.reservation.expired', 'availability.reservation.expired', 'availability.reservation.released'])
+    for (const call of mockEmitAvailabilityEvent.mock.calls) {
+      expect(call[1]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
+    }
     for (const id of ids) {
       expect(id.startsWith('availability.reservation.')).toBe(true)
       expect(id).not.toBe('availability.shortfall.detected')
       expect(id).not.toBe('wms.inventory.reservation_shortfall')
     }
-    expect(reportedCodes()).toEqual([])
+  })
+})
+
+function wmsRow(id: string, overrides: Row = {}): Row {
+  return {
+    id,
+    tenantId: TENANT,
+    organizationId: ORG,
+    status: 'active',
+    sourceType: 'checkout',
+    sourceId: 'session',
+    catalogVariantId: VARIANT_ID,
+    warehouse: { id: 'warehouse-1' },
+    metadata: {},
+    ...overrides,
+  }
+}
+
+const ORDER_ID = '99999999-9999-4999-8999-999999999999'
+const RECENT = new Date('2026-12-18T12:00:00.000Z')
+
+function committedHold(index: number, overrides: Row = {}): Row {
+  return makeHold(index, { status: 'committed', orderId: ORDER_ID, updatedAt: RECENT, warehouseIds: ['warehouse-1'], ...overrides })
+}
+
+function activeRowsOf(hold: Row, overrides: Row = {}): Row[] {
+  return (hold.wmsReservationIds as string[]).map((id) => wmsRow(id, { sourceId: hold.sourceId, organizationId: hold.organizationId, ...overrides }))
+}
+
+describe('reconcileAvailabilityReservations', () => {
+  it('returns zeros and reads nothing without a wms service', async () => {
+    const store = createStore([makeHold(1, { expiresAt: FUTURE })])
+
+    const result = await reconcileAvailabilityReservations(createContainer(store.em, null), { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ releasedHolds: 0, orphanWmsReleased: 0, convertedHolds: 0, reportedCommittedHolds: 0, failedRepairs: 0 })
+    expect(store.queries).toHaveLength(0)
+  })
+
+  it('is a no-op on a consistent tenant', async () => {
+    const active = makeHold(1, { expiresAt: FUTURE })
+    const committed = committedHold(2)
+    const store = createStore([active, committed])
+    const rows = [...activeRowsOf(active), ...activeRowsOf(committed, { sourceType: 'order', sourceId: ORDER_ID })]
+    const wms = createWms(store.calls, { rows })
+
+    const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ releasedHolds: 0, orphanWmsReleased: 0, convertedHolds: 0, reportedCommittedHolds: 0, failedRepairs: 0 })
+    expect(mockReportError).not.toHaveBeenCalled()
+    expect(mockEmitAvailabilityEvent).not.toHaveBeenCalled()
+  })
+
+  describe('drift (a): active hold with a released or missing row', () => {
+    it('CASes the hold to released first, then releases only its still-active rows, and emits .released with reason reconciled', async () => {
+      const hold = makeHold(1, { expiresAt: FUTURE, wmsReservationIds: ['wms-1-a', 'wms-1-b', 'wms-1-c'] })
+      const store = createStore([hold])
+      const wms = createWms(store.calls, { rows: [wmsRow('wms-1-a'), wmsRow('wms-1-b', { status: 'released' })] })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.releasedHolds).toBe(1)
+      const repair = store.calls.slice(store.calls.indexOf('begin'))
+      expect(repair.slice(0, 4)).toEqual(['begin', `cas:${holdId(1)}:active->released`, 'release:wms-1-a:reconciled', 'commit'])
+      expect(store.state.holds[0]).toMatchObject({ status: 'released', statusReason: 'reconciled' })
+      expect(emitted('availability.reservation.released')).toEqual([
+        {
+          tenantId: TENANT,
+          organizationId: ORG,
+          reservationId: holdId(1),
+          sourceType: 'checkout',
+          sourceId: hold.sourceId,
+          lines: [{ catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, heldQuantity: 2 }],
+          reason: 'reconciled',
+        },
+      ])
+      expect(reportedCodes()).toEqual(['availability.drift.active_wms_missing'])
+    })
+
+    it('reports nothing when release or commit moved the hold before the CAS', async () => {
+      const store = createStore([makeHold(1, { expiresAt: FUTURE })])
+      store.onCas(() => {
+        store.state.holds[0].status = 'released'
+      })
+      const wms = createWms(store.calls, { rows: [wmsRow('wms-1-a')] })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.releasedHolds).toBe(0)
+      expect(wms.releaseInTransaction).not.toHaveBeenCalled()
+      expect(mockReportError).not.toHaveBeenCalled()
+      expect(mockEmitAvailabilityEvent).not.toHaveBeenCalled()
+    })
+
+    it('reads the rows of a page with one findReservationsByIds per organization, never one per hold', async () => {
+      const holds = [
+        makeHold(1, { expiresAt: FUTURE }),
+        makeHold(2, { expiresAt: FUTURE }),
+        makeHold(3, { expiresAt: FUTURE, organizationId: ORG_TWO }),
+      ]
+      const store = createStore(holds)
+      const wms = createWms(store.calls, { rows: holds.flatMap((hold) => activeRowsOf(hold)) })
+
+      await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(store.calls.filter((call) => call.startsWith('find:'))).toEqual([`find:${ORG}`, `find:${ORG_TWO}`])
+      expect(wms.findReservationsByIds.mock.calls[0][2]).toEqual({
+        tenantId: TENANT,
+        organizationId: ORG,
+        ids: ['wms-1-a', 'wms-1-b', 'wms-2-a', 'wms-2-b'],
+      })
+    })
+
+    it('changes nothing on a second run', async () => {
+      const store = createStore([makeHold(1, { expiresAt: FUTURE })])
+      const wms = createWms(store.calls, { rows: [wmsRow('wms-1-a')] })
+      const container = createContainer(store.em, wms)
+      await reconcileAvailabilityReservations(container, { tenantId: TENANT }, NOW)
+      mockEmitAvailabilityEvent.mockClear()
+      mockReportError.mockClear()
+      wms.releaseInTransaction.mockClear()
+
+      const second = await reconcileAvailabilityReservations(container, { tenantId: TENANT }, NOW)
+
+      expect(second.releasedHolds).toBe(0)
+      expect(wms.releaseInTransaction).not.toHaveBeenCalled()
+      expect(mockEmitAvailabilityEvent).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('drift (b): checkout rows no active or committed hold of their session lists', () => {
+    it('keeps rows of active and committed holds and releases rows listed only by a stock_lost or released hold, or by nobody', async () => {
+      const active = makeHold(1, { expiresAt: FUTURE })
+      const committed = committedHold(2)
+      const stockLost = makeHold(3, { status: 'stock_lost', orderId: ORDER_ID })
+      const released = makeHold(4, { status: 'released' })
+      const store = createStore([active, committed, stockLost, released])
+      const checkoutRows = [
+        wmsRow('wms-1-a', { sourceId: active.sourceId }),
+        wmsRow('wms-2-a', { sourceId: committed.sourceId }),
+        wmsRow('wms-3-a', { sourceId: stockLost.sourceId }),
+        wmsRow('wms-4-a', { sourceId: released.sourceId }),
+        wmsRow('wms-9-a', { sourceId: 'no-hold-session' }),
+      ]
+      const wms = createWms(store.calls, {
+        rows: [...activeRowsOf(active), ...activeRowsOf(committed)],
+        checkoutRows,
+      })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.orphanWmsReleased).toBe(3)
+      const releasedIds = wms.releaseInTransaction.mock.calls.map((call) => (call[2] as Row).reservationId)
+      expect(releasedIds).toEqual(['wms-3-a', 'wms-4-a', 'wms-9-a'])
+      for (const call of wms.releaseInTransaction.mock.calls) {
+        expect(call[2]).toMatchObject({ tenantId: TENANT, organizationId: ORG, reason: 'reconciled' })
+      }
+      expect(store.state.holds.find((hold) => hold.id === holdId(3))).toMatchObject({ status: 'stock_lost' })
+      expect(store.state.holds.find((hold) => hold.id === holdId(4))).toMatchObject({ status: 'released' })
+      expect(reportedCodes().filter((code) => code === 'availability.drift.orphan_checkout_row')).toHaveLength(3)
+      expect(mockEmitAvailabilityEvent).not.toHaveBeenCalled()
+    })
+
+    it('reads candidates older than the maximum TTL and their owners by session, one query per organization', async () => {
+      const store = createStore([])
+      const checkoutRows = [
+        wmsRow('wms-1-a', { sourceId: 'session-1' }),
+        wmsRow('wms-1-b', { sourceId: 'session-1' }),
+        wmsRow('wms-2-a', { sourceId: 'session-2', organizationId: ORG_TWO }),
+      ]
+      const wms = createWms(store.calls, { checkoutRows })
+
+      await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(wms.listActiveReservationsBySourceType.mock.calls[0][1]).toEqual({
+        tenantId: TENANT,
+        sourceType: 'checkout',
+        createdBefore: new Date(NOW.getTime() - 3600 * 1000),
+        cursor: null,
+        limit: 200,
+      })
+      const ownerQueries = store.queries.filter((query) => query.where.sourceType === 'checkout')
+      expect(ownerQueries.map((query) => query.where)).toEqual([
+        { tenantId: TENANT, organizationId: ORG, sourceType: 'checkout', sourceId: { $in: ['session-1'] }, status: { $in: ['active', 'committed'] } },
+        { tenantId: TENANT, organizationId: ORG_TWO, sourceType: 'checkout', sourceId: { $in: ['session-2'] }, status: { $in: ['active', 'committed'] } },
+      ])
+    })
+
+    it('ignores a row of another tenant and does not count a row someone else released first', async () => {
+      const store = createStore([])
+      const wms = createWms(store.calls, {
+        checkoutRows: [wmsRow('wms-1-a', { tenantId: OTHER_TENANT }), wmsRow('wms-2-a')],
+        release: () => ({ alreadyReleased: true, touchedBalances: [] }),
+      })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(wms.releaseInTransaction.mock.calls.map((call) => (call[2] as Row).reservationId)).toEqual(['wms-2-a'])
+      expect(result.orphanWmsReleased).toBe(0)
+      expect(mockReportError).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('drift (c): committed hold with active checkout rows', () => {
+    it('takes the order demand locks before the first conversion and passes holdId and expectedSourceId', async () => {
+      const hold = committedHold(1)
+      const store = createStore([hold])
+      const wms = createWms(store.calls, { rows: activeRowsOf(hold) })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.convertedHolds).toBe(1)
+      const repair = store.calls.slice(store.calls.indexOf('begin'))
+      expect(repair).toEqual(['begin', 'lock', 'convert:wms-1-a', 'convert:wms-1-b', 'commit', 'emitSideEffects'])
+      expect(wms.lockOrderDemandInTransaction.mock.calls[0][2]).toEqual({
+        scope: { tenantId: TENANT, organizationId: ORG },
+        orderId: ORDER_ID,
+        lines: [{ catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID }],
+        warehouseIds: ['warehouse-1'],
+      })
+      expect(wms.convertInTransaction.mock.calls[0][2]).toEqual({
+        tenantId: TENANT,
+        organizationId: ORG,
+        reservationId: 'wms-1-a',
+        sourceType: 'order',
+        sourceId: ORDER_ID,
+        expectedSourceId: hold.sourceId,
+        holdId: holdId(1),
+      })
+      expect(store.state.holds[0]).toMatchObject({ status: 'committed', orderId: ORDER_ID })
+      expect(reportedCodes()).toEqual(['availability.drift.committed_still_checkout'])
+    })
+
+    it('counts a hold only when a row actually converted or was released as covered', async () => {
+      const holds = [committedHold(1), committedHold(2)]
+      const store = createStore(holds)
+      const wms = createWms(store.calls, {
+        rows: holds.flatMap((hold) => activeRowsOf(hold)),
+        convert: (id) => (id.startsWith('wms-1-') ? { outcome: 'already_converted' } : id === 'wms-2-a' ? { outcome: 'covered_released', releasedQuantity: '2' } : { outcome: 'already_converted' }),
+      })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.convertedHolds).toBe(1)
+    })
+
+    it('reports a not_convertible row and does not repair it', async () => {
+      const hold = committedHold(1)
+      const store = createStore([hold])
+      const wms = createWms(store.calls, {
+        rows: activeRowsOf(hold),
+        convert: (id) => (id === 'wms-1-a' ? { outcome: 'not_convertible', reason: 'source_mismatch' } : {}),
+      })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.convertedHolds).toBe(1)
+      const notConvertible = mockReportError.mock.calls.find((call) => ((call[1] as Row).attributes as Row).wmsReservationId === 'wms-1-a')
+      expect(notConvertible?.[1]).toMatchObject({
+        code: 'availability.drift.committed_still_checkout',
+        attributes: { holdId: holdId(1), orderId: ORDER_ID, reason: 'source_mismatch' },
+      })
+    })
+
+    it('reports a failed repair and goes on with the next hold', async () => {
+      const holds = [committedHold(1), committedHold(2, { updatedAt: new Date('2026-12-17T12:00:00.000Z') })]
+      const store = createStore(holds)
+      const deadlock = Object.assign(new Error('deadlock detected'), { code: '40P01' })
+      const wms = createWms(store.calls, { rows: holds.flatMap((hold) => activeRowsOf(hold)) })
+      wms.convertInTransaction.mockRejectedValueOnce(deadlock)
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result).toMatchObject({ convertedHolds: 1, failedRepairs: 1 })
+      expect(mockReportError).toHaveBeenCalledWith(deadlock, {
+        module: 'availability',
+        code: 'availability.drift.repair_failed',
+        attributes: { tenantId: TENANT, organizationId: ORG, holdId: holdId(1), orderId: ORDER_ID },
+      })
+      expect(store.calls).toContain('convert:wms-2-a')
+    })
+  })
+
+  describe('drift (d): committed hold that lost a row', () => {
+    it('ignores a checkout row released as covered and a released order row, and reports a released checkout row and a missing row', async () => {
+      const covered = committedHold(1, { wmsReservationIds: ['wms-1-a'] })
+      const cancelled = committedHold(2, { wmsReservationIds: ['wms-2-a'] })
+      const releasedCheckout = committedHold(3, { wmsReservationIds: ['wms-3-a'] })
+      const missing = committedHold(4, { wmsReservationIds: ['wms-4-a'] })
+      const store = createStore([covered, cancelled, releasedCheckout, missing])
+      const wms = createWms(store.calls, {
+        rows: [
+          wmsRow('wms-1-a', { status: 'released', metadata: { releasedReason: COVERED_BY_ORDER_RELEASE_REASON } }),
+          wmsRow('wms-2-a', { status: 'released', sourceType: 'order', sourceId: ORDER_ID, metadata: { releasedReason: 'sales.order.cancelled' } }),
+          wmsRow('wms-3-a', { status: 'released', metadata: { releasedReason: 'manual' } }),
+        ],
+      })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.reportedCommittedHolds).toBe(2)
+      const reported = mockReportError.mock.calls
+        .filter((call) => (call[1] as Row).code === 'availability.drift.committed_wms_released')
+        .map((call) => ((call[1] as Row).attributes as Row).holdId)
+      expect(reported.sort()).toEqual([holdId(3), holdId(4)])
+      expect(wms.convertInTransaction).not.toHaveBeenCalled()
+      expect(wms.releaseInTransaction).not.toHaveBeenCalled()
+    })
+
+    it('reads only holds committed in the last 7 days, newest first (AV3-D1)', async () => {
+      const recent = committedHold(1, { wmsReservationIds: ['wms-1-a'] })
+      const old = committedHold(2, { wmsReservationIds: ['wms-2-a'], updatedAt: new Date('2026-12-11T12:00:00.000Z') })
+      const store = createStore([recent, old])
+      const wms = createWms(store.calls, { rows: [] })
+
+      const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+      expect(result.reportedCommittedHolds).toBe(1)
+      const committedQuery = store.queries.find((query) => query.where.status === 'committed')
+      expect(committedQuery?.where).toEqual({
+        tenantId: TENANT,
+        status: 'committed',
+        updatedAt: { $gte: new Date(NOW.getTime() - 7 * 24 * 3600 * 1000) },
+      })
+      expect(committedQuery?.options).toEqual({ limit: 200, orderBy: { updatedAt: 'desc', id: 'desc' } })
+    })
+  })
+
+  it('reads every hold and every candidate row of the tick tenant only', async () => {
+    const store = createStore([makeHold(1, { tenantId: OTHER_TENANT, expiresAt: FUTURE }), committedHold(2, { tenantId: OTHER_TENANT })])
+    const wms = createWms(store.calls, { rows: [] })
+
+    const result = await reconcileAvailabilityReservations(createContainer(store.em, wms), { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ releasedHolds: 0, orphanWmsReleased: 0, convertedHolds: 0, reportedCommittedHolds: 0, failedRepairs: 0 })
+    for (const query of store.queries) {
+      expect(query.where.tenantId).toBe(TENANT)
+      expect(query.scope.tenantId).toBe(TENANT)
+    }
+    expect(wms.listActiveReservationsBySourceType.mock.calls[0][1]).toMatchObject({ tenantId: TENANT })
+  })
+})
+
+describe('the covered release reason', () => {
+  it('matches the reason wms writes on a fully covered checkout row', () => {
+    const wmsSource = readFileSync(
+      path.resolve(__dirname, '../../../../../../core/src/modules/wms/lib/wmsReservationService.ts'),
+      'utf8',
+    )
+    expect(wmsSource).toContain(`const COVERED_RELEASE_REASON = '${COVERED_BY_ORDER_RELEASE_REASON}'`)
   })
 })
