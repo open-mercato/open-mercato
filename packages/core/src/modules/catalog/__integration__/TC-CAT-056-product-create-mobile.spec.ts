@@ -39,6 +39,7 @@ test.describe('TC-CAT-056: Product-create mobile layout', () => {
     await expectViewportContained(page)
     await page.getByPlaceholder('e.g., Summer sneaker').fill('long-product-name-'.repeat(30))
     for (const step of steps) {
+      await navigation.scrollIntoViewIfNeeded()
       const button = navigation.getByRole('button', { name: step.name, exact: true })
       await expect(button).toBeInViewport({ ratio: 1 })
       await button.click()

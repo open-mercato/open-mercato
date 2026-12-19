@@ -256,7 +256,7 @@ function ensurePortalTap(): Promise<void> {
 }
 
 export async function GET(req: Request): Promise<Response> {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }

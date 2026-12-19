@@ -13,6 +13,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isInvalidScheduleValueError } from '@open-mercato/shared/lib/schedule/invalidScheduleValue'
 import { buildScheduleValueErrorBody } from '../../lib/schedule-value'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { scheduleWriteErrorResponse } from '../../lib/schedule-write-error'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['data_sync.configure'] },
@@ -124,7 +125,10 @@ export async function POST(req: Request) {
     if (isInvalidScheduleValueError(error)) {
       return NextResponse.json(buildScheduleValueErrorBody(error.scheduleType), { status: 422 })
     }
-    const message = error instanceof Error ? error.message : 'Failed to save sync schedule'
-    return NextResponse.json({ error: message }, { status: 422 })
+    return scheduleWriteErrorResponse(error, {
+      ...scope,
+      operation: 'create',
+      integrationId: parsed.data.integrationId,
+    })
   }
 }

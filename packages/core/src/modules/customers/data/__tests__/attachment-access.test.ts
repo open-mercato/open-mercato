@@ -88,3 +88,30 @@ it('loads assignment owners together and reuses the owner lookup in the same ope
   await expect(contactResolver.resolve(input)).resolves.toEqual({ ok: true })
   expect(findOwner).toHaveBeenCalledTimes(1)
 })
+
+it.each(['delete', 'reassign'] as const)(
+  'requires concrete manage permission and denies view-only callers with 403 for %s',
+  async (action) => {
+    findOwner.mockResolvedValue([{ id: recordId, kind: 'person' }])
+
+    await expect(
+      contactResolver.resolve({ ...makeInput(contactResolver.targetEntity, ['customers.people.view']), action }),
+    ).resolves.toMatchObject({ ok: false, status: 403, reason: 'customer_manage_required' })
+
+    await expect(
+      contactResolver.resolve({ ...makeInput(contactResolver.targetEntity, ['customers.companies.manage']), action }),
+    ).resolves.toMatchObject({ ok: false, status: 403, reason: 'customer_manage_required' })
+
+    await expect(
+      contactResolver.resolve({ ...makeInput(contactResolver.targetEntity, ['customers.people.manage']), action }),
+    ).resolves.toEqual({ ok: true })
+
+    findOwner.mockResolvedValue([{ id: recordId }])
+    await expect(
+      dealResolver.resolve({ ...makeInput(dealResolver.targetEntity, ['customers.deals.view']), action }),
+    ).resolves.toMatchObject({ ok: false, status: 403, reason: 'customer_manage_required' })
+    await expect(
+      dealResolver.resolve({ ...makeInput(dealResolver.targetEntity, ['customers.deals.manage']), action }),
+    ).resolves.toEqual({ ok: true })
+  },
+)
