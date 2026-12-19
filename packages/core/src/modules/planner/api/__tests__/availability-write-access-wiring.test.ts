@@ -24,16 +24,6 @@ function findObjectProperty(object: ts.ObjectLiteralExpression, name: string): t
   return property
 }
 
-function findCallPositions(node: ts.Node, matches: (call: ts.CallExpression) => boolean): number[] {
-  const positions: number[] = []
-  const visit = (candidate: ts.Node) => {
-    if (ts.isCallExpression(candidate) && matches(candidate)) positions.push(candidate.getStart())
-    ts.forEachChild(candidate, visit)
-  }
-  visit(node)
-  return positions
-}
-
 function isIdentifierCall(call: ts.CallExpression, name: string): boolean {
   return ts.isIdentifier(call.expression) && call.expression.text === name
 }
@@ -75,60 +65,170 @@ function findCrudMapInputs(sourceFile: ts.SourceFile): Map<string, ts.Expression
   return mapInputs
 }
 
-describe('planner availability write authorization wiring (#3883)', () => {
-  test('every CRUD mapInput keeps the relocated access assertion before returning to the write factory', () => {
-    const sourceFile = parseRoute('availability.ts')
-    const mapInputs = findCrudMapInputs(sourceFile)
-    const minimumGuardCalls: Record<(typeof WRITE_ACTIONS)[number], number> = {
-      create: 1,
-      update: 2,
-      delete: 1,
-    }
+function contains(node: ts.Node, matches: (node: ts.Node) => boolean): boolean {
+  return matches(node) || ts.forEachChild(node, (child) => contains(child, matches) || undefined) === true
+}
 
-    expect([...mapInputs.keys()].sort()).toEqual([...WRITE_ACTIONS].sort())
-    for (const action of WRITE_ACTIONS) {
-      const mapInput = mapInputs.get(action)
-      if (!mapInput) throw new Error(`Missing ${action} mapInput`)
-      const guardCalls = findCallPositions(mapInput, (call) => isIdentifierCall(call, 'assertAvailabilityWriteAccess'))
-      const returns: number[] = []
-      const collectReturns = (node: ts.Node) => {
-        if (ts.isReturnStatement(node)) returns.push(node.getStart())
-        ts.forEachChild(node, collectReturns)
+function exportedWriteHandlers(sourceFile: ts.SourceFile): Map<string, ts.ConciseBody> {
+  const handlers = new Map<string, ts.ConciseBody>()
+  for (const statement of sourceFile.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.modifiers?.some(isExport)) {
+      if (statement.name && WRITE_METHODS.has(statement.name.text) && statement.body) {
+        handlers.set(statement.name.text, statement.body)
       }
-      collectReturns(mapInput)
+    }
+    if (ts.isVariableStatement(statement) && statement.modifiers?.some(isExport)) {
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(name) || !WRITE_METHODS.has(name.text)) continue
+        if (!initializer || !(ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))) {
+          throw new Error(`Unsupported write handler: ${name.text}`)
+        }
+        handlers.set(name.text, initializer.body)
+      }
+    }
+  }
+  return handlers
+}
 
-      expect(guardCalls.length).toBeGreaterThanOrEqual(minimumGuardCalls[action])
-      expect(returns.length).toBeGreaterThan(0)
-      expect(Math.min(...guardCalls)).toBeLessThan(Math.min(...returns))
+function isExport(modifier: ts.ModifierLike): boolean {
+  return modifier.kind === ts.SyntaxKind.ExportKeyword
+}
+
+type GuardFlow = {
+  guardNames: readonly string[]
+  isBoundary: (node: ts.Node) => boolean
+  location: string
+}
+
+function requireGuard(node: ts.Node, guarded: boolean, flow: GuardFlow): void {
+  if (!guarded && contains(node, flow.isBoundary)) {
+    const { line } = node.getSourceFile().getLineAndCharacterOfPosition(node.getStart())
+    throw new Error(`${flow.location}:${line + 1} can reach a write boundary before awaiting its access guard`)
+  }
+}
+
+function awaitsGuard(expression: ts.Expression | undefined, names: readonly string[]): boolean {
+  if (!expression || !ts.isAwaitExpression(expression)) return false
+  const call = expression.expression
+  return ts.isCallExpression(call) && names.some((name) => isIdentifierCall(call, name))
+}
+
+function joinFlow(first: boolean | null, second: boolean | null): boolean | null {
+  if (first === null) return second
+  if (second === null) return first
+  return first && second
+}
+
+function inspectFlow(statement: ts.Statement, guarded: boolean, flow: GuardFlow): boolean | null {
+  if (ts.isBlock(statement)) {
+    let next: boolean | null = guarded
+    for (const child of statement.statements) {
+      if (next === null) break
+      next = inspectFlow(child, next, flow)
+    }
+    return next
+  }
+
+  if (ts.isIfStatement(statement)) {
+    requireGuard(statement.expression, guarded, flow)
+    const consequent = inspectFlow(statement.thenStatement, guarded, flow)
+    const alternate = statement.elseStatement ? inspectFlow(statement.elseStatement, guarded, flow) : guarded
+    return joinFlow(consequent, alternate)
+  }
+
+  if (ts.isTryStatement(statement)) {
+    if (statement.finallyBlock) throw new Error(`${flow.location} needs explicit finally-block analysis`)
+    const body = inspectFlow(statement.tryBlock, guarded, flow)
+    if (!statement.catchClause) return body
+    const caught = inspectFlow(statement.catchClause.block, guarded, flow)
+    return joinFlow(body, caught)
+  }
+
+  requireGuard(statement, guarded, flow)
+  if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return null
+  return guarded ||
+    (ts.isExpressionStatement(statement) && awaitsGuard(statement.expression, flow.guardNames)) ||
+    (ts.isVariableStatement(statement) &&
+      statement.declarationList.declarations.some(({ initializer }) => awaitsGuard(initializer, flow.guardNames)))
+}
+
+const directGuard = ['assertAvailabilityWriteAccess'] as const
+const commandBoundary = (node: ts.Node) => ts.isCallExpression(node) && isCommandBusExecute(node)
+const returnBoundary = (node: ts.Node) => ts.isReturnStatement(node)
+
+function assertHandler(body: ts.ConciseBody, location: string): void {
+  const flow = { guardNames: directGuard, isBoundary: commandBoundary, location }
+  expect(contains(body, commandBoundary)).toBe(true)
+  if (!ts.isBlock(body)) {
+    requireGuard(body, false, flow)
+    return
+  }
+
+  if (location === 'availability-date-specific.ts:POST') {
+    const handler = body.statements[0]
+    if (!ts.isTryStatement(handler)) throw new Error('Missing date-specific write block')
+    const declaration = handler.tryBlock.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((statement) => [...statement.declarationList.declarations])
+      .find(({ name }) => ts.isIdentifier(name) && name.text === 'assertDateSpecificAccess')
+    const helper = declaration?.initializer
+    if (!helper || !ts.isArrowFunction(helper) || !ts.isBlock(helper.body)) {
+      throw new Error('Missing date-specific access helper')
+    }
+    expect(inspectFlow(helper.body, false, { ...flow, isBoundary: returnBoundary })).toBe(true)
+    inspectFlow(body, false, { ...flow, guardNames: [...directGuard, 'assertDateSpecificAccess'] })
+    return
+  }
+
+  inspectFlow(body, false, flow)
+}
+
+describe('planner availability write authorization wiring (#3883)', () => {
+  test('CRUD mapInputs authorize each branch with a known target before returning to the factory', () => {
+    const mapInputs = findCrudMapInputs(parseRoute('availability.ts'))
+    for (const [action, mapper] of mapInputs) {
+      if (!ts.isArrowFunction(mapper) || !ts.isBlock(mapper.body)) {
+        throw new Error(`Missing CRUD mapInput block: ${action}`)
+      }
+      const flow = { guardNames: directGuard, isBoundary: returnBoundary, location: `availability.ts:${action}` }
+      if (action === 'create') {
+        expect(contains(mapper.body, returnBoundary)).toBe(true)
+        inspectFlow(mapper.body, false, flow)
+        continue
+      }
+
+      // Update/delete pass unresolved targets to the command for its usual lookup failure.
+      const last = mapper.body.statements.at(-1)
+      if (!last || !ts.isReturnStatement(last)) throw new Error(`Missing final CRUD return: ${action}`)
+      const target = mapper.body.statements.at(-2)
+      const condition = action === 'update' ? 'record && subjectType && subjectId' : 'record'
+      if (!target || !ts.isIfStatement(target) || target.expression.getText() !== condition) {
+        throw new Error(`Missing CRUD target check: ${action}`)
+      }
+      for (const statement of mapper.body.statements.slice(0, -2)) {
+        requireGuard(statement, false, flow)
+      }
+      expect(inspectFlow(target.thenStatement, false, flow)).toBe(true)
+      if (action === 'update') {
+        const fallback = target.elseStatement
+        if (!fallback || !ts.isIfStatement(fallback) || fallback.expression.getText() !== 'subjectType && subjectId') {
+          throw new Error('Missing proposed subject access check')
+        }
+        expect(inspectFlow(fallback.thenStatement, false, flow)).toBe(true)
+        expect(fallback.elseStatement).toBeUndefined()
+      } else {
+        expect(target.elseStatement).toBeUndefined()
+      }
     }
   })
 
   test('every custom write handler asserts access before command execution', () => {
-    const routeFiles = ['availability-weekly.ts', 'availability-date-specific.ts']
     const guardedHandlers: string[] = []
-
-    for (const fileName of routeFiles) {
-      const sourceFile = parseRoute(fileName)
-      for (const statement of sourceFile.statements) {
-        if (
-          !ts.isFunctionDeclaration(statement) ||
-          !statement.name ||
-          !WRITE_METHODS.has(statement.name.text) ||
-          !statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ||
-          !statement.body
-        ) {
-          continue
-        }
-
-        const guardCalls = findCallPositions(statement.body, (call) =>
-          isIdentifierCall(call, 'assertAvailabilityWriteAccess'),
-        )
-        const writeCalls = findCallPositions(statement.body, isCommandBusExecute)
-        guardedHandlers.push(`${fileName}:${statement.name.text}`)
-
-        expect(guardCalls.length).toBeGreaterThan(0)
-        expect(writeCalls.length).toBeGreaterThan(0)
-        expect(Math.min(...guardCalls)).toBeLessThan(Math.min(...writeCalls))
+    for (const fileName of ['availability-weekly.ts', 'availability-date-specific.ts']) {
+      for (const [method, body] of exportedWriteHandlers(parseRoute(fileName))) {
+        const location = `${fileName}:${method}`
+        assertHandler(body, location)
+        guardedHandlers.push(location)
       }
     }
 
@@ -136,5 +236,32 @@ describe('planner availability write authorization wiring (#3883)', () => {
       'availability-date-specific.ts:POST',
       'availability-weekly.ts:POST',
     ])
+  })
+
+  test('discovers arrow and function expressions and checks commands in each branch', () => {
+    const source = ts.createSourceFile('fixtures.ts', `
+      export const PUT = async () => {
+        if (condition) {
+          await assertAvailabilityWriteAccess()
+          return commandBus.execute()
+        }
+        return commandBus.execute()
+      }
+      export const DELETE = async function () {
+        if (condition) {
+          await assertAvailabilityWriteAccess()
+        } else {
+          await assertAvailabilityWriteAccess()
+        }
+        return commandBus.execute()
+      }
+    `, ts.ScriptTarget.Latest, true)
+    const handlers = exportedWriteHandlers(source)
+    expect([...handlers.keys()]).toEqual(['PUT', 'DELETE'])
+    const update = handlers.get('PUT')
+    const remove = handlers.get('DELETE')
+    if (!update || !remove) throw new Error('Missing fixture write handler')
+    expect(() => assertHandler(update, 'fixtures.ts:PUT')).toThrow('before awaiting its access guard')
+    expect(() => assertHandler(remove, 'fixtures.ts:DELETE')).not.toThrow()
   })
 })
