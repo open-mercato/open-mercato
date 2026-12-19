@@ -66,12 +66,17 @@ test('TC-AUTH-9914: a restored staff user can sign in without an administrator e
     await expect(signIn).toBeEnabled()
     await page.getByLabel('Email', { exact: true }).fill(email)
     await page.getByLabel('Password', { exact: true }).fill(password)
-    await signIn.click()
+    const [profile] = await Promise.all([
+      page.waitForResponse((response) => (
+        new URL(response.url()).pathname === '/api/auth/profile'
+        && response.request().method() === 'GET'
+        && response.ok()
+      )),
+      signIn.click(),
+    ])
     await expect(page).toHaveURL((url) => url.pathname === profilePath)
     await expect(page.getByTestId('profile-time-zone-preview')).toBeVisible()
-    const profile = await page.request.get('/api/auth/profile')
-    expect(profile.status()).toBe(200)
-    expect(await readJsonSafe<{ email: string; name: string }>(profile)).toMatchObject({ email, name })
+    expect(await profile.json()).toMatchObject({ email, name })
 
     const hasEmailHash = await withClient(async (client) => {
       const result = await client.query<{ has_email_hash: boolean }>(

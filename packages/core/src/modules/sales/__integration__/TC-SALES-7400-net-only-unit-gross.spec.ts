@@ -106,13 +106,13 @@ for (const kind of ['order', 'quote'] as const) {
       await setAuthSessionCookies(page, token, { locale: 'en' })
       await page.goto(`/backend/sales/${kind}s/${documentId}`, { waitUntil: 'domcontentloaded' })
       await page.getByRole('button', { name: 'Items', exact: true }).click()
-      const table = page.getByRole('table').filter({
-        has: page.getByRole('columnheader', { name: 'Unit price', exact: true }),
-      })
+      const unitPriceHeader = page.getByRole('columnheader', { name: 'Unit price', exact: true })
+      const table = page.getByRole('table').filter({ has: unitPriceHeader })
+      const unitPriceIndex = await unitPriceHeader.evaluate((header) => (header as HTMLTableCellElement).cellIndex)
       for (const { name, pricing, unitGross } of cases) {
-        const row = table.getByRole('row').filter({ hasText: name })
+        const row = table.getByRole('row').filter({ has: page.getByText(name, { exact: true }) })
         const unitPrice = `${currency.format(unitGross)} gross ${currency.format(pricing.unitPriceNet)} net`
-        await expect(row.getByRole('cell', { name: unitPrice, exact: true })).toBeVisible()
+        await expect(row.getByRole('cell').nth(unitPriceIndex)).toHaveAccessibleName(unitPrice)
       }
       if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
         await testInfo.attach(`${kind}-discounted-unit-prices`, { body: await table.screenshot(), contentType: 'image/png' })
