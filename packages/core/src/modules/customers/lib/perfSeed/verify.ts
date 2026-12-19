@@ -126,6 +126,7 @@ async function verifyCustomFields(
   const rows = await selectCustomFieldRows(db, ctx.scope, Array.from(new Set(drafts.map((draft) => draft.recordId))))
   const byKey = new Map(rows.map((row) => [`${String(row.entity_id)}|${String(row.record_id)}|${String(row.field_key)}`, row]))
   const cache = new Map<string | null, string | null>()
+  const encryptionEnabled = isTenantDataEncryptionEnabled()
   for (const draft of drafts) {
     const row = byKey.get(`${draft.entityId}|${draft.recordId}|${draft.fieldKey}`)
     if (!row) {
@@ -134,6 +135,9 @@ async function verifyCustomFields(
     }
     const definition = defs.get(draft.entityId)?.get(draft.fieldKey) ?? null
     const stored = row.value_text ?? row.value_multiline ?? row.value_int ?? row.value_float ?? row.value_bool ?? null
+    if (definition?.encrypted && encryptionEnabled && stored !== null && String(stored) === String(draft.value)) {
+      failures.push(`custom_field_values: ${draft.entityId}.${draft.fieldKey} for ${draft.recordId} stored as plaintext while encryption is enabled`)
+    }
     const decoded = definition?.encrypted
       ? await decryptCustomFieldValue(stored, ctx.scope.tenantId, service, cache, { kind: definition.kind })
       : stored

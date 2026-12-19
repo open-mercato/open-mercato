@@ -248,15 +248,15 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
     const actualSetup = jest.requireActual('../setup') as typeof import('../setup')
     const existingDefault = { id: 'existing-default', name: 'Customer Custom Default', isDefault: true }
     const perfPipe1 = { id: 'perf-pipe-1', name: 'Perf New Business', isDefault: false }
-    const perfPipe2 = { id: 'perf-pipe-2', name: 'Perf Renewal', isDefault: false }
+    const perfPipe2 = { id: 'perf-pipe-2', name: 'Perf Renewals', isDefault: false }
     const stagesByPipeline = new Map<string, Array<{ id: string; label: string; order: number }>>([
-      ['perf-pipe-1', PERF_V1.pipelines[0].stages.map((s, idx) => ({ id: `s1-${idx}`, label: s.name, order: s.order }))],
-      ['perf-pipe-2', PERF_V1.pipelines[1].stages.map((s, idx) => ({ id: `s2-${idx}`, label: s.name, order: s.order }))],
+      ['perf-pipe-1', PERF_V1.pipelines[0].stages.map((s, idx) => ({ id: `s1-${idx}`, label: s.name, order: idx }))],
+      ['perf-pipe-2', PERF_V1.pipelines[1].stages.map((s, idx) => ({ id: `s2-${idx}`, label: s.name, order: idx }))],
     ])
 
     findOneWithDecryptionMock.mockImplementation(async (_em: unknown, _cls: unknown, where: Record<string, unknown>) => {
       if (where.name === 'Perf New Business') return perfPipe1
-      if (where.name === 'Perf Renewal') return perfPipe2
+      if (where.name === 'Perf Renewals') return perfPipe2
       return null
     })
     findWithDecryptionMock.mockImplementation(async (_em: unknown, _cls: unknown, where: Record<string, unknown>) => {
@@ -271,8 +271,12 @@ describe('perf seed orchestration (run.ts) and pipeline default preservation', (
       flush,
     } as unknown as EntityManager
 
-    await actualSetup.ensurePerfPipelines(em, { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }, PERF_V1)
+    const refs = await actualSetup.ensurePerfPipelines(em, { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }, PERF_V1)
+    expect(refs.map((ref) => ref.id)).toEqual(['perf-pipe-1', 'perf-pipe-2'])
     expect(existingDefault.isDefault).toBe(true)
     expect(perfPipe1.isDefault).toBe(false)
+    expect(perfPipe2.isDefault).toBe(false)
+    expect(em.create).not.toHaveBeenCalled()
+    expect(flush).not.toHaveBeenCalled()
   })
 })

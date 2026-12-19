@@ -251,4 +251,57 @@ describe('perf seed verification', () => {
     expect(result.failures.some((f) => f.includes('TenantDataEncryptionService is unavailable'))).toBe(true)
     expect(result.failures.some((f) => f.includes('custom_field_values: missing'))).toBe(true)
   })
+
+  it('detects encrypted custom fields stored as plaintext while tenant data encryption is enabled', async () => {
+    const fix = buildVerifyFixture(10)
+    const encryptedDraft = fix.cfDrafts.find(
+      (draft) => fix.customFieldDefs.get(draft.entityId)?.get(draft.fieldKey)?.encrypted === true,
+    )
+    expect(encryptedDraft).toBeDefined()
+
+    const em = { marker: 'verify-em' } as unknown as EntityManager
+    const db = {} as unknown as PerfSeedDb
+    const service = {
+      isEnabled: () => true,
+      getEncryptedFieldNames: jest.fn(async (entityId: string) => fix.encryptedFieldMap[entityId] ?? []),
+    } as unknown as TenantDataEncryptionService
+
+    countScopedRowsMock.mockImplementation(async (_db: unknown, table: keyof ManifestCounts) => fix.expected[table])
+    countTagsBySlugMock.mockResolvedValue(2)
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, entityClass: unknown) => {
+      if (entityClass === CustomerEntity) return fix.entityRows.map(toCamel)
+      if (entityClass === CustomerPersonProfile) return fix.personRows.map(toCamel)
+      if (entityClass === CustomerCompanyProfile) return fix.companyRows.map(toCamel)
+      if (entityClass === CustomerInteraction) return fix.interactionRows.map(toCamel)
+      return []
+    })
+    selectRowsByIdsMock.mockImplementation(async (_db: unknown, table: string) => fix.rawByTable[table] ?? [])
+    // Store the encrypted custom field as plaintext (as would happen under OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext)
+    const plaintextCfRows = fix.cfRows.map((row) => (
+      row.entity_id === encryptedDraft!.entityId
+        && row.record_id === encryptedDraft!.recordId
+        && row.field_key === encryptedDraft!.fieldKey
+        ? { ...row, value_text: String(encryptedDraft!.value) }
+        : row
+    ))
+    selectCustomFieldRowsMock.mockResolvedValue(plaintextCfRows)
+
+    const result = await verifySeed({
+      ctx: fix.ctx,
+      db,
+      em,
+      service,
+      customFieldDefs: fix.customFieldDefs,
+      expected: fix.expected,
+      baseline: fix.baseline,
+      tagSlugs: ['perf-tag-1', 'perf-tag-2'],
+    })
+
+    expect(result.ok).toBe(false)
+    expect(
+      result.failures.some((f) =>
+        f.includes(`custom_field_values: ${encryptedDraft!.entityId}.${encryptedDraft!.fieldKey} for ${encryptedDraft!.recordId} stored as plaintext`),
+      ),
+    ).toBe(true)
+  })
 })
