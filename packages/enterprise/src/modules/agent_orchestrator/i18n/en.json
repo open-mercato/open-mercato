@@ -975,6 +975,7 @@
   "agent_orchestrator.evalSets.import.success": "Eval set imported: {createdCases} new, {updatedCases} updated, {unchangedCases} unchanged cases; {createdAssertions} new and {updatedAssertions} updated assertions.",
   "agent_orchestrator.evalSets.import.title": "Import eval set",
   "agent_orchestrator.evalSets.import.tooLarge": "The eval-set file is too large.",
+  "agent_orchestrator.facts.deal": "Deal",
   "agent_orchestrator.files.contextEstimate": "Context estimate",
   "agent_orchestrator.files.copied": "File copied to clipboard.",
   "agent_orchestrator.files.copy": "Copy",

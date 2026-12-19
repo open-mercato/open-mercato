@@ -1001,7 +1001,7 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
         await Promise.all([
           mockSharedService.delete('probe', readinessConfig),
           mockSharedService.delete(proxyIp, { ...ipConfig, requireShared: true }),
-          mockSharedService.delete(`identifier:${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(RATE_LIMIT_FALLBACK_KEY, { ...ipConfig, requireShared: true }),
           mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
         ])

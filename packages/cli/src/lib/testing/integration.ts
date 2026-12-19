@@ -2460,7 +2460,40 @@ async function probeBackendBrowserAuth(baseUrl: string): Promise<BackendBrowserA
   }
 }
 
+async function probeInfrastructureHealth(baseUrl: string): Promise<BackendLoginProbeResult> {
+  try {
+    const response = await probeFetch(`${baseUrl}/api/healthz`, { redirect: 'manual' })
+    return {
+      status: response.status,
+      healthy: response.status === 200,
+      detail: `GET /api/healthz returned ${response.status}`,
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { status: null, healthy: false, detail: `GET /api/healthz failed: ${message}` }
+  }
+}
+
 async function probeApplicationReadiness(baseUrl: string): Promise<ApplicationReadinessProbeResult> {
+  if (
+    process.env.OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE === '1' &&
+    process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled' &&
+    !isPreviewDeploymentEnvironment()
+  ) {
+    const [frontend, backend] = await Promise.all([
+      probeLoginPage(baseUrl),
+      probeInfrastructureHealth(baseUrl),
+    ])
+    const authDetail = 'Login requests are reserved for the dedicated auth rate-limit fixture'
+    return {
+      ready: frontend.healthy && backend.healthy,
+      frontend,
+      backend,
+      authenticated: { loginStatus: null, apiStatus: null, healthy: true, detail: authDetail },
+      backendBrowserAuth: { loginStatus: null, backendStatus: null, healthy: true, detail: authDetail },
+    }
+  }
+
   const [frontend, backend, authenticated, backendBrowserAuth] = await Promise.all([
     probeLoginPage(baseUrl),
     probeBackendLoginEndpoint(baseUrl),

@@ -120,15 +120,16 @@ function makeCreditMemo(): SalesCreditMemo {
 
 function makeHarness(entity: SalesInvoice | SalesCreditMemo) {
   const findOneOrFail = jest.fn(async () => entity)
+  const findOne = jest.fn(async () => entity)
   const flush = jest.fn(async () => undefined)
   const entityManager = {
     findOneOrFail,
-    findOne: jest.fn(async () => entity),
+    findOne,
     find: jest.fn(async () => []),
+    flush,
     begin: jest.fn(async () => undefined),
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
-    flush,
     fork: jest.fn(),
   }
   entityManager.fork.mockReturnValue(entityManager)
@@ -159,6 +160,7 @@ function makeHarness(entity: SalesInvoice | SalesCreditMemo) {
     container,
     entityManager,
     findOneOrFail,
+    findOne,
     flush,
     markOrmEntityChange,
     userHasAllFeatures,

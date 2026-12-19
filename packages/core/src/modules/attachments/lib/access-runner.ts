@@ -152,6 +152,7 @@ export async function evaluateAttachmentAccess(input: {
   attachment: AttachmentAccessRecord
   partition: AttachmentAccessPartition
   action: AttachmentAccessAction
+  commitBoundary?: boolean
   context?: AttachmentAccessContext | null
   em?: EntityManager
   requireAuthForPublic?: boolean
@@ -236,7 +237,7 @@ export async function evaluateAttachmentAccess(input: {
           code: partition.code, isPublic: partition.isPublic,
           tenantId: partition.tenantId, organizationId: partition.organizationId,
         }),
-        targets, container: context.container, em, cache, signal: controller.signal,
+        targets, container: context.container, em, commitBoundary: input.commitBoundary, cache, signal: controller.signal,
       })), resolver.timeoutMs ?? DEFAULT_TIMEOUT_MS, controller)
       const decision = attachmentAccessDecisionSchema.parse(raw)
       if (!decision.ok) return deny(decision.status, decision.reason, resolver.id)

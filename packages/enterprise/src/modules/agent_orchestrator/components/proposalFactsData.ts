@@ -1,5 +1,6 @@
 import type { AgentFactView } from './types'
 import { findProposalOption, leadProposalOption, proposalPayloadSource } from '../data/proposalEnvelope'
+import { shortCaseId } from './subjectRef'
 
 /**
  * Pure helpers behind the Caseload facts panel. Resolve an agent's declared
@@ -9,8 +10,10 @@ import { findProposalOption, leadProposalOption, proposalPayloadSource } from '.
  */
 
 export type ResolvedFact = {
+  key?: string
   label: string
   value: string
+  tooltip?: string
 }
 
 export type FactSources = {
@@ -161,12 +164,25 @@ const MAX_DERIVED_FACTS = 6
  * (upstream agents' findings passed through workflow input mapping) summarize
  * to "action · confidence"; other shapes are skipped.
  */
-export function deriveFactsFromInput(input: unknown, locale?: string): ResolvedFact[] {
+export function deriveFactsFromInput(
+  input: unknown,
+  locale?: string,
+  deal?: { id: string; label: string; title: string | null },
+): ResolvedFact[] {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return []
-  const facts: ResolvedFact[] = []
+  const facts: ResolvedFact[] = deal
+    ? [{
+        key: `deal:${deal.id.toLowerCase()}`,
+        label: deal.label,
+        value: deal.title ?? shortCaseId(deal.id),
+        tooltip: deal.title ? `${deal.title} (${deal.id})` : deal.id,
+      }]
+    : []
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
     if (facts.length >= MAX_DERIVED_FACTS) break
     if (value == null) continue
+    if (deal && (key === 'dealId' || key === 'deal_id') &&
+        typeof value === 'string' && value.trim().toLowerCase() === deal.id.toLowerCase()) continue
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       const formatted = formatFactValue(value, undefined, locale)
       if (formatted != null) facts.push({ label: humanizeKey(key), value: formatted })

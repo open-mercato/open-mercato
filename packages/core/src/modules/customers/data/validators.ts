@@ -393,8 +393,8 @@ export const tagCreateSchema = scopedSchema.extend({
     .max(80)
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().min(1).max(120),
-  color: z.string().max(30).optional(),
-  description: z.string().max(400).optional(),
+  color: z.string().max(30).optional().nullable(),
+  description: z.string().max(400).optional().nullable(),
 })
 
 export const tagUpdateSchema = z

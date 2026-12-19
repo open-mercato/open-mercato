@@ -234,9 +234,9 @@ export default function AgentProposalDetailPage({ params }: { params?: { proposa
   return (
     <Page>
       <PageBody className="max-w-3xl space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <h1 className="text-lg font-semibold">{t('agent_orchestrator.proposal.title')}</h1>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {proposal.runId ? (
               <Button
                 type="button"

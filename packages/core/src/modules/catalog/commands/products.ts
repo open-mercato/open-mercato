@@ -37,6 +37,7 @@ import {
   buildCustomFieldResetMap,
 } from "@open-mercato/shared/lib/commands/customFieldSnapshots";
 import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
+import { assertCatalogDeletionStockSafe } from "../lib/catalogDeleteStock";
 import { resolveRedoSnapshot, restoreCreatedRow } from "@open-mercato/shared/lib/commands/redo";
 import { E } from "#generated/entities.ids.generated";
 import { slugifyTagLabel } from "@open-mercato/shared/lib/utils";
@@ -2743,6 +2744,7 @@ const deleteProductCommand: CommandHandler<
           const priceWhere = { ...scope, $or: ownership };
           deletedPrices = await loadProductPricesForHistory(em, priceWhere, scope);
           await ctx.beforeTransactionalWrite?.(em, input);
+          await assertCatalogDeletionStockSafe(ctx, em, "product", scope, cleanup.variants.map((variant) => variant.id));
           if (deletedPrices.length) {
             await em.nativeDelete(CatalogProductPrice, {
               ...priceWhere,

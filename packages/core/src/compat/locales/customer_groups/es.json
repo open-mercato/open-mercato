@@ -238,8 +238,14 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "Hasta {until}",
   "customer_groups.nav.group": "Grupos de clientes",
+  "customer_groups.notifications.creditReinstatementRefused.body": "Revisa la cuenta de crédito y el pedido activo. No se pudo volver a reservar el crédito liberado.",
+  "customer_groups.notifications.creditReinstatementRefused.title": "No se pudo restablecer el crédito del pedido",
+  "customer_groups.optionalRequires.customer_accounts": "Rutas del portal de aprobaciones de compra para usuarios clientes",
+  "customer_groups.optionalRequires.notifications": "Notificaciones de rechazo de restablecimiento de crédito",
+  "customer_groups.optionalRequires.scheduler": "Caducidad horaria de las aprobaciones de compra pendientes",
   "customer_groups.widgets.groupPicker.label": "Grupo de clientes",
   "customer_groups.widgets.groupPicker.placeholder": "Buscar grupos de clientes…",
   "customer_groups.widgets.groupPicker.priority": "Prioridad {priority}",
-  "customer_groups.widgets.groupPicker.unknownGroup": "Grupo desconocido ({id})"
+  "customer_groups.widgets.groupPicker.unknownGroup": "Grupo desconocido ({id})",
+  "notifications.categories.customer_groups": "Grupos de clientes"
 }

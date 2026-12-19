@@ -75,6 +75,12 @@ export function resolvePreflightTimeoutMs(env) {
   return value
 }
 
+export function resolveDatabaseSslConfig(env) {
+  const databaseUrl = env.DATABASE_URL ?? ''
+  const requireSsl = databaseUrl.includes('sslmode=require') || databaseUrl.includes('ssl=true') || env.DB_SSL === 'true'
+  return requireSsl ? { rejectUnauthorized: env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' } : undefined
+}
+
 export async function assertEncryptionCompatible({ projectDir = process.cwd(), envFiles = [], env = process.env, runProbe = runIsolatedProbe } = {}) {
   try {
     const settings = settingsFor(projectDir, envFiles, env)
@@ -277,7 +283,7 @@ async function probe(projectDir) {
   if (!process.env.DATABASE_URL?.trim()) throw new Error(FAILURE)
   const { Client } = createRequire(requireFrom(projectDir).resolve('@open-mercato/cli'))('pg')
   const timeoutMs = resolvePreflightTimeoutMs(process.env)
-  const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: timeoutMs + CLIENT_TIMEOUT_GRACE_MS })
+  const client = new Client({ connectionString: process.env.DATABASE_URL, ssl: resolveDatabaseSslConfig(process.env), connectionTimeoutMillis: 5000, query_timeout: timeoutMs + CLIENT_TIMEOUT_GRACE_MS })
   client.on('error', () => {})
   let closeDriver
   try {

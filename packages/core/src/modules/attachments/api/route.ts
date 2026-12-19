@@ -670,6 +670,24 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      // Recheck owner access at the commit boundary (#8891 review) — the early
+      // check above ran before storage/OCR; an editor's share or the owner
+      // itself can be revoked/archived while that work was in flight. Use a
+      // fresh context so this evaluation never reuses the earlier subject or
+      // resolver cache. `commitBoundary: true` tells a resolver that owns a
+      // locking protocol for its aggregate (e.g. Documents' pessimistic write
+      // lock on archive/share mutations) to take that same lock on `tx` here,
+      // so this recheck is serialized against those mutations rather than
+      // racing them with a plain read (#8975 review).
+      await assertAttachmentOwnerAccess({
+        em: tx,
+        context: createAttachmentAccessContext(container),
+        auth: { ...auth, orgId },
+        attachment: att,
+        action: 'reassign',
+        commitBoundary: true,
+        requireAllParentEntities: true,
+      })
       await tx.persist(att).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({

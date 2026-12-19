@@ -14,6 +14,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { assertCatalogDeletionStockSafe } from '../lib/catalogDeleteStock'
 import { resolveRedoSnapshot, restoreCreatedRow } from '@open-mercato/shared/lib/commands/redo'
 import { E } from '#generated/entities.ids.generated'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -1188,6 +1189,7 @@ const deleteVariantCommand: CommandHandler<
         }
         priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), id, variantScope, true)
         await ctx.beforeTransactionalWrite?.(em, input)
+        await assertCatalogDeletionStockSafe(ctx, em, 'variant', variantScope, [id])
         await deleteLockedVariantPrices(em, id, variantScope, priceSnapshots)
         em.remove(locked)
       },

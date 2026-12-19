@@ -71,7 +71,7 @@ type ProfileRow = {
 }
 type VariantRow = { id: string; product_id: string }
 
-async function loadBalanceAggregates(
+export async function loadBalanceAggregates(
   em: EntityManager,
   tenantId: string,
   organizationId: string,
@@ -99,8 +99,11 @@ async function loadBalanceAggregates(
       and w.tenant_id = b.tenant_id
       and w.organization_id = b.organization_id
       and w.deleted_at is null
+    left join wms_warehouse_locations loc on loc.id = b.location_id
+      and loc.organization_id = b.organization_id and loc.tenant_id = b.tenant_id
     where b.organization_id = ? and b.tenant_id = ? and ${variantClause.sql} and b.deleted_at is null
       ${locationClause}
+      and loc.deleted_at is null
     group by b.catalog_variant_id
   `
   const rows = await em.getConnection().execute<BalanceAggregateRow[]>(sql, params)

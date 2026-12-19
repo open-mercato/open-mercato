@@ -6,7 +6,7 @@
  */
 import { isTelemetryBackendEnabled } from '@open-mercato/shared/lib/telemetry/runtime'
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
-import { requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
+import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration, resolveCliBootstrapMode, type CliBootstrapMode } from './lib/cli-bootstrap-mode.js'
 import { discoverServerStartServices, sendServerStartDiscovery, takeServerStartDiscoveryRequest, type ServerStartServices } from './lib/server-start-discovery.js'
 import { flushBeforeExit } from './lib/flush-before-exit.js'
 import { runWithRotationKmsWarningPresentation } from './lib/rotation-kms-warning-presentation.js'
@@ -100,6 +100,16 @@ async function main(): Promise<number> {
     // instrumentation load-order guarantee below.
     const { loadAppEnv } = await import('./lib/load-env.js')
     await loadAppEnv()
+
+    const [, , moduleName, commandName, ...args] = process.argv
+    const serverStart = requestedBootstrapMode === 'server-start'
+    if (!isHelpRequest(args) && (serverStart || isEncryptionPolicyServiceCommand(moduleName, commandName))) {
+      const { assertTenantEncryptionKeyConfigured, DEV_SERVER_CHILD_ENV } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+      const startupEnv = serverStart
+        ? { ...process.env, NODE_ENV: 'production', [DEV_SERVER_CHILD_ENV]: undefined }
+        : process.env
+      assertTenantEncryptionKeyConfigured(startupEnv)
+    }
   }
 
   let bootstrapMode = requestedBootstrapMode === 'database-migrate'

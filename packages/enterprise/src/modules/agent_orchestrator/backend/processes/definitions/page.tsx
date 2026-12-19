@@ -107,6 +107,8 @@ type ProcessDefinitionRow = {
   updatedAt: string | null
 }
 
+type ProcessDefinitionForm = { mode: 'create' } | { mode: 'edit'; definition: ProcessDefinitionRow }
+
 type FormValues = {
   id?: string
   name: string
@@ -387,8 +389,8 @@ export default function ProcessDefinitionsPage() {
   const [rows, setRows] = React.useState<ProcessDefinitionRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
-  const [editing, setEditing] = React.useState<ProcessDefinitionRow | null>(null)
-  const [mode, setMode] = React.useState<'list' | 'create' | 'edit'>('list')
+  const [form, setForm] = React.useState<ProcessDefinitionForm | null>(null)
+  const mode = form?.mode
   const [agents, setAgents] = React.useState<CrudFieldOption[]>([])
   const [workflows, setWorkflows] = React.useState<CrudFieldOption[]>([])
   const [featureCatalog, setFeatureCatalog] = React.useState<FeatureCatalogItem[]>([])
@@ -775,24 +777,25 @@ export default function ProcessDefinitionsPage() {
     }
   }
 
-  if (canManage && mode !== 'list') {
-    const isEdit = mode === 'edit' && editing
-    const initialValues: Partial<FormValues> = isEdit
+  if (canManage && form) {
+    const editing = form.mode === 'edit' ? form.definition : null
+    const closeForm = () => setForm((current) => current === form ? null : current)
+    const initialValues: Partial<FormValues> = editing
       ? {
-          id: editing!.id,
-          name: editing!.name,
-          description: editing!.description ?? undefined,
-          workflowMode: editing!.workflowMode,
-          agentId: editing!.singleAgent?.agentId ?? undefined,
-          workflowId: editing!.workflowId ?? undefined,
-          autoApproveThreshold: formatOnResult(editing!.singleAgent?.onResult),
-          inputDefaultsJson: editing!.inputDefaults ? JSON.stringify(editing!.inputDefaults, null, 2) : '',
-          inputSchemaJson: editing!.inputSchema ? JSON.stringify(editing!.inputSchema, null, 2) : '',
-          grantedFeaturesText: editing!.grantedFeatures.join('\n'),
-          triggers: editing!.triggers,
-          milestones: editing!.milestones,
-          enabled: editing!.enabled,
-          updatedAt: editing!.updatedAt,
+          id: editing.id,
+          name: editing.name,
+          description: editing.description ?? undefined,
+          workflowMode: editing.workflowMode,
+          agentId: editing.singleAgent?.agentId ?? undefined,
+          workflowId: editing.workflowId ?? undefined,
+          autoApproveThreshold: formatOnResult(editing.singleAgent?.onResult),
+          inputDefaultsJson: editing.inputDefaults ? JSON.stringify(editing.inputDefaults, null, 2) : '',
+          inputSchemaJson: editing.inputSchema ? JSON.stringify(editing.inputSchema, null, 2) : '',
+          grantedFeaturesText: editing.grantedFeatures.join('\n'),
+          triggers: editing.triggers,
+          milestones: editing.milestones,
+          enabled: editing.enabled,
+          updatedAt: editing.updatedAt,
         }
       : {
           workflowMode: 'single_agent',
@@ -811,7 +814,7 @@ export default function ProcessDefinitionsPage() {
           <div className="max-w-2xl">
             <CrudForm<FormValues>
               title={
-                isEdit
+                editing
                   ? t('agent_orchestrator.processDefinitions.form.editTitle')
                   : t('agent_orchestrator.processDefinitions.form.createTitle')
               }
@@ -820,15 +823,19 @@ export default function ProcessDefinitionsPage() {
               entityIds={[ENTITY_ID]}
               schema={formSchema}
               submitLabel={t('agent_orchestrator.processDefinitions.form.submit')}
-              cancelHref="/backend/processes/definitions"
+              extraActions={(
+                <Button type="button" variant="outline" onClick={closeForm}>
+                  {t('ui.forms.actions.cancel')}
+                </Button>
+              )}
               disableOptimisticLock
               onSubmit={async (values) => {
                 const body = buildBody(values)
                 try {
-                  if (isEdit) {
+                  if (editing) {
                     await withScopedApiRequestHeaders(
-                      buildOptimisticLockHeader(editing!.updatedAt),
-                      () => updateCrud('agent_orchestrator/processes', { id: editing!.id, ...body }),
+                      buildOptimisticLockHeader(editing.updatedAt),
+                      () => updateCrud('agent_orchestrator/processes', { id: editing.id, ...body }),
                     )
                   } else {
                     await createCrud('agent_orchestrator/processes', body)
@@ -838,8 +845,7 @@ export default function ProcessDefinitionsPage() {
                   throw err
                 }
                 flash(t('agent_orchestrator.processDefinitions.flash.saved'), 'success')
-                setMode('list')
-                setEditing(null)
+                closeForm()
                 await load()
               }}
             />
@@ -878,7 +884,7 @@ export default function ProcessDefinitionsPage() {
             <p className="text-sm text-muted-foreground">{t('agent_orchestrator.processDefinitions.list.subtitle')}</p>
           </div>
           {canManage ? (
-            <Button size="sm" onClick={() => { setEditing(null); setMode('create') }}>
+            <Button size="sm" onClick={() => setForm({ mode: 'create' })}>
               <Plus className="mr-2 size-4" />
               {t('agent_orchestrator.processDefinitions.actions.new')}
             </Button>
@@ -907,7 +913,7 @@ export default function ProcessDefinitionsPage() {
                   {
                     id: 'edit',
                     label: t('agent_orchestrator.processDefinitions.list.actions.edit'),
-                    onSelect: () => { setEditing(row); setMode('edit') },
+                    onSelect: () => setForm({ mode: 'edit', definition: row }),
                   },
                   {
                     id: 'delete',

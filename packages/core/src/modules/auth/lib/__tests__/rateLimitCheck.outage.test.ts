@@ -16,6 +16,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 const ipConfig = { points: 20, duration: 60, keyPrefix: 'login_ip' }
 const compoundConfig = { points: 5, duration: 60, keyPrefix: 'login' }
 const allowed = { allowed: true, remainingPoints: 4, msBeforeNext: 60_000, consumedPoints: 1 }
+const fallbackKey = 'global'
 
 function checkStaffLimit(email = 'staff@example.test', requireShared = true) {
   return checkAuthRateLimit({
@@ -63,15 +64,17 @@ describe('staff login limiter outage policy', () => {
       ...allowed, allowed: false, remainingPoints: 0,
     })
     const result = await checkStaffLimit()
-    expect(consume).toHaveBeenNthCalledWith(1, expect.stringMatching(/^identifier:/), { ...ipConfig, requireShared: true })
-    expect(consume).toHaveBeenNthCalledWith(2, expect.any(String), { ...compoundConfig, requireShared: true })
+    expect(consume).toHaveBeenNthCalledWith(
+      1, expect.stringMatching(/^global:[0-9a-f]{64}$/), { ...compoundConfig, requireShared: true },
+    )
+    expect(consume).toHaveBeenNthCalledWith(2, fallbackKey, { ...ipConfig, requireShared: true })
     expect(result.error?.status).toBe(429)
     expect(result.error?.headers.get('Retry-After')).toBe('60')
     expect(reportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('returns the localized outage response when the compound store returns a degraded decision', async () => {
-    jest.spyOn(service, 'consume').mockResolvedValueOnce(allowed).mockResolvedValueOnce({ ...allowed, degraded: true })
+    const consume = jest.spyOn(service, 'consume').mockResolvedValueOnce({ ...allowed, degraded: true })
     const localized = 'Localized outage'
     jest.mocked(resolveTranslations).mockResolvedValue({
       translate: (key: string, fallback?: string) => key === 'api.errors.rateLimitUnavailable' ? localized : fallback ?? '',
@@ -80,6 +83,10 @@ describe('staff login limiter outage policy', () => {
     expect(result.error?.status).toBe(503)
     expect(await result.error?.json()).toEqual({ error: localized })
     expect(result.compoundKey).toBeNull()
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consume).toHaveBeenCalledWith(
+      expect.stringMatching(/^global:[0-9a-f]{64}$/), { ...compoundConfig, requireShared: true },
+    )
   })
 
   it('reports only a sanitized outage when the backend throws', async () => {
@@ -112,6 +119,7 @@ describe('staff login limiter outage policy', () => {
   it('fails open on backend errors when shared enforcement is off', async () => {
     const consume = jest.spyOn(service, 'consume').mockRejectedValue(new Error('backend down'))
     expect(await checkStaffLimit('staff@example.test', false)).toEqual({ error: null, compoundKey: null })
-    expect(consume).toHaveBeenCalledWith(expect.any(String), ipConfig)
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(consume).toHaveBeenCalledWith(expect.stringMatching(/^global:[0-9a-f]{64}$/), compoundConfig)
   })
 })
