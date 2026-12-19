@@ -307,6 +307,7 @@ export class SchedulerService {
     let created = false
     let cadenceChanged = false
     let syncRequired = false
+    let deferredTemporarily = false
 
     const effectiveIsEnabled = schedule ? schedule.isEnabled : (registration.isEnabled ?? true)
     const tenantChanged = schedule ? (schedule.tenantId || null) !== nextTenantId : false
@@ -316,104 +317,127 @@ export class SchedulerService {
       && effectiveIsEnabled
       && (!schedule || tenantChanged || changedToUserSource)
 
-    await withTenantActiveScheduleSlot(em, nextTenantId, activatesSchedule, () => {
-      if (schedule) {
-        const declaredCadenceMatches = sameCadence(schedule, {
-          scheduleType: registration.scheduleType,
-          scheduleValue: registration.scheduleValue,
-          timezone: declaredTimezone,
-        })
-        const matchesPreviousDefault = Boolean(
-          options.previousCadences?.some((previous) => sameCadence(schedule!, previous)),
-        )
-        const shouldApplyDeclaredCadence = !declaredCadenceMatches && (
-          options.forceCadenceUpdate === true || matchesPreviousDefault
-        )
-        const effectiveScheduleType = shouldApplyDeclaredCadence ? registration.scheduleType : schedule.scheduleType
-        const effectiveScheduleValue = shouldApplyDeclaredCadence ? registration.scheduleValue : schedule.scheduleValue
-        const effectiveTimezone = shouldApplyDeclaredCadence ? declaredTimezone : (schedule.timezone || 'UTC')
+    let existingChanges: {
+      shouldApplyDeclaredCadence: boolean
+      executionChanged: boolean
+      needsInitialNextRun: boolean
+    } | null = null
 
-        cadenceChanged = shouldApplyDeclaredCadence
-        const metadataChanged = (
-          schedule.name !== registration.name
-          || (schedule.description || null) !== (registration.description || null)
-        )
-        const executionChanged = (
-          schedule.scopeType !== registration.scopeType
-          || (schedule.organizationId || null) !== nextOrgId
-          || (schedule.tenantId || null) !== nextTenantId
-          || schedule.targetType !== registration.targetType
-          || (schedule.targetQueue || null) !== nextQueue
-          || (schedule.targetCommand || null) !== nextCommand
-          || !stableJsonEqual(schedule.targetPayload, nextPayload)
-          || (schedule.requireFeature || null) !== nextRequireFeature
-          || schedule.sourceType !== nextSourceType
-          || (schedule.sourceModule || null) !== nextSourceModule
-          || cadenceChanged
-        )
-        const needsInitialNextRun = schedule.isEnabled && !schedule.nextRunAt
-        if (!metadataChanged && !executionChanged && !needsInitialNextRun) {
-          return
-        }
-
-        schedule.name = registration.name
-        schedule.description = registration.description || null
-        schedule.scopeType = registration.scopeType
-        schedule.organizationId = nextOrgId
-        schedule.tenantId = nextTenantId
-        schedule.targetType = registration.targetType
-        schedule.targetQueue = nextQueue
-        schedule.targetCommand = nextCommand
-        schedule.targetPayload = nextPayload
-        schedule.requireFeature = nextRequireFeature
-        schedule.sourceType = nextSourceType
-        schedule.sourceModule = nextSourceModule
-        if (cadenceChanged) {
-          schedule.scheduleType = effectiveScheduleType
-          schedule.scheduleValue = effectiveScheduleValue
-          schedule.timezone = effectiveTimezone
-          schedule.nextRunAt = declaredNextRunAt
-        } else if (needsInitialNextRun) {
-          schedule.nextRunAt = calculateNextRunForWrite(
-            effectiveScheduleType,
-            effectiveScheduleValue,
-            effectiveTimezone,
-          )
-        }
-        if (executionChanged) {
-          schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
-          syncRequired = true
-        }
-        schedule.updatedAt = new Date()
-      } else {
-        created = true
-        syncRequired = true
-        schedule = em.create(ScheduledJob, {
-          id: registration.id,
-          name: registration.name,
-          description: registration.description || null,
-          scopeType: registration.scopeType,
-          organizationId: nextOrgId,
-          tenantId: nextTenantId,
-          scheduleType: registration.scheduleType,
-          scheduleValue: registration.scheduleValue,
-          timezone: declaredTimezone,
-          targetType: registration.targetType,
-          targetQueue: nextQueue,
-          targetCommand: nextCommand,
-          targetPayload: nextPayload,
-          requireFeature: nextRequireFeature,
-          sourceType: nextSourceType,
-          sourceModule: nextSourceModule,
-          isEnabled: registration.isEnabled !== undefined ? registration.isEnabled : true,
-          nextRunAt: declaredNextRunAt,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        em.persist(schedule)
+    if (schedule) {
+      const declaredCadenceMatches = sameCadence(schedule, {
+        scheduleType: registration.scheduleType,
+        scheduleValue: registration.scheduleValue,
+        timezone: declaredTimezone,
+      })
+      const matchesPreviousDefault = Boolean(
+        options.previousCadences?.some((previous) => sameCadence(schedule!, previous)),
+      )
+      const shouldApplyDeclaredCadence = !declaredCadenceMatches && (
+        options.forceCadenceUpdate === true || matchesPreviousDefault
+      )
+      const metadataChanged = (
+        schedule.name !== registration.name
+        || (schedule.description || null) !== (registration.description || null)
+      )
+      const executionChanged = (
+        schedule.scopeType !== registration.scopeType
+        || (schedule.organizationId || null) !== nextOrgId
+        || (schedule.tenantId || null) !== nextTenantId
+        || schedule.targetType !== registration.targetType
+        || (schedule.targetQueue || null) !== nextQueue
+        || (schedule.targetCommand || null) !== nextCommand
+        || !stableJsonEqual(schedule.targetPayload, nextPayload)
+        || (schedule.requireFeature || null) !== nextRequireFeature
+        || schedule.sourceType !== nextSourceType
+        || (schedule.sourceModule || null) !== nextSourceModule
+        || shouldApplyDeclaredCadence
+      )
+      const needsInitialNextRun = schedule.isEnabled && !schedule.nextRunAt
+      if (!metadataChanged && !executionChanged && !needsInitialNextRun) {
+        return
       }
-      if (deferSync && (created || syncRequired)) markScheduleSyncDeferred(schedule)
-    })
+      existingChanges = { shouldApplyDeclaredCadence, executionChanged, needsInitialNextRun }
+    }
+
+    try {
+      await withTenantActiveScheduleSlot(em, nextTenantId, activatesSchedule, () => {
+        if (schedule && existingChanges) {
+          const { shouldApplyDeclaredCadence, executionChanged, needsInitialNextRun } = existingChanges
+          const effectiveScheduleType = shouldApplyDeclaredCadence ? registration.scheduleType : schedule.scheduleType
+          const effectiveScheduleValue = shouldApplyDeclaredCadence ? registration.scheduleValue : schedule.scheduleValue
+          const effectiveTimezone = shouldApplyDeclaredCadence ? declaredTimezone : (schedule.timezone || 'UTC')
+
+          cadenceChanged = shouldApplyDeclaredCadence
+
+          schedule.name = registration.name
+          schedule.description = registration.description || null
+          schedule.scopeType = registration.scopeType
+          schedule.organizationId = nextOrgId
+          schedule.tenantId = nextTenantId
+          schedule.targetType = registration.targetType
+          schedule.targetQueue = nextQueue
+          schedule.targetCommand = nextCommand
+          schedule.targetPayload = nextPayload
+          schedule.requireFeature = nextRequireFeature
+          schedule.sourceType = nextSourceType
+          schedule.sourceModule = nextSourceModule
+          if (cadenceChanged) {
+            schedule.scheduleType = effectiveScheduleType
+            schedule.scheduleValue = effectiveScheduleValue
+            schedule.timezone = effectiveTimezone
+            schedule.nextRunAt = declaredNextRunAt
+          } else if (needsInitialNextRun) {
+            schedule.nextRunAt = calculateNextRunForWrite(
+              effectiveScheduleType,
+              effectiveScheduleValue,
+              effectiveTimezone,
+            )
+          }
+          if (executionChanged) {
+            schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
+            syncRequired = true
+          }
+          schedule.updatedAt = new Date()
+        } else {
+          created = true
+          syncRequired = true
+          schedule = em.create(ScheduledJob, {
+            id: registration.id,
+            name: registration.name,
+            description: registration.description || null,
+            scopeType: registration.scopeType,
+            organizationId: nextOrgId,
+            tenantId: nextTenantId,
+            scheduleType: registration.scheduleType,
+            scheduleValue: registration.scheduleValue,
+            timezone: declaredTimezone,
+            targetType: registration.targetType,
+            targetQueue: nextQueue,
+            targetCommand: nextCommand,
+            targetPayload: nextPayload,
+            requireFeature: nextRequireFeature,
+            sourceType: nextSourceType,
+            sourceModule: nextSourceModule,
+            isEnabled: registration.isEnabled !== undefined ? registration.isEnabled : true,
+            nextRunAt: declaredNextRunAt,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })
+          em.persist(schedule)
+        }
+        // Suppress ScheduledJobSubscriber's automatic afterFlush BullMQ sync:
+        // - metadata-only reseeds (syncRequired=false) must never trigger BullMQ churn
+        // - execution/create reseeds sync explicitly below (or in options.afterCommit)
+        if (schedule) {
+          markScheduleSyncDeferred(schedule)
+          deferredTemporarily = !(deferSync && (created || syncRequired))
+        }
+      })
+    } finally {
+      if (schedule && deferredTemporarily) {
+        clearScheduleSyncDeferred(schedule)
+      }
+    }
     if (!schedule || !syncRequired) return
 
     const syncOptions = { skipNextRunUpdate: !created && !cadenceChanged }

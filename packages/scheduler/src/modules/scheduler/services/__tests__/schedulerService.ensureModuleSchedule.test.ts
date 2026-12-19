@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../../data/entities.js'
 import type { BullMQSchedulerService } from '../bullmqSchedulerService'
 import { SchedulerService, type ScheduleRegistration } from '../schedulerService'
+import { isScheduleSyncDeferred } from '../../lib/deferredScheduleSync.js'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -239,5 +240,35 @@ describe('SchedulerService.ensureModuleSchedule (#11109)', () => {
     expect(stored.isEnabled).toBe(false)
     expect(mockBullMQ.register).not.toHaveBeenCalled()
     expect(mockBullMQ.unregister).not.toHaveBeenCalled()
+  })
+
+  it('suppresses flush-subscriber BullMQ churn on metadata-only reseeds and avoids flushing on no-op reseeds', async () => {
+    const { service, rows, mockBullMQ, mockEm } = makeInMemorySchedulerHarness()
+    const flushMock = mockEm.flush as unknown as jest.Mock
+
+    await service.ensureModuleSchedule(AI_CLEANUP_DECLARATION)
+    const stored = rows.get(AI_CLEANUP_DECLARATION.id)!
+    const deadlineBefore = stored.nextRunAt!.toISOString()
+
+    // 1. Exact no-op reseed skips em.flush() entirely.
+    flushMock.mockClear()
+    mockBullMQ.register.mockClear()
+    await service.ensureModuleSchedule(AI_CLEANUP_DECLARATION)
+    expect(flushMock).not.toHaveBeenCalled()
+    expect(mockBullMQ.register).not.toHaveBeenCalled()
+
+    // 2. Metadata-only reseed defers subscriber BullMQ sync during em.flush() and clears afterward.
+    let deferredDuringFlush = false
+    flushMock.mockImplementationOnce(async () => {
+      deferredDuringFlush = isScheduleSyncDeferred(stored)
+    })
+    await service.ensureModuleSchedule({
+      ...AI_CLEANUP_DECLARATION,
+      description: 'Updated description without touching cadence or target',
+    })
+    expect(deferredDuringFlush).toBe(true)
+    expect(isScheduleSyncDeferred(stored)).toBe(false)
+    expect(stored.nextRunAt!.toISOString()).toBe(deadlineBefore)
+    expect(mockBullMQ.register).not.toHaveBeenCalled()
   })
 })
