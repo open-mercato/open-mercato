@@ -157,7 +157,7 @@ test.describe('TC-CRM-10531: deals pipeline board totals match effective status 
 
       const main = page.getByRole('main')
       await expect(main.getByText(`Stage ${stamp}`)).toBeVisible({ timeout: 20_000 })
-      await expect(main.getByText('28 deals')).toBeVisible({ timeout: 15_000 })
+      await expect(main.getByText('28 deals', { exact: true })).toBeVisible({ timeout: 15_000 })
 
       // Apply explicit Open status filter — board count & summary exclude Won/Lost deals.
       const statusTrigger = main.getByRole('button', { name: /^Status:/ })
@@ -171,9 +171,14 @@ test.describe('TC-CRM-10531: deals pipeline board totals match effective status 
           && new URL(response.url()).searchParams.getAll('status').includes('open'),
       )
       await statusPopover.getByRole('button', { name: 'Apply', exact: true }).click()
-      expect((await openAggregatePromise).status()).toBe(200)
-      await expect(main.getByText('26 deals')).toBeVisible({ timeout: 15_000 })
+      await expect(openAggregatePromise.then((response) => response.status())).resolves.toBe(200)
+      await expect(main.getByText('26 deals', { exact: true })).toBeVisible({ timeout: 15_000 })
       await expect(main.getByText(`Won Deal ${stamp}`)).toHaveCount(0)
+      const loadMoreButton = main.getByRole('button', { name: `Load more deals in Stage ${stamp}` })
+      await expect(loadMoreButton).toBeVisible({ timeout: 10_000 })
+      await loadMoreButton.click()
+      await expect(loadMoreButton).toHaveCount(0, { timeout: 10_000 })
+      await expect(main.getByText('26 deals', { exact: true })).toBeVisible()
 
       // Switch to explicit Won status while aggregate cache is warm.
       await statusTrigger.click()
@@ -188,12 +193,12 @@ test.describe('TC-CRM-10531: deals pipeline board totals match effective status 
       )
       await wonPopover.getByRole('button', { name: 'Apply', exact: true }).click()
       expect((await wonAggregatePromise).status()).toBe(200)
-      await expect(main.getByText('1 deals')).toBeVisible({ timeout: 15_000 })
+      await expect(main.getByText('1 deals', { exact: true })).toBeVisible({ timeout: 15_000 })
       await expect(main.getByText(`Won Deal ${stamp}`)).toBeVisible({ timeout: 10_000 })
 
       // Clear filters restores full unfiltered board totals.
       await main.getByRole('button', { name: 'Clear filters', exact: true }).click()
-      await expect(main.getByText('28 deals')).toBeVisible({ timeout: 15_000 })
+      await expect(main.getByText('28 deals', { exact: true })).toBeVisible({ timeout: 15_000 })
     } finally {
       for (const id of dealIds) {
         await deleteEntityIfExists(request, token, DEALS_PATH, id).catch(() => {})
