@@ -391,7 +391,7 @@ export function TopbarSearchInline({
           onClick={collapseAndReset}
           aria-label={t('search.dialog.actions.cancel', 'Cancel (Esc)')}
           title={t('search.dialog.actions.cancel', 'Cancel (Esc)')}
-          aria-expanded="true"
+          aria-expanded={true}
           className="bg-muted text-foreground"
         >
           <Search className="size-4" aria-hidden="true" />
