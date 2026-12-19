@@ -71,7 +71,6 @@ export async function registerCreditExposureAuditSchedule(
     targetPayload: { scope: { tenantId, organizationId } },
     sourceType: 'module',
     sourceModule: 'customer_groups',
-    isEnabled: true,
   })
 }
 

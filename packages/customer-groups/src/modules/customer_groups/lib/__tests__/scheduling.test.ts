@@ -79,8 +79,8 @@ describe('registerCustomerGroupsSchedules', () => {
       targetPayload: { scope: { tenantId: TENANT_ID, organizationId: ORG_ID } },
       sourceType: 'module',
       sourceModule: 'customer_groups',
-      isEnabled: true,
     })
+    expect(register.mock.calls[1][0]).not.toHaveProperty('isEnabled')
     expect(CREDIT_EXPOSURE_AUDIT_CRON).toBe('0 3 * * *')
   })
 
