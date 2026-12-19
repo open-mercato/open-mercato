@@ -54,7 +54,14 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
         data: {
           currencyCode: 'EUR',
           metadata: { customerEmail },
-          lines: [{ name: 'QA quote line', quantity: 1, unitPriceGross: '64.9994', priceMode: 'gross', taxRate: 0 }],
+          lines: [{
+            name: 'QA quote line',
+            currencyCode: 'EUR',
+            quantity: 1,
+            unitPriceGross: '64.9994',
+            priceMode: 'gross',
+            taxRate: 0,
+          }],
         },
       })
       expect(create.status()).toBe(201)
