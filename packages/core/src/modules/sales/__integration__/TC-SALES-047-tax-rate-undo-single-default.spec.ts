@@ -295,7 +295,7 @@ test.describe('TC-SALES-047: tax-rate undo keeps a single default', () => {
       await row.getByRole('button', { name: 'Open actions' }).click()
       await page.getByRole('menu').getByRole('menuitem', { name: 'Delete', exact: true }).click()
 
-      const dialog = page.getByRole('dialog', { name: /Delete tax rate/ })
+      const dialog = page.getByRole('alertdialog', { name: /Delete tax rate/ })
       await expect(dialog.getByText('New quote and order lines will have no default tax rate until you select another one.')).toBeVisible()
       await testInfo.attach('default-tax-rate-delete-warning', { body: await dialog.screenshot(), contentType: 'image/png' })
       await dialog.getByRole('button', { name: 'Cancel' }).click()
