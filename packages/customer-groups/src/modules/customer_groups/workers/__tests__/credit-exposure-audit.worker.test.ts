@@ -175,7 +175,7 @@ describe('credit-exposure-audit worker', () => {
     expect(mockCreateNotification.mock.calls[1][3]).toMatchObject({ creditAccountId: accountId(2) })
   })
 
-  it('returns without reading anything when the payload has no scope', async () => {
+  it('reports and returns without reading anything when the payload has no scope', async () => {
     const { ctx, em } = context(() => [])
 
     await handle(job({}), ctx)
@@ -183,6 +183,10 @@ describe('credit-exposure-audit worker', () => {
 
     expect(em.fork).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).toHaveBeenCalledTimes(2)
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'customer_groups.credit_exposure_audit_invalid_payload',
+    }))
   })
 
   it('pages through accounts with a keyset cursor', async () => {

@@ -91,8 +91,6 @@ async function auditAccount(
   const creditLimit = moneyFromColumns(account.creditLimit)
   if (compareMoney(exposure, creditLimit) <= 0) return
   counts.overLimitCount += 1
-  // A drift finding is not a refused reservation: it notifies directly and never emits
-  // `credit.limit_exceeded`.
   await createCreditLimitExceededNotification(ctx, em, scope, {
     reason: 'audit',
     creditAccountId: account.id,
@@ -107,6 +105,10 @@ export default async function handle(job: QueuedJob<CreditExposureAuditPayload>,
   const parsed = payloadSchema.safeParse(job?.payload ?? {})
   if (!parsed.success) {
     logger.warn('customer_groups:credit-exposure-audit skipping job: payload has no tenant and organization scope')
+    reportTelemetryError(new Error('[internal] credit exposure audit job without a tenant and organization scope'), {
+      module: 'customer_groups',
+      code: 'customer_groups.credit_exposure_audit_invalid_payload',
+    })
     return
   }
   const scope = parsed.data.scope

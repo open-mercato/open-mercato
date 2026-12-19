@@ -103,13 +103,27 @@ describe('credit-limit-exceeded-notification subscriber', () => {
     ['an unknown source type', { sourceType: 'invoice' }],
     ['a malformed account id', { creditAccountId: 'account' }],
     ['a missing customer', { customerId: undefined }],
-  ])('ignores %s without throwing', async (_label, overrides) => {
+  ])('skips and reports %s without throwing', async (_label, overrides) => {
     const { ctx, createBatch, createForFeature } = context()
 
     await expect(handle(payload(overrides), ctx)).resolves.toBeUndefined()
 
     expect(createBatch).not.toHaveBeenCalled()
     expect(createForFeature).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'customer_groups.credit_limit_event_invalid',
+    }))
+  })
+
+  it('skips and reports an event delivered without a tenant and organization scope', async () => {
+    const { ctx, createBatch } = context()
+
+    await expect(handle(payload(), { ...ctx, organizationId: null })).resolves.toBeUndefined()
+
+    expect(createBatch).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'customer_groups.credit_limit_event_invalid',
+    }))
   })
 
   it('skips and reports an event whose scope differs from the subscriber scope', async () => {

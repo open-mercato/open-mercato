@@ -38,7 +38,14 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
   const scopeResult = scopeSchema.safeParse({ tenantId: ctx.tenantId, organizationId: ctx.organizationId })
   const payloadResult = payloadSchema.safeParse(payload)
   if (!scopeResult.success || !payloadResult.success) {
-    logger.debug('Skipped a credit.limit_exceeded event without a valid scope or payload')
+    logger.warn('Skipped a credit.limit_exceeded event without a valid scope or payload', {
+      scopeValid: scopeResult.success,
+      payloadValid: payloadResult.success,
+    })
+    reportTelemetryError(new Error('[internal] credit.limit_exceeded event without a valid scope or payload'), {
+      module: 'customer_groups',
+      code: 'customer_groups.credit_limit_event_invalid',
+    })
     return
   }
   const scope = scopeResult.data
