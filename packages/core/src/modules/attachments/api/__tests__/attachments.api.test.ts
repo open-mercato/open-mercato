@@ -279,6 +279,23 @@ describe('attachments API', () => {
       expect(mockEm.persist).toHaveBeenCalledTimes(1)
     })
 
+    it('rejects an upload when the owner permission is revoked during storage', async () => {
+      const { POST: upload } = await loadHandlers()
+      mockEm.find.mockResolvedValue([{ id: recordId, kind: 'person' }])
+      mockGrantedFeatures = ['attachments.manage', 'customers.people.manage']
+      mockUserHasAllFeatures.mockImplementation(async () => mockGrantedFeatures?.includes('customers.people.manage') === true)
+      jest.mocked(fsp.writeFile).mockImplementationOnce(async () => {
+        mockGrantedFeatures = ['attachments.manage']
+      })
+      const response = await upload(new Request('http://x/api/attachments', {
+        method: 'POST',
+        body: fdWith(new File(['fixture'], 'record.pdf'), { entityId: 'customers:customer_entity', recordId }),
+      }))
+      expect(fsp.writeFile).toHaveBeenCalled()
+      expect(response.status).toBe(403)
+      expect(mockEm.persist).not.toHaveBeenCalled()
+    })
+
     it('requires access to every linked owner before writing a library upload', async () => {
       const { POST: upload } = await loadHandlers()
       const personId = 'c03a7362-2cd9-4ad2-8639-aaebc1443ecf'
@@ -690,9 +707,10 @@ describe('attachments API', () => {
   })
 
   it('applies normalized tags and assignments from form payload', async () => {
-    mockRbacService.getEffectiveFeatures.mockResolvedValueOnce([
-      'attachments.manage', 'example.todos.manage', 'catalog.products.manage',
-    ])
+    const grantedFeatures = ['attachments.manage', 'example.todos.manage', 'catalog.products.manage']
+    mockRbacService.getEffectiveFeatures
+      .mockResolvedValueOnce(grantedFeatures)
+      .mockResolvedValueOnce(grantedFeatures)
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
     const fd = fdWith(file)

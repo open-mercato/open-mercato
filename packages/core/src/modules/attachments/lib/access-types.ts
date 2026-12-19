@@ -49,6 +49,7 @@ export type AttachmentAccessSubject = Readonly<{
 
 export type AttachmentAccessInput = Readonly<{
   action: AttachmentAccessAction
+  commitBoundary?: boolean
   subject: AttachmentAccessSubject
   attachment: Readonly<Omit<AttachmentAccessRecord, 'storageMetadata'>>
   partition: Readonly<Omit<AttachmentAccessPartition, 'accessResolverRequirements'>>

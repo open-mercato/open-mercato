@@ -7,7 +7,7 @@ export type WarehouseInventoryBalance = Readonly<Pick<InventoryBalance,
   'catalogVariantId' | 'quantityOnHand' | 'quantityReserved' | 'quantityAllocated' | 'warehouse' | 'location'
 >>
 export type WarehouseInventoryReservation = Readonly<Pick<InventoryReservation,
-  'id' | 'catalogVariantId' | 'quantity' | 'warehouse' | 'sourceId' | 'status'
+  'id' | 'catalogVariantId' | 'quantity' | 'warehouse' | 'sourceId' | 'status' | 'metadata'
 >>
 
 export type InboundSummary = {

@@ -52,9 +52,13 @@ describe('CLI binary bootstrap', () => {
   beforeAll(async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'om-cli-bootstrap-'))
     binary = path.join(directory, 'bin.mjs')
+    const keyRequirementSource = path.resolve(__dirname, '../../../../shared/src/lib/encryption/keyRequirement.ts')
     const fixtures: Record<string, string> = {
       '@open-mercato/telemetry': 'export const initTelemetry = async () => {}',
-      '@open-mercato/shared/lib/encryption/kms-driver': 'export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }',
+      '@open-mercato/shared/lib/encryption/kms-driver': `
+        export const closeKmsDriver = async () => { await new Promise(resolve => setTimeout(resolve, 10)); console.log("closed KMS driver") }
+        export const readSelectedKmsDriverId = (env) => env.OM_KMS_DRIVER ?? null`,
+      '../logger': 'export const createLogger = () => ({ child: () => ({ warn: () => {} }) })',
       '@open-mercato/queue/driver-runtime': `
         export const closeQueueProviders = async () => { console.log("closed queue providers") }
         export const isExternalQueueSelected = () => false
@@ -100,8 +104,14 @@ describe('CLI binary bootstrap', () => {
       plugins: [{
         name: 'fixture-bootstrap',
         setup(builder) {
-          builder.onResolve({ filter: /.*/ }, ({ path: specifier }) => {
+          builder.onResolve({ filter: /.*/ }, ({ path: specifier, importer }) => {
             if (specifier in fixtures) return { path: specifier, namespace: 'fixture' }
+            if (specifier === '@open-mercato/shared/lib/encryption/keyRequirement') {
+              return { path: keyRequirementSource }
+            }
+            if (importer === keyRequirementSource && specifier === './kms-driver') {
+              return { path: '@open-mercato/shared/lib/encryption/kms-driver', namespace: 'fixture' }
+            }
             if (specifier === '@open-mercato/shared/lib/boolean') {
               return { path: path.resolve(__dirname, '../../../../shared/src/lib/boolean.ts') }
             }
@@ -142,17 +152,34 @@ describe('CLI binary bootstrap', () => {
 
   function start(env: Record<string, string> = {}) {
     return spawnSync(process.execPath, [binary, 'server', 'start'], {
-      env: { ...process.env, TEST_APP_RLS: 'off', ...env }, encoding: 'utf8', timeout: 5000,
+      env: { ...process.env, TEST_APP_RLS: 'off', OM_KMS_DRIVER: 'fixture/key-store', ...env }, encoding: 'utf8', timeout: 5000,
     })
   }
+
+  it.each([
+    { args: ['server', 'start'], nodeEnv: 'development' },
+    { args: ['queue', 'worker', 'events'], nodeEnv: 'production' },
+  ])('refuses $args before discovery or provider bootstrap without a tenant key', ({ args, nodeEnv }) => {
+    const result = spawnSync(process.execPath, [binary, ...args], {
+      cwd: directory,
+      env: { NODE_ENV: nodeEnv, TEST_APP_RLS: 'off' },
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+
+    expect(result.error).toBeUndefined()
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('TENANT_DATA_ENCRYPTION_KEY')
+    expect(result.stdout.trim()).toBe('loaded env')
+  })
 
   it('waits for full discovery and child cleanup, then dispatches with just the service descriptors', () => {
     const result = start()
     expect(result.stderr).toBe('')
     expect(result.status).toBe(0)
     expect(result.stdout.trim().split('\n')).toEqual([
-      'loaded env', 'loaded env', 'registered queue providers', 'registered runtime', 'closed queue providers',
-      'registered queue providers', 'dispatched ok', 'closed queue providers',
+      'loaded env', 'loaded env', 'registered queue providers', 'registered runtime', 'closed queue providers', 'closed KMS driver',
+      'registered queue providers', 'dispatched ok', 'closed queue providers', 'closed KMS driver',
     ])
   })
 
@@ -166,8 +193,8 @@ describe('CLI binary bootstrap', () => {
   it('falls back to full in-process dispatch for custom server commands', () => {
     const result = start({ TEST_CUSTOM_SERVER: '1' })
     expect(result.status).toBe(0)
-    expect(result.stdout.trim().split('\n').slice(-4)).toEqual([
-      'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+    expect(result.stdout.trim().split('\n').slice(-5)).toEqual([
+      'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers', 'closed KMS driver',
     ])
   })
 
@@ -175,7 +202,7 @@ describe('CLI binary bootstrap', () => {
     const result = start({ TEST_APP_RLS: 'on' })
     expect(result.status).toBe(0)
     expect(result.stdout.trim().split('\n')).toEqual([
-      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers', 'closed KMS driver',
     ])
   })
 
@@ -202,7 +229,7 @@ describe('CLI binary bootstrap', () => {
   const posixTest = process.platform === 'win32' ? it.skip : it
   posixTest('forwards SIGTERM during discovery and exits before dispatching', async () => {
     const parent = spawn(process.execPath, [binary, 'server', 'start'], {
-      env: { ...process.env, TEST_APP_RLS: 'off', TEST_DISCOVERY_WAIT: '1' }, timeout: 5000,
+      env: { ...process.env, TEST_APP_RLS: 'off', OM_KMS_DRIVER: 'fixture/key-store', TEST_DISCOVERY_WAIT: '1' }, timeout: 5000,
     })
     let output = ''
     let childPid: number | undefined

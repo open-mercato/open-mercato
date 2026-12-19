@@ -16,12 +16,17 @@ import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trig
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
+import {
+  assertTenantEncryptionKeyConfigured,
+  DEV_SERVER_CHILD_ENV,
+} from '@open-mercato/shared/lib/encryption/keyRequirement'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { getCliModules, hasCliModules, registerCliModules } from './registry'
 export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createCliMaintenanceClient } from './lib/db/maintenance-client'
-import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
+export { isHelpRequest } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
@@ -1117,10 +1122,6 @@ async function buildAllModules(): Promise<Module[]> {
   if (appCli.length) all.push({ id: 'app', cli: appCli } as any)
 
   return all
-}
-
-export function isHelpRequest(args: string[]): boolean {
-  return args.some((arg) => arg === '--help' || arg === '-h')
 }
 
 // Top-level commands that return before the module dispatcher and therefore never reach its
@@ -2807,6 +2808,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -2907,7 +2909,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager worker auto-spawn enabled - starting workers for all queues...')
-                    const workerProcess = spawn('node', [mercatoBin, 'queue', 'worker', '--all'], {
+                    const workerProcess = spawn(process.execPath, [mercatoBin, 'queue', 'worker', '--all'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -2933,7 +2935,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
                     })
                   } else {
                     console.log('[server] Eager scheduler auto-spawn enabled - starting scheduler polling engine...')
-                    const schedulerProcess = spawn('node', [mercatoBin, 'scheduler', 'start'], {
+                    const schedulerProcess = spawn(process.execPath, [mercatoBin, 'scheduler', 'start'], {
                       stdio: 'inherit',
                       env: runtimeEnv,
                       cwd: appDir,
@@ -3008,6 +3010,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
           const queueStrategy = resolveQueueStrategySetting()
           const runtimeEnv = buildServerProcessEnvironment(process.env)
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
           // runs no events worker, keeping process.env and runtimeEnv in sync.
@@ -3307,6 +3310,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     console.log(`🚀 Running ${modName}:${cmdName} ${redactCliText(loggedArgs.join(' '), [], {})}`)
   }
   try {
+    if (isEncryptionPolicyServiceCommand(modName, cmdName)) assertTenantEncryptionKeyConfigured()
     const commandExitCode = await runWithCapturedExitCode(async () => {
       await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
     })

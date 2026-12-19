@@ -88,6 +88,7 @@ describe('QueueStatusPanel', () => {
 
     await screen.findByText('failed-1')
     expect(screen.queryByRole('button', { name: /failed-1/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Recent jobs in q1' })).toBeNull()
   })
 
   it('shows the safe failure code label, never raw failure text', async () => {
@@ -113,6 +114,7 @@ describe('QueueStatusPanel', () => {
     expect(await screen.findByRole('heading', { name: 'q1' })).toBeTruthy()
     // The i18n mock returns the fallback, which is the generic read-failure copy.
     expect(await screen.findByText('Queue status could not be read.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Recent jobs in q1' })).toBeNull()
   })
 
   it('renders agedWaiting and agedDelayed in separate sections and omits warning styling on delayed jobs', async () => {

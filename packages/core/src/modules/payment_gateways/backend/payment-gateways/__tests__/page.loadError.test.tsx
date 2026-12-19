@@ -26,7 +26,6 @@ type TableProps = {
   manualSorting?: boolean
   sorting?: SortingState
   onSortingChange?: (sorting: SortingState) => void
-  onRowClick?: (row: Record<string, unknown>) => void
   pagination: { onPageChange: (page: number) => void }
   onFiltersApply: (filters: Record<string, string>) => void
   onRowClick?: (row: Record<string, unknown>) => void
@@ -40,12 +39,17 @@ jest.mock('next/navigation', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => mockTranslate,
   useOptionalT: () => mockTranslate,
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 0,
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: ['payment_gateways.capture', 'payment_gateways.manage'] } }),
 }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({

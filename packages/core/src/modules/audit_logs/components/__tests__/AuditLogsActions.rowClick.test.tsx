@@ -341,4 +341,28 @@ describe('AuditLogsActions row controls', () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
     expect(apiCallOrThrow).toHaveBeenCalledTimes(1)
   })
+
+  it('renders translated key-valued actionLabel alongside the localized undo tooltip (#11909)', async () => {
+    renderWithProviders(
+      <AuditLogsActions
+        items={[{
+          ...baseItem,
+          commandId: 'workflows.tasks.complete',
+          actionLabel: 'workflows.tasks.complete',
+          snapshotAfter: { name: 'Task A' },
+        }]}
+        onRefresh={jest.fn()}
+      />,
+      {
+        locale: 'pl',
+        dict: {
+          ...polish,
+          'workflows.tasks.complete': 'Zakończ zadanie',
+        },
+      },
+    )
+
+    expect(await screen.findByText('Zakończ zadanie')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: polish['audit_logs.actions.undo_this'] })).toHaveAttribute('title', polish['audit_logs.actions.undo_this'])
+  })
 })

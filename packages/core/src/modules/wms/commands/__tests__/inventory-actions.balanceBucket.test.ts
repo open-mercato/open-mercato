@@ -95,6 +95,8 @@ function createTrx(calls: string[]) {
       return [{ pg_advisory_xact_lock: '' }]
     }),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
+    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
     query,
   }
 }
@@ -108,6 +110,7 @@ function createEm(calls: string[]) {
       return []
     }),
     getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -275,7 +278,7 @@ describe('wms inventory balance bucket creation', () => {
     expect(committedByOther.quantityOnHand).toBe('8')
   })
 
-  it('does not lock when the bucket already exists', async () => {
+  it('locks the variant without taking the bucket creation lock when a bucket already exists', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const existing = buildBalance('balance-existing', LOCATION_ID, '2')
@@ -283,7 +286,11 @@ describe('wms inventory balance bucket creation', () => {
 
     await commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(4), createCtx(em) as never)
 
-    expect(em.trx.execute).not.toHaveBeenCalled()
+    expect(em.trx.execute).toHaveBeenCalledTimes(1)
+    expect(em.trx.execute).toHaveBeenCalledWith(
+      expect.stringContaining('for key share'),
+      [VARIANT_ID, ORG, TENANT],
+    )
     expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
     expect(existing.quantityOnHand).toBe('6')
   })
@@ -317,8 +324,27 @@ describe('wms inventory balance bucket creation', () => {
       `find-balance:${TARGET_LOCATION_ID}`,
       'create-balance',
     ])
-    expect(em.trx.query).not.toHaveBeenCalled()
+    expect(em.trx.query).toHaveBeenCalledTimes(1)
+    expect(em.trx.query).toHaveBeenCalledWith(
+      expect.stringContaining('for key share'),
+      [VARIANT_ID, ORG, TENANT],
+    )
     expect(source.quantityOnHand).toBe('6')
+  })
+
+  it('rejects a receipt for a missing variant without mutating its existing balance', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    const existing = buildBalance('balance-existing', LOCATION_ID, '0')
+    mockLookups(calls, [existing])
+    em.trx.query.mockResolvedValue([])
+
+    await expect(
+      commandRegistry.get('wms.inventory.receive')!.execute!(receiveInput(4), createCtx(em) as never),
+    ).rejects.toMatchObject({ status: 422 })
+
+    expect(existing.quantityOnHand).toBe('0')
+    expect(em.trx.create).not.toHaveBeenCalled()
   })
 
   it('moves a serial unit into a destination bucket that keeps that serial', async () => {

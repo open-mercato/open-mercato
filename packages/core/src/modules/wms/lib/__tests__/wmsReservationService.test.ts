@@ -63,6 +63,8 @@ function createEm(opts: { transactional?: boolean } = {}) {
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     execute: jest.fn(async () => [{ acquired: true }]),
+    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
   } as Record<string, unknown>
   em.fork = jest.fn(() => em)
   if (opts.transactional !== false) {
@@ -157,6 +159,49 @@ describe('WmsReservationService.reserveInTransaction', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
     findWithDecryption.mockReset()
+  })
+
+  it('caps demand using only reservations from the authorized tenant and organization', async () => {
+    const em = createEm()
+    const balance = makeBalance()
+    const reservations = [
+      makeReservation({ quantity: '3' }),
+      makeReservation({ tenantId: 'other-tenant' }),
+      makeReservation({ organizationId: 'other-organization' }),
+    ]
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) => {
+      if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
+      if (entity === InventoryBalance) return balance
+      return null
+    })
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryBalance) return [balance]
+      if (entity !== InventoryReservation) return []
+      return reservations.filter((row) =>
+        (where.tenantId === undefined || row.tenantId === where.tenantId) &&
+        (where.organizationId === undefined || row.organizationId === where.organizationId),
+      )
+    })
+
+    const result = await new WmsReservationService().reserveInTransaction(
+      em, createCtx(em), makeReserveInput({ requiredQuantity: 8 }),
+    )
+
+    expect(result.quantity).toBe(5)
+    expect(Number(balance.quantityReserved)).toBe(5)
+  })
+
+  it('returns no reservation to internal callers when demand is already covered', async () => {
+    const em = createEm()
+    findOneWithDecryption.mockResolvedValueOnce({ id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG })
+    findWithDecryption.mockResolvedValueOnce([makeReservation()])
+
+    const result = await new WmsReservationService().reserveIfNeededInTransaction(
+      em, createCtx(em), makeReserveInput({ requiredQuantity: 8 }),
+    )
+
+    expect(result).toBeNull()
+    expect(em.persist).not.toHaveBeenCalled()
   })
 
   it('locks candidate balances with PESSIMISTIC_WRITE ordered by createdAt/id, splits allocation across two warehouse buckets, and persists the reservation', async () => {

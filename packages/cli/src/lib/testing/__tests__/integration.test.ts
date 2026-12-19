@@ -1111,6 +1111,39 @@ describe('waitForApplicationReadiness', () => {
     }
   })
 
+  it.each([200, 503])('preserves the auth rate-limit fixture quota when infrastructure returns %i', async (status) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE: '1',
+      OM_TEST_RATE_LIMIT_MODE: 'enabled',
+      OM_PREVIEW_DEPLOYMENT: '0',
+    })
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input))
+      if (pathname === '/api/healthz') return new Response(null, { status })
+      if (pathname === '/login') return new Response('<!doctype html><script src="/_next/static/chunks/app.js"></script>')
+      throw new Error(`[internal] Unexpected fixture readiness probe: ${pathname}`)
+    })
+
+    try {
+      const readiness = waitForApplicationReadiness('http://127.0.0.1:5001', makeFakeProcess(), {
+        timeoutMs: 80,
+        intervalMs: 5,
+        stabilizationMs: 0,
+      })
+      if (status === 200) {
+        await expect(readiness).resolves.toBeUndefined()
+      } else {
+        await expect(readiness).rejects.toThrow('GET /api/healthz returned 503')
+      }
+      const paths = fetchSpy.mock.calls.map(([url]) => new URL(String(url)).pathname)
+      expect(new Set(paths)).toEqual(new Set(['/login', '/api/healthz']))
+    } finally {
+      fetchSpy.mockRestore()
+      env.restore()
+    }
+  })
+
   it('reports the auth profile probe status when the authenticated API check fails', async () => {
     const { fetchSpy } = mockAppWithoutCustomersModule(401)
 

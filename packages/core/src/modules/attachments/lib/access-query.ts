@@ -28,6 +28,8 @@ export async function assertAttachmentOwnerAccess(input: {
   auth: NonNullable<AuthContext>
   attachment: AttachmentAccessRecord
   action: AttachmentAccessAction
+  commitBoundary?: boolean
+  requireAllParentEntities?: boolean
   persistProtection?: boolean
   reportMissingStoragePartition?: boolean
 }): Promise<void> {

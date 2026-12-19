@@ -22,6 +22,20 @@ export { ensureTenantScope }
 
 export type Scope = { tenantId: string; organizationId: string }
 
+export async function lockCatalogVariantForStockWrite(
+  em: EntityManager,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<boolean> {
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     for key share`,
+    [catalogVariantId, scope.organizationId, scope.tenantId],
+  )
+  return rows.length > 0
+}
+
 export function resolveScope(
   ctx: CommandRuntimeContext,
   fallback?: { tenantId?: string | null; organizationId?: string | null },
@@ -151,6 +165,50 @@ export async function loadProfileForVariant(
   ensureTenantScope(ctx, profile.tenantId)
   ensureOrganizationScope(ctx, profile.organizationId)
   return profile
+}
+
+/** Falls back to the product-level profile (no variant row) the product edit page saves, matching the fallback `evaluateLowStock` already uses. */
+export async function loadEffectiveProfileForVariant(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<ProductInventoryProfile | null> {
+  const variantProfile = await loadProfileForVariant(em, ctx, catalogVariantId, scope)
+  if (variantProfile) return variantProfile
+  const sql = `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.getConnection === 'function'
+    ? await em.getConnection().execute<Array<{ product_id: string | null }>>(
+      sql,
+      params,
+      'all',
+      em.getTransactionContext?.(),
+    )
+    : typeof em.execute === 'function'
+      ? await em.execute<Array<{ product_id: string | null }>>(sql, params)
+      : []
+  const catalogProductId = Array.isArray(rows) ? rows[0]?.product_id : null
+  if (!catalogProductId) return null
+  const productProfile = await findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    {
+      catalogProductId,
+      catalogVariantId: null,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  if (!productProfile) return null
+  ensureTenantScope(ctx, productProfile.tenantId)
+  ensureOrganizationScope(ctx, productProfile.organizationId)
+  return productProfile
 }
 
 export function requireId(id: string | null | undefined, label: string): string {

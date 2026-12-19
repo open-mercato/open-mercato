@@ -238,8 +238,15 @@
   "customer_groups.groups.personTab.validRange": "{from} – {until}",
   "customer_groups.groups.personTab.validUntilOnly": "Until {until}",
   "customer_groups.nav.group": "Customer Groups",
+  "customer_groups.notifications.creditReinstatementRefused.body": "Review the credit account and the live order. The order’s released credit could not be reserved again.",
+  "customer_groups.notifications.creditReinstatementRefused.title": "Order credit could not be restored",
+  "customer_groups.optionalRequires.customer_accounts": "Portal purchase-approval routes for customer users",
+  "customer_groups.optionalRequires.notifications": "Credit reinstatement refusal notifications",
+  "customer_groups.optionalRequires.scheduler": "Hourly expiry of pending purchase approvals",
   "customer_groups.widgets.groupPicker.label": "Customer group",
   "customer_groups.widgets.groupPicker.placeholder": "Search customer groups…",
   "customer_groups.widgets.groupPicker.priority": "Priority {priority}",
-  "customer_groups.widgets.groupPicker.unknownGroup": "Unknown group ({id})"
+  "customer_groups.widgets.groupPicker.unknownGroup": "Unknown group ({id})",
+  "customer_groups.widgets.groupPicker.unknownGroupLabel": "Deleted or unknown group",
+  "notifications.categories.customer_groups": "Customer Groups"
 }

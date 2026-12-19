@@ -1,6 +1,6 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { test, expect, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test'
 import {
   openWorkflowDetailsDrawer,
@@ -20,7 +20,6 @@ import {
   expectNoConflictBanner,
 } from '@open-mercato/core/modules/core/__integration__/helpers/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/modules/core/__integration__/helpers/ui'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 /**

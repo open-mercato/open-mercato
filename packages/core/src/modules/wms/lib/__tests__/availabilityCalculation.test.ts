@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { computeAvailability } from '../availabilityCalculation'
+import { computeAvailability, loadBalanceAggregates } from '../availabilityCalculation'
 import type { AvailabilityQuery } from '@open-mercato/shared/lib/availability'
 
 const TENANT = 'tenant-1'
@@ -399,4 +399,12 @@ describe('computeAvailability — no policy service registered (availability eje
     expect(result.byItem['p2:v2'].state).toBe('not_tracked')
     expect(result.byItem['p2:v2'].canFulfil).toBe(true)
   })
+})
+
+it('excludes balances on an archived location from the balance aggregation', async () => {
+  const { em, execute } = makeEm()
+  await loadBalanceAggregates(em, TENANT, ORG, ['v1'])
+  const sql = String(execute.mock.calls[0][0])
+  expect(sql).toContain('left join wms_warehouse_locations loc on loc.id = b.location_id')
+  expect(sql).toContain('and loc.deleted_at is null')
 })

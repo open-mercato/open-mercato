@@ -10,6 +10,7 @@ import type { SortingState } from '@tanstack/react-table'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageHeader, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -19,7 +20,9 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import type { MoneyInput } from '@open-mercato/shared/lib/money'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -81,6 +84,8 @@ type TransactionDetail = {
     redirectUrl?: string | null
     amount: string
     currencyCode: string
+    captured?: MoneyInput | null
+    refundable?: MoneyInput | null
     gatewayMetadata?: Record<string, unknown> | null
     webhookLog?: Array<{
       eventType: string
@@ -141,6 +146,10 @@ function formatAmount(value: string, currencyCode: string): string {
   }
 }
 
+function formatRecordedAmount(money: MoneyInput | null | undefined, locale: string | undefined, unavailable: string): string {
+  return money ? `${formatLocaleDecimalInput(money.amount, locale)} ${money.currencyCode}` : unavailable
+}
+
 function formatTypeLabel(value: string): string {
   return value
     .split('_')
@@ -185,7 +194,7 @@ function splitLogPayload(payload: Record<string, unknown> | null | undefined) {
 
 function DetailStat({ label, value }: { label: string; value: React.ReactNode }) {
   return (
-    <div className="rounded-lg border bg-muted/30 px-4 py-3">
+    <div className="rounded-lg bg-muted/30 px-4 py-3">
       <div className="text-overline font-medium uppercase tracking-wide text-muted-foreground">{label}</div>
       <div className="mt-1 text-sm font-medium">{value}</div>
     </div>
@@ -194,6 +203,10 @@ function DetailStat({ label, value }: { label: string; value: React.ReactNode })
 
 export default function PaymentTransactionsPage() {
   const t = useT()
+  const locale = useLocale()
+  const { payload: chromePayload } = useBackendChrome()
+  const canManagePayments = hasFeature(chromePayload?.grantedFeatures, 'payment_gateways.manage')
+  const canCapturePayments = hasFeature(chromePayload?.grantedFeatures, 'payment_gateways.capture')
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<TransactionRow[]>([])
@@ -219,6 +232,7 @@ export default function PaymentTransactionsPage() {
     contextId: 'payment_gateways:transactions-detail',
   })
   const noneLabel = t('common.none', 'None')
+  const unavailableAmount = t('payment_gateways.transactions.detail.summary.amountUnavailable', 'Unavailable')
   const requestedTransactionId = React.useMemo(() => {
     const raw = searchParams.get('transactionId')
     return raw && raw.trim().length > 0 ? raw.trim() : null
@@ -554,17 +568,19 @@ export default function PaymentTransactionsPage() {
                   </div>
                 ) : null}
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleRefreshStatus()}
-                disabled={isRefreshingStatus || isLoadingDetail || isCapturing}
-              >
-                {isRefreshingStatus ? <Spinner className="mr-2 h-4 w-4" /> : <RefreshCw className="mr-2 h-4 w-4" />}
-                {t('payment_gateways.transactions.actions.refreshStatus', 'Refresh status')}
-              </Button>
-              {canCaptureSelected ? (
+              {canManagePayments ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleRefreshStatus()}
+                  disabled={isRefreshingStatus || isLoadingDetail || isCapturing}
+                >
+                  {isRefreshingStatus ? <Spinner className="mr-2 h-4 w-4" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                  {t('payment_gateways.transactions.actions.refreshStatus', 'Refresh status')}
+                </Button>
+              ) : null}
+              {canCapturePayments && canCaptureSelected ? (
                 <Button
                   type="button"
                   size="sm"
@@ -644,6 +660,14 @@ export default function PaymentTransactionsPage() {
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.amount', 'Amount')}
                       value={formatAmount(detail.transaction.amount, detail.transaction.currencyCode)}
+                    />
+                    <DetailStat
+                      label={t('payment_gateways.transactions.detail.summary.captured', 'Captured amount')}
+                      value={formatRecordedAmount(detail.transaction.captured, locale, unavailableAmount)}
+                    />
+                    <DetailStat
+                      label={t('payment_gateways.transactions.detail.summary.refundable', 'Refundable amount')}
+                      value={formatRecordedAmount(detail.transaction.refundable, locale, unavailableAmount)}
                     />
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.provider', 'Provider')}
