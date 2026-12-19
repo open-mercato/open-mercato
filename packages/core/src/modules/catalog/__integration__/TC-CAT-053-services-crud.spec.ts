@@ -234,9 +234,9 @@ test.describe('TC-CAT-053: catalog services CRUD', () => {
       await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' });
       await page.goto(createPath);
       await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true');
-      await page.getByRole('textbox', { name: 'Title', exact: true }).fill(title);
+      await page.getByRole('textbox', { name: /^Title\b/ }).fill(title);
 
-      const currencySelect = page.getByRole('combobox').filter({ hasText: 'Select currency…' });
+      const currencySelect = page.getByRole('combobox', { name: 'Currency', exact: true });
       await currencySelect.click();
       const option = page.getByRole('listbox').getByRole('option').first();
       const currencyLabel = await option.innerText();
