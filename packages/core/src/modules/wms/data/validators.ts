@@ -5,6 +5,14 @@ const uuid = () => z.string().uuid()
 const numericQuantity = z.coerce.number().finite()
 const positiveQuantity = numericQuantity.gt(0)
 const nonNegativeQuantity = numericQuantity.min(0)
+export const INVENTORY_PROFILE_QUANTITY_MAX = 999999999999.9999
+const storableNonNegativeQuantity = nonNegativeQuantity.refine((value) => value <= INVENTORY_PROFILE_QUANTITY_MAX, {
+  message: 'Enter a value no greater than 999,999,999,999.9999.',
+  params: {
+    i18nKey: 'wms.validation.inventoryProfile.quantityTooLarge',
+    i18nFallback: 'Enter a value no greater than 999,999,999,999.9999.',
+  },
+})
 
 const scopedSchema = z.object({
   organizationId: uuid(),
@@ -96,8 +104,8 @@ const productInventoryProfileBaseSchema = scopedSchema.extend({
   trackSerial: z.boolean().optional(),
   trackExpiration: z.boolean().optional(),
   defaultStrategy: inventoryStrategySchema,
-  reorderPoint: nonNegativeQuantity.optional(),
-  safetyStock: nonNegativeQuantity.optional(),
+  reorderPoint: storableNonNegativeQuantity.optional(),
+  safetyStock: storableNonNegativeQuantity.optional(),
   metadata: metadataSchema,
 })
 
