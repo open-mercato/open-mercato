@@ -435,6 +435,7 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
       )
     }
     await reserveInventoryForConfirmedOrder(lifecyclePayload, eventCtx)
+    await invalidateWmsInventoryEnricherCache(ctx.container, input.tenantId, 'all')
     return { ok: true }
   },
   async buildLog({ input, ctx }) {

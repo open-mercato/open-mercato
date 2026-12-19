@@ -1,7 +1,8 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { act, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { APP_EVENT_DOM_NAME } from '@open-mercato/ui/backend/injection/useAppEvent'
@@ -13,7 +14,18 @@ import pl from '../i18n/pl.json'
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: jest.fn() }))
-jest.mock('@open-mercato/ui/backend/CrudForm', () => ({ CrudForm: ({ extraActions }: { extraActions: React.ReactNode }) => <>{extraActions}</> }))
+jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
+  CrudForm: ({ fields, extraActions }: { extraActions?: React.ReactNode; fields: Array<{ id: string; options?: Array<{ value: string }> }> }) => (
+    <>
+      <form aria-label="Process">
+        {fields.find((field) => field.id === 'workflowId')?.options?.map((option) => (
+          <span key={option.value}>{option.value}</span>
+        ))}
+      </form>
+      {extraActions}
+    </>
+  ),
+}))
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({ RowActions: () => null }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('../backend/processes/definitions/TriggerEditor', () => ({ TriggerEditor: () => null }))
@@ -73,6 +85,37 @@ describe.each([['en', en], ['pl', pl]] as const)('ProcessDefinitionsPage load (%
     expect(screen.queryByRole('table')).toBeNull()
     act(() => screen.getByRole('button', { name: 'ui.forms.actions.cancel' }).click())
     expect(screen.getByRole('row').textContent).toBe(stored.name)
+  })
+
+  it('reloads on the first organization switch after navigating from an initialized scope', async () => {
+    const initial = { organizationId: 'original', tenantId: 'tenant' }
+    emitOrganizationScopeChanged(initial, initial)
+    let workflowId = 'original-workflow'
+    ;(apiCall as jest.Mock).mockImplementation((url: string) => {
+      if (url.startsWith('/api/agent_orchestrator/processes?')) return list()
+      if (url.startsWith('/api/workflows/definitions?')) {
+        return Promise.resolve({ ok: true, result: { data: [{ workflowId }] } })
+      }
+      return Promise.resolve({ ok: true, result: { items: [] } })
+    })
+    const openForm = () => fireEvent.click(screen.getByRole('button', {
+      name: dict['agent_orchestrator.processDefinitions.actions.new'],
+    }))
+    renderWithProviders(<ProcessDefinitionsPage />, { locale, dict })
+    await act(async () => {})
+    expect(screen.getByRole('row').textContent).toBe(stored.name)
+    openForm()
+    expect(screen.getByRole('form').textContent).toBe('original-workflow')
+
+    workflowId = 'other-workflow'
+    list.mockResolvedValueOnce({ ok: true, status: 200, result: { items: [{ ...stored, name: 'Other definition' }] } })
+    await act(async () => {
+      emitOrganizationScopeChanged({ organizationId: 'other', tenantId: 'tenant' })
+    })
+    expect(screen.queryByRole('form')).toBeNull()
+    expect(screen.getByRole('row').textContent).toBe('Other definition')
+    openForm()
+    expect(screen.getByRole('form').textContent).toBe('other-workflow')
   })
 
   it('contains transport rejection, retains rows through HTTP503, and recovers on200', async () => {
