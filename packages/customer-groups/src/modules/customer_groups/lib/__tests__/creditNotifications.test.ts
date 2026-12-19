@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   CREDIT_LIMIT_EXCEEDED_AUDIT_BODY_KEY,
   createCreditLimitExceededNotification,
@@ -192,5 +193,31 @@ describe('createCreditLimitExceededNotification', () => {
     const { em } = emWith({ kind: [{ kind: 'company' }] })
 
     await expect(createCreditLimitExceededNotification(container, em, scope, refusal)).rejects.toThrow(failure)
+  })
+
+  test('falls back to credit managers when the account manager is no longer a recipient in the organization', async () => {
+    const { em } = emWith({ kind: [{ kind: 'company' }], manager: [{ user_id: MANAGER_ID }] })
+    mockCreateBatch.mockRejectedValueOnce(new CrudHttpError(404, { error: 'Notification recipient not found' }))
+
+    await createCreditLimitExceededNotification(container, em, scope, refusal)
+
+    expect(mockCreateBatch).toHaveBeenCalledTimes(1)
+    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+    expect(mockCreateForFeature.mock.calls[0][0]).toMatchObject({
+      type: 'customer_groups.credit.limit_exceeded',
+      requiredFeature: 'customer_groups.credit.manage',
+      restrictRecipientsToOrganization: true,
+      linkHref: companyHref,
+    })
+    expect(mockCreateForFeature.mock.calls[0][1]).toEqual(scope)
+  })
+
+  test('rethrows a manager delivery failure that is not a missing recipient', async () => {
+    const { em } = emWith({ kind: [{ kind: 'company' }], manager: [{ user_id: MANAGER_ID }] })
+    const failure = new CrudHttpError(500, { error: 'boom' })
+    mockCreateBatch.mockRejectedValueOnce(failure)
+
+    await expect(createCreditLimitExceededNotification(container, em, scope, refusal)).rejects.toBe(failure)
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 })

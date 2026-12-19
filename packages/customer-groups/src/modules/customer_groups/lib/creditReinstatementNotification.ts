@@ -8,6 +8,7 @@ import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryRe
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { creditReinstatementRefusedNotification } from '../notifications'
 import { resolveAccountManagerUserId } from './creditIdentity'
+import { notifyAccountManagerOrCreditManagers } from './creditNotifications'
 import type { CommerceScope } from '../services/customerCreditService'
 
 export async function notifyCreditReinstatementRefused(
@@ -32,17 +33,14 @@ export async function notifyCreditReinstatementRefused(
     ? await resolveAccountManagerUserId(em, customerId, scope)
     : null
 
-  if (managerUserId) {
-    await notifications.createBatch(
-      buildBatchNotificationFromType(type, { ...options, recipientUserIds: [managerUserId] }),
-      scope,
-      { skipExistingGroup: true },
-    )
-    return
-  }
-
-  await notifications.createForFeature({
-    ...buildFeatureNotificationFromType(type, { ...options, requiredFeature: 'customer_groups.credit.manage' }),
-    restrictRecipientsToOrganization: true,
-  }, scope)
+  await notifyAccountManagerOrCreditManagers(notifications, scope, {
+    managerUserId,
+    toManager: (recipientUserId) =>
+      buildBatchNotificationFromType(type, { ...options, recipientUserIds: [recipientUserId] }),
+    managerOptions: { skipExistingGroup: true },
+    toCreditManagers: () => ({
+      ...buildFeatureNotificationFromType(type, { ...options, requiredFeature: 'customer_groups.credit.manage' }),
+      restrictRecipientsToOrganization: true,
+    }),
+  })
 }

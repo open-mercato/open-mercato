@@ -4,6 +4,7 @@ import {
   buildFeatureNotificationFromType,
 } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import type { NotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
@@ -32,6 +33,41 @@ export type CreditLimitExceededNotificationInput =
       sourceId: string
     })
   | (CreditLimitExceededFacts & { reason: 'audit' })
+
+type ManagerNotificationInput = Parameters<NotificationService['createBatch']>[0]
+type ManagerNotificationOptions = Parameters<NotificationService['createBatch']>[2]
+type CreditManagersNotificationInput = Parameters<NotificationService['createForFeature']>[0]
+
+export type AccountManagerOrCreditManagersDelivery = {
+  managerUserId: string | null
+  toManager: (recipientUserId: string) => ManagerNotificationInput
+  toCreditManagers: () => CreditManagersNotificationInput
+  managerOptions?: ManagerNotificationOptions
+}
+
+export async function notifyAccountManagerOrCreditManagers(
+  notifications: NotificationService,
+  scope: CommerceScope,
+  delivery: AccountManagerOrCreditManagersDelivery,
+): Promise<void> {
+  if (delivery.managerUserId) {
+    try {
+      const input = delivery.toManager(delivery.managerUserId)
+      await (delivery.managerOptions
+        ? notifications.createBatch(input, scope, delivery.managerOptions)
+        : notifications.createBatch(input, scope))
+      return
+    } catch (error) {
+      if (!isCrudHttpError(error) || error.status !== 404) throw error
+      logger.warn('Account manager is not a live user of the organization; notifying credit managers instead', {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        managerUserId: delivery.managerUserId,
+      })
+    }
+  }
+  await notifications.createForFeature(delivery.toCreditManagers(), scope)
+}
 
 async function resolveCreditTabHref(
   em: EntityManager,
@@ -89,17 +125,16 @@ export async function createCreditLimitExceededNotification(
     ? await resolveAccountManagerUserId(em, input.customerId, scope)
     : null
 
-  if (managerUserId) {
-    await notifications.createBatch(
-      { ...buildBatchNotificationFromType(type, { ...options, recipientUserIds: [managerUserId] }), ...content },
-      scope,
-    )
-    return
-  }
-
-  await notifications.createForFeature({
-    ...buildFeatureNotificationFromType(type, { ...options, requiredFeature: 'customer_groups.credit.manage' }),
-    ...content,
-    restrictRecipientsToOrganization: true,
-  }, scope)
+  await notifyAccountManagerOrCreditManagers(notifications, scope, {
+    managerUserId,
+    toManager: (recipientUserId) => ({
+      ...buildBatchNotificationFromType(type, { ...options, recipientUserIds: [recipientUserId] }),
+      ...content,
+    }),
+    toCreditManagers: () => ({
+      ...buildFeatureNotificationFromType(type, { ...options, requiredFeature: 'customer_groups.credit.manage' }),
+      ...content,
+      restrictRecipientsToOrganization: true,
+    }),
+  })
 }
