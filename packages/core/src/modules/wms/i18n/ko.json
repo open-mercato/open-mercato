@@ -1312,6 +1312,7 @@
   "wms.widgets.catalog.inventoryProfile.defaultUom": "기본 UOM",
   "wms.widgets.catalog.inventoryProfile.errors.defaultUomRequired": "WMS 재고 프로필에 대한 기본 UOM을 제공합니다.",
   "wms.widgets.catalog.inventoryProfile.errors.fefoRequired": "만료 추적이 활성화된 경우 FEFO가 필요합니다.",
+  "wms.widgets.catalog.inventoryProfile.errors.invalidIntent": "이 저장과 함께 전송된 WMS 재고 설정을 읽을 수 없습니다. 페이지를 새로 고친 후 다시 시도하십시오.",
   "wms.widgets.catalog.inventoryProfile.errors.nonNegative": "음수가 아닌 수량을 사용하십시오.",
   "wms.widgets.catalog.inventoryProfile.errors.strategyRequired": "WMS 순환 전략을 선택합니다.",
   "wms.widgets.catalog.inventoryProfile.groupDescription": "이 카탈로그 기록에 대한 WMS 소유 추적 규칙 및 보충 임계값을 구성합니다.",

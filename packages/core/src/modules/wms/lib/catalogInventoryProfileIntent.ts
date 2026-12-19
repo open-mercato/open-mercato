@@ -72,3 +72,31 @@ export function decodeCatalogInventoryProfileIntent(
   const parsed = JSON.parse(decoded) as unknown
   return catalogInventoryProfileIntentSchema.parse(parsed)
 }
+
+const INTENT_ERROR_KEY_PREFIX = 'wms.widgets.catalog.inventoryProfile.errors.'
+const INVALID_INTENT_ERROR_KEY = `${INTENT_ERROR_KEY_PREFIX}invalidIntent`
+
+export type CatalogInventoryProfileIntentDecodeResult =
+  | { ok: true; intent: CatalogInventoryProfileIntent | null }
+  | { ok: false; messageKey: string }
+
+export function tryDecodeCatalogInventoryProfileIntent(
+  rawHeader: string | null | undefined,
+): CatalogInventoryProfileIntentDecodeResult {
+  if (typeof rawHeader !== 'string' || rawHeader.trim().length === 0) {
+    return { ok: true, intent: null }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(decodeURIComponent(rawHeader))
+  } catch {
+    return { ok: false, messageKey: INVALID_INTENT_ERROR_KEY }
+  }
+
+  const result = catalogInventoryProfileIntentSchema.safeParse(parsed)
+  if (result.success) return { ok: true, intent: result.data }
+
+  const ruleKey = result.error.issues.find((issue) => issue.message.startsWith(INTENT_ERROR_KEY_PREFIX))?.message
+  return { ok: false, messageKey: ruleKey ?? INVALID_INTENT_ERROR_KEY }
+}

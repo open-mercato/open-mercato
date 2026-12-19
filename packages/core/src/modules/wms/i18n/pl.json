@@ -1312,6 +1312,7 @@
   "wms.widgets.catalog.inventoryProfile.defaultUom": "Domyślna JM",
   "wms.widgets.catalog.inventoryProfile.errors.defaultUomRequired": "Podaj domyślną JM dla profilu zapasu WMS.",
   "wms.widgets.catalog.inventoryProfile.errors.fefoRequired": "FEFO jest wymagane przy śledzeniu dat ważności.",
+  "wms.widgets.catalog.inventoryProfile.errors.invalidIntent": "Nie można odczytać ustawień zapasu WMS wysłanych z tym zapisem. Odśwież stronę i spróbuj ponownie.",
   "wms.widgets.catalog.inventoryProfile.errors.nonNegative": "Użyj wartości nieujemnej.",
   "wms.widgets.catalog.inventoryProfile.errors.strategyRequired": "Wybierz strategię rotacji WMS.",
   "wms.widgets.catalog.inventoryProfile.groupDescription": "Skonfiguruj należące do WMS zasady śledzenia i progi uzupełnień dla tego rekordu katalogu.",
