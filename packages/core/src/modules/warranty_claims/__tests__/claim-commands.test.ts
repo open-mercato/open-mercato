@@ -3062,6 +3062,68 @@ describe('unified warranty coverage decisions across claim commands and triage (
       const shortenedLine = mockLines.find((line) => line.id === addedShortened.lineId)!
       expect(shortenedLine.warrantyExpiresAt).toBeNull()
       expect(shortenedLine.warrantyStatus).toBe('in_warranty')
+
+      // Editing purchaseDate on a line with a non-derived explicit expiry keeps that expiry intact.
+      const explicitOnlyLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: null,
+        warrantyMonths: null,
+        warrantyExpiresAt: new Date('2027-06-30T00:00:00.000Z'),
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: explicitOnlyLine.lineId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      }, ctx)
+      const explicitOnlyRecord = mockLines.find((line) => line.id === explicitOnlyLine.lineId)!
+      expect(explicitOnlyRecord.warrantyExpiresAt?.toISOString()).toBe('2027-06-30T00:00:00.000Z')
+      expect(explicitOnlyRecord.warrantyStatus).toBe('in_warranty')
+
+      // Editing warrantyMonths on a line with an extended explicit expiry keeps that expiry intact.
+      await updateClaimLineCommand.execute({
+        id: explicitOnlyLine.lineId,
+        warrantyMonths: 6,
+      }, ctx)
+      expect(explicitOnlyRecord.warrantyExpiresAt?.toISOString()).toBe('2027-06-30T00:00:00.000Z')
+      expect(explicitOnlyRecord.warrantyStatus).toBe('in_warranty')
+
+      // Adding purchaseDate alone on a status-only manual line keeps its manual status.
+      const manualOnlyLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: null,
+        warrantyMonths: null,
+        warrantyExpiresAt: null,
+        warrantyStatus: 'in_warranty',
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: manualOnlyLine.lineId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      }, ctx)
+      const manualOnlyRecord = mockLines.find((line) => line.id === manualOnlyLine.lineId)!
+      expect(manualOnlyRecord.warrantyExpiresAt).toBeNull()
+      expect(manualOnlyRecord.warrantyStatus).toBe('in_warranty')
+
+      // Clearing purchaseDate on a normal derived line still clears its derived expiry and status.
+      const derivedLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 24,
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: derivedLine.lineId,
+        purchaseDate: null,
+      }, ctx)
+      const derivedRecord = mockLines.find((line) => line.id === derivedLine.lineId)!
+      expect(derivedRecord.warrantyExpiresAt).toBeNull()
+      expect(derivedRecord.warrantyStatus).toBe('unknown')
     } finally {
       jest.useRealTimers()
     }

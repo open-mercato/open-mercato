@@ -350,6 +350,9 @@ export function createWarrantyAdjudicationEvaluator(): WarrantyAdjudicationEvalu
   return {
     async evaluate(args) {
       const assessedAt = args.now ?? new Date()
+      if (!(assessedAt instanceof Date) || Number.isNaN(assessedAt.getTime())) {
+        throw new Error('[internal] invalid warranty coverage assessment date')
+      }
       if (args.risk.level === 'high') {
         const light = evaluateLightEligibility(args, assessedAt)
         return {

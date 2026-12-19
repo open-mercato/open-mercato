@@ -159,6 +159,17 @@ describe('resolveWarrantyCoverageDecision', () => {
       warrantyMonths: null,
       warrantyExpiresAt: null,
     })
+    expect(
+      resolveWarrantyCoverageDecision(
+        { purchaseDate: new Date('2025-01-15T00:00:00.000Z'), warrantyMonths: 1.5 },
+        AT,
+      ),
+    ).toMatchObject({
+      status: 'unknown',
+      source: 'missing',
+      warrantyMonths: null,
+      warrantyExpiresAt: null,
+    })
   })
 
   test('falls back from corrupt explicit expiry to a valid derived term', () => {

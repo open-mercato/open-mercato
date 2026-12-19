@@ -11,6 +11,7 @@ import {
   restoreWarrantyClaimSettings,
   saveWarrantyClaimSettings,
   submitClaim,
+  updateClaimLine,
   uniqueLabel,
   type ClaimItem,
   type WarrantyClaimSettingsResult,
@@ -100,6 +101,10 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
     try {
       await enableLightAutoApprove(request, adminToken, settingsBefore)
 
+      const trackCreated = (id: string) => {
+        createdClaimIds.push(id)
+      }
+
       const extendedOnCreate = await createClaimFixture(request, adminToken, {
         claimType: 'warranty',
         customerName: `QA WC 11113 Extended Create ${stamp}`,
@@ -117,13 +122,22 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
             qtyClaimed: 1,
           },
         ],
-      })
-      createdClaimIds.push(extendedOnCreate.id!)
+      }, trackCreated)
       const extendedCreateLines = await listClaimLines(request, adminToken, extendedOnCreate.id!)
       expect(extendedCreateLines[0]?.warrantyStatus).toBe('in_warranty')
       const extendedCreateSuggest = await readTriageSuggestion(request, adminToken, extendedOnCreate.id!)
       expect(extendedCreateSuggest.lines?.[0]?.eligibility?.status).toBe('in_warranty')
       expect(extendedCreateSuggest.lines?.[0]?.eligibility?.warrantyExpiresAt).toBe(extendedExpiry.slice(0, 10))
+      const getSuggestResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/warranty_claims/ai/suggest?claimId=${encodeURIComponent(extendedOnCreate.id!)}`,
+        { token: adminToken },
+      )
+      expect(getSuggestResponse.status()).toBe(200)
+      const getSuggestBody = await readJsonSafe<TriageSuggestionResponse>(getSuggestResponse)
+      expect(getSuggestBody?.lines?.[0]?.eligibility?.status).toBe('in_warranty')
+      expect(getSuggestBody?.lines?.[0]?.eligibility?.warrantyExpiresAt).toBe(extendedExpiry.slice(0, 10))
       expect((await submitAndRead(request, adminToken, extendedOnCreate)).status).toBe('approved')
 
       const extendedViaLineCreate = await createClaimFixture(request, adminToken, {
@@ -132,8 +146,7 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
         reasonCode: 'defective',
         currencyCode: 'USD',
         lines: [],
-      })
-      createdClaimIds.push(extendedViaLineCreate.id!)
+      }, trackCreated)
       const extendedLineResponse = await createClaimLine(
         request,
         adminToken,
@@ -160,14 +173,28 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
       expect(extendedLineSuggest.lines?.[0]?.eligibility?.warrantyExpiresAt).toBe(extendedExpiry.slice(0, 10))
       expect((await submitAndRead(request, adminToken, extendedClaimAfterLine)).status).toBe('approved')
 
+      const updatedExtendedTermResponse = await updateClaimLine(
+        request,
+        adminToken,
+        {
+          id: extendedLineItems[0]?.id,
+          claimId: extendedViaLineCreate.id,
+          warrantyMonths: 6,
+        },
+        extendedLineItems[0]?.updatedAt,
+      )
+      expect(updatedExtendedTermResponse.status()).toBe(200)
+      const extendedLineAfterTermEdit = await listClaimLines(request, adminToken, extendedViaLineCreate.id!)
+      expect(extendedLineAfterTermEdit[0]?.warrantyExpiresAt?.slice(0, 10)).toBe(extendedExpiry.slice(0, 10))
+      expect(extendedLineAfterTermEdit[0]?.warrantyStatus).toBe('in_warranty')
+
       const shortenedViaLineCreate = await createClaimFixture(request, adminToken, {
         claimType: 'warranty',
         customerName: `QA WC 11113 Shortened Line ${stamp}`,
         reasonCode: 'defective',
         currencyCode: 'USD',
         lines: [],
-      })
-      createdClaimIds.push(shortenedViaLineCreate.id!)
+      }, trackCreated)
       const shortenedLineResponse = await createClaimLine(
         request,
         adminToken,
@@ -211,8 +238,7 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
             qtyClaimed: 1,
           },
         ],
-      })
-      createdClaimIds.push(missingTermWithExpiry.id!)
+      }, trackCreated)
       const missingTermExpiryLines = await listClaimLines(request, adminToken, missingTermWithExpiry.id!)
       expect(missingTermExpiryLines[0]?.warrantyStatus).toBe('in_warranty')
       const missingTermExpirySuggest = await readTriageSuggestion(request, adminToken, missingTermWithExpiry.id!)
@@ -238,8 +264,7 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
             qtyClaimed: 1,
           },
         ],
-      })
-      createdClaimIds.push(missingTermManual.id!)
+      }, trackCreated)
       const manualSuggest = await readTriageSuggestion(request, adminToken, missingTermManual.id!)
       expect(manualSuggest.lines?.[0]?.eligibility?.status).toBe('in_warranty')
       expect((await submitAndRead(request, adminToken, missingTermManual)).status).toBe('approved')
@@ -258,15 +283,14 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
             qtyClaimed: 1,
           },
         ],
-      })
-      createdClaimIds.push(missingAllFacts.id!)
+      }, trackCreated)
       const unknownSuggest = await readTriageSuggestion(request, adminToken, missingAllFacts.id!)
       expect(unknownSuggest.lines?.[0]?.eligibility?.status).toBe('unknown')
       expect(unknownSuggest.lines?.[0]?.suggestedPath).toBe('repair_review')
       expect((await submitAndRead(request, adminToken, missingAllFacts)).status).toBe('submitted')
 
       const duplicateSerial = `SER-11113-RISK-${stamp}`
-      const priorRiskClaim = await createClaimFixture(request, adminToken, {
+      await createClaimFixture(request, adminToken, {
         claimType: 'warranty',
         customerName: `QA WC 11113 Risk Prior ${stamp}`,
         reasonCode: 'defective',
@@ -283,8 +307,7 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
             qtyClaimed: 1,
           },
         ],
-      })
-      createdClaimIds.push(priorRiskClaim.id!)
+      }, trackCreated)
       const coveredHighRiskClaim = await createClaimFixture(request, adminToken, {
         claimType: 'warranty',
         customerName: `QA WC 11113 Risk Target ${stamp}`,
@@ -303,8 +326,7 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
             qtyClaimed: 1,
           },
         ],
-      })
-      createdClaimIds.push(coveredHighRiskClaim.id!)
+      }, trackCreated)
       const riskSuggest = await readTriageSuggestion(request, adminToken, coveredHighRiskClaim.id!)
       expect(riskSuggest.lines?.[0]?.eligibility?.status).toBe('in_warranty')
       expect(riskSuggest.eligibility?.status).toBe('review_required')

@@ -353,10 +353,13 @@ function buildLineCreateData(
 }
 
 function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): void {
-  const purchaseDateChanged = hasOwn(input, 'purchaseDate') && !sameDateValue(line.purchaseDate ?? null, input.purchaseDate ?? null)
-  const warrantyMonthsChanged = hasOwn(input, 'warrantyMonths') && (line.warrantyMonths ?? null) !== (input.warrantyMonths ?? null)
+  const prevPurchaseDate = line.purchaseDate ?? null
+  const prevWarrantyMonths = line.warrantyMonths ?? null
+  const prevExpiresAt = line.warrantyExpiresAt ?? null
+  const purchaseDateChanged = hasOwn(input, 'purchaseDate') && !sameDateValue(prevPurchaseDate, input.purchaseDate ?? null)
+  const warrantyMonthsChanged = hasOwn(input, 'warrantyMonths') && prevWarrantyMonths !== (input.warrantyMonths ?? null)
   const warrantyExpiresAtChanged = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
-    && !sameDateValue(line.warrantyExpiresAt ?? null, input.warrantyExpiresAt ?? null)
+    && !sameDateValue(prevExpiresAt, input.warrantyExpiresAt ?? null)
   const hasExplicitExpiresAt = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
   const hasExplicitStatus = hasOwn(input, 'warrantyStatus') && input.warrantyStatus !== undefined
   if (hasOwn(input, 'lineNo') && input.lineNo !== undefined) line.lineNo = input.lineNo
@@ -390,12 +393,32 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
   if (hasOwn(input, 'coreCreditAmount')) line.coreCreditAmount = nullableAmountString(exactMoneyInput(input, 'coreCreditAmount'))
   const updatedAt = new Date()
   if ((purchaseDateChanged || warrantyMonthsChanged) && !hasExplicitExpiresAt && !hasExplicitStatus) {
-    const computedWarranty = computeWarrantySnapshot(
-      { purchaseDate: line.purchaseDate ?? null, warrantyMonths: line.warrantyMonths ?? null },
+    const prevDerivedExpiry = computeWarrantySnapshot(
+      { purchaseDate: prevPurchaseDate, warrantyMonths: prevWarrantyMonths },
       updatedAt,
-    )
-    line.warrantyExpiresAt = computedWarranty.warrantyExpiresAt
-    line.warrantyStatus = computedWarranty.warrantyStatus
+    ).warrantyExpiresAt
+    const expiresAtWasDerived = prevExpiresAt === null || sameDateValue(prevExpiresAt, prevDerivedExpiry)
+    if (expiresAtWasDerived) {
+      const computedWarranty = computeWarrantySnapshot(
+        { purchaseDate: line.purchaseDate ?? null, warrantyMonths: line.warrantyMonths ?? null },
+        updatedAt,
+      )
+      line.warrantyExpiresAt = computedWarranty.warrantyExpiresAt
+      if (prevExpiresAt !== null || computedWarranty.warrantyExpiresAt !== null) {
+        line.warrantyStatus = computedWarranty.warrantyStatus
+      }
+    } else {
+      const computedWarranty = computeWarrantySnapshot(
+        {
+          purchaseDate: line.purchaseDate ?? null,
+          warrantyMonths: line.warrantyMonths ?? null,
+          warrantyExpiresAt: line.warrantyExpiresAt ?? null,
+          warrantyStatus: null,
+        },
+        updatedAt,
+      )
+      line.warrantyStatus = computedWarranty.warrantyStatus
+    }
   } else if ((purchaseDateChanged || warrantyMonthsChanged || warrantyExpiresAtChanged) && !hasExplicitStatus) {
     // Keep the caller's explicit warrantyExpiresAt (including null when cleared),
     // and refresh warrantyStatus from the shared decision so intake state matches it.

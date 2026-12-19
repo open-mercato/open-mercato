@@ -290,4 +290,10 @@ describe('warranty adjudication evaluator', () => {
       }),
     )
   })
+
+  test('rejects an invalid assessment date even when the claim has no lines', async () => {
+    await expect(evaluate({ lines: [], now: new Date('invalid') })).rejects.toThrow(
+      '[internal] invalid warranty coverage assessment date',
+    )
+  })
 })

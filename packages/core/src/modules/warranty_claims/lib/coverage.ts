@@ -36,7 +36,7 @@ function normalizeValidDate(value: Date | string | null | undefined): Date | nul
 }
 
 function normalizeWarrantyMonths(value: number | null | undefined): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return null
   return value
 }
 
