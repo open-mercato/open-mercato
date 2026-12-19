@@ -106,13 +106,23 @@ async function waitForBlockedQueries(
   const client = new Client({ connectionString: resolveDatabaseUrl() });
   await client.connect();
   try {
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + 20_000;
     while (Date.now() < deadline) {
+      // PostgreSQL FOR UPDATE queues waiter #1 on the holder's transactionid lock
+      // and waiter #2 on waiter #1's tuple lock, so walk pg_blocking_pids recursively.
       const result = await client.query<{ count: string }>(
-        `select count(*)::text as count
-           from pg_stat_activity
-          where wait_event_type = 'Lock'
-            and $1 = any(pg_blocking_pids(pid))`,
+        `with recursive blocked(pid) as (
+           select pid
+             from pg_stat_activity
+            where wait_event_type = 'Lock'
+              and $1 = any(pg_blocking_pids(pid))
+           union
+           select a.pid
+             from pg_stat_activity a
+             join blocked b on b.pid = any(pg_blocking_pids(a.pid))
+            where a.wait_event_type = 'Lock'
+         )
+         select count(*)::text as count from blocked`,
         [lockerPid],
       );
       if (Number(result.rows[0]?.count ?? 0) >= minCount) return;
