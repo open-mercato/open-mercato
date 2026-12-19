@@ -43,6 +43,14 @@ function makeCtx(options: { fileSharing?: boolean; readScoped?: jest.Mock; descr
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+    getConnection: () => ({
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
+    }),
   }
   em.fork = () => em
   const adapter = {
