@@ -13320,6 +13320,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@open-mercato/ui@workspace:packages/ui"
   dependencies:
+    "@codemirror/state": "npm:^6.6.0"
     "@codemirror/view": "npm:^6.23.0"
     "@date-fns/tz": "npm:^1.4.1"
     "@dnd-kit/core": "npm:^6.3.1"

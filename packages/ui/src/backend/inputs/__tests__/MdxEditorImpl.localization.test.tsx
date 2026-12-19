@@ -89,19 +89,32 @@ jest.mock('@mdxeditor/editor', () => {
       props: { className?: string; plugins?: MockPlugin[] },
       ref,
     ) {
-      ReactModule.useEffect(() => {
-        for (const plugin of props.plugins ?? []) {
-          plugin?.init?.({
-            sub: (cell, cb) => {
-              if (cell === markdownProcessingErrorCell) {
-                capturedParseErrorListener = cb
-              }
-              return mockUnsubscribe
-            },
-            getValue: (cell) => (cell === markdownProcessingErrorCell ? mockInitialParseError : null),
-          })
+      const realmRef = ReactModule.useRef<{
+        pub: jest.Mock
+        sub: (cell: unknown, cb: (value: { error: string; source: string } | null) => void) => () => void
+        getValue: (cell: unknown) => { error: string; source: string } | null
+      } | null>(null)
+      if (!realmRef.current) {
+        realmRef.current = {
+          pub: jest.fn(),
+          sub: (cell, cb) => {
+            if (cell === markdownProcessingErrorCell) {
+              capturedParseErrorListener = cb
+            }
+            return mockUnsubscribe
+          },
+          getValue: (cell) => (cell === markdownProcessingErrorCell ? mockInitialParseError : null),
         }
-      }, [])
+        for (const plugin of props.plugins ?? []) {
+          plugin?.init?.(realmRef.current)
+        }
+      }
+      ReactModule.useEffect(() => {
+        if (!realmRef.current) return
+        for (const plugin of props.plugins ?? []) {
+          plugin?.update?.(realmRef.current)
+        }
+      })
       ReactModule.useImperativeHandle(ref, () => ({ setMarkdown: jest.fn() }))
       return ReactModule.createElement('div', { className: props.className })
     }),
@@ -184,5 +197,18 @@ describe('MdxEditorImpl localization (#12049)', () => {
 
     unmount()
     expect(mockUnsubscribe).toHaveBeenCalled()
+  })
+
+  it('syncs an initial parse error safely in commit-phase update without double trailing periods', () => {
+    mockInitialParseError = {
+      error: 'Unexpected end of file in JSX.',
+      source: '<Broken',
+    }
+    render(<MdxEditorImpl value="<Broken" onChange={jest.fn()} />)
+
+    const banner = screen.getByTestId('mdx-parse-error-banner')
+    expect(banner).toHaveTextContent('Unexpected end of file in JSX.')
+    expect(banner.textContent).not.toContain('JSX..')
+    expect(banner).toHaveTextContent(polishDictionary['ui.forms.markdown.parseError.recovery'])
   })
 })

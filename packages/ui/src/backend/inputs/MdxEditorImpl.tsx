@@ -98,14 +98,9 @@ export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange
   )
   const nonce = useContentSecurityPolicyNonce()
   const nextCodeMirrorPhrases = buildCodeMirrorPhrases(t)
-  const stablePhrasesRef = React.useRef<Record<string, string>>(nextCodeMirrorPhrases)
-  const phrasesChanged = Object.keys(nextCodeMirrorPhrases).some(
-    (key) => stablePhrasesRef.current[key] !== nextCodeMirrorPhrases[key],
-  )
-  if (phrasesChanged) {
-    stablePhrasesRef.current = nextCodeMirrorPhrases
-  }
-  const codeMirrorPhrases = stablePhrasesRef.current
+  const phrasesSignature = Object.values(nextCodeMirrorPhrases).join('\0')
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on serialized values to keep extension identity stable when `t` reference changes without changing translations
+  const codeMirrorPhrases = React.useMemo(() => nextCodeMirrorPhrases, [phrasesSignature])
   const codeMirrorExtensions = React.useMemo(
     () => [
       ...(nonce ? [EditorView.cspNonce.of(nonce)] : []),
@@ -116,12 +111,14 @@ export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange
   const handleParseErrorChange = React.useCallback((next: { error: string; source: string } | null) => {
     setParseError(next?.error ?? null)
   }, [])
+  const subscribedRealmRef = React.useRef<unknown>(null)
   const parseErrorUnsubscribeRef = React.useRef<(() => void) | null>(null)
 
   React.useEffect(() => {
     return () => {
       parseErrorUnsubscribeRef.current?.()
       parseErrorUnsubscribeRef.current = null
+      subscribedRealmRef.current = null
     }
   }, [])
 
@@ -175,7 +172,7 @@ export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange
           data-testid="mdx-parse-error-banner"
           className="border-b border-status-error-border bg-status-error-bg px-3 py-2 text-xs text-status-error-text space-y-1"
         >
-          <p>{parseError}.</p>
+          <p>{parseError.endsWith('.') ? parseError : `${parseError}.`}</p>
           <p>
             {t(
               'ui.forms.markdown.parseError.recovery',
@@ -202,16 +199,21 @@ export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange
         contentEditableClassName="om-mdx-prose"
         plugins={[
           {
-            init: (realm) => {
-              if (markdownProcessingError$ && typeof realm?.sub === 'function') {
+            update: (realm) => {
+              realm.pub(translation$, translateEditor)
+              if (
+                markdownProcessingError$
+                && typeof realm?.sub === 'function'
+                && subscribedRealmRef.current !== realm
+              ) {
                 parseErrorUnsubscribeRef.current?.()
+                subscribedRealmRef.current = realm
                 parseErrorUnsubscribeRef.current = realm.sub(markdownProcessingError$, handleParseErrorChange)
                 if (typeof realm.getValue === 'function') {
                   handleParseErrorChange(realm.getValue(markdownProcessingError$))
                 }
               }
             },
-            update: (realm) => realm.pub(translation$, translateEditor),
           },
           headingsPlugin(),
           listsPlugin(),
