@@ -11,6 +11,7 @@ import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/
 import { resolveDateRange } from '@open-mercato/ui/backend/date-range'
 import type { DatePeriodOption } from '../../api/dashboard/widgets/helpers'
 import { resolveWidgetScope, type WidgetScopeContext } from '@open-mercato/core/modules/dashboards/lib/widgetScope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -63,7 +64,11 @@ function buildCacheKey(
   return `widget-data:${hash.digest('hex').slice(0, 16)}`
 }
 
-async function resolveContext(req: Request, translate: (key: string, fallback?: string) => string): Promise<WidgetContext> {
+async function resolveContext(
+  req: Request,
+  translate: (key: string, fallback?: string) => string,
+  requireFeatures: string[],
+): Promise<WidgetContext> {
   const url = new URL(req.url)
   const rawQuery: Record<string, string> = {}
   for (const [key, value] of url.searchParams.entries()) rawQuery[key] = value
@@ -72,10 +77,36 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     throw new CrudHttpError(400, { error: translate('sales.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds: rawOrganizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
+
+  let organizationIds = rawOrganizationIds
+  if (parsed.data.organizationId) {
+    const rbac = container.resolve<RbacService>('rbacService')
+    const authorized = auth?.sub && await rbac.userHasAllFeatures(auth.sub, requireFeatures, {
+      tenantId,
+      organizationId: parsed.data.organizationId,
+    })
+    if (!authorized) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+  } else if (auth?.sub && Array.isArray(organizationIds) && organizationIds.length > 1) {
+    const rbac = container.resolve<RbacService>('rbacService')
+    const checks = await Promise.all(
+      organizationIds.map(async (orgId) => (
+        await rbac.userHasAllFeatures(auth.sub, requireFeatures, { tenantId, organizationId: orgId })
+          ? orgId
+          : null
+      )),
+    )
+    const authorizedOrganizationIds = checks.filter((orgId): orgId is string => orgId !== null)
+    if (authorizedOrganizationIds.length === 0) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+    organizationIds = authorizedOrganizationIds
+  }
 
   return {
     container,
@@ -94,6 +125,7 @@ export interface DashboardWidgetRouteConfig<TEntity extends object, TItem extend
   cacheId: string
   cacheTags: string[]
   feature: string
+  documentViewFeature?: string
   mapItem: (entity: Record<string, unknown>) => TItem
   itemSchema: z.ZodTypeAny
   openApi: {
@@ -119,9 +151,11 @@ const widgetErrorSchema = z.object({ error: z.string() })
 
 export function makeDashboardWidgetRoute<TEntity extends object, TItem extends Record<string, unknown>>(config: DashboardWidgetRouteConfig<TEntity, TItem>) {
   const cacheTags = ['widget-data', ...config.cacheTags]
+  const requireFeatures = ['dashboards.view', config.feature]
+  if (config.documentViewFeature) requireFeatures.push(config.documentViewFeature)
 
   const metadata = {
-    GET: { requireAuth: true, requireFeatures: ['dashboards.view', config.feature] },
+    GET: { requireAuth: true, requireFeatures },
   }
 
   async function GET(req: Request) {
@@ -129,7 +163,8 @@ export function makeDashboardWidgetRoute<TEntity extends object, TItem extends R
     try {
       const { container, em, tenantId, organizationIds, limit, datePeriod, customFrom, customTo } = await resolveContext(
         req,
-        translate
+        translate,
+        requireFeatures,
       )
       const range = (() => {
         if (datePeriod === 'custom') {

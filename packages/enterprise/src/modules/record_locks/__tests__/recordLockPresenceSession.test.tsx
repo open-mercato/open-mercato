@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import recordLockWidget from '../widgets/injection/record-locking/widget'
 import RecordLockingWidget from '../widgets/injection/record-locking/widget.client'
@@ -266,5 +267,46 @@ describe('record-lock presence session freshness', () => {
       clearRecordLockFormState(pageFormId)
       clearRecordLockFormState(formContext.formId)
     }
+  })
+})
+
+describe('record-lock graceful degradation on 404 record_not_found', () => {
+  const unmappedContext = {
+    formId: 'record-lock:example.todo:todo-1',
+    resourceKind: 'example.todo',
+    resourceId: 'todo-1',
+  }
+
+  beforeEach(() => {
+    clearRecordLockFormState(unmappedContext.formId)
+    mockedApiCall.mockReset()
+    jest.mocked(flash).mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearRecordLockFormState(unmappedContext.formId)
+  })
+
+  test('does not flash on mount acquire 404 and allows CrudForm save/afterSave to proceed', async () => {
+    mockedApiCall.mockImplementation(async (url) => {
+      if (url === '/api/record_locks/acquire' || url === '/api/record_locks/validate') {
+        return buildApiResult({ error: 'Record not found', code: 'record_not_found', lock: null }, 404)
+      }
+      return buildApiResult({ ok: true })
+    })
+
+    render(<RecordLockingWidget context={unmappedContext} data={{}} />)
+    await waitFor(() => expect(mockedApiCall).toHaveBeenCalledWith('/api/record_locks/acquire', expect.anything()))
+    expect(flash).not.toHaveBeenCalled()
+    expect(getRecordLockFormState(unmappedContext.formId)?.lock).toBeNull()
+
+    const beforeSave = await recordLockWidget.eventHandlers!.onBeforeSave!({}, unmappedContext)
+    expect(beforeSave).toEqual({ ok: true })
+    expect(getRecordLockFormState(unmappedContext.formId)?.conflict ?? null).toBeNull()
+
+    await act(async () => {
+      await expect(recordLockWidget.eventHandlers!.onAfterSave!({}, unmappedContext)).resolves.toBeUndefined()
+    })
   })
 })

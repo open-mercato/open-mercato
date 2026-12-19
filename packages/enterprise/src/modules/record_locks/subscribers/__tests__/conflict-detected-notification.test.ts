@@ -1,4 +1,5 @@
 const mockCreateNotification = jest.fn()
+const mockCanReadTarget = jest.fn()
 
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationBuilder', () => ({
   buildNotificationFromType: jest.fn((_type: unknown, input: unknown) => input),
@@ -26,6 +27,7 @@ import handle from '../conflict-detected-notification'
 describe('record_locks conflict detected notification subscriber', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockCanReadTarget.mockResolvedValue(true)
   })
 
   test('uses changed fields from decrypted stringified action log changes', async () => {
@@ -46,9 +48,11 @@ describe('record_locks conflict detected notification subscriber', () => {
         incomingActionLogId: 'log-1',
       },
       {
-        resolve: jest.fn(() => ({
-          fork: jest.fn(() => ({})),
-        })),
+        resolve: jest.fn((name: string) => (
+          name === 'recordLockService'
+            ? { canReadTarget: mockCanReadTarget }
+            : { fork: jest.fn(() => ({})) }
+        )) as never,
       },
     )
 
@@ -61,5 +65,23 @@ describe('record_locks conflict detected notification subscriber', () => {
       }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
+  })
+
+  test('skips history and delivery when the recipient cannot read the target', async () => {
+    mockCanReadTarget.mockResolvedValue(false)
+    const resolve = jest.fn(() => ({ canReadTarget: mockCanReadTarget }))
+
+    await handle({
+      conflictId: 'conflict-1',
+      resourceKind: 'customers.company',
+      resourceId: 'company-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      conflictActorUserId: 'owner-1',
+      incomingActionLogId: 'log-1',
+    }, { resolve })
+
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockCreateNotification).not.toHaveBeenCalled()
   })
 })

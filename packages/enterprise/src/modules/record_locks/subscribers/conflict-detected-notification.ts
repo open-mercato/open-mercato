@@ -10,6 +10,7 @@ import {
   resolveRecordResourceLink,
 } from '../lib/notificationHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { RecordLockService } from '../lib/recordLockService'
 
 const logger = createLogger('record_locks').child({ subscriber: 'conflict-detected-notification' })
 
@@ -76,6 +77,16 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
   if (!notificationsEnabled) return
 
   try {
+    const organizationId = payload.organizationId ?? null
+    const recordLockService = ctx.resolve<RecordLockService>('recordLockService')
+    if (!await recordLockService.canReadTarget({
+      userId: payload.conflictActorUserId,
+      resourceKind: payload.resourceKind,
+      resourceId: payload.resourceId,
+      tenantId: payload.tenantId,
+      organizationId,
+    })) return
+
     const em = (ctx.resolve('em') as EntityManager).fork()
     const incomingLog = payload.incomingActionLogId
       ? await findOneWithDecryption(
@@ -83,7 +94,7 @@ export default async function handle(payload: Payload, ctx: ResolverContext) {
           ActionLog,
           { id: payload.incomingActionLogId, deletedAt: null },
           undefined,
-          { tenantId: payload.tenantId, organizationId: payload.organizationId ?? null },
+          { tenantId: payload.tenantId, organizationId },
         )
       : null
     const changesJson = readActionLogChanges(incomingLog)
