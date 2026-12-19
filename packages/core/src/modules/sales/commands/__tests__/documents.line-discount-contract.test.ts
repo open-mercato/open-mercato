@@ -689,3 +689,73 @@ describe.each([
     expect(num(line.totalGrossAmount)).toBeCloseTo(120, 4)
   })
 })
+
+describe('document currency integrity at persistence boundaries', () => {
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  it.each(['sales.orders.create', 'sales.quotes.create'])('rejects native PLN lines on a USD document in %s', async (commandId) => {
+    await expect(runDocumentCreate(commandId, [{ kind: 'product', name: 'PLN catalog item', currencyCode: 'PLN', quantity: 2, unitPriceNet: 100, unitPriceGross: 100 }])).rejects.toMatchObject({ status: 400 })
+  })
+
+  it.each([
+    ['sales.orders.lines.upsert', 'orderId'],
+    ['sales.quotes.lines.upsert', 'quoteId'],
+  ])('does not silently switch an empty document currency in %s', async (commandId, documentKey) => {
+    const document = setWorld([])
+    const em = makeEm()
+    await expect(commandRegistry.get(commandId)!.execute({ body: {
+      [documentKey]: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'service', name: 'PLN service', currencyCode: 'PLN', quantity: 1, unitPriceNet: 100, unitPriceGross: 100,
+    } } as never, makeCtx(em) as never)).rejects.toMatchObject({ status: 400 })
+    expect(document.currencyCode).toBe('USD')
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['sales.orders.adjustments.upsert', 'orderId'],
+    ['sales.quotes.adjustments.upsert', 'quoteId'],
+  ])('rejects a foreign shipping cost before persisting totals in %s', async (commandId, documentKey) => {
+    const document = setWorld([buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '100', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '300' })])
+    const em = makeEm()
+    await expect(commandRegistry.get(commandId)!.execute({ body: {
+      [documentKey]: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'shipping', scope: 'order', currencyCode: 'PLN', amountNet: 19.8, amountGross: 19.8,
+    } } as never, makeCtx(em) as never)).rejects.toMatchObject({ status: 400 })
+    expect(document.currencyCode).toBe('USD')
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+  it('persists same-currency shipping without changing the existing line amounts', async () => {
+    const line = buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '123', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '369' })
+    const document = setWorld([line])
+    const em = makeEm()
+    await commandRegistry.get('sales.orders.adjustments.upsert')!.execute({ body: {
+      orderId: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'shipping', scope: 'order', currencyCode: 'USD', amountNet: 19.8, amountGross: 19.8,
+    } } as never, makeCtx(em) as never)
+    expect(document.currencyCode).toBe('USD')
+    expect(num((document as Record<string, unknown>).grandTotalNetAmount)).toBeCloseTo(319.8, 4)
+    expect(line.totalNetAmount).toBe('300')
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ currencyCode: 'USD', amountNet: '19.8' }))
+  })
+
+  it('persists an explicit PLN shipping charge and PLN totals on a PLN order', async () => {
+    const line = buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '123', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '369' })
+    Object.assign(line, { currencyCode: 'PLN' })
+    const document = setWorld([line])
+    document.currencyCode = 'PLN'
+    const em = makeEm()
+    await commandRegistry.get('sales.orders.adjustments.upsert')!.execute({ body: {
+      orderId: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'shipping', scope: 'order', currencyCode: 'PLN', amountNet: '80', amountGross: '98.4',
+      metadata: { shipmentId: 'shipment-id', shippingMethodId: 'usd-method', calculation: 'manual_document_currency' },
+    } } as never, makeCtx(em) as never)
+    expect(document.currencyCode).toBe('PLN')
+    expect(num((document as Record<string, unknown>).grandTotalNetAmount)).toBeCloseTo(380, 4)
+    expect(num((document as Record<string, unknown>).grandTotalGrossAmount)).toBeCloseTo(467.4, 4)
+    expect(line.totalNetAmount).toBe('300')
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ currencyCode: 'PLN', amountNet: '80', amountGross: '98.4' }))
+  })
+
+})

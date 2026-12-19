@@ -1,4 +1,8 @@
 {
+  "sales.documents.shipments.manualChargeRequired": "문서 통화로 순 배송비와 총 배송비를 입력하세요. 운송업체 견적은 자동으로 환산되지 않습니다.",
+  "sales.documents.shipments.manualChargeNet": "배송비 (순액, 문서 통화)",
+  "sales.documents.shipments.manualChargeGross": "배송비 (총액, 문서 통화)",
+  "sales.documents.currencyMismatch": "항목 및 조정 통화는 문서 통화와 일치해야 합니다. 문서 통화로 가격을 입력하세요.",
   "audit_logs.resource_kind.sales.documentAddress": "주소",
   "audit_logs.resource_kind.sales.note": "메모",
   "audit_logs.resource_kind.sales.payment": "결제",

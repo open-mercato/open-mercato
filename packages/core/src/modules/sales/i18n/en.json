@@ -1,4 +1,8 @@
 {
+  "sales.documents.shipments.manualChargeRequired": "Enter net and gross shipping charges in the document currency. The carrier quote is not converted automatically.",
+  "sales.documents.shipments.manualChargeNet": "Shipping charge (net, document currency)",
+  "sales.documents.shipments.manualChargeGross": "Shipping charge (gross, document currency)",
+  "sales.documents.currencyMismatch": "Item and adjustment currencies must match the document currency. Enter a price in the document currency.",
   "audit_logs.resource_kind.sales.documentAddress": "Address",
   "audit_logs.resource_kind.sales.note": "Note",
   "audit_logs.resource_kind.sales.payment": "Payment",

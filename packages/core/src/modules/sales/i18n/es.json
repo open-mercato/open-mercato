@@ -1,4 +1,8 @@
 {
+  "sales.documents.shipments.manualChargeRequired": "Introduzca los gastos de envío netos y brutos en la moneda del documento. La cotización del transportista no se convierte automáticamente.",
+  "sales.documents.shipments.manualChargeNet": "Gastos de envío (netos, moneda del documento)",
+  "sales.documents.shipments.manualChargeGross": "Gastos de envío (brutos, moneda del documento)",
+  "sales.documents.currencyMismatch": "Las monedas de las partidas y los ajustes deben coincidir con la moneda del documento. Introduzca un precio en la moneda del documento.",
   "audit_logs.resource_kind.sales.documentAddress": "Dirección",
   "audit_logs.resource_kind.sales.note": "Nota",
   "audit_logs.resource_kind.sales.payment": "Pago",
