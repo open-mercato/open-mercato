@@ -87,6 +87,7 @@ import {
   resolveDecryptEnabled,
   resolveDecryptScope,
 } from '../encryption/decryptScope'
+import type { TenantFieldDecryptor } from '../encryption/tenantDataEncryptionService'
 import { parseNumberWithDefault } from '../number'
 import { createLogger } from '../logger'
 import { listEntityMetadataFromRegistry } from '../db/entityMetadata'
@@ -116,6 +117,12 @@ type EncryptionServiceLike = {
     organizationId?: string | null,
     options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<Record<string, unknown>>
+  createFieldDecryptor?: (
+    entityId: EntityId,
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ) => Promise<TenantFieldDecryptor>
   getEncryptedFieldNames?: (
     entityId: EntityId,
     tenantId?: string | null,
@@ -495,6 +502,20 @@ export class BasicQueryEngine implements QueryEngine {
           ) => decrypt(
             entityId,
             payload,
+            tenantId,
+            organizationId,
+            { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
+          )
+        }
+        if (prop === 'createFieldDecryptor' && typeof target.createFieldDecryptor === 'function') {
+          const createFieldDecryptor = target.createFieldDecryptor.bind(target)
+          return (
+            entityId: EntityId,
+            tenantId?: string | null,
+            organizationId?: string | null,
+            options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+          ) => createFieldDecryptor(
+            entityId,
             tenantId,
             organizationId,
             { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
