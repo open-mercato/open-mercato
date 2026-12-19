@@ -164,10 +164,8 @@ export function sortRowsInMemory<T extends Record<string, unknown>>(
   return decorated.map((entry) => entry.row)
 }
 
-export const TOP_K_MAX_ROWS = 10_000
-
 export function shouldUseTopK(limit: number, total: number): boolean {
-  return limit > 0 && limit <= TOP_K_MAX_ROWS && limit * 4 <= total
+  return limit > 0 && limit * 4 <= total
 }
 
 /**
@@ -185,7 +183,7 @@ export function selectSortedPage<T extends Record<string, unknown>>(
   if (page <= 0 || pageSize <= 0) return []
   const start = (page - 1) * pageSize
   if (start >= rows.length) return []
-  const limit = start + pageSize
+  const limit = page * pageSize
   if (!shouldUseTopK(limit, rows.length)) return sortRowsInMemory(rows, sorts).slice(start, limit)
   const { decorated, compare: compareValuesAndId } = buildSortComparator(rows, sorts)
   const compare = (left: DecoratedSortRow<T>, right: DecoratedSortRow<T>): number =>

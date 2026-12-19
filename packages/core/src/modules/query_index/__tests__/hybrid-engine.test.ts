@@ -1253,7 +1253,6 @@ describe('HybridQueryEngine', () => {
     expect(createFieldDecryptor).toHaveBeenCalledTimes(1)
     expect(createFieldDecryptor).toHaveBeenCalledWith('customers:customer_entity', 't1', 'org1', { em })
     expect(phase1SyncCalls).toBe(40)
-    // createFakeKysely returns all 40 rows for phase 2, so decryptEntityPayload runs 40 times (phase 2 only, never 80).
     expect(decryptEntityPayload).toHaveBeenCalledTimes(40)
     expect(result.items.map(({ id, display_name }) => ({ id, display_name }))).toEqual([
       { id: 'id-009', display_name: 'Name 00' },
@@ -1461,7 +1460,10 @@ describe('HybridQueryEngine', () => {
       join: { fromField: 'id', toField: 'entity_id', type: 'left' as const },
     }
 
-    function buildPeopleFixture(options?: { withCfSortValues?: boolean }) {
+    function buildPeopleFixture(options?: {
+      withCfSortValues?: boolean
+      createFieldDecryptor?: TenantDataEncryptionService['createFieldDecryptor']
+    }) {
       const rows = options?.withCfSortValues
         ? [
             { id: '1', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-dup-1', cf_sector: 'beta' },
@@ -1504,6 +1506,7 @@ describe('HybridQueryEngine', () => {
           decryptEntityPayload: async (_entityId, payload) => ({
             display_name: namesById[String(payload.id)],
           }),
+          ...(options?.createFieldDecryptor ? { createFieldDecryptor: options.createFieldDecryptor } : {}),
         }),
       )
       return { db, engine }
@@ -1586,6 +1589,30 @@ describe('HybridQueryEngine', () => {
         { kind: 'left', table: 'ei_person_profile' },
       ])
       expect(phase2Chain.joins).toEqual(phase1Chain.joins)
+    })
+
+    test('a sort that includes a cf: field keeps the per-row decrypt that also opens custom fields', async () => {
+      const createFieldDecryptor = jest.fn(async () => ({
+        decrypt: (payload: Record<string, unknown>) => ({ payload, needsSlowPath: false as const }),
+      }))
+      const { engine } = buildPeopleFixture({ withCfSortValues: true, createFieldDecryptor })
+      const query = (sort: Array<{ field: string; dir: SortDir }>) => engine.query<{ id: string }>('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        customFieldSources: [personProfileSource],
+        sort,
+        page: { page: 1, pageSize: 3 },
+      })
+      const mixed = await query([
+        { field: 'display_name', dir: SortDir.Asc },
+        { field: 'cf:sector', dir: SortDir.Asc },
+      ])
+      expect(mixed.items.map((item) => item.id)).toEqual(['2', '1', '3'])
+      expect(createFieldDecryptor).not.toHaveBeenCalled()
+
+      await query([{ field: 'display_name', dir: SortDir.Asc }])
+      expect(createFieldDecryptor).toHaveBeenCalledTimes(1)
     })
 
     test.each([
@@ -3173,20 +3200,23 @@ describe('HybridQueryEngine encrypted-search response diagnostics', () => {
 })
 
 describe('HybridQueryEngine decrypt tenant binding (#5430)', () => {
-  const buildEngine = (rows: any[], decryptEntityPayload: jest.Mock) => {
+  const buildEngine = (rows: any[], decryptEntityPayload: jest.Mock, service: Partial<TenantDataEncryptionService> = {}) => {
     const db = createFakeKysely({
       baseTable: 'users',
       hasIndexAny: true,
       baseCount: rows.length,
       indexCount: rows.length,
       rows: { users: rows },
+      ...(service.createFieldDecryptor
+        ? { columns: ['id', 'tenant_id', 'organization_id', 'name'].map((column_name) => ({ table_name: 'users', column_name })) }
+        : {}),
     })
     return new HybridQueryEngine(
       buildEm(db),
       { query: jest.fn() } as any,
       () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
       undefined,
-      () => ({ decryptEntityPayload }),
+      () => ({ decryptEntityPayload, ...service }),
     )
   }
 
@@ -3381,6 +3411,65 @@ describe('HybridQueryEngine decrypt tenant binding (#5430)', () => {
 
   // The decision reads the row's own tenant_id, which a caller-supplied `fields` list omits. The
   // engine widens the projection to carry it and strips it back out of the response.
+  test('the sort-candidate scan decrypts each row under its own scope and never opens a refused row (#11486)', async () => {
+    mockLogger.warn.mockClear()
+    const opened: Array<[string | null | undefined, string | null | undefined, unknown]> = []
+    const engine = buildEngine(
+      [
+        { id: 'user-1', name: 'cipher-1', tenant_id: 'tenant-a', organization_id: 'org1' },
+        { id: 'user-2', name: 'cipher-2', tenant_id: 'tenant-a', organization_id: 'org2' },
+        { id: 'user-3', name: 'cipher-3', tenant_id: 'tenant-b', organization_id: 'org1' },
+      ],
+      jest.fn(async () => ({ name: 'PLAINTEXT' })),
+      {
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['name'],
+        createFieldDecryptor: async (_entityId, tenantId, organizationId) => ({
+          decrypt: (payload) => {
+            opened.push([tenantId, organizationId, payload.id])
+            return { payload: { name: 'PLAINTEXT' }, needsSlowPath: false }
+          },
+        }),
+      },
+    )
+    const result = await engine.query<{ id: string; name: string }>('auth:user', {
+      fields: ['id', 'name'],
+      tenantId: 'tenant-a',
+      sort: [{ field: 'name', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 50 },
+    })
+    expect(opened).toEqual([['tenant-a', 'org1', 'user-1'], ['tenant-a', 'org2', 'user-2']])
+    expect(result.items.find((item) => item.id === 'user-3')?.name).toBe('cipher-3')
+    const refusals = mockLogger.warn.mock.calls.filter(([message]) => message === DECRYPT_REFUSAL_LOG_MESSAGE)
+    expect(refusals).toHaveLength(1)
+    expect(refusals[0][1]).toMatchObject({ refusedRows: 1, rowTenantIds: ['tenant-b'] })
+  })
+
+  test('the sort-candidate scan answers EncryptionUnavailableError for a candidate outside the page (#11486)', async () => {
+    const decryptEntityPayload = jest.fn(async () => ({ name: 'PLAINTEXT' }))
+    const engine = buildEngine(
+      Array.from({ length: 8 }, (_, index) => ({ id: `user-${index}`, name: `cipher-${index}`, tenant_id: 'tenant-a', organization_id: 'org1' })),
+      decryptEntityPayload,
+      {
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['name'],
+        createFieldDecryptor: async () => ({
+          decrypt: (payload) => {
+            if (payload.id === 'user-7') throw new EncryptionUnavailableError()
+            return { payload: { name: `Name ${payload.id}` }, needsSlowPath: false }
+          },
+        }),
+      },
+    )
+    await expect(engine.query('auth:user', {
+      fields: ['id', 'name'],
+      tenantId: 'tenant-a',
+      sort: [{ field: 'name', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 2 },
+    })).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(decryptEntityPayload).not.toHaveBeenCalled()
+  })
+
   test('a projection without tenant_id still refuses a foreign-tenant row and hides the column', async () => {
     const decryptEntityPayload = jest.fn(async () => ({ name: 'Alice Owner' }))
     const engine = buildEngine(

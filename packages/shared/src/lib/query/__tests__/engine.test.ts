@@ -1258,47 +1258,69 @@ describe('BasicQueryEngine (Kysely)', () => {
       isolatedKeyCache: true,
     })
     const origCreateFieldDecryptor = encryptionService.createFieldDecryptor.bind(encryptionService)
-    let phase1SyncCalls = 0
+    let phase1SyncOpened = 0
     const createFieldDecryptorSpy = jest.spyOn(encryptionService, 'createFieldDecryptor').mockImplementation(
       async (...args) => {
         const decryptor = await origCreateFieldDecryptor(...args)
         return {
           decrypt: (payload: Record<string, unknown>) => {
-            phase1SyncCalls += 1
-            return decryptor.decrypt(payload)
+            const outcome = decryptor.decrypt(payload)
+            if (!outcome.needsSlowPath) phase1SyncOpened += 1
+            return outcome
           },
         }
       },
     )
-    const protoDecryptSpy = jest.spyOn(TenantDataEncryptionService.prototype, 'decryptEntityPayload')
-    try {
-      const engine = new BasicQueryEngine(policyEm as any, () => fakeDb as any, () => encryptionService)
+    const engine = new BasicQueryEngine(policyEm as any, () => fakeDb as any, () => encryptionService)
 
-      const result = await engine.query<{ id: string; display_name: string }>('customers:customer_entity', {
-        tenantId: 't1',
-        organizationId: 'org1',
-        fields: ['id', 'display_name'],
-        sort: [{ field: 'display_name', dir: SortDir.Asc }],
-        page: { page: 1, pageSize: 5 },
-      })
+    const result = await engine.query<{ id: string; display_name: string }>('customers:customer_entity', {
+      tenantId: 't1',
+      organizationId: 'org1',
+      fields: ['id', 'display_name'],
+      sort: [{ field: 'display_name', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 5 },
+    })
 
-      // Phase 1 creates one field decryptor for the single scope and opens all 40 candidates synchronously
-      // (without calling decryptEntityPayload during phase 1; createFakeKysely returns all 40 rows in phase 2,
-      // so decryptEntityPayload runs once per phase-2 row = 40, never 80).
-      expect(createFieldDecryptorSpy).toHaveBeenCalledTimes(1)
-      expect(createFieldDecryptorSpy).toHaveBeenCalledWith('customers:customer_entity', 't1', 'org1')
-      expect(phase1SyncCalls).toBe(40)
-      expect(protoDecryptSpy).toHaveBeenCalledTimes(40)
-      expect(result.items.map(({ id, display_name }) => ({ id, display_name }))).toEqual([
-        { id: 'id-009', display_name: 'Name 00' },
-        { id: 'id-019', display_name: 'Name 00' },
-        { id: 'id-029', display_name: 'Name 00' },
-        { id: 'id-039', display_name: 'Name 00' },
-        { id: 'id-008', display_name: 'Name 01' },
-      ])
-    } finally {
-      protoDecryptSpy.mockRestore()
-    }
+    expect(createFieldDecryptorSpy).toHaveBeenCalledTimes(1)
+    expect(createFieldDecryptorSpy).toHaveBeenCalledWith('customers:customer_entity', 't1', 'org1')
+    expect(phase1SyncOpened).toBe(40)
+    expect(result.items.map(({ id, display_name }) => ({ id, display_name }))).toEqual([
+      { id: 'id-009', display_name: 'Name 00' },
+      { id: 'id-019', display_name: 'Name 00' },
+      { id: 'id-029', display_name: 'Name 00' },
+      { id: 'id-039', display_name: 'Name 00' },
+      { id: 'id-008', display_name: 'Name 01' },
+    ])
+  })
+
+  test('phase-1 encrypted sort answers EncryptionUnavailableError for a candidate outside the page (#11486)', async () => {
+    const fakeDb = createFakeKysely({
+      customer_entities: Array.from({ length: 8 }, (_, index) => ({
+        id: String(index), tenant_id: 't1', organization_id: 'org1', display_name: `cipher-${index}`,
+      })),
+      'information_schema.columns': ['id', 'tenant_id', 'organization_id', 'deleted_at', 'display_name']
+        .map((column_name) => ({ table_name: 'customer_entities', column_name })),
+    })
+    const decryptEntityPayload = jest.fn(async (_entityId: unknown, payload: Record<string, unknown>) => ({ display_name: `Name ${payload.id}` }))
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any, () => ({
+      isEnabled: () => true,
+      getEncryptedFieldNames: async () => ['display_name'],
+      decryptEntityPayload,
+      createFieldDecryptor: async () => ({
+        decrypt: (payload) => {
+          if (payload.id === '7') throw new EncryptionUnavailableError()
+          return { payload: { display_name: `Name ${payload.id}` }, needsSlowPath: false }
+        },
+      }),
+    }))
+    await expect(engine.query('customers:customer_entity', {
+      tenantId: 't1',
+      organizationId: 'org1',
+      fields: ['id', 'display_name'],
+      sort: [{ field: 'display_name', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 2 },
+    })).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(decryptEntityPayload).not.toHaveBeenCalled()
   })
 
   describe('OM_ENCRYPTED_SORT_MAX_ROWS cap', () => {

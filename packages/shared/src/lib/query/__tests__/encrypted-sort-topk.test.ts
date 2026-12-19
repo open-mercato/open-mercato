@@ -44,9 +44,10 @@ describe('selectSortedPage', () => {
 
   it('uses the heap only for small limits against the candidate set', () => {
     expect(shouldUseTopK(20, 75_000)).toBe(true)
-    expect(shouldUseTopK(10_000, 75_000)).toBe(true)
-    expect(shouldUseTopK(10_001, 75_000)).toBe(false)
-    expect(shouldUseTopK(40, 100)).toBe(false)
+    expect(shouldUseTopK(18_750, 75_000)).toBe(true)
+    expect(shouldUseTopK(18_751, 75_000)).toBe(false)
+    expect(shouldUseTopK(25, 100)).toBe(true)
+    expect(shouldUseTopK(26, 100)).toBe(false)
     expect(shouldUseTopK(0, 100)).toBe(false)
   })
 
@@ -66,6 +67,11 @@ describe('selectSortedPage', () => {
     expect(selectSortedPage(sample, sortSets[0], -1, 20)).toEqual([])
     expect(selectSortedPage(sample, sortSets[0], 1, 0)).toEqual([])
     expect(selectSortedPage(sample, sortSets[0], 1, -5)).toEqual([])
+  })
+
+  it('returns every row in order for an unbounded first page', () => {
+    const sample = buildRows(50, 3)
+    expect(selectSortedPage(sample, sortSets[0], 1, Infinity)).toEqual(sortRowsInMemory(sample, sortSets[0]))
   })
 
   it('keeps the full-sort order when the numeric collator ranks two distinct UUID v4 ids equal', () => {

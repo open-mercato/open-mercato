@@ -1,3 +1,6 @@
+import type { DecryptScopeDecision } from '../encryption/decryptScope'
+import type { TenantFieldDecryptor } from '../encryption/tenantDataEncryptionService'
+
 /**
  * Maps `items` through `mapper` with at most `concurrency` calls in flight at
  * once, preserving input order in the output. Chunks are processed
@@ -25,21 +28,37 @@ export async function mapWithConcurrency<T, R>(
   return results
 }
 
-export type SortCandidateScope =
-  | { decrypt: true; tenantId: string | null; organizationId: string | null }
-  | { decrypt: false }
+const YIELD_EVERY_ROWS = 2_000
 
-export type SortCandidateDecryptOutcome =
-  | { payload: Record<string, unknown>; needsSlowPath: false }
-  | { payload: Record<string, unknown>; needsSlowPath: true; finish?: () => Promise<Record<string, unknown>> }
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
-export type SortCandidateDecryptor = {
-  decrypt: (payload: Record<string, unknown>) => SortCandidateDecryptOutcome
+/**
+ * {@link mapWithConcurrency} for large row sets: gives the event loop a turn every `yieldEvery`
+ * items. A per-row decrypt that finds its key in a cache only awaits microtasks, so without this
+ * a long scan blocks every other request until the last row.
+ */
+export async function mapWithConcurrencyYielding<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+  yieldEvery: number = YIELD_EVERY_ROWS,
+): Promise<R[]> {
+  const results: R[] = []
+  for (let start = 0; start < items.length; start += yieldEvery) {
+    if (start > 0) await yieldToEventLoop()
+    const batch = await mapWithConcurrency(
+      items.slice(start, start + yieldEvery),
+      concurrency,
+      (item, offset) => mapper(item, start + offset),
+    )
+    for (const result of batch) results.push(result)
+  }
+  return results
 }
 
 export type LeanSortCandidateDecryptOptions<T extends Record<string, unknown>> = {
-  resolveScope: (row: T) => SortCandidateScope
-  createDecryptor: (tenantId: string | null, organizationId: string | null) => Promise<SortCandidateDecryptor>
+  resolveScope: (row: T) => DecryptScopeDecision
+  createDecryptor: (tenantId: string | null, organizationId: string | null) => Promise<TenantFieldDecryptor>
   slowDecrypt: (row: T) => Promise<T>
   isFatal: (err: unknown) => boolean
   onError: (err: unknown) => void
@@ -47,79 +66,88 @@ export type LeanSortCandidateDecryptOptions<T extends Record<string, unknown>> =
   yieldEvery?: number
 }
 
-const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
-
-const buildScopeKey = (scope: SortCandidateScope): string =>
-  (scope.decrypt ? `${scope.tenantId ?? '\0'}\u0001${scope.organizationId ?? '\0'}` : '')
+type ScopeDecryptor = {
+  tenantId: string | null
+  organizationId: string | null
+  decryptor: TenantFieldDecryptor | null
+}
 
 /**
  * Decrypts phase-1 sort candidates with one decryptor per (tenant, organization) scope and a
- * synchronous per-row loop that yields to the event loop every `yieldEvery` rows. A row the current
- * key does not open is completed by the decryptor's own `finish()`; rows of a scope whose decryptor
- * failed to build, or an outcome without `finish`, go through `slowDecrypt`, the per-row path, so
- * results match it row for row.
+ * synchronous per-row loop. Every pass yields to the event loop every `yieldEvery` rows. A row the
+ * current key does not open is completed by the decryptor's own `finish()`; rows of a scope whose
+ * decryptor failed to build go through `slowDecrypt`, the per-row path, so results match it row
+ * for row.
  */
 export async function decryptSortCandidatesLean<T extends Record<string, unknown>>(
   rows: readonly T[],
   options: LeanSortCandidateDecryptOptions<T>,
 ): Promise<T[]> {
-  const yieldEvery = options.yieldEvery ?? 2_000
-  const scopes = rows.map((row) => options.resolveScope(row))
-  const decryptors = new Map<string, SortCandidateDecryptor | null>()
-  for (const scope of scopes) {
-    if (!scope.decrypt) continue
-    const key = buildScopeKey(scope)
-    if (decryptors.has(key)) continue
+  const yieldEvery = options.yieldEvery ?? YIELD_EVERY_ROWS
+  const rowScopes: Array<ScopeDecryptor | null> = new Array(rows.length)
+  const scopes = new Map<string | null, Map<string | null, ScopeDecryptor>>()
+  let previous: ScopeDecryptor | null = null
+  for (let index = 0; index < rows.length; index += 1) {
+    if (index > 0 && index % yieldEvery === 0) await yieldToEventLoop()
+    const decision = options.resolveScope(rows[index])
+    if (!decision.decrypt) {
+      rowScopes[index] = null
+      continue
+    }
+    const { tenantId, organizationId } = decision
+    if (!previous || previous.tenantId !== tenantId || previous.organizationId !== organizationId) {
+      const tenantScopes: Map<string | null, ScopeDecryptor> = scopes.get(tenantId) ?? new Map()
+      scopes.set(tenantId, tenantScopes)
+      previous = tenantScopes.get(organizationId) ?? { tenantId, organizationId, decryptor: null }
+      tenantScopes.set(organizationId, previous)
+    }
+    rowScopes[index] = previous
+  }
+  const distinctScopes = Array.from(scopes.values()).flatMap((tenantScopes) => Array.from(tenantScopes.values()))
+  await mapWithConcurrency(distinctScopes, options.concurrency, async (scope) => {
     try {
-      decryptors.set(key, await options.createDecryptor(scope.tenantId, scope.organizationId))
+      scope.decryptor = await options.createDecryptor(scope.tenantId, scope.organizationId)
     } catch (err) {
       if (options.isFatal(err)) throw err
       options.onError(err)
-      decryptors.set(key, null)
     }
-  }
+  })
   const results: T[] = new Array(rows.length)
   const slowIndexes: number[] = []
   const pending: Array<{ index: number; finish: () => Promise<Record<string, unknown>> }> = []
   for (let index = 0; index < rows.length; index += 1) {
-    if (yieldEvery > 0 && index > 0 && index % yieldEvery === 0) await yieldToEventLoop()
+    if (index > 0 && index % yieldEvery === 0) await yieldToEventLoop()
     const row = rows[index]
-    const scope = scopes[index]
-    if (!scope.decrypt) {
+    const scope = rowScopes[index]
+    if (!scope) {
       results[index] = row
       continue
     }
-    const decryptor = decryptors.get(buildScopeKey(scope))
-    if (!decryptor) {
+    if (!scope.decryptor) {
       slowIndexes.push(index)
       continue
     }
     try {
-      const outcome = decryptor.decrypt(row)
-      if (!outcome.needsSlowPath) results[index] = { ...row, ...outcome.payload } as T
-      else if (outcome.finish) pending.push({ index, finish: outcome.finish })
-      else slowIndexes.push(index)
+      const outcome = scope.decryptor.decrypt(row)
+      if (outcome.needsSlowPath) pending.push({ index, finish: outcome.finish })
+      else results[index] = { ...row, ...outcome.payload } as T
     } catch (err) {
       if (options.isFatal(err)) throw err
       options.onError(err)
       results[index] = row
     }
   }
-  if (pending.length) {
-    const finished = await mapWithConcurrency(pending, options.concurrency, async ({ index, finish }) => {
-      try {
-        return { ...rows[index], ...(await finish()) } as T
-      } catch (err) {
-        if (options.isFatal(err)) throw err
-        options.onError(err)
-        return rows[index]
-      }
-    })
-    pending.forEach(({ index }, position) => { results[index] = finished[position] })
-  }
-  if (slowIndexes.length) {
-    const slowRows = await mapWithConcurrency(slowIndexes, options.concurrency, (index) => options.slowDecrypt(rows[index]))
-    slowIndexes.forEach((rowIndex, position) => { results[rowIndex] = slowRows[position] })
-  }
+  await mapWithConcurrencyYielding(pending, options.concurrency, async ({ index, finish }) => {
+    try {
+      results[index] = { ...rows[index], ...(await finish()) } as T
+    } catch (err) {
+      if (options.isFatal(err)) throw err
+      options.onError(err)
+      results[index] = rows[index]
+    }
+  }, yieldEvery)
+  await mapWithConcurrencyYielding(slowIndexes, options.concurrency, async (index) => {
+    results[index] = await options.slowDecrypt(rows[index])
+  }, yieldEvery)
   return results
 }

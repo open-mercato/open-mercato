@@ -25,13 +25,14 @@ import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { TenantDataEncryptionService, TenantFieldDecryptor } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
   DECRYPT_REFUSAL_LOG_MESSAGE,
   DecryptRefusalTally,
   resolveDecryptEnabled,
   resolveDecryptScope,
+  resolveRowDecryptScope,
 } from '@open-mercato/shared/lib/encryption/decryptScope'
 import {
   buildCustomFieldKindIndex,
@@ -108,12 +109,7 @@ import {
   resolveCfDefIndexOrgCandidates,
   resolveCustomFieldSearchMetaFromDefinitions,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
-import {
-  decryptSortCandidatesLean,
-  mapWithConcurrency,
-  type SortCandidateDecryptor,
-  type SortCandidateScope,
-} from '@open-mercato/shared/lib/query/bounded-decrypt'
+import { decryptSortCandidatesLean, mapWithConcurrency, mapWithConcurrencyYielding } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from '@open-mercato/shared/lib/query/row-access'
 import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from '@open-mercato/shared/lib/query/field-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -530,6 +526,7 @@ function isLongTextRuntimeField(search: SearchRuntime | undefined, field: string
 type EncryptionResolver = () => {
   decryptEntityPayload?: (entityId: EntityId, payload: Record<string, unknown>, tenantId?: string | null, organizationId?: string | null) => Promise<Record<string, unknown>>
   getEncryptedFieldNames?: (entityId: EntityId, tenantId?: string | null, organizationId?: string | null, options?: { ignoreRuntimeHealth?: boolean }) => Promise<readonly string[]>
+  createFieldDecryptor?: (entityId: EntityId, tenantId?: string | null, organizationId?: string | null, options?: { em?: EntityManager }) => Promise<TenantFieldDecryptor>
   isEnabled?: () => boolean
 } | null
 
@@ -1926,20 +1923,14 @@ export class HybridQueryEngine implements QueryEngine {
       }
 
       const refusalTally = new DecryptRefusalTally()
+      const resolveRowScope = (item: Record<string, unknown>) =>
+        resolveRowDecryptScope(item, { tenantId: opts.tenantId, organizationId: fallbackOrgId }, refusalTally)
 
       const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
         let next = item
         if (!encSvc) return next
-        const decision = resolveDecryptScope({
-          rowTenantId: (next?.tenant_id ?? next?.tenantId ?? null) as string | null,
-          rowOrganizationId: (next?.organization_id ?? next?.organizationId ?? null) as string | null,
-          callerTenantId: opts.tenantId ?? null,
-          callerOrganizationId: fallbackOrgId ?? null,
-        })
-        if (!decision.decrypt) {
-          refusalTally.record(decision, next?.id == null ? null : String(next.id))
-          return next
-        }
+        const decision = resolveRowScope(next)
+        if (!decision.decrypt) return next
         if (encSvc?.decryptEntityPayload) {
           const decrypt = encSvc.decryptEntityPayload.bind(encSvc) as (
             entityId: EntityId, payload: Record<string, unknown>, tenantId: string | null, organizationId: string | null,
@@ -1982,8 +1973,8 @@ export class HybridQueryEngine implements QueryEngine {
       let encryptedSortRowCapWarning: EncryptedSortRowCapWarning | undefined
 
       if (requiresPlaintextSort) {
-        // Phase 1: slim id+sort-columns candidate scan, bounded-concurrency decrypt,
-        // in-memory sort over the full candidate set, then slice to the page's ids.
+        // Phase 1: slim id+sort-columns candidate scan, decrypt with one decryptor per scope
+        // (per row for a `cf:` sort), then select the page's ids from all candidates.
         // Skip unused index/profile LEFT JOINs when no `cf:` sort projects them;
         // rowset-dependent filters stay confined inside `applyCountShape`'s EXISTS.
         const cap = resolveEncryptedSortMaxRows()
@@ -2015,34 +2006,20 @@ export class HybridQueryEngine implements QueryEngine {
         ) as Record<string, unknown>[]
         const sortTruncated = cap !== null && candidateRowsRaw.length > cap
         const candidateRows = sortTruncated && cap !== null ? candidateRowsRaw.slice(0, cap) : candidateRowsRaw
-        const maybeFieldDecryptor = encSvc && cfSortKeys.length === 0 && typeof encSvc.decryptEntityPayload === 'function'
-          ? (encSvc as { createFieldDecryptor?: (
-            entityId: EntityId, tenantId: string | null, organizationId: string | null, options?: { em?: EntityManager },
-          ) => Promise<SortCandidateDecryptor> }).createFieldDecryptor
+        // A `cf:` sort value needs `decryptRow`, which also opens index-document custom fields.
+        const createFieldDecryptor = encSvc?.decryptEntityPayload && cfSortKeys.length === 0
+          ? encSvc.createFieldDecryptor?.bind(encSvc)
           : undefined
-        const leanDecryptorFactory = typeof maybeFieldDecryptor === 'function' ? maybeFieldDecryptor : undefined
-        const decryptedCandidates = leanDecryptorFactory
+        const decryptedCandidates = createFieldDecryptor
           ? await decryptSortCandidatesLean(candidateRows, {
-            resolveScope: (item): SortCandidateScope => {
-              const decision = resolveDecryptScope({
-                rowTenantId: (item?.tenant_id ?? item?.tenantId ?? null) as string | null,
-                rowOrganizationId: (item?.organization_id ?? item?.organizationId ?? null) as string | null,
-                callerTenantId: opts.tenantId ?? null,
-                callerOrganizationId: fallbackOrgId ?? null,
-              })
-              if (!decision.decrypt) {
-                refusalTally.record(decision, item?.id == null ? null : String(item.id))
-                return { decrypt: false }
-              }
-              return { decrypt: true, tenantId: decision.tenantId, organizationId: decision.organizationId }
-            },
-            createDecryptor: (tenantId, organizationId) => leanDecryptorFactory.call(encSvc, entity, tenantId, organizationId, { em: this.em }),
+            resolveScope: resolveRowScope,
+            createDecryptor: (tenantId, organizationId) => createFieldDecryptor(entity, tenantId, organizationId, { em: this.em }),
             slowDecrypt: decryptRow,
             isFatal: isEncryptionUnavailableError,
             onError: (err) => logger.error('Error decrypting entity payload', { err }),
             concurrency: DECRYPT_CONCURRENCY,
           })
-          : await mapWithConcurrency(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
+          : await mapWithConcurrencyYielding(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
         const pageIds = selectSortedPage(decryptedCandidates, resolvedSorts, page, pageSize)
           .map((row) => row.id)
 
@@ -3384,7 +3361,7 @@ export class HybridQueryEngine implements QueryEngine {
       if (maxRows !== null) candidateQuery = candidateQuery.limit(maxRows + 1)
       const rows: Record<string, unknown>[] = await candidateQuery.execute()
       if (maxRows !== null && rows.length > maxRows) throw new Error('[internal] Custom entity encrypted query exceeds the candidate row limit')
-      let candidates = await mapWithConcurrency(rows, DECRYPT_CONCURRENCY, decryptRow)
+      let candidates = await mapWithConcurrencyYielding(rows, DECRYPT_CONCURRENCY, decryptRow)
       if (plaintextFilters) {
         const common = deferredFilters.filter((filter) => !filter.orGroup)
         const groups = new Map<string, typeof normalizedFilters>()
