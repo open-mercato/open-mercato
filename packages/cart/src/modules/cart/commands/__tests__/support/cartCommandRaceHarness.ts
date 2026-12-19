@@ -43,8 +43,10 @@
  * cart's key. An attempt counted while another call holds the key is, by construction, an
  * attempt that was refused and is backing off.
  *
- * CA6 and CA9a extend this harness with their own commands and peer services (approval,
- * proposals, merge); keep it cart-only until they do. CA2b adds optional per-context
+ * CA6 adds customer_groups and currencies: their entities are in the schema, and a context
+ * opts into their real DI registrations with `customerGroups: true` (the production
+ * lifetimes are what the approval-gate suites test); without it they stay unregistered.
+ * CA9a adds acceptance helpers. CA2b adds optional per-context
  * registrations (`storeContextService`, `rbacService`, `actionLogService`; CA5 adds
  * `promotionCodeService`) and a trusted
  * `system` context built by `buildTrustedCommandContext`, for the `cart.create` trusted path.
@@ -100,6 +102,19 @@ import { resolveCartLineMutationLockKeys } from '../../../lib/lineMutationLock'
 import '../../cart'
 import '../../lock'
 import '../../promotions'
+// --- CA6: customer_groups + currencies (approval gate) ---------------------------------
+import {
+  CustomerGroup,
+  CustomerGroupMembership,
+  CustomerGroupTerms,
+  CustomerPurchaseApproval,
+} from '@open-mercato/customer-groups/modules/customer_groups/data/entities'
+import type { CustomerPurchaseApprovalStatus } from '@open-mercato/customer-groups/modules/customer_groups/data/entities'
+import { register as registerCustomerGroups } from '@open-mercato/customer-groups/modules/customer_groups/di'
+import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
+import { register as registerCurrencies } from '@open-mercato/core/modules/currencies/di'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+// --- end CA6 ----------------------------------------------------------------------------
 
 const EXPLICIT_URL = process.env.OM_CART_PG_URL ?? ''
 
@@ -281,7 +296,26 @@ export type HarnessContextServices = {
   rbacService?: unknown
   actionLogService?: unknown
   promotionCodeService?: unknown
+  /** CA6: registers the real customer_groups and currencies DI on this context's container. */
+  customerGroups?: true
 }
+
+// --- CA6: approval-gate seed types --------------------------------------------------------
+export type SeedGroupTermsInput = {
+  approvalRequiredAbove: string | null
+  termsCurrencyCode: string | null
+  isDefault?: boolean
+  customerIds?: string[]
+}
+
+export type SeedApprovalInput = {
+  cartId: string
+  status: CustomerPurchaseApprovalStatus
+  amount: string
+  currencyCode: string
+  customerId?: string
+}
+// --- end CA6 ----------------------------------------------------------------------------
 
 export type TrustedHarnessContext = { ctx: CommandRuntimeContext; metadata: CommandLogMetadata }
 
@@ -347,6 +381,15 @@ export type CartRaceHarness = {
   waitForLockAttempts(cartId: string, atLeast: number, unlessSettled: TrackedCall<unknown>): Promise<void>
   /** Holds `cart:lines:<cartId>` from a separate transaction until `release()`. */
   holdCartLock(cartId: string): Promise<{ release: () => Promise<void> }>
+  // --- CA6: approval-gate seeds ------------------------------------------------------------
+  /** A customer group with terms; members are `customerIds`, or it is the tenant default. */
+  seedGroupTerms(scope: TenantScope, input: SeedGroupTermsInput): Promise<{ groupId: string }>
+  /** The organization's base currency (D-R5-37 fallback of `termsCurrencyCode`). */
+  seedBaseCurrency(scope: TenantScope, code: string): Promise<void>
+  /** A `CustomerPurchaseApproval` row for the cart, written through its entity. */
+  seedApproval(scope: TenantScope, input: SeedApprovalInput): Promise<string>
+  setCartApprovalId(cartId: string, approvalId: string | null): Promise<void>
+  // --- end CA6 ----------------------------------------------------------------------------
   /** Test teardown: releases armed checkpoints and held cart locks; returns never-reached checkpoints. */
   releaseAll(): Promise<CheckpointName[]>
   close(): Promise<void>
@@ -368,6 +411,17 @@ const CATALOG_ENTITIES = [
   CatalogProductPrice,
   CatalogPriceHistoryEntry,
 ]
+
+// --- CA6 ---------------------------------------------------------------------------------
+const APPROVAL_GATE_ENTITIES = [
+  CustomerGroup,
+  CustomerGroupMembership,
+  CustomerGroupTerms,
+  CustomerPurchaseApproval,
+  MoneyColumns,
+  Currency,
+]
+// --- end CA6 ----------------------------------------------------------------------------
 
 const POLL_INTERVAL_MS = 10
 const WAIT_TIMEOUT_MS = 10_000
@@ -396,7 +450,7 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
   const orm = await MikroORM.init({
     contextName,
     clientUrl: database.url,
-    entities: [...CART_ENTITIES, ...CATALOG_ENTITIES, ...Object.values(promotionEntities)],
+    entities: [...CART_ENTITIES, ...CATALOG_ENTITIES, ...Object.values(promotionEntities), ...APPROVAL_GATE_ENTITIES],
     debug: ['query', 'query-params'],
     logger: (message: string) => {
       if (message.includes(TRY_LOCK_STATEMENT)) queryLog.push(message)
@@ -511,6 +565,10 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     if (services.rbacService !== undefined) container.register({ rbacService: asValue(services.rbacService) })
     if (services.actionLogService !== undefined) container.register({ actionLogService: asValue(services.actionLogService) })
     if (services.promotionCodeService !== undefined) container.register({ promotionCodeService: asValue(services.promotionCodeService) })
+    if (services.customerGroups) {
+      registerCustomerGroups(container as Parameters<typeof registerCustomerGroups>[0])
+      registerCurrencies(container as Parameters<typeof registerCurrencies>[0])
+    }
     return container
   }
 
@@ -729,6 +787,87 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     return { promotionId: promotion.id, codeId: code.id, codeString }
   }
 
+  // --- CA6: approval-gate seeds ------------------------------------------------------------
+  let groupPriority = 0
+
+  async function seedGroupTerms(scope: TenantScope, input: SeedGroupTermsInput): Promise<{ groupId: string }> {
+    const em = orm.em.fork()
+    groupPriority += 1
+    const group = em.create(CustomerGroup, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      code: `group-${randomUUID().slice(0, 8)}`,
+      name: 'Approval group',
+      kind: 'b2b',
+      priority: groupPriority,
+      isDefault: input.isDefault ?? false,
+      isActive: true,
+    })
+    em.persist(group)
+    await em.flush()
+    em.persist(
+      em.create(CustomerGroupTerms, {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        groupId: group.id,
+        approvalRequiredAbove: input.approvalRequiredAbove,
+        termsCurrencyCode: input.termsCurrencyCode,
+      }),
+    )
+    for (const customerId of input.customerIds ?? []) {
+      em.persist(
+        em.create(CustomerGroupMembership, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          groupId: group.id,
+          customerId,
+          source: 'manual',
+        }),
+      )
+    }
+    await em.flush()
+    return { groupId: group.id }
+  }
+
+  async function seedBaseCurrency(scope: TenantScope, code: string): Promise<void> {
+    const em = orm.em.fork()
+    em.persist(em.create(Currency, { ...scope, code, name: code, decimalPlaces: 2, isBase: true, isActive: true }))
+    await em.flush()
+  }
+
+  async function seedApproval(scope: TenantScope, input: SeedApprovalInput): Promise<string> {
+    const em = orm.em.fork()
+    const buyerDecision = input.status === 'approved' || input.status === 'rejected' ? input.status : 'pending'
+    const decided = buyerDecision !== 'pending'
+    const approval = em.create(CustomerPurchaseApproval, {
+      ...scope,
+      customerId: input.customerId ?? randomUUID(),
+      requestedByActorType: 'customer_user',
+      requestedByActorId: randomUUID(),
+      subjectType: 'cart',
+      subjectId: input.cartId,
+      amountGross: Object.assign(new MoneyColumns(), {
+        amount: input.amount,
+        currencyCode: input.currencyCode,
+        currencyDecimalPlaces: 2,
+      }),
+      approvalPolicy: 'buyer',
+      status: input.status,
+      buyerDecision,
+      merchantDecision: 'not_required',
+      decidedAt: decided ? new Date() : null,
+      expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
+    })
+    em.persist(approval)
+    await em.flush()
+    return approval.id
+  }
+
+  async function setCartApprovalId(cartId: string, approvalId: string | null): Promise<void> {
+    await orm.em.fork().nativeUpdate(Cart, { id: cartId }, { approvalId })
+  }
+  // --- end CA6 ----------------------------------------------------------------------------
+
   async function readCart(cartId: string): Promise<Cart> {
     return orm.em.fork().findOneOrFail(Cart, { id: cartId })
   }
@@ -811,6 +950,10 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     countLockAttempts,
     waitForLockAttempts,
     holdCartLock,
+    seedGroupTerms,
+    seedBaseCurrency,
+    seedApproval,
+    setCartApprovalId,
     releaseAll: async () => {
       const unreached = checkpoints.releaseAll()
       await releaseHeldCartLocks()
