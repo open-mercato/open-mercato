@@ -172,7 +172,7 @@ export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange
           data-testid="mdx-parse-error-banner"
           className="border-b border-status-error-border bg-status-error-bg px-3 py-2 text-xs text-status-error-text space-y-1"
         >
-          <p>{parseError.endsWith('.') ? parseError : `${parseError}.`}</p>
+          <p>{parseError.trimEnd().endsWith('.') ? parseError.trimEnd() : `${parseError.trimEnd()}.`}</p>
           <p>
             {t(
               'ui.forms.markdown.parseError.recovery',
