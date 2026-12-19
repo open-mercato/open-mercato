@@ -108,12 +108,13 @@ test.describe('TC-WMS-IMPORT-DUP-001: Inventory CSV import handles duplicate hea
         mimeType: 'text/csv',
         buffer: Buffer.from(csv),
       })
+      await expect(dialog.getByText(`wms-dup-${suffix}.csv`)).toBeVisible()
 
       const nextButton = dialog.getByRole('button', { name: 'Next', exact: true })
       await nextButton.click()
 
-      await expect(dialog.getByText('Column 4')).toBeVisible()
-      await expect(dialog.getByText('Column 5')).toBeVisible()
+      await expect(dialog.getByText('Column 4', { exact: true })).toBeVisible()
+      await expect(dialog.getByText('Column 5', { exact: true })).toBeVisible()
       await expect(dialog.getByText(/Multiple columns are mapped to the same field/)).toBeVisible()
       await expect(nextButton).toBeDisabled()
 
@@ -123,7 +124,10 @@ test.describe('TC-WMS-IMPORT-DUP-001: Inventory CSV import handles duplicate hea
       await expect(nextButton).toBeEnabled()
 
       const [validated] = await Promise.all([
-        page.waitForResponse((response) => response.url().endsWith('/api/wms/inventory/import/validate')),
+        page.waitForResponse((response) => (
+          response.request().method() === 'POST'
+          && response.url().endsWith('/api/wms/inventory/import/validate')
+        )),
         nextButton.click(),
       ])
       expect(validated.status()).toBe(200)

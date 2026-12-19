@@ -405,24 +405,32 @@ function readPersistedSessionSnapshot(integrationId: string | undefined): Persis
       ? parsed.preview as UploadResponse
       : null
 
+    const rawAmbiguous = Array.isArray(parsed.ambiguousMappingColumns)
+      ? parsed.ambiguousMappingColumns.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+      : []
+    const invalidIndexLabels: string[] = []
+    const mappingRows: MappingRowState[] = []
+    for (const row of parsed.mappingRows) {
+      if (!row || typeof row.sourceColumn !== 'string' || typeof row.targetField !== 'string') continue
+      if ('columnIndex' in row && row.columnIndex !== undefined && typeof row.columnIndex !== 'number') {
+        const label = row.sourceColumn.trim() || '(blank)'
+        invalidIndexLabels.push(label)
+        continue
+      }
+      mappingRows.push({
+        sourceColumn: row.sourceColumn,
+        ...(typeof row.columnIndex === 'number' ? { columnIndex: row.columnIndex } : {}),
+        targetField: row.targetField,
+      })
+    }
+    const mergedAmbiguous = Array.from(new Set([...rawAmbiguous, ...invalidIndexLabels]))
+
     return {
       uploadId: parsed.uploadId,
       filename: parsed.filename,
       preview,
-      mappingRows: parsed.mappingRows
-        .filter((row): row is MappingRowState => (
-          Boolean(row)
-          && typeof row.sourceColumn === 'string'
-          && typeof row.targetField === 'string'
-        ))
-        .map((row) => ({
-          sourceColumn: row.sourceColumn,
-          ...(typeof row.columnIndex === 'number' ? { columnIndex: row.columnIndex } : {}),
-          targetField: row.targetField,
-        })),
-      ambiguousMappingColumns: Array.isArray(parsed.ambiguousMappingColumns)
-        ? parsed.ambiguousMappingColumns.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-        : undefined,
+      mappingRows,
+      ambiguousMappingColumns: mergedAmbiguous.length > 0 ? mergedAmbiguous : undefined,
       matchStrategy: parsed.matchStrategy,
       runId: typeof parsed.runId === 'string' && parsed.runId.trim().length > 0 ? parsed.runId : null,
       progressJobId: typeof parsed.progressJobId === 'string' && parsed.progressJobId.trim().length > 0 ? parsed.progressJobId : null,
@@ -475,7 +483,8 @@ export default function SyncExcelUploadConfigWidget({
   const mutationContextId = `${context.formId ?? 'sync-excel'}:sync-excel-import`
   const lastAppliedSuggestionSignatureRef = React.useRef<string | null>(null)
   const restoringSnapshotRef = React.useRef<PersistedSessionSnapshot | null>(null)
-  const lastRestoreUploadIdRef = React.useRef<string | null>(null)
+  const completedRestoreUploadIdRef = React.useRef<string | null>(null)
+  const userEditRevisionRef = React.useRef(0)
   const { runMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: mutationContextId,
     spotId: context.integrationDetailWidgetSpotId,
@@ -546,8 +555,8 @@ export default function SyncExcelUploadConfigWidget({
       mappingRows: next?.mappingRows ?? mappingRows,
       ambiguousMappingColumns: next?.ambiguousMappingColumns ?? ambiguousMappingColumns,
       matchStrategy: next?.matchStrategy ?? matchStrategy,
-      runId: next?.runId ?? runId,
-      progressJobId: next?.progressJobId ?? progressJobId,
+      runId: next && 'runId' in next ? (next.runId ?? null) : runId,
+      progressJobId: next && 'progressJobId' in next ? (next.progressJobId ?? null) : progressJobId,
     })
   }, [ambiguousMappingColumns, context.integrationId, mappingRows, matchStrategy, preview, progressJobId, runId])
 
@@ -688,7 +697,7 @@ export default function SyncExcelUploadConfigWidget({
 
     if (!resolvedUploadId) {
       restoringSnapshotRef.current = null
-      lastRestoreUploadIdRef.current = null
+      completedRestoreUploadIdRef.current = null
       setIsRestoringSession(false)
       return
     }
@@ -700,7 +709,7 @@ export default function SyncExcelUploadConfigWidget({
       })
     }
 
-    if (lastRestoreUploadIdRef.current === resolvedUploadId && previewUploadIdRef.current === resolvedUploadId && mappingRowsLengthRef.current > 0) {
+    if (completedRestoreUploadIdRef.current === resolvedUploadId && previewUploadIdRef.current === resolvedUploadId && mappingRowsLengthRef.current > 0) {
       if (resolvedRunId && runIdRef.current !== resolvedRunId) {
         setRunId(resolvedRunId)
       }
@@ -708,9 +717,8 @@ export default function SyncExcelUploadConfigWidget({
       return
     }
 
-    lastRestoreUploadIdRef.current = resolvedUploadId
-
     let cancelled = false
+    const startEditRevision = userEditRevisionRef.current
     restoringSnapshotRef.current = persistedSnapshot
     const persistedPreview = restoringSnapshotRef.current?.preview?.uploadId === resolvedUploadId
       ? restoringSnapshotRef.current.preview
@@ -743,14 +751,19 @@ export default function SyncExcelUploadConfigWidget({
         setRunDetail(null)
         setProgressJobId(null)
         clearPersistedSessionRef.current()
-        lastRestoreUploadIdRef.current = null
+        completedRestoreUploadIdRef.current = null
         setIsRestoringSession(false)
         return
       }
 
-      syncPreviewStateRef.current(call.result, {
-        restoredSnapshot: restoringSnapshotRef.current,
-      })
+      completedRestoreUploadIdRef.current = resolvedUploadId
+      if (userEditRevisionRef.current !== startEditRevision) {
+        syncPreviewStateRef.current(call.result, { preserveManualState: true })
+      } else {
+        syncPreviewStateRef.current(call.result, {
+          restoredSnapshot: restoringSnapshotRef.current,
+        })
+      }
 
       if (resolvedRunId && !(restoringSnapshotRef.current?.runId)) {
         setRunId(resolvedRunId)
@@ -834,6 +847,8 @@ export default function SyncExcelUploadConfigWidget({
         return
       }
 
+      completedRestoreUploadIdRef.current = call.result.uploadId
+      userEditRevisionRef.current += 1
       syncPreviewState(call.result)
       setSelectedFile(null)
       setRunId(null)
@@ -870,6 +885,7 @@ export default function SyncExcelUploadConfigWidget({
   }, [preview, syncPreviewState, t])
 
   const handleTargetFieldChange = React.useCallback((columnIndex: number, targetField: string) => {
+    userEditRevisionRef.current += 1
     setIsMappingDirty(true)
     const editedRow = mappingRows.find((row, index) => (row.columnIndex ?? index) === columnIndex)
     const editedLabel = editedRow
@@ -883,6 +899,7 @@ export default function SyncExcelUploadConfigWidget({
 
   const handleResetToSuggested = React.useCallback(() => {
     if (!preview || !previewSuggestion) return
+    userEditRevisionRef.current += 1
     setMappingRows(buildMappingRows(preview.headers, previewSuggestion))
     setAmbiguousMappingColumns([])
     setMatchStrategy(previewSuggestion.matchStrategy)
@@ -1122,7 +1139,9 @@ export default function SyncExcelUploadConfigWidget({
                         ? firstSampleRowValues[columnIndex] ?? null
                         : isDuplicate
                           ? null
-                          : firstSampleRow?.[row.sourceColumn] ?? null
+                          : firstSampleRow && Object.prototype.hasOwnProperty.call(firstSampleRow, row.sourceColumn)
+                            ? firstSampleRow[row.sourceColumn] ?? null
+                            : null
                       return (
                         <TableRow key={columnIndex}>
                           <TableCell className="font-medium">
@@ -1177,6 +1196,7 @@ export default function SyncExcelUploadConfigWidget({
                     className={SELECT_CLASS_NAME}
                     value={matchStrategy}
                     onChange={(event) => {
+                      userEditRevisionRef.current += 1
                       setIsMappingDirty(true)
                       setMatchStrategy(event.target.value as SuggestedMapping['matchStrategy'])
                     }}

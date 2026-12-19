@@ -342,13 +342,12 @@ export function buildPeopleSuggestedMapping(
   const usedColumnIndices = new Set<number>()
   const usedTargetFields = new Set<string>()
   const conflictingFields = new Set(
-    resolved.ok ? [] : resolved.conflicts.flatMap((conflict) => (
-      conflict.columnIndices.length > 0
-        ? conflict.columnIndices
-          .filter((index) => index >= 0 && index < normalizedHeaders.length)
-          .map((index) => normalizedHeaders[index])
-        : [conflict.externalField.trim()]
-    )),
+    resolved.ok ? [] : resolved.conflicts.flatMap((conflict) => {
+      const validLabels = conflict.columnIndices
+        .filter((index) => index >= 0 && index < normalizedHeaders.length)
+        .map((index) => normalizedHeaders[index])
+      return validLabels.length > 0 ? validLabels : [conflict.externalField.trim()]
+    }),
   )
 
   if (resolved.ok) {

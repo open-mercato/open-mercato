@@ -607,7 +607,7 @@ describe('SyncExcelUploadConfigWidget', () => {
     expect(screen.getByText('second@example.test')).toBeTruthy()
   })
 
-  it('flags duplicate, out-of-range, invalid, and mixed explicit columnIndex snapshots instead of silently dropping them', async () => {
+  it('flags duplicate, out-of-range, non-integer, negative, non-number, and mixed explicit columnIndex snapshots', async () => {
     const dupPreview = {
       uploadId: 'upload-dup-mixed',
       filename: 'Dup.csv',
@@ -634,10 +634,14 @@ describe('SyncExcelUploadConfigWidget', () => {
       filename: 'Dup.csv',
       preview: dupPreview,
       mappingRows: [
-        { sourceColumn: 'Lead Name', columnIndex: 0, targetField: 'person.displayName' },
+        { sourceColumn: 'Lead Name', targetField: 'person.displayName' },
         { sourceColumn: 'Email', columnIndex: 1, targetField: 'person.primaryEmail' },
         { sourceColumn: 'Email', columnIndex: 1, targetField: 'person.description' },
         { sourceColumn: 'Notes', columnIndex: 9, targetField: 'person.description' },
+        { sourceColumn: 'BadFloat', columnIndex: 1.5, targetField: 'person.source' },
+        { sourceColumn: 'BadNeg', columnIndex: -1, targetField: 'person.status' },
+        { sourceColumn: 'BadStr', columnIndex: '1', targetField: 'person.jobTitle' },
+        { sourceColumn: 'BadNull', columnIndex: null, targetField: 'person.firstName' },
       ],
       matchStrategy: 'email',
       runId: null,
@@ -659,8 +663,94 @@ describe('SyncExcelUploadConfigWidget', () => {
     )
 
     await waitFor(() => expect(screen.getByText('Ambiguous column mapping')).toBeTruthy())
-    expect(screen.getByText('Multiple CSV columns share a header label. Select the exact column position for: Notes, Email')).toBeTruthy()
+    expect(screen.getByText(/Select the exact column position for: .*Notes.*BadFloat.*BadNeg.*Email.*BadStr.*BadNull|Select the exact column position for: .*BadStr.*BadNull.*Notes.*BadFloat.*BadNeg.*Email/)).toBeTruthy()
     expect(screen.getByLabelText('Email (Column 2)')).toHaveValue('')
+    expect(screen.getByLabelText('Lead Name')).toHaveValue('person.displayName')
     expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
+  })
+
+  it('retries preview refresh after URL sync and preserves edits made while preview refresh is in flight', async () => {
+    const cachedPreview = {
+      uploadId: 'upload-dup-urlsunc',
+      filename: 'Dup.csv',
+      mimeType: 'text/csv',
+      fileSize: 512,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'toString', 'Email', 'Email'],
+      sampleRows: [{ 'Lead Name': 'Ada Lovelace' }],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 2, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: ['toString', 'Email'],
+      },
+    }
+    const freshPreview = {
+      ...cachedPreview,
+      sampleRowValues: [['Ada Lovelace', 'proto-val', 'first@example.test', 'second@example.test']],
+    }
+    const resolvers: Array<(value: any) => void> = []
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-dup-urlsunc',
+      filename: 'Dup.csv',
+      preview: cachedPreview,
+      mappingRows: [
+        { sourceColumn: 'Lead Name', columnIndex: 0, targetField: 'person.displayName' },
+        { sourceColumn: 'toString', columnIndex: 1, targetField: '' },
+        { sourceColumn: 'Email', columnIndex: 2, targetField: 'person.primaryEmail' },
+        { sourceColumn: 'Email', columnIndex: 3, targetField: '' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config')
+    mockApiCall.mockImplementation((async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?')) {
+        return await new Promise((resolve) => {
+          resolvers.push(resolve)
+        })
+      }
+      return { ok: false, result: null } as any
+    }) as any)
+
+    const { rerender } = render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Preview and mapping')).toBeTruthy())
+    expect(resolvers).toHaveLength(1)
+
+    // Simulate router.replace updating uploadId in URL before the first fetch resolves.
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-urlsunc')
+    rerender(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+    await waitFor(() => expect(resolvers).toHaveLength(2))
+
+    // User switches duplicate Email selection while the second fetch is still in flight.
+    fireEvent.change(screen.getByLabelText('Email (Column 3)'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Email (Column 4)'), { target: { value: 'person.primaryEmail' } })
+
+    // Resolving the stale first request is ignored; resolving the second delivers sampleRowValues without reverting edits.
+    resolvers[0]?.({ ok: true, result: freshPreview })
+    resolvers[1]?.({ ok: true, result: freshPreview })
+
+    await waitFor(() => expect(screen.getByText('first@example.test')).toBeTruthy())
+    expect(screen.getByText('second@example.test')).toBeTruthy()
+    expect(screen.getByText('proto-val')).toBeTruthy()
+    expect(screen.getByLabelText('Email (Column 3)')).toHaveValue('')
+    expect(screen.getByLabelText('Email (Column 4)')).toHaveValue('person.primaryEmail')
   })
 })

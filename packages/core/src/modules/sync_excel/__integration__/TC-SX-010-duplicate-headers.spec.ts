@@ -157,6 +157,14 @@ test.describe('TC-SX-010: sync_excel duplicate CSV headers', () => {
       expect(ambiguousImportResponse.status()).toBe(422)
       const errorBody = await readJson(ambiguousImportResponse)
       expect(String(errorBody.error ?? '')).toContain('columns 3, 4')
+      expect(errorBody.conflicts).toEqual([
+        expect.objectContaining({
+          externalField: 'Email',
+          positions: [3, 4],
+          columnIndices: [2, 3],
+          reason: 'ambiguous_header',
+        }),
+      ])
 
       // Select the FIRST duplicate Email column (index 2) and leave the second (index 3) unmapped.
       const importResponse = await startImport(request, token, {
@@ -204,6 +212,18 @@ test.describe('TC-SX-010: sync_excel duplicate CSV headers', () => {
     } finally {
       if (runId) {
         await apiRequest(request, 'POST', `/api/data_sync/runs/${encodeURIComponent(runId)}/cancel`, { token }).catch(() => undefined)
+      }
+      if (!createdPersonId && runId) {
+        const fallbackList = await request.get(
+          `${BASE_URL}/api/customers/people?search=${encodeURIComponent(displayName)}&pageSize=20`,
+          { headers: syncExcelHeaders(token) },
+        ).catch(() => null)
+        if (fallbackList?.ok()) {
+          const fallbackBody = await readJson(fallbackList)
+          const fallbackItems = Array.isArray(fallbackBody.items) ? fallbackBody.items as JsonRecord[] : []
+          const match = fallbackItems.find((item) => item.display_name === displayName || item.displayName === displayName)
+          if (match?.id) createdPersonId = String(match.id)
+        }
       }
       if (createdPersonId) {
         await deleteEntityIfExists(request, token, '/api/customers/people', createdPersonId)

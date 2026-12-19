@@ -207,9 +207,7 @@ export class InventoryImportMappingError extends Error {
 }
 
 function formatConflictMessage(conflict: InventoryImportMappingConflict, headers: string[]): string {
-  const positions = conflict.positions
-    .map((position) => (Number.isInteger(position) ? String(position) : String(position)))
-    .join(', ')
+  const positions = conflict.positions.map(String).join(', ')
   if (conflict.reason === 'ambiguous_header') {
     return `Ambiguous CSV column mapping for "${conflict.csvColumn}" (columns ${positions}). Select a specific column position before importing.`
   }
@@ -225,6 +223,9 @@ function formatConflictMessage(conflict: InventoryImportMappingConflict, headers
   }
   if (conflict.reason === 'duplicate_target_field') {
     return `Multiple CSV columns map to "${conflict.targetField ?? conflict.csvColumn}" (columns ${positions}). Keep only one column mapped to each target field before importing.`
+  }
+  if (conflict.positions.length === 0) {
+    return `Blank column mapping for "${conflict.csvColumn}" requires an explicit column position before importing.`
   }
   return `Invalid column position ${positions} for "${conflict.csvColumn}". Select a valid column position before importing.`
 }
