@@ -349,6 +349,8 @@ function makeCtx(opts: {
   promotionsService?: unknown
   catalogScopedProductService?: unknown
   storeContextService?: unknown
+  customerGroupsService?: unknown
+  customerPurchaseApprovalServiceFactory?: unknown
 }): CommandRuntimeContext {
   const dataEngine = opts.dataEngine ?? makeDataEngine()
   const salesCalculationService = opts.salesCalculationService ?? makeSalesCalculationService()
@@ -365,6 +367,8 @@ function makeCtx(opts: {
         if (token === 'promotionsService') return opts.promotionsService ?? { evaluate: jest.fn(async () => ({ appliedPromotions: [] })) }
         if (token === 'catalogScopedProductService') return opts.catalogScopedProductService ?? makeDefaultCatalogScopedProductService()
         if (token === 'storeContextService') return opts.storeContextService
+        if (token === 'customerGroupsService') return opts.customerGroupsService
+        if (token === 'customerPurchaseApprovalServiceFactory') return opts.customerPurchaseApprovalServiceFactory
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn(),

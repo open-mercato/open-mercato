@@ -366,6 +366,7 @@ function makeCtx(opts: {
           if (opts.promotionCodeService === THROW_ON_RESOLVE) throw new Error('promotionCodeService construction failed')
           return opts.promotionCodeService
         }
+        if (token === 'customerGroupsService') return undefined
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn(),
