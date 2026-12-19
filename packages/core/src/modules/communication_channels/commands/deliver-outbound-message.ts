@@ -128,6 +128,16 @@ function omitDeliveryClaim(metadata: Record<string, unknown> | undefined): Recor
   )
 }
 
+async function executeScopedSql<T>(
+  em: EntityManager,
+  sql: string,
+  params: unknown[],
+): Promise<T[]> {
+  // Always prefer `em.execute` so queries bind to the EntityManager's active
+  // transaction context (e.g. `SELECT ... FOR UPDATE` inside `em.begin()`).
+  return (await em.execute<T[]>(sql, params)) as T[]
+}
+
 async function claimOutboundDeliveryLink(
   em: EntityManager,
   args: {
@@ -139,7 +149,8 @@ async function claimOutboundDeliveryLink(
   const now = new Date()
   const nowIso = now.toISOString()
   const expiresAtIso = new Date(now.getTime() + OUTBOUND_SEND_CLAIM_TTL_MS).toISOString()
-  const claimed = await em.getConnection().execute<Array<{ id: string }>>(
+  const claimed = await executeScopedSql<{ id: string }>(
+    em,
     `UPDATE message_channel_links
         SET delivery_status = 'pending',
             channel_metadata = (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata ELSE '{}'::jsonb END) || jsonb_build_object(
@@ -178,7 +189,8 @@ async function recordClaimedDeliveryFailure(
   },
 ): Promise<boolean> {
   const nowIso = new Date().toISOString()
-  const updated = await em.getConnection().execute<Array<{ id: string }>>(
+  const updated = await executeScopedSql<{ id: string }>(
+    em,
     `UPDATE message_channel_links
         SET delivery_status = 'failed',
             channel_metadata = ?::jsonb
@@ -719,8 +731,7 @@ const deliverOutboundMessageCommand: CommandHandler<
             policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
           const denialMessage = policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode)
           const { lastErrorMetadata: _ignoredErrorMeta, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
-          link.deliveryStatus = 'failed'
-          link.channelMetadata = {
+          const deniedMetadata = {
             ...previousMetadata,
             lastError: denialMessage,
             lastErrorAt: new Date().toISOString(),
@@ -730,7 +741,17 @@ const deliverOutboundMessageCommand: CommandHandler<
             policyReasonCode: reasonCode,
             policyDecisionRefs: policyDecision.decisionRefs,
           }
-          await em.flush()
+          const denialRecorded = await recordClaimedDeliveryFailure(em, {
+            linkId: link.id,
+            scope: dscope,
+            claimToken: activeClaimToken,
+            metadata: deniedMetadata,
+          })
+          if (!denialRecorded) {
+            return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+          }
+          link.deliveryStatus = 'failed'
+          link.channelMetadata = deniedMetadata
 
           try {
             await integrationLog?.warn?.({
@@ -1136,7 +1157,8 @@ async function persistAcceptedDelivery(
   const { providerConversationId } = receipt
   try {
     await em.begin()
-    const lockedLinks = await em.getConnection().execute<Array<{ delivery_status: string }>>(
+    const lockedLinks = await executeScopedSql<{ delivery_status: string }>(
+      em,
       `SELECT delivery_status
          FROM message_channel_links
         WHERE id = ?::uuid
@@ -1169,8 +1191,12 @@ async function persistAcceptedDelivery(
   } catch (error) {
     try {
       await em.rollback()
-    } catch {
-      // ignore rollback errors after a failed flush
+    } catch (rollbackErr) {
+      moduleLogger.warn('could not roll back accepted delivery persistence transaction', {
+        messageId: message.id,
+        channelLinkId: link.id,
+        err: rollbackErr,
+      })
     }
     // A unique violation on `external_messages_channel_external_uq` means the
     // provider's own copy of this message was stored first (an adapter whose

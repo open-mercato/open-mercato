@@ -135,6 +135,9 @@ describe('deliverOutboundMessageCommand — idempotency (no double-send)', () =>
           sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
         ),
       }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     em.fork = () => em
     return {
@@ -196,6 +199,9 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
           sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
         ),
       }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     em.fork = () => em
     em.transactional = jest.fn((callback: (tx: unknown) => Promise<unknown>) => callback(em))
@@ -911,6 +917,9 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
           sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
         ),
       }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     em.fork = () => em
     const adapter = {
@@ -1210,6 +1219,7 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
     begin?: jest.Mock
     commit?: jest.Mock
     rollback?: jest.Mock
+    execute?: jest.Mock
     getConnection?: () => { execute: jest.Mock }
     fork?: () => unknown
     transactional?: (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>
@@ -1232,6 +1242,9 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
           sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
         ),
       }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     em.fork = () => em
     em.transactional = (callback) => callback(em)
@@ -1437,6 +1450,9 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
           sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
         ),
       }),
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
+      ),
     }
     const adoptionFork: Pick<TestEm, 'flush' | 'transactional'> = {
       flush: jest.fn(async () => {
@@ -1653,47 +1669,45 @@ describe('deliverOutboundMessageCommand — redelivery claim and providerMessage
             if (item.entity === ExternalMessage) createdExternalMessages.push(item.data)
           }
         }),
-        getConnection: () => ({
-          execute: jest.fn(async (sql: string, params: unknown[] = []) => {
-            if (sql.includes('SELECT delivery_status')) {
-              return [{ delivery_status: row.deliveryStatus }]
+        execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes('SELECT delivery_status')) {
+            return [{ delivery_status: row.deliveryStatus }]
+          }
+          if (sql.includes("SET delivery_status = 'pending'")) {
+            const [claimToken, expiresAtIso, , , , , nowIso] = params as string[]
+            const meta = row.channelMetadata ?? {}
+            const currentExpiry = typeof meta.deliveryClaimExpiresAt === 'string'
+              ? meta.deliveryClaimExpiresAt
+              : null
+            const canClaim =
+              (row.deliveryStatus === 'pending' || row.deliveryStatus === 'failed') &&
+              (currentExpiry === null || currentExpiry <= nowIso)
+            if (!canClaim) return []
+            row.deliveryStatus = 'pending'
+            row.channelMetadata = {
+              ...meta,
+              deliveryClaimToken: claimToken,
+              deliveryClaimExpiresAt: expiresAtIso,
             }
-            if (sql.includes("SET delivery_status = 'pending'")) {
-              const [claimToken, expiresAtIso, , , , , nowIso] = params as string[]
-              const meta = row.channelMetadata ?? {}
-              const currentExpiry = typeof meta.deliveryClaimExpiresAt === 'string'
-                ? meta.deliveryClaimExpiresAt
-                : null
-              const canClaim =
-                (row.deliveryStatus === 'pending' || row.deliveryStatus === 'failed') &&
-                (currentExpiry === null || currentExpiry <= nowIso)
-              if (!canClaim) return []
-              row.deliveryStatus = 'pending'
-              row.channelMetadata = {
-                ...meta,
-                deliveryClaimToken: claimToken,
-                deliveryClaimExpiresAt: expiresAtIso,
-              }
-              return [{ id: row.id }]
-            }
-            if (sql.includes("SET delivery_status = 'failed'")) {
-              const [metadataJson, , , , , claimToken, , nullClaimCheck, nowIso] = params as Array<string | null>
-              if (lockDeliveredStatuses.includes(row.deliveryStatus)) return []
-              const meta = row.channelMetadata ?? {}
-              const storedToken = typeof meta.deliveryClaimToken === 'string' ? meta.deliveryClaimToken : null
-              const currentExpiry = typeof meta.deliveryClaimExpiresAt === 'string'
-                ? meta.deliveryClaimExpiresAt
-                : null
-              const matches =
-                (claimToken !== null && storedToken === claimToken) ||
-                (nullClaimCheck === null && (currentExpiry === null || currentExpiry <= (nowIso ?? '')))
-              if (!matches) return []
-              row.deliveryStatus = 'failed'
-              row.channelMetadata = JSON.parse(metadataJson ?? '{}') as Record<string, unknown>
-              return [{ id: row.id }]
-            }
-            return []
-          }),
+            return [{ id: row.id }]
+          }
+          if (sql.includes("SET delivery_status = 'failed'")) {
+            const [metadataJson, , , , , claimToken, , nullClaimCheck, nowIso] = params as Array<string | null>
+            if (lockDeliveredStatuses.includes(row.deliveryStatus)) return []
+            const meta = row.channelMetadata ?? {}
+            const storedToken = typeof meta.deliveryClaimToken === 'string' ? meta.deliveryClaimToken : null
+            const currentExpiry = typeof meta.deliveryClaimExpiresAt === 'string'
+              ? meta.deliveryClaimExpiresAt
+              : null
+            const matches =
+              (claimToken !== null && storedToken === claimToken) ||
+              (nullClaimCheck === null && (currentExpiry === null || currentExpiry <= (nowIso ?? '')))
+            if (!matches) return []
+            row.deliveryStatus = 'failed'
+            row.channelMetadata = JSON.parse(metadataJson ?? '{}') as Record<string, unknown>
+            return [{ id: row.id }]
+          }
+          return []
         }),
       }
       em.fork = () => makeEm()

@@ -1118,6 +1118,15 @@ async function adoptMatchingOutboundPlaceholder(
       messageThreadId: args.messageThreadId,
       err: error,
     })
+    try {
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.inbound_placeholder_adoption_failed',
+        attributes: { channelId: args.channelId, messageThreadId: args.messageThreadId },
+      })
+    } catch (telemetryErr) {
+      logger.warn('could not report placeholder adoption failure to telemetry', { err: telemetryErr })
+    }
     return null
   }
   const conversation = await findOneWithDecryption(
@@ -1245,6 +1254,15 @@ async function findInFlightOutboundEcho(
     return null
   } catch (err) {
     logger.warn('in-flight outbound echo lookup failed, continuing', { err })
+    try {
+      reportTelemetryError(err, {
+        module: 'communication_channels',
+        code: 'communication_channels.inbound_echo_lookup_failed',
+        attributes: { channelId: input.channelId, messageThreadId },
+      })
+    } catch (telemetryErr) {
+      logger.warn('could not report in-flight echo lookup failure to telemetry', { err: telemetryErr })
+    }
     return null
   }
 }

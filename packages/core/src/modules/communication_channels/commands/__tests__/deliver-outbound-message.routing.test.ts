@@ -75,6 +75,7 @@ type TestEntityManager = {
   begin(): Promise<void>
   commit(): Promise<void>
   rollback(): Promise<void>
+  execute(sql: string, params?: unknown[]): Promise<unknown[]>
   getConnection(): { execute(sql: string, params?: unknown[]): Promise<unknown[]> }
 }
 
@@ -207,6 +208,9 @@ function makeFixture(options: {
     begin: jest.fn(async () => undefined),
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
+    execute: jest.fn(async (sql: string) =>
+      sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: link.id }],
+    ),
     getConnection: () => ({
       execute: jest.fn(async (sql: string) =>
         sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: link.id }],
