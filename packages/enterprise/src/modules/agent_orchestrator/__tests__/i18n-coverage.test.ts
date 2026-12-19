@@ -112,10 +112,10 @@ describe('agent_orchestrator locale coverage', () => {
   // models.dev source names, and words spelled the same in the locale
   // (pl "Model"/"Agent", de "Median"/"KPIs"/"Standard", es "Total").
   const UNTRANSLATED_CEILING: Record<Exclude<Locale, 'en'>, number> = {
-    pl: 75,
-    de: 92,
-    es: 56,
-    ko: 95,
+    pl: 68,
+    de: 85,
+    es: 49,
+    ko: 85,
   }
 
   it.each(Object.keys(UNTRANSLATED_CEILING) as Exclude<Locale, 'en'>[])(
@@ -136,6 +136,7 @@ describe('agent_orchestrator locale coverage', () => {
   const REPORTED_KEYS = [
     'agent_orchestrator.agentDetail.activity.facetAll',
     'agent_orchestrator.agentDetail.evaluation.section.runs',
+    'agent_orchestrator.agentDetail.evaluation.summary.points',
     'agent_orchestrator.agentDetail.tabs.overview',
     'agent_orchestrator.agentDetail.tabs.activity',
     'agent_orchestrator.agentDetail.tabs.evaluation',
@@ -143,6 +144,8 @@ describe('agent_orchestrator locale coverage', () => {
     'agent_orchestrator.agentDetail.runVolume.title',
     'agent_orchestrator.agentDetail.attention.title',
     'agent_orchestrator.agentDetail.attention.clear',
+    'agent_orchestrator.agentDetail.tokens.in',
+    'agent_orchestrator.agentDetail.tokens.out',
     'agent_orchestrator.agentDetail.tokens.title',
     'agent_orchestrator.agentDetail.tokens.runtimeTitle',
     'agent_orchestrator.agentDetail.tokens.none',
@@ -151,6 +154,10 @@ describe('agent_orchestrator locale coverage', () => {
     'agent_orchestrator.errors.no_provider_configured',
     'agent_orchestrator.evalCases.actions.edit',
     'agent_orchestrator.evalCases.actions.save',
+    'agent_orchestrator.playground.eval.fail',
+    'agent_orchestrator.playground.eval.pass',
+    'agent_orchestrator.playground.eval.severity.gate',
+    'agent_orchestrator.playground.eval.severity.warn',
     'agent_orchestrator.workInbox.disposition.title',
   ]
 

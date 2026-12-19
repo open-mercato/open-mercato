@@ -1064,4 +1064,129 @@ describe('cart.promotions.apply schedule window enforcement (#7879)', () => {
     expect(seededApplications.map((row) => row.promotionId)).toEqual(['promo-live'])
     expect(releaseCode).not.toHaveBeenCalled()
   })
+
+  it('treats exact startsAt/endsAt boundary timestamps as inclusive, supports ISO strings, and fails closed on invalid dates', async () => {
+    const fixedNow = new Date('2026-06-15T12:00:00.000Z')
+    jest.useFakeTimers({ now: fixedNow })
+    try {
+      const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+
+      // Exact inclusive boundary (startsAt === now === endsAt) using ISO string timestamps -> allowed
+      seededCarts = [makeCartFixture()]
+      seededApplications = []
+      seededReservations = []
+      seededRules = [
+        { id: 'rule-exact', promotionId: 'promo-exact', ruleType: 'code', config: { codeId: 'code-exact' }, tenantId: TENANT_ID, organizationId: ORG_ID },
+      ]
+      seededPromotions = [
+        {
+          id: 'promo-exact',
+          active: true,
+          deletedAt: null,
+          startsAt: fixedNow.toISOString(),
+          endsAt: fixedNow.toISOString(),
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+        },
+      ]
+      const reserveExact = jest.fn(async () => {
+        seededReservations.push({
+          id: 'res-exact',
+          codeId: 'code-exact',
+          cartId: 'cart-1',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          expiresAt: new Date(fixedNow.getTime() + 60_000),
+        })
+        return { codeId: 'code-exact', type: 'static' as const, expiresAt: new Date(fixedNow.getTime() + 60_000) }
+      })
+      const ctxExact = makeCtx({
+        em: makeEm(),
+        promotionsService: { reserveCode: reserveExact, releaseCode: jest.fn(async () => undefined), extendReservation: jest.fn(async () => undefined) },
+        evaluate: jest.fn(async () => ({ appliedPromotions: [] })),
+      })
+      await handler!.execute({ cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, codeString: 'EXACT' }, ctxExact)
+      expect(seededApplications.map((row) => row.promotionId)).toEqual(['promo-exact'])
+
+      // Unparseable (NaN) endsAt fails closed -> 409
+      seededApplications = []
+      seededReservations = []
+      seededRules = [
+        { id: 'rule-bad', promotionId: 'promo-bad', ruleType: 'code', config: { codeId: 'code-bad' }, tenantId: TENANT_ID, organizationId: ORG_ID },
+      ]
+      seededPromotions = [
+        {
+          id: 'promo-bad',
+          active: true,
+          deletedAt: null,
+          startsAt: null,
+          endsAt: 'not-a-valid-date',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+        },
+      ]
+      const releaseBad = jest.fn(async () => undefined)
+      const ctxBad = makeCtx({
+        em: makeEm(),
+        promotionsService: {
+          reserveCode: jest.fn(async () => ({ codeId: 'code-bad', type: 'static' as const, expiresAt: new Date(fixedNow.getTime() + 60_000) })),
+          releaseCode: releaseBad,
+          extendReservation: jest.fn(async () => undefined),
+        },
+        evaluate: jest.fn(async () => ({ appliedPromotions: [] })),
+      })
+      await expect(
+        handler!.execute({ cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, codeString: 'BADDATE' }, ctxBad),
+      ).rejects.toMatchObject({ status: 409, body: expect.objectContaining({ code: 'code_reservation_unavailable' }) })
+      expect(releaseBad).toHaveBeenCalledWith('code-bad', 'cart-1')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('does not release a reservation the cart already held before a rejected expired-promotion apply', async () => {
+    seededCarts = [makeCartFixture()]
+    seededApplications = []
+    seededReservations = [
+      {
+        id: 'res-held',
+        codeId: 'code-held',
+        cartId: 'cart-1',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    ]
+    seededRules = [
+      { id: 'rule-held', promotionId: 'promo-held-exp', ruleType: 'code', config: { codeId: 'code-held' }, tenantId: TENANT_ID, organizationId: ORG_ID },
+    ]
+    seededPromotions = [
+      {
+        id: 'promo-held-exp',
+        active: true,
+        deletedAt: null,
+        startsAt: new Date(Date.now() - 48 * 60 * 60 * 1000),
+        endsAt: new Date(Date.now() - 60 * 60 * 1000),
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      },
+    ]
+
+    const handler = commandRegistry.get<CartPromotionsApplyInput, CartPromotionsCommandResult>('cart.promotions.apply')
+    const releaseCode = jest.fn(async () => undefined)
+    const ctx = makeCtx({
+      em: makeEm(),
+      promotionsService: {
+        reserveCode: jest.fn(async () => ({ codeId: 'code-held', type: 'static' as const, expiresAt: new Date(Date.now() + 60_000) })),
+        releaseCode,
+        extendReservation: jest.fn(async () => undefined),
+      },
+      evaluate: jest.fn(async () => ({ appliedPromotions: [] })),
+    })
+
+    await expect(
+      handler!.execute({ cartId: 'cart-1', tenantId: TENANT_ID, organizationId: ORG_ID, codeString: 'HELDEXP' }, ctx),
+    ).rejects.toMatchObject({ status: 409, body: expect.objectContaining({ code: 'code_reservation_unavailable' }) })
+    expect(releaseCode).not.toHaveBeenCalled()
+  })
 })

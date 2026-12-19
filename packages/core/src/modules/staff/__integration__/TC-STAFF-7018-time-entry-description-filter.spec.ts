@@ -49,7 +49,7 @@ async function queryEntries(request: APIRequestContext, token: string, projectId
 }
 
 test.describe('TC-STAFF-7018: time-entries description contains filter', () => {
-  test('respects short words and infix substrings in API and entries list UI', async ({ page, request }) => {
+  test('respects short words and infix substrings in API and entries list UI', async ({ page, context, request, baseURL }) => {
     const stamp = String(Date.now()).slice(-8)
     const token = await getAuthToken(request, 'admin')
     const entryDate = new Date().toISOString().slice(0, 10)
@@ -60,6 +60,7 @@ test.describe('TC-STAFF-7018: time-entries description contains filter', () => {
     let projectId: string | null = null
     let selfMember: { id: string; created: boolean } | null = null
     const entryIds: string[] = []
+    let origin: string | null = null
 
     try {
       selfMember = await ensureSelfStaffMemberId(request, token, `QA7018 Member ${stamp}`)
@@ -120,6 +121,7 @@ test.describe('TC-STAFF-7018: time-entries description contains filter', () => {
 
       // UI verification: mirror the exact user flow from #7018 on `/backend/staff/time-tracking/entries`.
       await login(page, 'admin')
+      origin = baseURL ?? new URL(page.url()).origin
       await page.goto(`${ENTRIES_PAGE}?ids=${entryIds.join(',')}`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(triageNotes)).toBeVisible({ timeout: 15_000 })
       await expect(page.getByText(sprintNotes)).toBeVisible()
@@ -132,16 +134,36 @@ test.describe('TC-STAFF-7018: time-entries description contains filter', () => {
         await page.getByRole('button', { name: /^Apply$/i }).last().click()
       }
 
-      // Infix substring "riage" finds only "Bug triage meeting".
-      await applyDescriptionFilter(`riage meeting ${stamp}`)
+      // Bare infix substring "riage" finds only "Bug triage meeting".
+      await applyDescriptionFilter('riage')
       await expect(page.getByText(triageNotes)).toBeVisible({ timeout: 10_000 })
       await expect(page.getByText(sprintNotes)).toHaveCount(0)
 
-      // Short word "QA" is not ignored: "QA meeting" returns neither entry.
-      await applyDescriptionFilter(`QA meeting ${stamp}`)
+      // Prefix substring "tria" also finds only "Bug triage meeting".
+      await applyDescriptionFilter('tria')
+      await expect(page.getByText(triageNotes)).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByText(sprintNotes)).toHaveCount(0)
+
+      // Short words "QA" and "UX" are not ignored.
+      await applyDescriptionFilter('Bug UX triage meeting')
+      await expect(page.getByText(triageNotes)).toHaveCount(0, { timeout: 10_000 })
+      await expect(page.getByText(sprintNotes)).toHaveCount(0)
+
+      // Polish UI check ("Opis zawiera") with short-word phrase "QA meeting" and infix "riage".
+      await context.addCookies([{ name: 'locale', value: 'pl', url: origin }])
+      await page.goto(`${ENTRIES_PAGE}?ids=${entryIds.join(',')}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText(triageNotes)).toBeVisible({ timeout: 15_000 })
+      await page.getByRole('button', { name: /^Filtry/i }).click()
+      const plInput = page.getByRole('textbox', { name: /Opis zawiera/i })
+      await expect(plInput).toBeVisible({ timeout: 10_000 })
+      await plInput.fill('QA meeting')
+      await page.getByRole('button', { name: /^Zastosuj$/i }).last().click()
       await expect(page.getByText(triageNotes)).toHaveCount(0, { timeout: 10_000 })
       await expect(page.getByText(sprintNotes)).toHaveCount(0)
     } finally {
+      if (origin) {
+        await context.addCookies([{ name: 'locale', value: 'en', url: origin }]).catch(() => {})
+      }
       for (const entryId of entryIds) {
         await apiRequest(request, 'DELETE', `${ENTRIES_PATH}?id=${encodeURIComponent(entryId)}`, { token }).catch(() => {})
       }

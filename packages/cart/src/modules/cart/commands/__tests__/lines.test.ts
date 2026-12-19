@@ -2548,24 +2548,63 @@ describe('simple product default-variant resolution (#7709) and gross-mode total
     expect(seededCartLines[0].quantity).toBe('3')
   })
 
-  it('does not auto-select a variant for configurable or multi-variant products without variantId (#7709)', async () => {
+  it('does not auto-select a variant for configurable, undefined-type, or multi-variant products without variantId (#7709)', async () => {
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+
+    // Case 1: simple product with 2 active variants -> no auto-select
     seededProducts = [makeProductFixture({ productType: 'simple', isConfigurable: false })]
     seededVariants = [
       { id: 'v-1', product: 'product-1', sku: 'S-1', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, isActive: true },
       { id: 'v-2', product: 'product-1', sku: 'S-2', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, isActive: true },
     ]
-    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
-    const em = makeEm()
-
-    const outcome = await handler.execute(
+    const multiOutcome = await handler.execute(
       { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 1, addedByActorType: 'buyer' },
-      makeCtx({ em }),
+      makeCtx({ em: makeEm() }),
     )
-    expect(outcome.status).toBe('added')
+    expect(multiOutcome.status).toBe('added')
     expect(seededCartLines[0].variantId).toBeNull()
+
+    // Case 2: configurable product with 1 active variant -> no auto-select
+    resetFixtures()
+    seededProducts = [makeProductFixture({ productType: 'configurable', isConfigurable: true })]
+    seededVariants = [
+      { id: 'v-only', product: 'product-1', sku: 'C-1', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, isActive: true },
+    ]
+    const cfgOutcome = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 1, addedByActorType: 'buyer' },
+      makeCtx({ em: makeEm() }),
+    )
+    expect(cfgOutcome.status).toBe('added')
+    expect(seededCartLines[0].variantId).toBeNull()
+
+    // Case 3: simple product with 1 active + 1 inactive/deleted variant -> resolves the 1 active variant
+    resetFixtures()
+    seededProducts = [makeProductFixture({ productType: 'simple', isConfigurable: false })]
+    seededVariants = [
+      { id: 'v-active', product: 'product-1', sku: 'A-1', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, isActive: true },
+      { id: 'v-inactive', product: 'product-1', sku: 'I-1', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, isActive: false },
+      { id: 'v-deleted', product: 'product-1', sku: 'D-1', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: new Date(), isActive: true },
+    ]
+    seededPriceRows = [
+      {
+        id: 'price-row-active',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        product: { id: 'product-1' },
+        variant: { id: 'v-active' },
+        minQuantity: 1,
+        maxQuantity: null,
+      },
+    ]
+    const activeOnlyOutcome = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 1, addedByActorType: 'buyer' },
+      makeCtx({ em: makeEm() }),
+    )
+    expect(activeOnlyOutcome.status).toBe('added')
+    expect(seededCartLines[0].variantId).toBe('v-active')
   })
 
-  it('resolves the sole active variant in cart.lines.bulkAdd for simple products without variantId (#7709)', async () => {
+  it('resolves the sole active variant in cart.lines.bulkAdd and merges omitted + explicit entries in the same batch (#7709)', async () => {
     seededProducts = [makeProductFixture({ productType: 'simple', isConfigurable: false })]
     seededVariants = [
       {
@@ -2578,6 +2617,16 @@ describe('simple product default-variant resolution (#7709) and gross-mode total
         deletedAt: null,
         isActive: true,
         isDefault: true,
+      },
+      {
+        id: 'variant-bulk-inactive',
+        product: 'product-1',
+        sku: 'BULK-OFF',
+        name: 'Inactive',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        deletedAt: null,
+        isActive: false,
       },
     ]
     seededPriceRows = [
@@ -2599,44 +2648,58 @@ describe('simple product default-variant resolution (#7709) and gross-mode total
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         cartId: CART_ID,
-        lines: [{ productId: 'product-1', quantity: 2 }],
+        lines: [
+          { productId: 'product-1', quantity: 2 },
+          { productId: 'product-1', variantId: 'variant-bulk-default', quantity: 1 },
+        ],
         addedByActorType: 'buyer',
       },
       makeCtx({ em }),
     )
-    expect(result.addedCount).toBe(1)
+    expect(result.addedCount).toBe(2)
     expect(result.rejectedCount).toBe(0)
     expect(seededCartLines).toHaveLength(1)
     expect(seededCartLines[0].variantId).toBe('variant-bulk-default')
+    expect(seededCartLines[0].quantity).toBe('3')
   })
 
-  it('computes exact 40.00 gross and 32.5203 net on 2 x $20.00 gross (23% VAT) in cart.lines.add (#7710)', async () => {
+  it('computes exact 40.00 gross and 32.5203 net on 2 x $20.00 gross (23% VAT) in cart.lines.add and same-tier cart.lines.update (#7710)', async () => {
     seededCarts = [makeCartFixture({ taxMode: 'gross', currencyCode: 'USD' })]
+    seededPriceRows = [{ id: 'price-row-1', tenantId: TENANT_ID, organizationId: ORG_ID, minQuantity: 1, maxQuantity: 9 }]
     const realSalesCalc = new DefaultSalesCalculationService()
-    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const addHandler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const updateHandler = getHandler<CartLinesUpdateInput, CartLinesUpdateOutcome>('cart.lines.update')
+    const resolveLinePrice = jest.fn(async () =>
+      makeResolvedLinePrice({
+        amountNet: 16.2602,
+        amountNetExact: '16.2602',
+        amountGross: 20,
+        amountGrossExact: '20',
+        taxRatePercent: 23,
+      }),
+    )
     const em = makeEm()
     const ctx = makeCtx({
       em,
-      catalogBuyerPricingService: {
-        resolveLinePrice: jest.fn(async () =>
-          makeResolvedLinePrice({
-            amountNet: 16.2602,
-            amountNetExact: '16.2602',
-            amountGross: 20,
-            amountGrossExact: '20',
-            taxRatePercent: 23,
-          }),
-        ),
-      },
+      catalogBuyerPricingService: { resolveLinePrice },
       salesCalculationService: realSalesCalc,
     })
 
-    const outcome = await handler.execute(
-      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 2, addedByActorType: 'buyer' },
+    const outcome = await addHandler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 1, addedByActorType: 'buyer' },
       ctx,
     )
-
     expect(outcome.status).toBe('added')
+    expect(seededCartLines[0].lineTotals).toMatchObject({ grossAmount: 20 })
+
+    // Same-tier update 1 -> 2 must refresh BOTH lineTotals and cart.totals without re-calling pricing service
+    resolveLinePrice.mockClear()
+    const updated = await updateHandler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, lineId: seededCartLines[0].id, quantity: 2 },
+      ctx,
+    )
+    expect(updated.status).toBe('updated')
+    expect(resolveLinePrice).not.toHaveBeenCalled()
     expect(seededCartLines[0].lineTotals).toMatchObject({
       grossAmount: 40,
       netAmount: 32.5203,
@@ -2647,6 +2710,47 @@ describe('simple product default-variant resolution (#7709) and gross-mode total
       grandTotalGrossAmount: 40,
       subtotalNetAmount: 32.5203,
       grandTotalNetAmount: 32.5203,
+    })
+  })
+
+  it('preserves net-basis unitPriceOverride on a gross-mode cart (#7710)', async () => {
+    seededCarts = [makeCartFixture({ channel: 'pay_link', taxMode: 'gross', currencyCode: 'USD' })]
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const addHandler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const em = makeEm()
+    const ctx = makeCtx({
+      em,
+      systemActor: true,
+      catalogBuyerPricingService: {
+        resolveLinePrice: jest.fn(async () => makeResolvedLinePrice({ taxRatePercent: 23 })),
+      },
+      salesCalculationService: realSalesCalc,
+    })
+
+    const outcome = await addHandler.execute(
+      {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        cartId: CART_ID,
+        productId: 'product-1',
+        quantity: 2,
+        addedByActorType: 'system',
+        unitPriceOverride: {
+          amount: restoreMoney({ amount: '15.00', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
+          basis: 'net',
+        },
+      },
+      ctx,
+    )
+    expect(outcome.status).toBe('added')
+    expect(seededCartLines[0].lineTotals).toMatchObject({
+      netAmount: 30,
+      grossAmount: 36.9,
+      taxAmount: 6.9,
+    })
+    expect(seededCarts[0].totals).toMatchObject({
+      grandTotalNetAmount: 30,
+      grandTotalGrossAmount: 36.9,
     })
   })
 })

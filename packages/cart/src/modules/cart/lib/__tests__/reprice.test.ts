@@ -546,5 +546,24 @@ describe('buildRecomputeCartTotalsPhase', () => {
     expect(grossSnap.unitPriceNet).toBeNull()
     expect(grossSnap.unitPriceNetExact).toBeNull()
     expect(grossSnap.unitPriceGrossExact).toBe('20')
+
+    // Fallback when unitPriceGross is null on a gross-mode cart: preserves unitPriceNet
+    const netOnlyLine = makeLine({ unitPriceNet: '16.2602', unitPriceGross: null, taxRate: '23' })
+    const fallbackSnap = toCartTotalsLineSnapshot(netOnlyLine, 'USD', 'gross')
+    expect(fallbackSnap.unitPriceNet).toBe(16.2602)
+    expect(fallbackSnap.unitPriceNetExact).toBe('16.2602')
+    expect(fallbackSnap.unitPriceGross).toBeNull()
+
+    // Net-basis unitPriceOverride on a gross-mode cart keeps unitPriceNetExact authoritative
+    const netOverrideLine = makeLine({
+      unitPriceNet: '15.00',
+      unitPriceGross: '18.45',
+      taxRate: '23',
+      unitPriceOverride: { amount: '15.00', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'net',
+    })
+    const overrideSnap = toCartTotalsLineSnapshot(netOverrideLine, 'USD', 'gross')
+    expect(overrideSnap.unitPriceNetExact).toBe('15.00')
+    expect(overrideSnap.unitPriceGrossExact).toBeNull()
   })
 })

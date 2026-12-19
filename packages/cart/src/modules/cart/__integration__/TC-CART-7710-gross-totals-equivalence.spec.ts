@@ -3,6 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   CART_LINES_PATH,
+  cartLinePath,
   cartStorefrontRequest,
   cleanupCartProductFixture,
   cleanupCartStorefrontFixture,
@@ -47,11 +48,22 @@ test.describe('TC-CART-7710: gross-mode cart totals match backoffice order witho
       const addLine = await cartStorefrontRequest(store.hostname, CART_LINES_PATH, {
         method: 'POST',
         cartToken: cart.token,
-        body: { productId: product.productId, quantity: '2' },
+        body: { productId: product.productId, quantity: '1' },
       });
       expect(addLine.status, addLine.text).toBe(201);
+      const initialEnvelope = addLine.body as { cart: { lines: Array<{ id: string }> } };
+      const lineId = initialEnvelope.cart.lines[0]?.id;
+      expect(lineId).toBeTruthy();
 
-      const envelope = addLine.body as {
+      // Same-tier update 1 -> 2 must refresh BOTH lineTotals and cart.totals to 40.00 / 32.5203.
+      const patchLine = await cartStorefrontRequest(store.hostname, cartLinePath(lineId), {
+        method: 'PATCH',
+        cartToken: cart.token,
+        body: { quantity: '2' },
+      });
+      expect(patchLine.status, patchLine.text).toBe(200);
+
+      const envelope = patchLine.body as {
         cart: {
           lines: Array<{
             productId: string;

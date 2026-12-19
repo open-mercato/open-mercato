@@ -4,6 +4,7 @@ import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/s
 import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   clearSearchFieldPolicyCache,
+  isPlaintextBypassField,
   resolveEntitySearchFieldPolicy,
 } from '@open-mercato/shared/lib/search/fieldPolicy'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
@@ -163,6 +164,7 @@ describe('Phase 1 plaintext enum/literal bypass and long-text tokenization (#118
   test('bypasses search_tokens declaratively for staff:staff_time_entry notes literalSearchFields with flag off (#7018)', () => {
     const entity = 'staff:staff_time_entry'
     const rt = makeRuntime(entity, new Set())
+    expect(isPlaintextBypassField(rt.fieldPolicy, 'notes')).toBe(true)
 
     for (const pattern of ['%QA meeting%', '%Bug UX triage meeting%', '%riage%', '%tria%']) {
       const compiled = hybrid.applyColumnFilter(

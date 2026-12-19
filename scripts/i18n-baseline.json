@@ -1403,7 +1403,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 58,
+        "count": 51,
         "identical": [
           "agent_orchestrator.agentDetail.fields.model",
           "agent_orchestrator.agentDetail.title",
@@ -1449,9 +1449,6 @@
           "agent_orchestrator.traces.window.24h"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.evaluation.summary.points",
-          "agent_orchestrator.agentDetail.tokens.in",
-          "agent_orchestrator.agentDetail.tokens.out",
           "agent_orchestrator.agents.filter.auto",
           "agent_orchestrator.agents.list.autonomy.auto",
           "agent_orchestrator.evalRuns.detail.valueNull",
@@ -1459,10 +1456,6 @@
           "agent_orchestrator.overview.stuck.col.id",
           "agent_orchestrator.overview.stuck.col.sla",
           "agent_orchestrator.playground.connections.mcp",
-          "agent_orchestrator.playground.eval.fail",
-          "agent_orchestrator.playground.eval.pass",
-          "agent_orchestrator.playground.eval.severity.gate",
-          "agent_orchestrator.playground.eval.severity.warn",
           "agent_orchestrator.traces.eval.none",
           "agent_orchestrator.traces.window.7d"
         ],
@@ -4007,7 +4000,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 44,
+        "count": 37,
         "identical": [
           "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
@@ -4033,9 +4026,6 @@
           "agent_orchestrator.traces.window.30d"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.evaluation.summary.points",
-          "agent_orchestrator.agentDetail.tokens.in",
-          "agent_orchestrator.agentDetail.tokens.out",
           "agent_orchestrator.agents.filter.auto",
           "agent_orchestrator.agents.list.autonomy.auto",
           "agent_orchestrator.evalAssertions.scorer.cost",
@@ -4049,10 +4039,6 @@
           "agent_orchestrator.overview.stuck.col.id",
           "agent_orchestrator.overview.stuck.col.sla",
           "agent_orchestrator.playground.connections.mcp",
-          "agent_orchestrator.playground.eval.fail",
-          "agent_orchestrator.playground.eval.pass",
-          "agent_orchestrator.playground.eval.severity.gate",
-          "agent_orchestrator.playground.eval.severity.warn",
           "agent_orchestrator.traces.eval.none",
           "agent_orchestrator.traces.window.7d"
         ],
@@ -8761,7 +8747,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 75,
+        "count": 68,
         "identical": [
           "agent_orchestrator.agentDetail.config.governance",
           "agent_orchestrator.agentDetail.title",
@@ -8813,9 +8799,6 @@
           "agent_orchestrator.traces.window.30d"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.evaluation.summary.points",
-          "agent_orchestrator.agentDetail.tokens.in",
-          "agent_orchestrator.agentDetail.tokens.out",
           "agent_orchestrator.agents.filter.auto",
           "agent_orchestrator.agents.list.autonomy.auto",
           "agent_orchestrator.agents.list.col.tags",
@@ -8833,10 +8816,6 @@
           "agent_orchestrator.overview.stuck.col.id",
           "agent_orchestrator.overview.stuck.col.sla",
           "agent_orchestrator.playground.connections.mcp",
-          "agent_orchestrator.playground.eval.fail",
-          "agent_orchestrator.playground.eval.pass",
-          "agent_orchestrator.playground.eval.severity.gate",
-          "agent_orchestrator.playground.eval.severity.warn",
           "agent_orchestrator.processDefinitions.form.name",
           "agent_orchestrator.traces.eval.none",
           "agent_orchestrator.traces.window.7d"
@@ -12506,7 +12485,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 84,
+        "count": 74,
         "identical": [
           "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
@@ -12520,10 +12499,6 @@
           "agent_orchestrator.proposal.options.rank"
         ],
         "short": [
-          "agent_orchestrator.agentDetail.evaluation.summary.points",
-          "agent_orchestrator.agentDetail.tokens.in",
-          "agent_orchestrator.agentDetail.tokens.out",
-          "agent_orchestrator.agents.filter.all",
           "agent_orchestrator.agents.filter.auto",
           "agent_orchestrator.agents.list.actions.view",
           "agent_orchestrator.agents.list.autonomy.auto",
@@ -12544,7 +12519,6 @@
           "agent_orchestrator.evalAssertions.scorer.cost",
           "agent_orchestrator.evalAssertions.severity.gate",
           "agent_orchestrator.evalAssertions.severity.warn",
-          "agent_orchestrator.evalCases.tab.all",
           "agent_orchestrator.evalRuns.detail.cost",
           "agent_orchestrator.evalRuns.detail.valueNull",
           "agent_orchestrator.evalRuns.severity.gate",
@@ -12561,12 +12535,7 @@
           "agent_orchestrator.overview.trust.col.runs",
           "agent_orchestrator.overview.window.now",
           "agent_orchestrator.playground.connections.mcp",
-          "agent_orchestrator.playground.eval.fail",
-          "agent_orchestrator.playground.eval.pass",
-          "agent_orchestrator.playground.eval.severity.gate",
-          "agent_orchestrator.playground.eval.severity.warn",
           "agent_orchestrator.process.back",
-          "agent_orchestrator.process.facet.all",
           "agent_orchestrator.process.list.col.age",
           "agent_orchestrator.process.list.col.type",
           "agent_orchestrator.processDefinitions.api.copyCurl",

@@ -273,12 +273,11 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
       const evaluationNow = new Date()
       const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope, evaluationNow)
       if (promotionIds.length === 0) {
-        // The code itself is valid (reservation succeeded) but no active promotion's rule
-        // tree references it — a data/authoring gap, not a buyer error. Release the
-        // reservation just taken rather than leak one for a code that can never produce a
-        // discount, and report the same uniform 409 (documented judgment call, Step 7.2 —
-        // neither the spec nor SPEC-055 names this specific edge case). The release runs in
-        // the catch below, which never releases a code the cart held before this call.
+        // The code itself is valid (reservation succeeded) but no active, in-window
+        // promotion's rule tree references it (either unlinked or outside startsAt/endsAt).
+        // Release the reservation just taken rather than leak one for a code that cannot
+        // produce a discount, and report the same uniform 409. The release runs in the
+        // catch below, which never releases a code the cart held before this call.
         throw codeReservationUnavailableError()
       }
 

@@ -1492,6 +1492,20 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           })
           cart.lastPriceChangeAt = now
         }
+      } else {
+        line.lineTotals = await computeLineTotals(ctx.container, cart, {
+          productId: line.productId,
+          variantId: line.variantId ?? null,
+          name: line.name,
+          quantity: finalQuantity,
+          unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
+          unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
+          unitPriceNetExact: line.unitPriceNet ?? null,
+          unitPriceGrossExact: line.unitPriceGross ?? null,
+          amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
+          taxRate: line.taxRate != null ? Number(line.taxRate) : null,
+          configuration: line.configuration ?? null,
+        })
       }
     }
     // Step 8.2 (QA F12) — this command previously closed with a single bare `em.flush()`
@@ -1787,7 +1801,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
       }
     }
 
-    const resolvedVariantIds = input.lines.map((entry) => entry.variantId ?? soleVariantByProductId.get(entry.productId)?.id ?? null)
+    const resolvedVariantIds = input.lines.map((entry) => entry.variantId || soleVariantByProductId.get(entry.productId)?.id || null)
     const variantIds = Array.from(new Set(resolvedVariantIds.filter((id): id is string => !!id)))
 
     const visibilityRefs: CartVisibilityLineRef[] = input.lines.map((entry, index) => ({
