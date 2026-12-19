@@ -160,19 +160,21 @@ export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange
     }
   }, [ariaLabelledBy, container, id])
 
+  const trimmedParseError = parseError?.trim() || null
+
   return (
     <div
       ref={setContainer}
       data-testid="mdx-editor-container"
       className="w-full overflow-hidden rounded-md border border-input bg-background"
     >
-      {parseError ? (
+      {trimmedParseError ? (
         <div
           role="alert"
           data-testid="mdx-parse-error-banner"
           className="border-b border-status-error-border bg-status-error-bg px-3 py-2 text-xs text-status-error-text space-y-1"
         >
-          <p>{parseError.trimEnd().endsWith('.') ? parseError.trimEnd() : `${parseError.trimEnd()}.`}</p>
+          <p>{trimmedParseError.endsWith('.') ? trimmedParseError : `${trimmedParseError}.`}</p>
           <p>
             {t(
               'ui.forms.markdown.parseError.recovery',

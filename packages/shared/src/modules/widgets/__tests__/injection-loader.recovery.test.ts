@@ -3,22 +3,32 @@
  */
 
 import type { ModuleInjectionWidgetEntry } from '../../registry'
-import type { InjectionWidgetModule } from '../injection'
+import type { InjectionDataWidgetModule, InjectionWidgetModule } from '../injection'
 import {
   invalidateInjectionWidgetCache,
+  loadInjectionDataWidgetsForSpot,
   loadInjectionWidgetsForSpot,
   registerCoreInjectionTables,
   registerCoreInjectionWidgets,
   registerEnabledModuleIds,
 } from '../injection-loader'
 
-function makeWidgetModule(id: string): InjectionWidgetModule<any, any> {
+function makeWidgetModule(id: string): InjectionWidgetModule<unknown, unknown> {
   return {
     metadata: {
       id,
       title: id,
     },
     Widget: () => null,
+  }
+}
+
+function makeDataWidgetModule(id: string): InjectionDataWidgetModule {
+  return {
+    metadata: {
+      id,
+    },
+    columns: [],
   }
 }
 
@@ -143,7 +153,7 @@ describe('injection widget loader transient failure recovery (#11112)', () => {
 
   it('leaves a new registration and its cache entry intact when an older in-flight load rejects', async () => {
     let rejectOlder!: (reason?: unknown) => void
-    const olderLoader = jest.fn(() => new Promise<InjectionWidgetModule<any, any>>((_, reject) => { rejectOlder = reject }))
+    const olderLoader = jest.fn(() => new Promise<ReturnType<typeof makeWidgetModule>>((_, reject) => { rejectOlder = reject }))
     const freshLoader = jest.fn().mockResolvedValue(makeWidgetModule('example.reregistered'))
 
     registerCoreInjectionWidgets([
@@ -192,5 +202,34 @@ describe('injection widget loader transient failure recovery (#11112)', () => {
     await expect(loadInjectionWidgetsForSpot('crud-form:demo:broken')).resolves.toEqual([])
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(brokenLoader).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers data widgets via loadInjectionDataWidgetsForSpot after a transient failure', async () => {
+    const flakyDataLoader = jest.fn()
+      .mockRejectedValueOnce(new Error('transient data widget error'))
+      .mockResolvedValueOnce(makeDataWidgetModule('example.data.flaky'))
+
+    registerCoreInjectionWidgets([
+      {
+        moduleId: 'example',
+        key: 'example:data-flaky',
+        widgetId: 'example.data.flaky',
+        source: 'app',
+        loader: flakyDataLoader,
+      },
+    ])
+    registerCoreInjectionTables([
+      {
+        moduleId: 'example',
+        table: { 'data-table:demo:columns': ['example.data.flaky'] },
+      },
+    ])
+
+    await expect(loadInjectionDataWidgetsForSpot('data-table:demo:columns')).resolves.toEqual([])
+    expect(flakyDataLoader).toHaveBeenCalledTimes(1)
+
+    const recovered = await loadInjectionDataWidgetsForSpot('data-table:demo:columns')
+    expect(recovered.map((widget) => widget.metadata.id)).toEqual(['example.data.flaky'])
+    expect(flakyDataLoader).toHaveBeenCalledTimes(2)
   })
 })
