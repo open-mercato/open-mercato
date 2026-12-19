@@ -16,7 +16,6 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
-import crudRuleTrigger from '../subscribers/crud-rule-trigger'
 import {
   buildBusinessRulePayload,
   type ExecutionRuleEntry,
@@ -294,6 +293,9 @@ test.describe('TC-BR-7360: Business rule execution logs show live rules, failed 
       expect(createRes.status(), 'create event rule').toBe(201)
       ruleId = expectId((await readJsonSafe<{ id?: string }>(createRes))?.id, 'event rule id')
 
+      const { default: crudRuleTrigger } = await importFromAppRuntime<
+        typeof import('../subscribers/crud-rule-trigger')
+      >('@open-mercato/core/modules/business_rules/subscribers/crud-rule-trigger')
       const container = await createContainer()
       try {
         const ctx = {
