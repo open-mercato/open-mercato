@@ -4,11 +4,9 @@ import { SudoProvider } from '../../../../components/SudoProvider'
 import * as React from 'react'
 import { useRouter, useSearchParams } from 'next/navigation.js'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { DataTable } from '@open-mercato/ui/backend/DataTable'
-import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { Section } from '@open-mercato/ui/blocks/section'
 import { Button } from '@open-mercato/ui/primitives/button'
 
 import MfaEnrollmentNotice from '../../../../components/MfaEnrollmentNotice'
@@ -92,21 +90,13 @@ function SecurityMfaPageContent() {
     window.history.replaceState(window.history.state, '', nextUrl)
   }, [searchParams])
 
-  const providerRows = React.useMemo<MfaProviderRow[]>(() => {
-    const configuredCountByType = new Map<string, number>()
+  const configuredCountByType = React.useMemo(() => {
+    const counts = new Map<string, number>()
     for (const method of methods) {
-      const currentCount = configuredCountByType.get(method.type) ?? 0
-      configuredCountByType.set(method.type, currentCount + 1)
+      counts.set(method.type, (counts.get(method.type) ?? 0) + 1)
     }
-
-    const providerRows: MfaProviderRow[] = providers.map((provider) => ({
-      kind: 'provider' as const,
-      provider,
-      configuredCount: configuredCountByType.get(provider.type) ?? 0,
-    }))
-    providerRows.push({ kind: 'recovery_codes' })
-    return providerRows
-  }, [methods, providers])
+    return counts
+  }, [methods])
 
   const handleOpenProvider = React.useCallback((providerType: string) => {
     if (providerType === 'recovery_codes') {
@@ -115,20 +105,6 @@ function SecurityMfaPageContent() {
     }
     router.push(`/backend/profile/security/mfa/${encodeURIComponent(providerType)}`)
   }, [router])
-
-  const columns = React.useMemo<ColumnDef<MfaProviderRow>[]>(() => [
-    {
-      accessorKey: 'provider.type',
-      header: t('security.profile.mfa.providers.tableColumn', 'Methods'),
-      meta: {
-        truncate: false,
-        maxWidth: '100%',
-      },
-      cell: ({ row }) => (
-        <ProviderListCell row={row.original} onOpenProvider={handleOpenProvider} />
-      ),
-    },
-  ], [handleOpenProvider, t])
 
   if (loading) {
     return <LoadingMessage label={t('security.profile.mfa.loading', 'Loading MFA settings...')} />
@@ -159,19 +135,28 @@ function SecurityMfaPageContent() {
         backHref="/backend/profile/security"
         backLabel={t('security.profile.backToList', 'Back to security settings')}
         title={t('security.profile.mfa.title', 'Multi-factor authentication')}
-        subtitle={t('security.profile.mfa.description', 'Manage your MFA methods and recovery codes.')}
       />
       <PageBody>
-        <DataTable
-          columns={columns}
-          data={providerRows}
-          emptyState={(
-            <EmptyState
-              title={t('security.profile.mfa.providers.empty', 'No MFA providers are currently available.')}
-            />
-          )}
-          embedded
-        />
+        <div className="flex max-w-2xl flex-col gap-4">
+          <Section
+            title={t('security.profile.mfa.providers.tableColumn', 'Methods')}
+            icon="shield-check"
+          >
+            <ul className="-mx-2 -mb-2 flex flex-col">
+              {providers.map((provider) => (
+                <li key={provider.type}>
+                  <ProviderListCell
+                    row={{ kind: 'provider', provider, configuredCount: configuredCountByType.get(provider.type) ?? 0 }}
+                    onOpenProvider={handleOpenProvider}
+                  />
+                </li>
+              ))}
+              <li>
+                <ProviderListCell row={{ kind: 'recovery_codes' }} onOpenProvider={handleOpenProvider} />
+              </li>
+            </ul>
+          </Section>
+        </div>
       </PageBody>
     </Page>
   )

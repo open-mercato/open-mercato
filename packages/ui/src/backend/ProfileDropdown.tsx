@@ -426,7 +426,7 @@ export function ProfileDropdown({
               role="menuitem"
             >
               <LogOut className={menuIconClass} />
-              <span className="flex-1 truncate text-left">{t('ui.userMenu.logout', 'Sign Out')}</span>
+              <span className="flex-1 truncate">{t('ui.userMenu.logout', 'Sign Out')}</span>
             </button>
           </form>
         )
@@ -478,27 +478,27 @@ export function ProfileDropdown({
                 <User className="size-4" aria-hidden="true" />
               </div>
               <div className="flex min-w-0 flex-1 flex-col">
+                {!displayName && email ? (
+                  <span className="truncate text-xs leading-4 text-muted-foreground">
+                    {t('ui.userMenu.loggedInAs', 'Logged in')}
+                  </span>
+                ) : null}
                 {displayName ? (
                   <span className="truncate text-sm font-medium leading-5 text-foreground">{displayName}</span>
                 ) : null}
                 {email ? (
                   <span className={cn(
-                    'truncate text-xs leading-4',
-                    displayName ? 'text-muted-foreground' : 'text-foreground font-medium',
+                    'truncate',
+                    displayName ? 'text-xs leading-4 text-muted-foreground' : 'text-sm font-medium leading-5 text-foreground',
                   )}>
                     {email}
-                  </span>
-                ) : null}
-                {!displayName && email ? (
-                  <span className="truncate text-overline uppercase tracking-wider text-muted-foreground">
-                    {t('ui.userMenu.loggedInAs', 'Logged in')}
                   </span>
                 ) : null}
               </div>
             </div>
           )}
 
-          <div className="flex flex-col p-1.5">
+          <div className="flex flex-col gap-0.5 p-1.5">
             {mergedMenuItems.map((item) => (
               <React.Fragment key={item.id}>
                 {item.separator ? <div className="my-1 h-px bg-border" aria-hidden="true" /> : null}

@@ -30,7 +30,11 @@ async function openPolishSecurityPage(page: Page, token: string): Promise<void> 
   await setAuthCookie(page, token)
   await page.context().addCookies([{ name: 'locale', value: 'pl', url: BASE_URL }])
   await page.goto('/backend/profile/security')
-  await expect(page.locator(FORM_SELECTOR)).toBeVisible()
+  const openDialog = page.getByRole('button', { name: 'Zmień hasło', exact: true })
+  await expect(async () => {
+    await openDialog.click()
+    await expect(page.locator(FORM_SELECTOR)).toBeVisible({ timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
 }
 
 async function fillPasswordForm(page: Page, values: [string, string, string]): Promise<void> {
@@ -58,11 +62,11 @@ test.describe('TC-SEC-016: Change password feedback and session boundary', () =>
 
       await openPolishSecurityPage(page, token)
       const form = page.locator(FORM_SELECTOR)
-      await expect(form.getByLabel('Aktualne hasło', { exact: true })).toHaveAttribute('autocomplete', 'current-password')
-      const newPassword = form.getByLabel('Nowe hasło', { exact: true })
+      await expect(form.getByRole('textbox', { name: 'Aktualne hasło', exact: true })).toHaveAttribute('autocomplete', 'current-password')
+      const newPassword = form.getByRole('textbox', { name: 'Nowe hasło', exact: true })
       await expect(newPassword).toHaveAttribute('autocomplete', 'new-password')
       await expect(newPassword).toHaveAccessibleDescription(/Do 72 znaków.*jeśli używasz np\. ą, é lub emoji/)
-      await expect(form.getByLabel('Potwierdź nowe hasło', { exact: true })).toHaveAttribute('autocomplete', 'new-password')
+      await expect(form.getByRole('textbox', { name: 'Potwierdź nowe hasło', exact: true })).toHaveAttribute('autocomplete', 'new-password')
 
       const dialogs: string[] = []
       page.on('dialog', async (dialog) => {

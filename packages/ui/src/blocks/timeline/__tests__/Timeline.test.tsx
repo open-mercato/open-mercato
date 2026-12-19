@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import { timelinePropsSchema } from '../../contracts/timeline'
 import type { TimelineItem, TimelineProps } from '../../contracts/timeline'
 import { Timeline } from '../Timeline'
@@ -426,6 +427,25 @@ describe('Timeline', () => {
     const wrapper = container.querySelector('[data-slot="timeline-more"]') as HTMLElement
     expect(wrapper.className).toContain('justify-start')
     expect(wrapper.querySelector('button')?.className).toContain('border')
+  })
+
+  it('shows the exact time in the tenant date format and time zone', () => {
+    const { container } = renderWithProviders(
+      <DateLocaleSettingsProvider
+        value={{
+          locale: 'en-GB',
+          dateFormat: 'dd.MM.yyyy',
+          dateTimeFormat: "yyyy-MM-dd HH:mm 'tenant'",
+          timeFormat: 'HH:mm',
+          timeZone: 'Pacific/Kiritimati',
+          firstDayOfWeek: 1,
+        }}
+      >
+        <Timeline order="desc" items={[{ id: 'a', occurredAt: '2026-07-12T22:30:00.000Z', kind: 'note', title: 'added a note' }]} />
+      </DateLocaleSettingsProvider>,
+      { dict },
+    )
+    expect(container.querySelector('time')).toHaveAttribute('title', '2026-07-13 12:30 tenant')
   })
 
   it('does not render a menu without actions', () => {

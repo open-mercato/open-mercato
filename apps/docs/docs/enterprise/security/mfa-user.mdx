@@ -7,7 +7,7 @@ MFA adds a second proof of identity after the password step. For users, this mea
 
 ## Configuring MFA methods
 
-Users manage MFA from **Profile → Security → Multi-factor authentication** (`/backend/profile/security/mfa`). The page lists all available providers and shows how many methods are configured for each.
+Users manage MFA from **Profile → Security → Multi-factor authentication** (`/backend/profile/security/mfa`). The page lists all available methods in one card and shows whether each one is enabled. Recovery codes are the last row of the same list.
 
 ![MFA providers list](/screenshots/open-mercato-security-mfa.png)
 
@@ -20,7 +20,9 @@ Users manage MFA from **Profile → Security → Multi-factor authentication** (
 
 ### Setting up a method
 
-Clicking a provider opens its dedicated setup page (`/backend/profile/security/mfa/[providername]`). There the user can add new credentials, see existing ones, and remove any they no longer use. Providers that support multiple credentials (e.g. passkeys on different devices) show each one separately.
+Clicking a method opens its dedicated setup page (`/backend/profile/security/mfa/[providername]`). There the user can add new credentials, see existing ones, and remove any they no longer use. Providers that support multiple credentials (e.g. passkeys on different devices) show each one separately.
+
+The authenticator app is turned on by scanning the QR code and entering the 6-digit code from the app. The email code method sends a 6-digit code to the account address and is turned on once that code is entered.
 
 ![Passkey provider setup](/screenshots/open-mercato-security-mfa-passkey-setup.png)
 
@@ -41,7 +43,8 @@ Recovery codes are the safety net of the MFA experience.
 - They are issued when MFA is enabled for the first time.
 - They help users regain access if the usual device or method is unavailable.
 - They are intended for emergencies, not day-to-day sign-in.
-- Regenerating them replaces older unused codes.
+- Generating new codes replaces older unused codes, so the page asks for confirmation first.
+- New codes are shown only once and can be downloaded, printed or copied.
 
 ## When MFA is required
 
