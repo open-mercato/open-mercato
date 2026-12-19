@@ -28,6 +28,17 @@ interface AclData {
   organizations: string[] | null
 }
 
+/**
+ * `tenantWide` asks for the grants that hold in every organization of the tenant:
+ * role ACLs limited to specific organizations contribute nothing. It differs from
+ * `organizationId: null`, which merges the features of all roles.
+ */
+interface AclScope {
+  tenantId: string | null
+  organizationId: string | null
+  tenantWide?: boolean
+}
+
 const API_KEY_SUBJECT_PREFIX = 'api_key:'
 
 function canResolveSubjectAcl(subject: string): boolean {
@@ -625,12 +636,13 @@ export class RbacService {
    * const acl = await rbacService.loadAcl('user-123', { tenantId: 'tenant-1', organizationId: 'org-1' })
    * // Returns: { isSuperAdmin: false, features: ['users.view', 'entities.*'], organizations: ['org-1', 'org-2'] }
    */
-  async loadAcl(userId: string, scope: { tenantId: string | null; organizationId: string | null }): Promise<{
+  async loadAcl(userId: string, scope: AclScope): Promise<{
     isSuperAdmin: boolean
     features: string[]
     organizations: string[] | null
   }> {
     if (!canResolveSubjectAcl(userId)) return noAccessAcl()
+    if (scope.tenantWide) return this.loadAclWithEntityManager(this.em.fork(), userId, scope)
     return runOnPrimary(() =>
       runWithSealedReadsKept(() => this.loadAclWithSealedReads(userId, scope), { driverOutage: true }),
     )
@@ -876,7 +888,7 @@ export class RbacService {
   async loadAclWithEntityManager(
     em: EntityManager,
     userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
+    scope: AclScope,
   ): Promise<AclData> {
     if (!canResolveSubjectAcl(userId)) return noAccessAcl()
     return runOnPrimary(() =>
@@ -887,7 +899,7 @@ export class RbacService {
   private async loadAclWithEntityManagerAndSealedReads(
     em: EntityManager,
     userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
+    scope: AclScope,
   ): Promise<AclData> {
     if (userId.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, {
@@ -903,11 +915,9 @@ export class RbacService {
         ? key.organizationId.trim()
         : null
       const evaluatedOrganizationId = scope.organizationId || keyOrganizationId
-      const roleScope = await resolveRoleOrganizationScopeWithEntityManager(
-        em,
-        tenantId,
-        evaluatedOrganizationId,
-      )
+      const roleScope = scope.tenantWide
+        ? new Set<string>()
+        : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, evaluatedOrganizationId)
       const roleAcls = tenantId && roleIds.length
         ? await em.find(RoleAcl, { tenantId, deletedAt: null, role: { $in: roleIds as never, deletedAt: null } } as never)
         : []
@@ -956,7 +966,7 @@ export class RbacService {
       return this.limitDelegatedKeyAcl(
         em,
         key,
-        { tenantId, organizationId: evaluatedOrganizationId },
+        { tenantId, organizationId: evaluatedOrganizationId, tenantWide: scope.tenantWide },
         { isSuperAdmin: isSuperAdmin && organizations === null, features, organizations },
         true,
       )
@@ -998,11 +1008,9 @@ export class RbacService {
     const roleAcls = roleIds.length
       ? await em.find(RoleAcl, { tenantId, deletedAt: null, role: { $in: roleIds as never, deletedAt: null } } as never)
       : []
-    const roleScope = await resolveRoleOrganizationScopeWithEntityManager(
-      em,
-      tenantId,
-      scope.organizationId,
-    )
+    const roleScope = scope.tenantWide
+      ? new Set<string>()
+      : await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, scope.organizationId)
     return projectRoleAcls(roleAcls, roleScope, scope.organizationId, tenantId === user.tenantId)
   }
 
@@ -1118,7 +1126,7 @@ export class RbacService {
   private async limitDelegatedKeyAcl(
     em: EntityManager,
     key: ApiKey,
-    scope: { tenantId: string | null; organizationId: string | null },
+    scope: AclScope,
     keyAcl: AclData,
     uncached = false,
   ): Promise<AclData> {

@@ -24,6 +24,12 @@ type GrantCheckContext = {
   requireBoundRbac?: boolean
 }
 
+type AclLoadInput = GrantCheckContext & {
+  tenantWide?: boolean
+}
+
+type AclLoader = (input: AclLoadInput) => Promise<ActorAcl>
+
 type RoleGrantCheckInput = GrantCheckContext & {
   roles: Role[]
 }
@@ -47,10 +53,19 @@ type UserDestinationScopeCheckInput = GrantCheckContext & {
   roles: Role[]
 }
 
+type AclGrantee = 'role' | 'user'
+
 type FeatureGrantCheckInput = GrantCheckContext & {
   features: unknown
   isSuperAdmin?: boolean
   organizations?: string[] | null
+  /**
+   * Who receives the ACL. It only decides what an empty organization list means:
+   * a role with no organizations still contributes its features wherever the
+   * holder's other roles reach, while a per-user ACL replaces the roles and an
+   * empty list leaves its features effective nowhere. Defaults to `role`.
+   */
+  grantee?: AclGrantee
 }
 
 type SuperAdminUserTargetInput = GrantCheckContext & {
@@ -171,31 +186,39 @@ export async function throwUserDestinationOrganizationNotFound(status: 400 | 404
   })
 }
 
-export function createCurrentGrantChecks(context: GrantCheckContext) {
-  const aclByTenant = new Map<string | null, Promise<ActorAcl>>()
-  function loadForTenant(input: GrantCheckContext): Promise<ActorAcl> {
-    const tenantId = normalizeNullableString(input.tenantId)
-    const cached = aclByTenant.get(tenantId)
+function createAclLoader(): AclLoader {
+  const aclByScope = new Map<string, Promise<ActorAcl>>()
+  return (input) => {
+    const key = JSON.stringify([
+      normalizeNullableString(input.tenantId),
+      normalizeNullableString(input.organizationId),
+      input.tenantWide === true,
+    ])
+    const cached = aclByScope.get(key)
     if (cached) return cached
-    const acl = loadActorAcl({ ...context, tenantId })
-    aclByTenant.set(tenantId, acl)
+    const acl = loadActorAcl(input)
+    aclByScope.set(key, acl)
     return acl
   }
+}
+
+export function createCurrentGrantChecks(context: GrantCheckContext) {
+  const loadAcl = createAclLoader()
 
   return {
-    assertRoles: (roles: Role[]) => assertGrantRoles({ ...context, roles }, loadForTenant),
-    assertAcl: (input: Pick<FeatureGrantCheckInput, 'tenantId' | 'features' | 'isSuperAdmin' | 'organizations'>) =>
-      assertGrantAcl({ ...context, ...input }, loadForTenant),
+    assertRoles: (roles: Role[]) => assertGrantRoles({ ...context, roles }, loadAcl),
+    assertAcl: (input: Pick<FeatureGrantCheckInput, 'tenantId' | 'features' | 'isSuperAdmin' | 'organizations' | 'grantee'>) =>
+      assertGrantAcl({ ...context, ...input }, loadAcl),
   }
 }
 
 export async function assertActorCanGrantRoles(input: RoleGrantCheckInput): Promise<void> {
-  return assertGrantRoles(input, loadActorAcl)
+  return assertGrantRoles(input, createAclLoader())
 }
 
 async function assertGrantRoles(
   input: RoleGrantCheckInput,
-  loadAcl: typeof loadActorAcl,
+  loadAcl: AclLoader,
 ): Promise<void> {
   if (!input.roles.length) return
 
@@ -228,21 +251,23 @@ async function assertGrantRoles(
     )
     if (!acl) continue
 
-    await assertActorCanGrantAclSnapshot(actorAcl, {
+    const requested: RequestedAclGrant = {
       isSuperAdmin: !!acl.isSuperAdmin,
       features: normalizeStringList(acl.featuresJson),
       organizations: normalizeOrganizationList(acl.organizationsJson),
-    })
+    }
+    await assertActorCanGrantAclSnapshot(actorAcl, requested)
+    await assertActorHoldsFeaturesWhereGranted({ ...input, tenantId }, loadAcl, actorAcl, requested, 'role')
   }
 }
 
 export async function assertActorCanGrantAcl(input: FeatureGrantCheckInput): Promise<void> {
-  return assertGrantAcl(input, loadActorAcl)
+  return assertGrantAcl(input, createAclLoader())
 }
 
 async function assertGrantAcl(
   input: FeatureGrantCheckInput,
-  loadAcl: typeof loadActorAcl,
+  loadAcl: AclLoader,
 ): Promise<void> {
   const actorAcl = await loadAcl(input)
   if (actorAcl.isSuperAdmin) return
@@ -255,11 +280,13 @@ async function assertGrantAcl(
     ))
   }
 
-  await assertActorCanGrantAclSnapshot(actorAcl, {
+  const requested: RequestedAclGrant = {
     isSuperAdmin: !!input.isSuperAdmin,
     features: normalizeStringList(input.features),
     organizations: input.organizations === undefined ? undefined : normalizeOrganizationList(input.organizations),
-  })
+  }
+  await assertActorCanGrantAclSnapshot(actorAcl, requested)
+  await assertActorHoldsFeaturesWhereGranted(input, loadAcl, actorAcl, requested, input.grantee ?? 'role')
 }
 
 export function normalizeGrantFeatureList(features: unknown): string[] {
@@ -546,7 +573,7 @@ export async function listSuperAdminUserIds(em: EntityManager, tenantId: string 
   return ids
 }
 
-async function loadActorAcl(input: GrantCheckContext): Promise<ActorAcl> {
+async function loadActorAcl(input: AclLoadInput): Promise<ActorAcl> {
   const actorUserId = normalizeNullableString(input.actorUserId)
   if (!actorUserId) {
     throw forbidden(await translateAuthError(
@@ -557,7 +584,8 @@ async function loadActorAcl(input: GrantCheckContext): Promise<ActorAcl> {
 
   const scope = {
     tenantId: normalizeNullableString(input.tenantId),
-    organizationId: normalizeNullableString(input.organizationId),
+    organizationId: input.tenantWide ? null : normalizeNullableString(input.organizationId),
+    ...(input.tenantWide ? { tenantWide: true } : {}),
   }
   const loadBound = input.rbacService.loadAclWithEntityManager
   if (input.requireBoundRbac && typeof loadBound !== 'function') {
@@ -619,13 +647,68 @@ async function resolveRoleForGrant(
   )
 }
 
+type RequestedAclGrant = {
+  isSuperAdmin: boolean
+  features: string[]
+  organizations?: string[] | null
+}
+
+/**
+ * The actor's features differ per organization, so holding a feature in the
+ * organization the request runs in says nothing about the organizations the
+ * grant takes effect in. Every requested feature must be held in each of those.
+ */
+async function assertActorHoldsFeaturesWhereGranted(
+  context: GrantCheckContext,
+  loadAcl: AclLoader,
+  actorAcl: ActorAcl,
+  requested: RequestedAclGrant,
+  grantee: AclGrantee,
+): Promise<void> {
+  const { features, organizations } = requested
+  if (!features.length || organizations === undefined) return
+  if (organizations?.length === 0 && grantee === 'user') return
+
+  if (isUnrestrictedOrganizationList(actorAcl.organizations)) {
+    const tenantWideAcl = await loadAcl({ ...context, organizationId: null, tenantWide: true })
+    if (findFeatureNotHeld(tenantWideAcl, null, features) === null) return
+  }
+
+  const targets = organizations?.length && !isUnrestrictedOrganizationList(organizations) ? organizations : [null]
+  for (const organizationId of targets) {
+    const targetAcl = await loadAcl({ ...context, organizationId, tenantWide: organizationId === null })
+    const feature = findFeatureNotHeld(targetAcl, organizationId, features)
+    if (feature === null) continue
+    if (isWildcardFeature(feature)) {
+      throw forbidden(await translateAuthError(
+        'auth.acl.errors.featureWildcardGrantDenied',
+        'Cannot grant feature wildcard {feature}.',
+        { feature },
+      ))
+    }
+    throw forbidden(await translateAuthError(
+      'auth.acl.errors.featureGrantDenied',
+      'Cannot grant feature {feature}.',
+      { feature },
+    ))
+  }
+}
+
+function findFeatureNotHeld(acl: ActorAcl, organizationId: string | null, features: string[]): string | null {
+  if (acl.isSuperAdmin) return null
+  const reachesTarget = isUnrestrictedOrganizationList(acl.organizations)
+    || (organizationId !== null && !!acl.organizations?.includes(organizationId))
+  if (!reachesTarget) return features[0] ?? null
+  return features.find((feature) => !hasFeature(acl.features, feature)) ?? null
+}
+
+function isUnrestrictedOrganizationList(organizations: string[] | null): boolean {
+  return organizations === null || organizations.includes('__all__')
+}
+
 async function assertActorCanGrantAclSnapshot(
   actorAcl: ActorAcl,
-  requested: {
-    isSuperAdmin: boolean
-    features: string[]
-    organizations?: string[] | null
-  },
+  requested: RequestedAclGrant,
 ): Promise<void> {
   if (requested.isSuperAdmin) {
     throw forbidden(await translateAuthError(

@@ -1610,6 +1610,7 @@ async function authorizeUserReplay(
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       organizations: acl.organizations,
+      grantee: 'user',
     })
   }
 }
@@ -1924,6 +1925,7 @@ async function assertCommandActorCanManageCurrentUser(
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       organizations: acl.organizations,
+      grantee: 'user',
     })
   }
 }

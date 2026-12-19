@@ -173,6 +173,7 @@ export class SsoAuthorizationService {
               features: targetAcl.featuresJson,
               isSuperAdmin: targetAcl.isSuperAdmin,
               organizations: targetAcl.organizationsJson ?? null,
+              grantee: 'user',
             })
           }
         }

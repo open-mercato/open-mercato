@@ -534,7 +534,7 @@ describe('auth ACL audit commands', () => {
       expect(harness.calls.rollback).toBe(1)
     })
 
-    it('loads the actor ACL once when checking the assigned role and existing override', async () => {
+    it('loads the actor ACL once per scope when checking the assigned role and existing override', async () => {
       const features = ['audit_logs.view_self']
       const harness = makeHarness(
         { id: 'user-acl', isSuperAdmin: false, featuresJson: features, tenantId },
@@ -546,7 +546,7 @@ describe('auth ACL audit commands', () => {
 
       await userHandler().execute(userInput, harness.ctx)
 
-      expect(harness.calls.actorAclLoads).toBe(1)
+      expect(harness.calls.actorAclLoads).toBe(2)
       expect(harness.calls.commit).toBe(1)
     })
 

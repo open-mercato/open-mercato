@@ -237,6 +237,7 @@ export const AUTH_USER_ACL_UPDATE_COMMAND_ID = 'auth.user-acl.update'
 
 type AclCommandConfig<TInput extends AclCommandInput> = {
   id: string
+  grantee: 'role' | 'user'
   resourceKind: string
   labelKey: string
   labelFallback: string
@@ -344,6 +345,7 @@ function createAclUpdateCommand<TInput extends AclCommandInput>(
               features: existing.featuresJson,
               isSuperAdmin: existing.isSuperAdmin,
               organizations: existing.organizationsJson ?? null,
+              grantee: config.grantee,
             })
           }
         }
@@ -463,6 +465,7 @@ async function pruneChannelInboxStatesAfterAclChange(
 
 const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
   id: AUTH_ROLE_ACL_UPDATE_COMMAND_ID,
+  grantee: 'role',
   resourceKind: 'auth.role_acl',
   labelKey: 'auth.audit.roleAcl.update',
   labelFallback: 'Change role permissions',
@@ -509,6 +512,7 @@ const updateRoleAclCommand = createAclUpdateCommand<RoleAclUpdateInput>({
 
 const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   id: AUTH_USER_ACL_UPDATE_COMMAND_ID,
+  grantee: 'user',
   resourceKind: 'auth.user_acl',
   labelKey: 'auth.audit.userAcl.update',
   labelFallback: 'Change user permissions',

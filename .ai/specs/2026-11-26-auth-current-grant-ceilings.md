@@ -14,6 +14,16 @@ administrators modify account authority or replace a role or user ACL.
 - The role and user ACL commands check the stored ACL after taking the existing
   write lock and before persisting a replacement. The routes retain their
   existing checks on requested privileges.
+- A granted feature must be held in every organization where the grant takes
+  effect. Holding it in the organization the request runs in is not enough. An
+  ACL without an organization restriction requires the feature through an
+  unrestricted role or override. A role with an empty organization list counts as
+  unrestricted here, because its features still apply wherever the holder's other
+  roles reach; an empty list on a per-user override denies access everywhere and
+  keeps the previous check.
+- `RbacService.loadAcl` and `loadAclWithEntityManager` accept an optional
+  `tenantWide` scope flag that returns only the grants effective in every
+  organization. `organizationId: null` still merges the features of all roles.
 - Routine profile edits and existing system call paths keep their authorization
   model. The target tenant and organization remain part of each grant check.
 
@@ -36,3 +46,9 @@ within the actor's ceiling and uses a separately created tenant to confirm that
 a denied cross-tenant update and delete leave the target record intact.
 
 The command replay authorization suite covers the ceiling on sensitive user undo.
+
+`TC-AUTH-grant-target-organizations.spec.ts` covers user ACL, role ACL and role
+assignment for an administrator whose features differ between organizations, plus
+tenant-wide grants. `grantChecks.target-organizations.test.ts` covers the same
+rules against the real `RbacService`, including inherited organizations, empty
+organization lists and API keys.
