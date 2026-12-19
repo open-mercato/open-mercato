@@ -1,6 +1,8 @@
 "use client"
 import * as React from 'react'
 import type { OperationMetadataPayload } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { getCurrentOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { workspaceStorageKey } from '../utils/workspaceStorage'
 
 export type OperationEntry = OperationMetadataPayload & {
   receivedAt: number
@@ -19,7 +21,7 @@ type OperationStoreState = {
 
 const DEFAULT_STATE: OperationStoreState = { stack: [], undone: [] }
 
-const STORAGE_KEY = 'om:last-operations:v1'
+const STORAGE_NAMESPACE = 'last-operations:v1'
 const STACK_LIMIT = 20
 const LAST_OPERATION_TTL_MS = 60_000
 const DEFAULT_LAST_OPERATION_AUTO_DISMISS_MS = 10_000
@@ -39,9 +41,19 @@ const LAST_OPERATION_AUTO_DISMISS_MS = resolveAutoDismissMs(
 const STACK_RETENTION_MS = 10 * 60_000
 
 let internalState: OperationStoreState = DEFAULT_STATE
+let storageKey: string | null = null
 
-if (typeof window !== 'undefined') {
-  internalState = loadState()
+export function getOperationStorageKey() {
+  return storageKey
+}
+
+export function setOperationOwner(userId: string | null, scope = getCurrentOrganizationScope()) {
+  if (typeof window === 'undefined') return
+  const nextKey = workspaceStorageKey(STORAGE_NAMESPACE, userId, scope)
+  if (nextKey && nextKey === storageKey) return
+  storageKey = nextKey
+  internalState = nextKey ? loadState(nextKey) : DEFAULT_STATE
+  emit()
 }
 
 const emitter = new EventTarget()
@@ -52,9 +64,9 @@ function now() {
     : Date.now()
 }
 
-function loadState(): OperationStoreState {
+function loadState(key: string): OperationStoreState {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = window.localStorage.getItem(key)
     if (!raw) return DEFAULT_STATE
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return DEFAULT_STATE
@@ -108,9 +120,9 @@ function hydrateEntry(entry: unknown): OperationEntry {
 }
 
 function persist(state: OperationStoreState) {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || !storageKey) return
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    window.localStorage.setItem(storageKey, JSON.stringify(state))
   } catch {
     // ignore storage quota errors
   }
@@ -292,14 +304,7 @@ export function markRedoConsumed(logId: string) {
 }
 
 export function getLastOperation(): OperationEntry | null {
-  const state = getClientSnapshot()
-  if (!state.stack.length) return null
-  const last = state.stack[state.stack.length - 1]
-  const lastExecuted = Date.parse(last.executedAt)
-  const cutoff = now() - LAST_OPERATION_TTL_MS
-  if (Number.isFinite(lastExecuted) && lastExecuted < cutoff) return null
-  if (!Number.isFinite(lastExecuted) && last.receivedAt < cutoff) return null
-  return last
+  return getLastOperationFromState(getClientSnapshot())
 }
 
 export function useLastOperation(): OperationEntry | null {
@@ -307,7 +312,7 @@ export function useLastOperation(): OperationEntry | null {
 }
 
 function getLastOperationFromState(state: OperationStoreState): OperationEntry | null {
-  if (!state.stack.length) return null
+  if (!storageKey || !state.stack.length) return null
   const last = state.stack[state.stack.length - 1]
   const timestamp = now()
   const executedAt = Date.parse(last.executedAt)
@@ -319,12 +324,12 @@ function getLastOperationFromState(state: OperationStoreState): OperationEntry |
 }
 
 export function useRedoCandidate(): UndoneEntry | null {
-  return useOperationStore((state) => (state.undone.length ? state.undone[state.undone.length - 1] : null))
+  return useOperationStore((state) => (storageKey && state.undone.length ? state.undone[state.undone.length - 1] : null))
 }
 
 export function hasRedoCandidate(logId: string): boolean {
   const state = getClientSnapshot()
-  if (!state.undone.length) return false
+  if (!storageKey || !state.undone.length) return false
   const top = state.undone[state.undone.length - 1]
   return top.id === logId
 }
