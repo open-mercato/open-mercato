@@ -9,11 +9,17 @@ const GuidedToursDialog = React.lazy(() => import('../../../components/GuidedTou
 export default function GuidedToursDialogHost(
   _props: InjectionWidgetComponentProps<Record<string, unknown>, Record<string, unknown>>,
 ) {
+  const returnFocusRef = React.useRef<HTMLElement | null>(null)
   const [requested, setRequested] = React.useState(false)
   const [open, setOpen] = React.useState(false)
 
   React.useEffect(() => {
     const handler = () => {
+      const activeElement = document.activeElement
+      const profileMenu = document.querySelector('[data-testid="profile-dropdown"]')
+      returnFocusRef.current = profileMenu?.contains(activeElement)
+        ? document.querySelector<HTMLElement>('[data-testid="profile-dropdown-trigger"]')
+        : activeElement instanceof HTMLElement ? activeElement : null
       setRequested(true)
       setOpen(true)
     }
@@ -24,7 +30,15 @@ export default function GuidedToursDialogHost(
   if (!requested) return null
   return (
     <React.Suspense fallback={null}>
-      <GuidedToursDialog open={open} onOpenChange={setOpen} />
+      <GuidedToursDialog
+        open={open}
+        onOpenChange={setOpen}
+        onCloseAutoFocus={(event) => {
+          if (!returnFocusRef.current?.isConnected) return
+          event.preventDefault()
+          returnFocusRef.current.focus()
+        }}
+      />
     </React.Suspense>
   )
 }

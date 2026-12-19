@@ -1,4 +1,5 @@
 import { LockMode, type FilterQuery } from '@mikro-orm/core'
+import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
@@ -718,7 +719,7 @@ export class DefaultAttachmentService implements AttachmentService {
     const changes = []
     for (const attachment of attachments) {
       const partition = partitionsByCode.get(attachment.partitionCode)!
-      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true }
+      const accessInput = { context, em, auth, partition, action: 'reassign' as const, requireAuthForPublic: true, requireParentEntityAccess: Boolean(context) }
       const sourceAccess = await evaluateAttachmentAccess({ ...accessInput, attachment })
       if (!sourceAccess.ok) await throwAttachmentAccessError(sourceAccess.status)
       const storageMetadata = input.moveAssignments
@@ -763,6 +764,9 @@ export class DefaultAttachmentService implements AttachmentService {
     const partitionsByCode = indexAttachmentPartitions(partitions)
 
     const accessContext = this.resolveAccessContext?.()
+    if (accessContext?.parentFeatureCache) {
+      await primeAttachmentParentFeatures(accessContext.container, attachments, accessContext.parentFeatureCache, 'view', this.em)
+    }
     const described: DescribedScopedAttachment[] = []
     for (const item of input.items) {
       const attachment = attachmentsById.get(item.attachmentId)
@@ -814,7 +818,7 @@ export class DefaultAttachmentService implements AttachmentService {
     for (const action of actions) {
       const access = await evaluateAttachmentAccess({
         auth: input.auth, attachment, partition, action,
-        context: accessContext, requireAuthForPublic: true,
+        context: accessContext, requireAuthForPublic: true, requireParentEntityAccess: Boolean(accessContext),
       })
       if (!access.ok) await throwAttachmentAccessError(access.status)
     }

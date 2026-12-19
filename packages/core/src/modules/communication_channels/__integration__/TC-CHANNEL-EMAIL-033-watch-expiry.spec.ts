@@ -263,7 +263,7 @@ test.describe('TC-CHANNEL-EMAIL-033: Gmail watch expiry in the profile', () => {
       document.documentElement.scrollWidth - document.documentElement.clientWidth,
     )
     await expect(badge).toBeVisible({ timeout: 10_000 })
-    await badge.scrollIntoViewIfNeeded()
+    await badge.evaluate((element) => element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }))
     await expect(badge).toBeInViewport({ ratio: 1, timeout: 5_000 })
     await expect.poll(documentOverflow, { timeout: 5_000 }).toBeLessThanOrEqual(1)
 

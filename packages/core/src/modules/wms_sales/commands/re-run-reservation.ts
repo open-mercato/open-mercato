@@ -2,11 +2,12 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { conflict } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { withRequiredFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
+import { assertCommandFeatures, withRequiredFeatures } from '@open-mercato/core/modules/wms/commands/featureGuard'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/core/modules/wms/commands/shared'
 import { invalidateWmsInventoryEnricherCache } from '@open-mercato/core/modules/wms/lib/invalidateInventoryEnricherCache'
 import {
   reRunReservationInputSchema,
+  resolveAssignmentFeatureScope,
   type ReRunReservationInput,
 } from '@open-mercato/core/modules/wms/commands/sales-order-assignment'
 import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
@@ -19,6 +20,10 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
     if (ctx.auth) {
       ensureTenantScope(ctx, input.tenantId)
       ensureOrganizationScope(ctx, input.organizationId)
+      await assertCommandFeatures(
+        { ...ctx, selectedOrganizationId: input.organizationId },
+        [['wms.manage_reservations']],
+      )
     }
     const eventCtx = {
       resolve: <T>(name: string) => ctx.container.resolve<T>(name),
@@ -53,4 +58,4 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
   },
 }
 
-registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))

@@ -13,6 +13,7 @@ import { FormField } from '@open-mercato/ui/primitives/form-field'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { usePersistedBooleanFlag } from '@open-mercato/ui/backend/crud/usePersistedBooleanFlag'
 import { ActivityTypeSelector, type ActivityType } from './ActivityTypeSelector'
+import { resolveTaskTitle } from './taskTitle'
 import { MiniWeekCalendar } from './MiniWeekCalendar'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -109,6 +110,7 @@ export function InlineActivityComposer({
         dealId,
         interactionType: selectedType,
         body: result.data.description,
+        ...(selectedType === 'task' ? { title: resolveTaskTitle(null, result.data.description) } : {}),
         status: isPlanned ? 'planned' : 'done',
         occurredAt: isPlanned ? null : timestamp,
         scheduledAt: isPlanned ? timestamp : null,

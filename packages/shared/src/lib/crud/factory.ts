@@ -18,7 +18,10 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isRecord } from '../utils'
 import { readJsonSafe } from '../http/readJsonSafe'
-import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -2208,19 +2211,39 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   async function resolveCrudContext(request: Request) {
     const container = await createRequestContainer()
     const rawAuth = await ensureAuth(request)
-    let scope: OrganizationScope | null = null
-    if (rawAuth) {
-      try {
-        scope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
-      } catch {
-        scope = null
-      }
-    }
+    const scope = rawAuth
+      ? await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
+      : null
     return { rawAuth, ctx: buildCrudContext(container, rawAuth, scope, request) }
   }
 
   async function withCtx(request: Request): Promise<CrudCtx> {
     return (await resolveCrudContext(request)).ctx
+  }
+
+  async function rejectEmptyWriteScope(ctx: CrudCtx, action: 'create' | 'update' | 'delete'): Promise<Response | null> {
+    if (!ormCfg.orgField || ctx.organizationIds?.length !== 0) return null
+    logForbidden({
+      resourceKind,
+      action,
+      reason: 'organization_scope_empty',
+      userId: ctx.auth?.sub ?? null,
+      tenantId: ctx.auth?.tenantId ?? null,
+      organizationIds: ctx.organizationIds,
+    })
+    const { translate } = await resolveTranslations()
+    return json(
+      { error: translate('api.errors.forbidden', 'Forbidden'), code: 'organization_scope_empty' },
+      { status: 403 },
+    )
+  }
+
+  async function organizationRequired(): Promise<Response> {
+    const { translate } = await resolveTranslations()
+    return json(
+      { error: translate('api.errors.organizationRequired', 'Organization context is required'), code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+      { status: 400 },
+    )
   }
 
   // The caller explicitly selected an organization (selected-org cookie) that no
@@ -3266,17 +3289,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const createSelectionRejected = rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
-      if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'create',
-          reason: 'organization_scope_empty',
-          userId: requestCtx.auth?.sub ?? null,
-          tenantId: requestCtx.auth?.tenantId ?? null,
-          organizationIds: requestCtx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(requestCtx, 'create')
+      if (emptyScope) return emptyScope
       const body = await stripUnchangedFieldsForWrite(
         request,
         requestCtx,
@@ -3503,7 +3517,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       // Inject org/tenant
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       if (ormCfg.orgField) {
-        if (!targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+        if (!targetOrgId) return await organizationRequired()
         entityData[ormCfg.orgField] = targetOrgId
       }
       if (ormCfg.tenantField) {
@@ -3607,17 +3621,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const updateSelectionRejected = rejectInvalidOrgSelection(ctx, 'update')
       if (updateSelectionRejected) return updateSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'update',
-          reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(ctx, 'update')
+      if (emptyScope) return emptyScope
       const body = await stripUnchangedFieldsForWrite(
         request,
         ctx,
@@ -3852,7 +3857,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
 
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      if (ormCfg.orgField && !targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+      if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       const where: any = buildScopedWhere(
@@ -3968,17 +3973,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
       const deleteSelectionRejected = rejectInvalidOrgSelection(ctx, 'delete')
       if (deleteSelectionRejected) return deleteSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'delete',
-          reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(ctx, 'delete')
+      if (emptyScope) return emptyScope
       const useCommand = !!opts.actions?.delete
       const url = new URL(request.url)
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
@@ -4174,7 +4170,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
 
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      if (ormCfg.orgField && !targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+      if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       const where: any = buildScopedWhere(

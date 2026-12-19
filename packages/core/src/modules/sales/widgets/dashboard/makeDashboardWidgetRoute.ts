@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityName, FilterQuery, FindOptions } from '@mikro-orm/core'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -65,7 +66,7 @@ function buildCacheKey(
   return `widget-data:${hash.digest('hex').slice(0, 16)}`
 }
 
-async function resolveContext(req: Request, translate: (key: string, fallback?: string) => string): Promise<WidgetContext> {
+async function resolveContext(req: Request, translate: (key: string, fallback?: string) => string, requireFeatures: string[]): Promise<WidgetContext> {
   const url = new URL(req.url)
   const rawQuery: Record<string, string> = {}
   for (const [key, value] of url.searchParams.entries()) rawQuery[key] = value
@@ -74,10 +75,37 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     throw new CrudHttpError(400, { error: translate('sales.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds, auth } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds: rawOrganizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
+
+  let organizationIds = rawOrganizationIds
+  if (parsed.data.organizationId) {
+    const rbac = container.resolve<RbacService>('rbacService')
+    const authorized = auth?.sub && await rbac.userHasAllFeatures(auth.sub, requireFeatures, {
+      tenantId,
+      organizationId: parsed.data.organizationId,
+    })
+    if (!authorized) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+  }
+  if (auth?.sub && Array.isArray(organizationIds) && organizationIds.length > 0) {
+    const rbac = container.resolve<RbacService>('rbacService')
+    const checks = await Promise.all(
+      organizationIds.map(async (orgId) => (
+        await rbac.userHasAllFeatures(auth.sub, requireFeatures, { tenantId, organizationId: orgId })
+          ? orgId
+          : null
+      )),
+    )
+    const authorizedOrganizationIds = checks.filter((orgId): orgId is string => orgId !== null)
+    if (authorizedOrganizationIds.length === 0) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
+    organizationIds = authorizedOrganizationIds
+  }
 
   return {
     container,
@@ -133,7 +161,8 @@ export function makeDashboardWidgetRoute<TEntity extends object, TItem extends R
     try {
       const { container, em, tenantId, organizationIds, auth, limit, datePeriod, customFrom, customTo } = await resolveContext(
         req,
-        translate
+        translate,
+        metadata.GET.requireFeatures
       )
       const recordAccess = config.entityId
         ? resolveRouteRecordReadGuard(container, { request: req, auth })

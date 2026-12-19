@@ -675,7 +675,7 @@ async function loadOptionalGeneratedModule(
       return fallback
     }
 
-    logger.error('Failed to load generated registry, continuing without its entries', {
+    logger.error('Failed to load generated registry', {
       file: path.basename(tsPath),
       filePath: tsPath,
       err: error,
@@ -1275,6 +1275,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     commandLoadersModule,
     webResearchModule,
     commandInterceptorsModule,
+    interceptorsModule,
     workflowsModule,
     eventsModule,
     crudFormSectionModule,
@@ -1289,6 +1290,14 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-interceptors.generated.ts'), {
       commandInterceptorEntries: [],
     }),
+    loadOptionalGeneratedModule(
+      path.join(generatedDir, 'interceptors.generated.ts'),
+      { interceptorEntries: [] },
+      (error) => {
+        getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_interceptors_load_failed' })
+        throw error
+      },
+    ),
     loadOptionalGeneratedModule(path.join(generatedDir, 'workflows.generated.ts'), { allCodeWorkflows: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'events.generated.ts'), {}),
     loadOptionalGeneratedModule(path.join(generatedDir, 'crud-form-section-facts.generated.ts'), {
@@ -1326,11 +1335,14 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     codeWorkflows: (workflowsModule.allCodeWorkflows ?? []) as BootstrapData['codeWorkflows'],
     eventModuleConfigs: eventsModule.eventModuleConfigs as BootstrapData['eventModuleConfigs'],
     crudFormSectionServerModules: (crudFormSectionModule.crudFormSectionServerModules ?? []) as BootstrapData['crudFormSectionServerModules'],
+    // API interceptors must apply in CLI/MCP processes too — API-backed AI tools
+    // execute CRUD routes in-process, so leaving interceptorEntries empty silently
+    // bypasses module API interceptors on MCP tool calls.
+    interceptorEntries: (interceptorsModule.interceptorEntries ?? []) as BootstrapData['interceptorEntries'],
     // Empty UI-related data - not needed for CLI
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],
     injectionTables: [],
-    interceptorEntries: [],
     componentOverrideEntries: [],
   }
 }

@@ -81,6 +81,7 @@ type ChannelRow = {
 const PROFILE_CHANNELS_MUTATION_CONTEXT_ID = 'communication-channels-profile'
 const IMPORT_HISTORY_MUTATION_CONTEXT_ID = 'communication-channels-import-history'
 const DISCONNECT_MUTATION_CONTEXT_ID = 'communication-channels-disconnect'
+const PUSH_TAG_CLASS = 'h-auto min-h-6 max-w-60 whitespace-normal py-1'
 
 type ChannelMutationContext = {
   formId: string
@@ -500,7 +501,7 @@ export default function ProfileCommunicationChannelsPage() {
             }
             if (ps === 'failed') {
               return (
-                <Tag variant="error" dot title={errorTitle} className="max-w-60">
+                <Tag variant="error" dot title={errorTitle} className={PUSH_TAG_CLASS}>
                   {t('communication_channels.push.status.pushDrivenFailed', 'Push connection failed')}
                 </Tag>
               )
@@ -511,6 +512,7 @@ export default function ProfileCommunicationChannelsPage() {
             return (
               <Tag
                 variant="success"
+                className={PUSH_TAG_CLASS}
                 dot
                 title={t(
                   'communication_channels.profile.actions.pollNowPushDriven',
@@ -523,21 +525,21 @@ export default function ProfileCommunicationChannelsPage() {
           }
           if (ps === 'active' && row.original.pushExpired) {
             return (
-              <Tag variant="warning" dot className="max-w-60">
+              <Tag variant="warning" dot className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.expired', 'Push expired — re-register to resume delivery')}
               </Tag>
             )
           }
           if (ps === 'active') {
             return (
-              <Tag variant="success" dot>
+              <Tag variant="success" dot className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.active', 'Push active')}
               </Tag>
             )
           }
           if (ps === 'failed') {
             return (
-              <Tag variant="error" dot title={errorTitle} className="max-w-60">
+              <Tag variant="error" dot title={errorTitle} className={PUSH_TAG_CLASS}>
                 {t('communication_channels.push.status.failed', 'Push failed — using polling')}
               </Tag>
             )
@@ -663,9 +665,12 @@ export default function ProfileCommunicationChannelsPage() {
         })
       }
 
+      const disconnected = channel.status === 'disconnected'
       items.push({
-        id: 'disconnect',
-        label: t('communication_channels.profile.actions.disconnect', 'Disconnect'),
+        id: disconnected ? 'remove' : 'disconnect',
+        label: disconnected
+          ? t('communication_channels.profile.remove.confirm', 'Remove channel')
+          : t('communication_channels.profile.actions.disconnect', 'Disconnect'),
         destructive: true,
         onSelect: () => setDisconnectChannel(channel),
       })
@@ -1039,6 +1044,10 @@ function DisconnectChannelDialog({
 }: DisconnectChannelDialogProps): React.JSX.Element {
   const t = useT()
   const [submitting, setSubmitting] = React.useState(false)
+  const removing = channel?.status === 'disconnected'
+  const failureMessage = removing
+    ? t('communication_channels.profile.remove.failed', 'Failed to remove channel.')
+    : t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel')
   const { runMutation, retryLastMutation } = useGuardedMutation<ChannelMutationContext>({
     contextId: DISCONNECT_MUTATION_CONTEXT_ID,
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
@@ -1060,8 +1069,8 @@ function DisconnectChannelDialog({
         // keyed by channel id; there is no concurrent-edit lost-update window to
         // guard, and the row carries no client-surfaced `updatedAt` round-trip.
         operation: () => apiCall(
-          `/api/communication_channels/channels/${encodeURIComponent(channel.id)}`,
-          { method: 'DELETE' },
+          `/api/communication_channels/channels/${encodeURIComponent(channel.id)}${removing ? '' : '/disconnect'}`,
+          { method: removing ? 'DELETE' : 'POST' },
         ),
         context: {
           formId: DISCONNECT_MUTATION_CONTEXT_ID,
@@ -1069,14 +1078,12 @@ function DisconnectChannelDialog({
           resourceId: channel.id,
           retryLastMutation,
         },
-        mutationPayload: { action: 'disconnect' },
+        mutationPayload: { action: removing ? 'remove' : 'disconnect' },
       })
     } catch (err) {
       setSubmitting(false)
       flash(
-        err instanceof Error
-          ? err.message
-          : t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel'),
+        err instanceof Error ? err.message : failureMessage,
         'error',
       )
       return
@@ -1085,21 +1092,19 @@ function DisconnectChannelDialog({
     if (!response.ok) {
       const body = response.result as { error?: string } | undefined
       flash(
-        body?.error ??
-          t('communication_channels.profile.actions.disconnectFailed', 'Failed to disconnect channel'),
+        body?.error ?? failureMessage,
         'error',
       )
       return
     }
     flash(
-      t(
-        'communication_channels.profile.actions.disconnectSuccess',
-        'Channel disconnected. You can reconnect it anytime.',
-      ),
+      removing
+        ? t('communication_channels.profile.remove.success', 'Channel removed.')
+        : t('communication_channels.profile.actions.disconnectSuccess', 'Channel disconnected. You can reconnect it anytime.'),
       'success',
     )
     onDisconnected()
-  }, [channel, submitting, runMutation, retryLastMutation, t, onDisconnected])
+  }, [channel, failureMessage, removing, submitting, runMutation, retryLastMutation, t, onDisconnected])
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent) => {
@@ -1116,13 +1121,17 @@ function DisconnectChannelDialog({
       <DialogContent onKeyDown={handleKeyDown}>
         <DialogHeader>
           <DialogTitle>
-            {t('communication_channels.profile.disconnect.title', 'Disconnect channel')}
+            {removing
+              ? t('communication_channels.profile.remove.confirm', 'Remove channel')
+              : t('communication_channels.profile.disconnect.title', 'Disconnect channel')}
           </DialogTitle>
           <DialogDescription>
-            {t(
-              'communication_channels.profile.disconnect.description',
-              'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.',
-            )}
+            {removing
+              ? t('communication_channels.profile.remove.description', 'Removing this channel takes its shared emails off your team’s timelines.')
+              : t(
+                  'communication_channels.profile.disconnect.description',
+                  'This removes the connection and stops syncing. Emails already imported stay on your timelines. You can reconnect anytime, but mail received while disconnected may not be imported automatically.',
+                )}
           </DialogDescription>
         </DialogHeader>
 
@@ -1138,9 +1147,13 @@ function DisconnectChannelDialog({
             {t('communication_channels.profile.disconnect.cancel', 'Cancel')}
           </Button>
           <Button type="button" variant="destructive-solid" onClick={() => void handleConfirm()} disabled={submitting}>
-            {submitting
-              ? t('communication_channels.profile.disconnect.submitting', 'Disconnecting…')
-              : t('communication_channels.profile.disconnect.confirm', 'Disconnect')}
+            {removing
+              ? submitting
+                ? t('communication_channels.profile.remove.submitting', 'Removing…')
+                : t('communication_channels.profile.remove.confirm', 'Remove channel')
+              : submitting
+                ? t('communication_channels.profile.disconnect.submitting', 'Disconnecting…')
+                : t('communication_channels.profile.disconnect.confirm', 'Disconnect')}
           </Button>
         </DialogFooter>
       </DialogContent>

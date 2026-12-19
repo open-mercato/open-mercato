@@ -15,6 +15,7 @@ import {
 } from '@open-mercato/ui/blocks/contracts/comment-thread'
 import { Button } from '@open-mercato/ui/primitives/button'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 const POST_DELAY_MS = 900
 const FAIL_KEYWORD = 'fail'
@@ -30,12 +31,14 @@ function useDemoFixtures() {
 }
 
 function DemoThread({ fixture, className, ...overrides }: { fixture: DemoFixtureKey } & Partial<CommentThreadProps>) {
+  const localize = useLocalizeBlockExample()
   const fixtures = useDemoFixtures()
   const props = fixtures ? fixtures[fixture] : commentThreadFixtures.loading
-  return <CommentThread {...props} {...(fixtures ? overrides : {})} className={className ?? 'w-full max-w-2xl'} />
+  return <CommentThread {...localize(props)} {...(fixtures ? overrides : {})} className={className ?? 'w-full max-w-2xl'} />
 }
 
 function InteractiveExample() {
+  const localize = useLocalizeBlockExample()
   const fixtures = useDemoFixtures()
   const [added, setAdded] = React.useState<CommentThreadComment[]>([])
   const [removed, setRemoved] = React.useState<string[]>([])
@@ -49,7 +52,10 @@ function InteractiveExample() {
 
   if (!fixtures) return <DemoThread fixture="loading" />
 
-  const comments = [...fixtures.visibility.comments, ...added].filter((comment) => !removed.includes(comment.id))
+  const comments = [
+    ...localize(fixtures.visibility.comments),
+    ...added.map(comment => ({ ...comment, actions: localize(comment.actions) })),
+  ].filter((comment) => !removed.includes(comment.id))
 
   const post = (body: string, visibility?: string) =>
     new Promise<void>((resolve, reject) => {
@@ -85,11 +91,11 @@ function InteractiveExample() {
   return (
     <CommentThread
       className="w-full max-w-2xl"
-      title="Comments"
+      title={localize('Comments')}
       count={comments.length}
       comments={comments}
       currentUser={commentThreadCurrentUser}
-      visibilityOptions={commentThreadVisibilityOptions}
+      visibilityOptions={localize(commentThreadVisibilityOptions)}
       defaultVisibility="customer"
       maxLength={280}
       onPost={post}
@@ -99,6 +105,7 @@ function InteractiveExample() {
 }
 
 function ExtrasExample() {
+  const localize = useLocalizeBlockExample()
   const [draft, setDraft] = React.useState('')
   return (
     <DemoThread
@@ -111,10 +118,10 @@ function ExtrasExample() {
           size="sm"
           variant="ghost"
           className="font-normal max-sm:h-10"
-          onClick={() => setDraft('Thank you for your patience. The replacement pump is on its way and should arrive within two working days.')}
+          onClick={() => setDraft(localize('Thank you for your patience. The replacement pump is on its way and should arrive within two working days.'))}
         >
           <Sparkles aria-hidden="true" />
-          Draft a reply
+          {localize('Draft a reply')}
         </Button>
       }
     />

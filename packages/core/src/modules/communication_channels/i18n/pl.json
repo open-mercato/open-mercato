@@ -44,6 +44,7 @@
   "communication_channels.errors.pollNowRequiresReauth": "Kanał wymaga ponownego uwierzytelnienia. Połącz go ponownie w sekcji Profil → Kanały komunikacji.",
   "communication_channels.errors.reactionFailed": "Reakcja nie powiodła się",
   "communication_channels.errors.reactionNotFound": "Nie znaleziono reakcji",
+  "communication_channels.errors.reactionUnavailable": "Reakcje kanału są niedostępne dla tej wiadomości.",
   "communication_channels.errors.reassignRedoConflict": "Nie można było bezpiecznie ponowić tego przypisania. Obecne przypisanie zostało zachowane.",
   "communication_channels.errors.reassignUndoConflict": "Ta rozmowa została ponownie przypisana po tej zmianie. Cofnięcie odrzucono, aby zachować nowsze przypisanie.",
   "communication_channels.errors.sendAdapterUnavailable": "Dostawca tego kanału jest niedostępny.",
@@ -214,6 +215,11 @@
   "communication_channels.profile.inboundSources.titleGmail": "Etykiety przychodzące",
   "communication_channels.profile.inboundSources.unavailable": "Nie znaleziono źródła lub nie da się go odczytać: {sources}. Zaktualizuj źródła przychodzące.",
   "communication_channels.profile.primary": "Główny",
+  "communication_channels.profile.remove.confirm": "Usuń kanał",
+  "communication_channels.profile.remove.description": "Po usunięciu tego kanału udostępnione wiadomości znikną z osi czasu zespołu.",
+  "communication_channels.profile.remove.failed": "Nie udało się usunąć kanału.",
+  "communication_channels.profile.remove.submitting": "Usuwanie…",
+  "communication_channels.profile.remove.success": "Kanał został usunięty.",
   "communication_channels.profile.share.confirm.cta": "Udostępnij zespołowi",
   "communication_channels.profile.share.confirm.text": "Współpracownicy będą mogli czytać e-maile CRM obsługiwane przez tę skrzynkę, w tym wiadomości już otrzymane. Nadal tylko Ty zarządzasz połączeniem i możesz przerwać udostępnianie w dowolnym momencie.",
   "communication_channels.profile.share.confirm.title": "Udostępnić tę skrzynkę zespołowi?",
@@ -282,5 +288,8 @@
   "communication_channels.status.error": "Błąd",
   "communication_channels.status.inactive": "Nieaktywny",
   "communication_channels.status.requiresReauth": "Wymaga ponownego połączenia",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "Usuń diagnostykę",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "Usuń historyczne dane diagnostyczne zakończonych wiadomości systemowych w całym tenancie, także bez organizacji. Oczekujące wiadomości zostaną zachowane.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "Usunięto historyczne dane diagnostyczne zakończonych wiadomości systemowych.",
   "notifications.categories.communication_channels": "Komunikacja"
 }

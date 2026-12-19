@@ -26,8 +26,8 @@ describe('buildEntitiesCsv (entities Export CSV formula neutralization)', () => 
     const lines = csv.split('\n')
 
     expect(lines[0]).toBe('entityId,label,source,count')
-    // Both cells start with a control char + formula token, so each is quoted and apostrophe-prefixed.
-    expect(lines[1]).toBe('"\'\t=HYPERLINK(""https://example.invalid"")","\'\r-2+3",custom,0')
+    // Both cells start with a control char + formula token, so each is quoted and neutralized before the control char and formula token.
+    expect(lines[1]).toBe('"\'\t\'=HYPERLINK(""https://example.invalid"")","\'\r\'-2+3",custom,0')
   })
 
   it('leaves the showInSidebar column out unless requested (system entities export)', () => {

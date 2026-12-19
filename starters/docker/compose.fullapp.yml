@@ -196,6 +196,7 @@ services:
       NEXT_PUBLIC_API_BASE_URL: ""
       # Session-token (tier 2) decryption requires the app's encryption config.
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}
@@ -402,7 +403,9 @@ services:
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
       # Development fallback only; production init rejects placeholders and enforces password policy.
       # Set OM_INIT_SUPERADMIN_PASSWORD to a unique password before the first production boot.
-      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-password}
+      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_PASSWORD: ${OM_INIT_DEV_FALLBACK_PASSWORD:-password}
       OM_INIT_ADMIN_EMAIL: ${OM_INIT_ADMIN_EMAIL:-}
       OM_INIT_ADMIN_PASSWORD: ${OM_INIT_ADMIN_PASSWORD:-}
       OM_INIT_EMPLOYEE_EMAIL: ${OM_INIT_EMPLOYEE_EMAIL:-}

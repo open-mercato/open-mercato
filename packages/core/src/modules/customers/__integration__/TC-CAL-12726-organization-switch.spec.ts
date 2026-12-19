@@ -16,6 +16,10 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
   const stamp = randomUUID()
   const type = `qa-calendar-${stamp}`
   const dictionaryPath = '/api/customers/dictionaries/activity-types'
+  let agendaViewInUrl = false
+  const observeAgendaUrl = () => {
+    agendaViewInUrl ||= new URL(page.url()).searchParams.get('view') === 'agenda'
+  }
 
   try {
     const otherOrgId = expectId(actor.otherOrgId, 'second organization id')
@@ -61,20 +65,31 @@ test('TC-CAL-12726: calendar events and activity labels follow the organization 
     await page.goto('/backend/calendar')
     await waitForCalendarLoaded(page)
     const agenda = page.getByRole('radio', { name: 'Agenda', exact: true })
+    page.on('framenavigated', observeAgendaUrl)
     await agenda.click()
+    await expect(agenda).toBeChecked()
+    await expect(page).toHaveURL(/[?&]view=agenda(?:&|$)/)
     const firstEvent = page.getByRole('button', { name: dotSeparatedItemName(first.title) })
     const secondEvent = page.getByRole('button', { name: dotSeparatedItemName(second.title) })
     await expect(firstEvent.getByText(first.label, { exact: true })).toBeVisible()
     await expect(secondEvent).toHaveCount(0)
 
+    observeAgendaUrl()
     await page.getByRole('button', { name: /^Organization:/ }).first().click()
     await page.getByRole('button', { name: /^QA Scoped Org calendar-scope / }).click()
+    if (!agendaViewInUrl) {
+      await expect(page.getByRole('button', { name: /^Organization: QA Scoped Org calendar-scope / })).toBeVisible()
+      await expect(agenda).not.toBeChecked()
+      await waitForCalendarLoaded(page)
+      await agenda.click()
+    }
     await expect(page.getByRole('button', { name: /^Organization: QA Scoped Org calendar-scope / })).toBeVisible()
 
     await expect(agenda).toBeChecked()
     await expect(firstEvent).toHaveCount(0)
     await expect(secondEvent.getByText(second.label, { exact: true })).toBeVisible()
   } finally {
+    page.off('framenavigated', observeAgendaUrl)
     for (const cleanup of cleanups.reverse()) await cleanup().catch(() => undefined)
     await actor.cleanup()
   }

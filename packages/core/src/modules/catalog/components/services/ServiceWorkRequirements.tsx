@@ -243,7 +243,10 @@ export function ServiceWorkRequirements({ value, onChange, showHeader = true }: 
             <h3 className="text-sm font-medium">{t('catalog.services.work.title', 'Work requirements')}</h3>
           ) : null}
           <p className="text-xs text-muted-foreground">
-            {t('catalog.services.work.description', 'Store decoupled staff and resource references with label snapshots.')}
+            {t(
+              'catalog.services.work.description',
+              'Add the teams, roles, people, or resources needed to deliver this service. Set a share of the work or a fixed number of hours for each.',
+            )}
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={addRow}>

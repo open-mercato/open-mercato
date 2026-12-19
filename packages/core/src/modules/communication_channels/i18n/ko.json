@@ -44,6 +44,7 @@
   "communication_channels.errors.pollNowRequiresReauth": "채널 재인증이 필요합니다. 프로필 → 통신 채널에서 다시 연결하세요.",
   "communication_channels.errors.reactionFailed": "반응 처리에 실패했습니다",
   "communication_channels.errors.reactionNotFound": "반응을 찾을 수 없습니다",
+  "communication_channels.errors.reactionUnavailable": "이 메시지에는 채널 반응을 사용할 수 없습니다.",
   "communication_channels.errors.reassignRedoConflict": "이 재할당을 안전하게 다시 실행할 수 없었습니다. 현재 할당을 유지했습니다.",
   "communication_channels.errors.reassignUndoConflict": "이 변경 이후 이 대화가 다시 재할당되었습니다. 최신 할당을 유지하기 위해 실행 취소가 거부되었습니다.",
   "communication_channels.errors.sendAdapterUnavailable": "이 채널의 제공업체를 사용할 수 없습니다.",
@@ -214,6 +215,11 @@
   "communication_channels.profile.inboundSources.titleGmail": "수신 라벨",
   "communication_channels.profile.inboundSources.unavailable": "소스를 찾을 수 없거나 읽을 수 없습니다: {sources}. 수신 소스를 업데이트하세요.",
   "communication_channels.profile.primary": "기본",
+  "communication_channels.profile.remove.confirm": "채널 제거",
+  "communication_channels.profile.remove.description": "이 채널을 제거하면 팀의 타임라인에서 이 채널의 공유 이메일이 사라집니다.",
+  "communication_channels.profile.remove.failed": "채널을 제거하지 못했습니다.",
+  "communication_channels.profile.remove.submitting": "제거 중…",
+  "communication_channels.profile.remove.success": "채널을 제거했습니다.",
   "communication_channels.profile.share.confirm.cta": "팀과 공유",
   "communication_channels.profile.share.confirm.text": "동료가 이미 받은 메시지를 포함해 이 메일함이 처리하는 CRM 이메일을 읽을 수 있게 됩니다. 연결 관리는 계속 나만 할 수 있으며 언제든지 공유를 중단할 수 있습니다.",
   "communication_channels.profile.share.confirm.title": "이 메일함을 팀과 공유하시겠습니까?",
@@ -282,5 +288,8 @@
   "communication_channels.status.error": "오류",
   "communication_channels.status.inactive": "비활성",
   "communication_channels.status.requiresReauth": "재연결 필요",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "진단 정보 삭제",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "조직이 없는 배달을 포함하여 이 테넌트 전체에서 완료된 시스템 이메일의 과거 진단 정보를 삭제합니다. 대기 중인 배달은 유지됩니다.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "완료된 시스템 이메일의 과거 진단 정보가 삭제되었습니다.",
   "notifications.categories.communication_channels": "커뮤니케이션"
 }
