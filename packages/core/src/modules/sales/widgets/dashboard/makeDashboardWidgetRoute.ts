@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityName, FilterQuery, FindOptions } from '@mikro-orm/core'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -65,7 +66,7 @@ function buildCacheKey(
   return `widget-data:${hash.digest('hex').slice(0, 16)}`
 }
 
-async function resolveContext(req: Request, translate: (key: string, fallback?: string) => string): Promise<WidgetContext> {
+async function resolveContext(req: Request, translate: (key: string, fallback?: string) => string, requireFeatures: string[]): Promise<WidgetContext> {
   const url = new URL(req.url)
   const rawQuery: Record<string, string> = {}
   for (const [key, value] of url.searchParams.entries()) rawQuery[key] = value
@@ -74,13 +75,11 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     throw new CrudHttpError(400, { error: translate('sales.errors.invalid_query', 'Invalid query parameters') })
   }
 
-  const { container, em, tenantId, organizationIds, auth } = await resolveWidgetScope(req, translate, {
+  const { container, em, tenantId, organizationIds: rawOrganizationIds, auth } = await resolveWidgetScope(req, translate, {
     tenantId: parsed.data.tenantId ?? null,
     organizationId: parsed.data.organizationId ?? null,
   })
 
-<<<<<<< HEAD
-=======
   let organizationIds = rawOrganizationIds
   if (parsed.data.organizationId) {
     const rbac = container.resolve<RbacService>('rbacService')
@@ -108,7 +107,6 @@ async function resolveContext(req: Request, translate: (key: string, fallback?: 
     organizationIds = authorizedOrganizationIds
   }
 
->>>>>>> 60bce5e093 (fix(sales): authorize every resolved dashboard organization (#13119))
   return {
     container,
     em,
@@ -163,7 +161,8 @@ export function makeDashboardWidgetRoute<TEntity extends object, TItem extends R
     try {
       const { container, em, tenantId, organizationIds, auth, limit, datePeriod, customFrom, customTo } = await resolveContext(
         req,
-        translate
+        translate,
+        metadata.GET.requireFeatures
       )
       const recordAccess = config.entityId
         ? resolveRouteRecordReadGuard(container, { request: req, auth })
