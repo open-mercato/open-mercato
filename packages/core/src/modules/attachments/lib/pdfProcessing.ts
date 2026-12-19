@@ -14,6 +14,7 @@ const MIN_RENDER_SCALE = 2
 const MAX_RENDER_SCALE = 4
 const MAX_RENDER_DIMENSION = 2200
 const MAX_RENDER_PIXELS = 8_000_000
+const MAX_RENDER_SIDE = 16_384
 
 type PdfPageProxyLike = {
   cleanup: () => void
@@ -92,14 +93,13 @@ function resolvePdfRenderScale(page: PdfPageProxyLike): number {
     Math.max(MIN_RENDER_SCALE, MAX_RENDER_DIMENSION / Math.max(baseLargestDimension, 1)),
   )
 
-  let viewport = page.getViewport({ scale })
+  const viewport = page.getViewport({ scale })
   const pixelCount = viewport.width * viewport.height
   if (pixelCount > MAX_RENDER_PIXELS) {
     scale *= Math.sqrt(MAX_RENDER_PIXELS / pixelCount)
-    viewport = page.getViewport({ scale })
   }
 
-  return Math.max(1, scale)
+  return Math.min(scale, MAX_RENDER_SIDE / Math.max(baseLargestDimension, 1))
 }
 
 async function renderPdfPageToImageBuffer(
