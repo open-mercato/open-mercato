@@ -1192,6 +1192,7 @@ export class RecordLockService {
   async emitIncomingChangesNotificationAfterMutation(input: {
     tenantId: string
     organizationId?: string | null
+    organizationScope?: { selectedId?: string | null; allowedIds?: string[] | null; filterIds?: string[] | null } | null
     userId: string
     resourceKind: string
     resourceId: string
