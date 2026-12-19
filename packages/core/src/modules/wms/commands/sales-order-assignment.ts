@@ -349,6 +349,7 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
       { orderId: input.salesOrderId, tenantId: input.tenantId, organizationId: input.organizationId },
       eventCtx,
     )
+    await invalidateWmsInventoryEnricherCache(ctx.container, input.tenantId, 'all')
     return { ok: true }
   },
   async buildLog({ input, ctx }) {
