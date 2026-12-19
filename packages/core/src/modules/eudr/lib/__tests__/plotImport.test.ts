@@ -380,8 +380,8 @@ describe('importPlotsWithProgress', () => {
 
     expect(summary).toEqual({ created: 500, failed: [] })
     expect(execute).toHaveBeenCalledTimes(500)
-    // 1 initial update + 25 checkpoints (500 / 20)
-    expect(progressService.updateProgress).toHaveBeenCalledTimes(26)
+    // 1 initial update + 500 coalesced per-item updates
+    expect(progressService.updateProgress).toHaveBeenCalledTimes(501)
     expect(progressService.completeJob).toHaveBeenCalledWith(
       JOB_ID,
       { resultSummary: { created: 500, failed: [] } },

@@ -114,6 +114,8 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
   const translate = useT()
   const fileInputRef = React.useRef<HTMLInputElement | null>(null)
   const handledJobIdRef = React.useRef<string | null>(null)
+  const activeJobIdRef = React.useRef<string | null>(null)
+  const dialogSessionRef = React.useRef(0)
   const notifiedImportRef = React.useRef(false)
   const [supplierEntityId, setSupplierEntityId] = React.useState('')
   const [, setSupplierSnapshot] = React.useState<CompanySnapshot | null>(null)
@@ -138,8 +140,18 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
   })
 
   React.useEffect(() => {
-    if (!open) return
+    activeJobIdRef.current = activeJobId
+  }, [activeJobId])
+
+  React.useEffect(() => {
+    dialogSessionRef.current += 1
+    if (!open) {
+      activeJobIdRef.current = null
+      handledJobIdRef.current = null
+      return
+    }
     handledJobIdRef.current = null
+    activeJobIdRef.current = null
     notifiedImportRef.current = false
     setSupplierEntityId('')
     setSupplierSnapshot(null)
@@ -172,16 +184,18 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
   }, [onImported, translate])
 
   const finishCompletedJob = React.useCallback((jobId: string, nextResult: ImportResult) => {
-    if (handledJobIdRef.current === jobId) return
+    if (handledJobIdRef.current === jobId || activeJobIdRef.current !== jobId) return
     handledJobIdRef.current = jobId
+    activeJobIdRef.current = null
     setActiveJobId(null)
     setJobProgress(null)
     applyCompletedResult(nextResult, true)
   }, [applyCompletedResult])
 
   const finishFailedJob = React.useCallback((jobId: string, message?: string | null) => {
-    if (handledJobIdRef.current === jobId) return
+    if (handledJobIdRef.current === jobId || activeJobIdRef.current !== jobId) return
     handledJobIdRef.current = jobId
+    activeJobIdRef.current = null
     const resolvedMessage = message && message.trim().length > 0
       ? message
       : translate('eudr.plots.import.error')
@@ -193,8 +207,9 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
   }, [translate])
 
   const finishCancelledJob = React.useCallback((jobId: string, partialResult: ImportResult | null) => {
-    if (handledJobIdRef.current === jobId) return
+    if (handledJobIdRef.current === jobId || activeJobIdRef.current !== jobId) return
     handledJobIdRef.current = jobId
+    activeJobIdRef.current = null
     setActiveJobId(null)
     setJobProgress(null)
     setProgressUnavailable(false)
@@ -214,8 +229,13 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
   }, [onImported, translate])
 
   const fetchJobStatus = React.useCallback(async (jobId: string) => {
+    const requestSession = dialogSessionRef.current
     const response = await apiCall<ProgressJobPayload>(`/api/progress/jobs/${encodeURIComponent(jobId)}`)
-    if (handledJobIdRef.current === jobId) return
+    if (
+      dialogSessionRef.current !== requestSession
+      || activeJobIdRef.current !== jobId
+      || handledJobIdRef.current === jobId
+    ) return
     if (!response.ok) {
       if (response.status === 403 || response.status === 404) {
         setProgressUnavailable(true)
@@ -322,6 +342,7 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
       flash(translate('eudr.plots.import.invalid'), 'error')
       return
     }
+    const submitSession = dialogSessionRef.current
     setSubmitting(true)
     setJobError(null)
     setProgressUnavailable(false)
@@ -356,21 +377,25 @@ export function PlotImportDialog({ open, onOpenChange, onImported }: PlotImportD
       })
       const payload = response.result
       if (isQueuedImportResponse(payload)) {
+        flash(translate('eudr.plots.import.queued'), 'info')
+        if (dialogSessionRef.current !== submitSession) return
         setResult(null)
+        activeJobIdRef.current = payload.progressJobId
         setActiveJobId(payload.progressJobId)
         setJobProgress({ processedCount: 0, totalCount: parsedInput.featureCount })
-        flash(translate('eudr.plots.import.queued'), 'info')
         return
       }
+      if (dialogSessionRef.current !== submitSession) return
       const nextResult = parseImportResult(payload) ?? { created: 0, failed: [] }
       applyCompletedResult(nextResult, false)
     } catch (error) {
+      if (dialogSessionRef.current !== submitSession) return
       const message = error instanceof Error && error.message.trim().length > 0
         ? error.message
         : translate('eudr.plots.import.error')
       flash(message, 'error')
     } finally {
-      setSubmitting(false)
+      if (dialogSessionRef.current === submitSession) setSubmitting(false)
     }
   }, [
     activeJobId,

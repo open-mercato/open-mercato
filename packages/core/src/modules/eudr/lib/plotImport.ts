@@ -376,23 +376,22 @@ export async function importPlotsWithProgress(params: {
   const buildSummary = (): PlotImportResult => ({ created, failed })
 
   const checkpoint = async (index: number) => {
-    const processedCount = index + 1
-    if (processedCount % EUDR_PLOT_IMPORT_CHECKPOINT_INTERVAL === 0 || processedCount === features.length) {
-      await progressService.updateProgress(
-        progressJobId,
-        {
-          processedCount,
-          meta: {
-            lastCompletedIndex: index,
-            checkpointSummary: {
-              created,
-              failed: failed.slice(0, EUDR_PLOT_IMPORT_MAX_CHECKPOINTED_FAILURES),
-            },
+    // Pass every item through updateProgress so ProgressService's built-in coalescer
+    // persists at >=1% or 250ms (max 4-row retry gap on 500 features instead of 19).
+    await progressService.updateProgress(
+      progressJobId,
+      {
+        processedCount: index + 1,
+        meta: {
+          lastCompletedIndex: index,
+          checkpointSummary: {
+            created,
+            failed: failed.slice(0, EUDR_PLOT_IMPORT_MAX_CHECKPOINTED_FAILURES),
           },
         },
-        progressContext,
-      )
-    }
+      },
+      progressContext,
+    )
   }
 
   for (let index = startIndex; index < features.length; index += 1) {

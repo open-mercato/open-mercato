@@ -206,4 +206,34 @@ describe('PlotImportDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'eudr.plots.import.close' }))
     expect(onImported).toHaveBeenCalledTimes(1)
   })
+
+  it('ignores a stale job-status response that resolves after closing and reopening the dialog', async () => {
+    let resolveStalePoll: ((value: unknown) => void) | null = null
+    mockApiCallOrThrow.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      result: { ok: true, progressJobId: JOB_ID },
+    })
+    mockApiCall.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStalePoll = resolve
+    }))
+
+    const { rerender } = render(<PlotImportDialog open onOpenChange={jest.fn()} />)
+    await fillAndSubmit()
+    await waitFor(() => expect(screen.getByRole('status')).toBeInTheDocument())
+
+    rerender(<PlotImportDialog open={false} onOpenChange={jest.fn()} />)
+    rerender(<PlotImportDialog open onOpenChange={jest.fn()} />)
+
+    await act(async () => {
+      resolveStalePoll?.({
+        ok: true,
+        status: 200,
+        result: { status: 'completed', processedCount: 2, totalCount: 2, resultSummary: { created: 2, failed: [] } },
+      })
+    })
+
+    expect(screen.queryByText('eudr.plots.import.createdCount:{"count":2}')).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
 })
