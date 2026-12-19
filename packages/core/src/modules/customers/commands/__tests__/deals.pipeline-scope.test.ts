@@ -32,6 +32,7 @@ import {
   CustomerPipeline,
   CustomerPipelineStage,
 } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import '../deals'
 import '../pipeline-stages'
 
@@ -96,6 +97,7 @@ function createHarness(input: { pipelines?: Row[]; stages?: Row[] } = {}) {
   }
   const initialDeal = { ...deal }
   const rows = new Map<unknown, Row[]>([
+    [Organization, [{ id: ids.organization, tenant: ids.tenant, deletedAt: null }]],
     [CustomerDeal, [deal]],
     [CustomerPipeline, input.pipelines ?? [pipeline()]],
     [CustomerPipelineStage, input.stages ?? [stage()]],
