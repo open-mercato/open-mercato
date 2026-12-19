@@ -1,61 +1,36 @@
-const mockCrudGet = jest.fn(async () => new Response(JSON.stringify({ items: [{ id: 'pk-1', code: 'regular' }] }), { status: 200 }))
-const mockGetAuthFromRequest = jest.fn()
-const mockCreateRequestContainer = jest.fn()
-const mockResolveFeatureCheckContext = jest.fn()
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { metadata } from '../route'
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
-  makeCrudRoute: jest.fn(() => ({
-    GET: mockCrudGet,
-    POST: jest.fn(),
-    PUT: jest.fn(),
-    DELETE: jest.fn(),
-  })),
+  makeCrudRoute: jest.fn(() => ({})),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
-
-jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
-}))
-
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveFeatureCheckContext: (...args: unknown[]) => mockResolveFeatureCheckContext(...args),
-}))
-
-import { GET, metadata } from '../route'
 
 describe('GET /api/catalog/price-kinds authorization (#8866)', () => {
-  const rbacService = {
-    userHasAllFeatures: jest.fn(),
+  const beforeList = jest.mocked(makeCrudRoute).mock.calls[0][0].hooks!.beforeList!
+  const loadOrganizationAcls = jest.fn()
+  const scope = {
+    auth: { sub: 'user-1', tenantId: 'tenant-1' },
+    organizationScope: { selectionRejected: false },
+    organizationIds: ['org-1'],
+    selectedOrganizationId: 'org-1',
+    container: { resolve: () => ({ loadOrganizationAcls }) },
   }
+  type TestContext = Omit<typeof scope, 'selectedOrganizationId'> & { selectedOrganizationId: string | null }
+  const authorize = (context: TestContext = scope) => beforeList({}, context as unknown as CrudCtx)
 
   beforeEach(() => {
-    jest.clearAllMocks()
-    mockCreateRequestContainer.mockResolvedValue({
-      resolve: (name: string) => (name === 'rbacService' ? rbacService : undefined),
-    })
-    mockResolveFeatureCheckContext.mockResolvedValue({
-      organizationId: 'org-1',
-      outsideScope: false,
-      scope: { tenantId: 'tenant-1' },
-      allowedOrganizationIds: ['org-1'],
-    })
+    loadOrganizationAcls.mockReset()
   })
 
   it('keeps write methods restricted to catalog.settings.manage', () => {
     expect(metadata.GET).toEqual({ requireAuth: true })
-    expect(metadata.POST).toEqual({ requireAuth: true, requireFeatures: ['catalog.settings.manage'] })
-    expect(metadata.PUT).toEqual({ requireAuth: true, requireFeatures: ['catalog.settings.manage'] })
-    expect(metadata.DELETE).toEqual({ requireAuth: true, requireFeatures: ['catalog.settings.manage'] })
-  })
-
-  it('returns 401 when unauthenticated', async () => {
-    mockGetAuthFromRequest.mockResolvedValue(null)
-    const response = await GET(new Request('http://localhost/api/catalog/price-kinds'))
-    expect(response.status).toBe(401)
-    expect(mockCrudGet).not.toHaveBeenCalled()
+    for (const method of ['POST', 'PUT', 'DELETE'] as const) {
+      expect(metadata[method]).toEqual({ requireAuth: true, requireFeatures: ['catalog.settings.manage'] })
+    }
   })
 
   it.each([
@@ -64,64 +39,37 @@ describe('GET /api/catalog/price-kinds authorization (#8866)', () => {
     'catalog.pricing.manage',
     'catalog.settings.view',
     'catalog.settings.manage',
-  ])('allows read access when caller holds %s', async (grantedFeature) => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
-    rbacService.userHasAllFeatures.mockImplementation(async (_sub: string, required: string[]) => (
-      required.length === 1 && required[0] === grantedFeature
-    ))
-
-    const response = await GET(new Request('http://localhost/api/catalog/price-kinds?pageSize=100'))
-    expect(response.status).toBe(200)
-    expect(mockCrudGet).toHaveBeenCalledTimes(1)
+    'catalog.*',
+  ])('allows %s with one scoped ACL lookup', async (feature) => {
+    loadOrganizationAcls.mockResolvedValue(new Map([['org-1', { features: [feature], isSuperAdmin: false }]]))
+    await expect(authorize()).resolves.toBeUndefined()
+    expect(loadOrganizationAcls).toHaveBeenCalledTimes(1)
+    expect(loadOrganizationAcls).toHaveBeenCalledWith('user-1', 'tenant-1', ['org-1'])
   })
 
-  it('returns 403 when caller holds no catalog read/pricing/settings feature', async () => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
-    rbacService.userHasAllFeatures.mockResolvedValue(false)
-
-    const response = await GET(new Request('http://localhost/api/catalog/price-kinds'))
-    expect(response.status).toBe(403)
-    expect(mockCrudGet).not.toHaveBeenCalled()
+  it('checks the eligible organizations in one batch for an all-organizations read', async () => {
+    loadOrganizationAcls.mockResolvedValue(new Map([
+      ['org-1', { features: ['catalog.categories.view'], isSuperAdmin: false }],
+      ['org-2', { features: ['catalog.pricing.manage'], isSuperAdmin: false }],
+    ]))
+    await expect(authorize({ ...scope, selectedOrganizationId: null, organizationIds: ['org-1', 'org-2'] })).resolves.toBeUndefined()
+    expect(loadOrganizationAcls).toHaveBeenCalledTimes(1)
+    expect(loadOrganizationAcls).toHaveBeenCalledWith('user-1', 'tenant-1', ['org-1', 'org-2'])
   })
 
-  it('returns 403 when selected organization is outside caller scope', async () => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
-    mockResolveFeatureCheckContext.mockResolvedValue({
-      organizationId: 'org-2',
-      outsideScope: true,
-      scope: { tenantId: 'tenant-1' },
-      allowedOrganizationIds: ['org-1'],
-    })
-    rbacService.userHasAllFeatures.mockResolvedValue(true)
-
-    const response = await GET(new Request('http://localhost/api/catalog/price-kinds'))
-    expect(response.status).toBe(403)
-    expect(mockCrudGet).not.toHaveBeenCalled()
+  it('denies unrelated grants after one scoped ACL lookup', async () => {
+    loadOrganizationAcls.mockResolvedValue(new Map([['org-1', { features: ['catalog.categories.view'], isSuperAdmin: false }]]))
+    await expect(authorize()).rejects.toMatchObject({ status: 403 })
+    expect(loadOrganizationAcls).toHaveBeenCalledTimes(1)
   })
 
-  it('returns 403 when resolved organization scope is explicitly empty', async () => {
-    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
-    mockResolveFeatureCheckContext.mockResolvedValue({
-      organizationId: null,
-      outsideScope: false,
-      scope: { tenantId: 'tenant-1' },
-      allowedOrganizationIds: [],
-    })
-    rbacService.userHasAllFeatures.mockResolvedValue(true)
-
-    const response = await GET(new Request('http://localhost/api/catalog/price-kinds'))
-    expect(response.status).toBe(403)
-    expect(mockCrudGet).not.toHaveBeenCalled()
+  it('denies a rejected organization selection without loading ACLs', async () => {
+    await expect(authorize({ ...scope, organizationScope: { selectionRejected: true } })).rejects.toMatchObject({ status: 403 })
+    expect(loadOrganizationAcls).not.toHaveBeenCalled()
   })
 
-  it('reuses dispatcher ctx.auth without re-calling getAuthFromRequest', async () => {
-    rbacService.userHasAllFeatures.mockResolvedValue(true)
-
-    const response = await GET(new Request('http://localhost/api/catalog/price-kinds'), {
-      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', roles: ['employee'] },
-    })
-    expect(response.status).toBe(200)
-    expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
-    expect(mockCrudGet).toHaveBeenCalledTimes(1)
+  it('denies an empty scope without loading ACLs', async () => {
+    await expect(authorize({ ...scope, organizationIds: [] })).rejects.toMatchObject({ status: 403 })
+    expect(loadOrganizationAcls).not.toHaveBeenCalled()
   })
 })

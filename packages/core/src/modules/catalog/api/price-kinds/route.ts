@@ -1,12 +1,9 @@
-import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CatalogPriceKind } from '../../data/entities'
 import { priceKindCreateSchema, priceKindUpdateSchema } from '../../data/validators'
 import { parseScopedCommandInput, resolveCrudRecordId } from '../utils'
@@ -103,6 +100,30 @@ const crud = makeCrudRoute({
       return filters
     },
   },
+  hooks: {
+    beforeList: async (_query, ctx) => {
+      const { auth, organizationScope, organizationIds, selectedOrganizationId } = ctx
+      if (!auth?.tenantId) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(401, { error: translate('api.errors.unauthorized', 'Unauthorized') })
+      }
+
+      if (!organizationScope?.selectionRejected && organizationIds?.length !== 0) {
+        const rbac = ctx.container.resolve<RbacService>('rbacService')
+        const candidateIds = selectedOrganizationId ? [selectedOrganizationId] : organizationIds
+        const acls = await rbac.loadOrganizationAcls(auth.sub, auth.tenantId, candidateIds)
+        for (const acl of acls.values()) {
+          if (PRICE_KINDS_READ_FEATURES.some((feature) => authorizeFeatures([feature], {
+            grantedFeatures: acl.features,
+            unrestricted: acl.isSuperAdmin,
+          }))) return
+        }
+      }
+
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    },
+  },
   actions: {
     create: {
       commandId: 'catalog.priceKinds.create',
@@ -137,40 +158,7 @@ const crud = makeCrudRoute({
   },
 })
 
-export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
-  const auth = ctx?.auth ?? (await getAuthFromRequest(req))
-  if (!auth || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-  const container = await createRequestContainer()
-  const rbacService = container.resolve<RbacService>('rbacService')
-  let canRead = false
-  for (const feature of PRICE_KINDS_READ_FEATURES) {
-    const featureContext = await resolveFeatureCheckContext({
-      container,
-      auth,
-      request: req,
-      requiredFeatures: [feature],
-    })
-    const hasEmptyOrganizationScope = Array.isArray(featureContext.allowedOrganizationIds)
-      && featureContext.allowedOrganizationIds.length === 0
-    if (
-      !featureContext.outsideScope
-      && !hasEmptyOrganizationScope
-      && await rbacService.userHasAllFeatures(auth.sub, [feature], {
-        tenantId: featureContext.scope?.tenantId ?? auth.tenantId,
-        organizationId: featureContext.organizationId,
-      })
-    ) {
-      canRead = true
-      break
-    }
-  }
-  if (!canRead) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-  return crud.GET(req)
-}
+export const GET = crud.GET
 export const POST = crud.POST
 export const PUT = crud.PUT
 export const DELETE = crud.DELETE
