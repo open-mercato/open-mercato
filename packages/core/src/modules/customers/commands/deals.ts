@@ -956,7 +956,8 @@ const updateDealCommand = {
       phases: [
         async () => {
           let reopenPipelineId: string | null = null
-          if (reopen) {
+          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
+          if (reopen || parsed.status !== undefined || parsed.closureOutcome !== undefined) {
             const { translate } = await resolveTranslations()
             const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             const current = await findOneWithDecryption(em, CustomerDeal, {
@@ -966,6 +967,34 @@ const updateDealCommand = {
             }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
             if (!current) throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
             record = current
+            if (!reopen) {
+              if (isDealClosedForReopen(record)) {
+                const nextStatus = parsed.status ?? record.status
+                const clearsOutcome = parsed.status !== undefined
+                  && !requestedClosureOutcome
+                  && !isClosedDealStatus(canonicalDealStatus(parsed.status))
+                const nextOutcome = parsed.closureOutcome !== undefined
+                  ? parsed.closureOutcome
+                  : requestedClosureOutcome && parsed.pipelineStageId === undefined
+                    ? requestedClosureOutcome
+                    : clearsOutcome ? null : record.closureOutcome
+                if (!isDealClosedForReopen({ status: nextStatus, closureOutcome: nextOutcome })) {
+                  await ensureReopenAccess(ctx, em, record)
+                }
+              }
+              await enforceCommandOptimisticLockWithGuards(ctx.container, {
+                resourceKind: 'customers.deal',
+                resourceId: record.id,
+                current: record.updatedAt,
+                request: ctx.request ?? null,
+              })
+            }
+            previousStatus = record.status
+            previousPipelineStageId = record.pipelineStageId ?? null
+          }
+          if (reopen) {
+            const { translate } = await resolveTranslations()
+            const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
             await ensureReopenAccess(ctx, em, record)
             await enforceCommandOptimisticLockWithGuards(ctx.container, {
               resourceKind: 'customers.deal',
@@ -989,7 +1018,6 @@ const updateDealCommand = {
             await requireInteractionUsersInScope(em, record, { ownerUserId: parsed.ownerUserId })
           }
 
-          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
           const requestedPipelineId = reopen
             ? reopenPipelineId
             : parsed.pipelineId !== undefined ? parsed.pipelineId ?? null : record.pipelineId ?? null
@@ -1221,6 +1249,8 @@ const updateDealCommand = {
     const payload = extractUndoPayload<DealUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.deal.tenantId)
+    ensureOrganizationScope(ctx, before.deal.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     const revertedStageSnapshot = before.deal.pipelineStageId
@@ -1228,9 +1258,11 @@ const updateDealCommand = {
       : null
     const restoredPipelineStageId = revertedStageSnapshot ? before.deal.pipelineStageId : null
     const restoredPipelineStageValue = await resolveLegacyPipelineStageValue(em, before.deal.pipelineStage, before.deal)
-    let deal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id })
-    const isNewDeal = deal === null
-    if (!deal) {
+    const scope = { tenantId: before.deal.tenantId, organizationId: before.deal.organizationId }
+    const existingDeal = await findOneWithDecryption(em, CustomerDeal, { id: before.deal.id, ...scope })
+    const isNewDeal = existingDeal === null
+    let deal: CustomerDeal
+    if (!existingDeal) {
       deal = em.create(CustomerDeal, {
         id: before.deal.id,
         organizationId: before.deal.organizationId,
@@ -1254,6 +1286,8 @@ const updateDealCommand = {
         lossNotes: before.deal.lossNotes,
       })
       em.persist(deal)
+    } else {
+      deal = existingDeal
     }
     const existingTransition = before.deal.pipelineStageId
       ? before.transitions.find((transition) => transition.stageId === before.deal.pipelineStageId) ?? null
@@ -1265,6 +1299,21 @@ const updateDealCommand = {
       !!(revertedStageSnapshot?.label ?? before.deal.pipelineStage ?? existingTransition?.stageLabel)
 
     await withAtomicFlush(em, [
+      async () => {
+        if (isNewDeal) return
+        const current = await findOneWithDecryption(em, CustomerDeal, {
+          id: before.deal.id,
+          ...scope,
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
+        if (!current) {
+          const { translate } = await resolveTranslations()
+          throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
+        }
+        deal = current
+        if (isDealClosedForReopen(deal) && !isDealClosedForReopen(before.deal)) {
+          await ensureReopenAccess(ctx, em, deal)
+        }
+      },
       () => {
         deal.title = before.deal.title
         deal.description = before.deal.description

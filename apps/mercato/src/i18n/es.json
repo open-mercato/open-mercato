@@ -1395,6 +1395,7 @@
   "upgrades.loading": "Cargando actualización…",
   "upgrades.runFailed": "No pudimos ejecutar esta acción de actualización.",
   "upgrades.scopeRequired": "Selecciona una organización y un tenant para aplicar esta actualización.",
+  "upgrades.tenantScopeRequired": "Se requiere autoridad de configuración a nivel de tenant para aplicar esta acción de actualización.",
   "upgrades.v0313.cta": "Instalar datos de ejemplo, monedas y flujos de trabajo",
   "upgrades.v0313.loading": "Instalando…",
   "upgrades.v0313.message": "La versión {{version}} se ha instalado. Instala datos de ejemplo, monedas y flujos de trabajo.",

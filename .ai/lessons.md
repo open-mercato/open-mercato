@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 208 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 209 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -44,7 +44,7 @@ This catalog indexes 208 focused lessons. Route the task first, then read only r
 
 - [Enforce loopback for anonymous development services](lessons/enforce-loopback-for-anonymous-development-services.md) — area:architecture,testing; module:create_app,starter; topic:docker-compose,network-security,local-development,registry
 
-- [Scoped option loaders must distinguish failure from empty results](lessons/scoped-option-loaders-must-distinguish-failure-from-empty.md) — area:backend-ui,testing; module:customer_accounts,ui; topic:error-states,data-scoping,ui-components
+- [Scoped option loaders must distinguish failure from empty results](lessons/scoped-option-loaders-must-distinguish-failure-from-empty.md) — area:backend-ui,testing; module:customer_accounts,ui,guided_tours; topic:error-states,data-scoping,ui-components,access-control
 
 - [Content Security Policy must cover srcDoc previews](lessons/content-security-policy-must-cover-srcdoc-previews.md) — area:backend-ui,testing,integration; module:ecommerce,ui,shared,documents; topic:content-security-policy,srcdoc,nonces,security-regression,configured-origins
 
@@ -241,7 +241,7 @@ This catalog indexes 208 focused lessons. Route the task first, then read only r
 
 - [Measure visible checkbox content in layout tests](lessons/measure-visible-checkbox-content-in-layout-tests.md) — area:testing,backend-ui; module:checkout,ui; topic:testing,layout,checkbox
 - [Verify persisted state with fresh CRUD reads](lessons/verify-persisted-state-with-fresh-crud-reads.md) — area:testing,integration,module-data; module:customers,shared; topic:cache,data-integrity,testing
-- [Repository-source tests must register as cross-package guards](lessons/repository-source-tests-must-register-as-cross-package-guards.md) — area:testing; module:cli,catalog,staff; topic:testing,module-boundaries,generated-files,source-guards,sorting
+- [Repository-source tests must register as cross-package guards](lessons/repository-source-tests-must-register-as-cross-package-guards.md) — area:testing; module:cli,catalog,staff,create_app; topic:testing,module-boundaries,generated-files,source-guards,sorting,cross-package-tests
 - [Route contract edits must load the real handler](lessons/route-contract-edits-must-load-the-real-handler.md) — area:testing; module:attachments; topic:api-contracts,runtime-startup,testing
 
 - [Validate downloaded design assets before integration](lessons/validate-downloaded-design-assets-before-integration.md) — area:testing,backend-ui; module:design_system; topic:figma,asset-integrity,downloads
@@ -281,3 +281,5 @@ This catalog indexes 208 focused lessons. Route the task first, then read only r
 - [Full spec requests require full delivery](lessons/full-spec-requests-require-full-delivery.md) — area:architecture,testing; module:platform; topic:spec-implementation,scope-management,completion-evidence
 - [Choose a JSON reader for the response type](lessons/choose-a-json-reader-for-the-response-type.md) — area:testing,integration; module:documents; topic:testing,type-normalization
 - [Route URL-bearing test fixtures by exact structured values](lessons/url-fixture-routing-needs-exact-structured-values.md) — area:testing; module:agent_orchestrator; topic:network-security,codeql,fixtures
+
+- [Preserve intentional development bootstrap credential summaries](lessons/preserve-development-bootstrap-credential-summary.md) — area:testing,architecture; module:cli; topic:credentials,development,backward-compatibility,regression-testing

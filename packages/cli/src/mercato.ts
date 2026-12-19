@@ -34,6 +34,7 @@ import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDem
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
+import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import {
@@ -327,18 +328,10 @@ const SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND = new Map<string, string[]>([
   ['seeds:load', ['--key']],
 ])
 
-function redactSensitiveModuleCliArgs(args: string[], commandKey: string): string[] {
+function getSensitiveModuleCliOptions(commandKey: string): ReadonlySet<string> {
   const sensitive = new Set(SENSITIVE_MODULE_CLI_OPTIONS)
   for (const option of SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND.get(commandKey) ?? []) sensitive.add(option)
-  return args.map((argument, index) => {
-    const separatorIndex = argument.indexOf('=')
-    if (separatorIndex > 0) {
-      const option = argument.slice(0, separatorIndex)
-      if (sensitive.has(option)) return `${option}=****`
-    }
-    if (index > 0 && sensitive.has(args[index - 1]!)) return '****'
-    return argument
-  })
+  return sensitive
 }
 
 function formatInitFailureMessage(error: unknown): string {
@@ -1726,32 +1719,30 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         }
       }
 
-      const adminPasswordOverride = derivedSecrets.adminPassword
-      const employeePasswordOverride = derivedSecrets.employeePassword
-      const createdUsers: Array<{ label: string; icon: string; email: string }> = []
-      const createdPasswords = new Map<string, string>()
-      const pushUser = (label: string, icon: string, value: string | null, passwordValue: string) => {
+      const createdUsers: Array<{ label: string; icon: string; email: string; password: string }> = []
+      const pushUser = (label: string, icon: string, value: string | null, password: string) => {
         if (!value) return
         if (createdUsers.some((entry) => entry.email.toLowerCase() === value.toLowerCase())) return
-        createdUsers.push({ label, icon, email: value })
-        createdPasswords.set(value.toLowerCase(), passwordValue)
+        createdUsers.push({ label, icon, email: value, password })
       }
       const superadminDisplayPassword = resolveInitSuperadminDisplayPassword(password)
-      const resolveDemoDisplayPassword = (override: string | null) =>
-        !override || override === password ? superadminDisplayPassword : override
       pushUser('Superadmin', '👑', email, superadminDisplayPassword)
       if (!skipDemoUsers) {
-        pushUser('Admin', '🧰', adminEmailDerived, resolveDemoDisplayPassword(adminPasswordOverride))
-        pushUser('Employee', '👷', employeeEmailDerived, resolveDemoDisplayPassword(employeePasswordOverride))
+        pushUser('Admin', '🧰', adminEmailDerived, derivedSecrets.adminPassword ?? password)
+        pushUser('Employee', '👷', employeeEmailDerived, derivedSecrets.employeePassword ?? password)
       }
+      console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
+      const integrationMode = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-          password: parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
+          password: integrationMode
             ? '[redacted]'
-            : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
+            : isProduction
+              ? entry.email.toLowerCase() === email.toLowerCase() ? resolveInitSuperadminDisplayPassword(entry.password) : '****'
+              : entry.password,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
@@ -1763,7 +1754,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
 
       return 0
     } catch (error: unknown) {
-      console.error('❌ Initialization failed:', formatInitFailureMessage(error))
+      console.error('❌ Initialization failed:', redactCliText(formatInitFailureMessage(error), parts))
       return 1
     } finally {
       await initializationSession?.close().catch(() => undefined)
@@ -3309,12 +3300,14 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput
   if (!quietCommandWrapper) console.log('')
   const started = Date.now()
+  const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
   if (!quietCommandWrapper) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
-    const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
-    console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
+    const loggedArgs = redactCliArgs(rest, sensitiveOptions)
+      .map((argument, index) => argument === rest[index] ? commandArgs[index]! : argument)
+    console.log(`🚀 Running ${modName}:${cmdName} ${redactCliText(loggedArgs.join(' '), [], {})}`)
   }
   try {
     if (isEncryptionPolicyServiceCommand(modName, cmdName)) assertTenantEncryptionKeyConfigured()
@@ -3326,8 +3319,13 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       console.log(`⏱️ Done in ${ms}ms`)
     }
     return commandExitCode
-  } catch (e: any) {
-    const message = formatCliFailureMessage(modName, cmdName, e)
+  } catch (error: unknown) {
+    const message = redactCliText(
+      formatCliFailureMessage(modName, cmdName, error),
+      rest,
+      process.env,
+      sensitiveOptions,
+    )
     if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS === 'json') {
       process.stderr.write(JSON.stringify({
         schemaVersion: 1,

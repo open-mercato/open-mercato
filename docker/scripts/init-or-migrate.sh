@@ -33,7 +33,7 @@ run_command_with_cli_recovery() {
   # status, which POSIX defines as 0 — so every failure used to be reported as success and
   # a broken migration silently fell through to `yarn start`. Capture the status directly.
   STATUS=0
-  sh -lc "${COMMAND}" >"${LOG_FILE}" 2>&1 || STATUS=$?
+  sh -c "${COMMAND}" >"${LOG_FILE}" 2>&1 || STATUS=$?
 
   if [ "${STATUS}" -eq 0 ]; then
     return 0
@@ -45,7 +45,7 @@ run_command_with_cli_recovery() {
 
   echo "Open Mercato CLI missing; running yarn install and retrying..."
   yarn install
-  sh -lc "${COMMAND}" >"${LOG_FILE}" 2>&1
+  sh -c "${COMMAND}" >"${LOG_FILE}" 2>&1
 }
 
 # Modules enabled after the database was first seeded declare new `defaultRoleFeatures`

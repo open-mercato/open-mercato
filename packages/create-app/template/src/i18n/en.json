@@ -1395,6 +1395,7 @@
   "upgrades.loading": "Loading upgrade…",
   "upgrades.runFailed": "We could not run this upgrade action.",
   "upgrades.scopeRequired": "Select an organization and tenant to apply this upgrade.",
+  "upgrades.tenantScopeRequired": "Tenant-wide configuration authority is required to apply this upgrade action.",
   "upgrades.v0313.cta": "Seed example data, currencies, and workflows",
   "upgrades.v0313.loading": "Seeding…",
   "upgrades.v0313.message": "Version {{version}} has been installed. Seed example data, currencies, and workflows.",

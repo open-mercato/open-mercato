@@ -24,6 +24,7 @@ export type UpgradeActionErrorCode =
   | 'UPGRADE_ACTION_NOT_REVERSIBLE'
   | 'UPGRADE_ACTION_NOT_APPLIED'
   | 'UPGRADE_ACTION_SCOPE_INVALID'
+  | 'UPGRADE_ACTION_TENANT_SCOPE_REQUIRED'
 
 /** The message is the code, which keeps the existing HTTP `details` values. */
 export class UpgradeActionError extends Error {
@@ -229,12 +230,23 @@ export async function executeUpgradeAction(
     tenantId,
     organizationId,
     version = appVersion,
-  }: { actionId: string; actionVersion?: string; tenantId: string; organizationId: string; version?: string },
+    allowTenantWide = true,
+  }: {
+    actionId: string
+    actionVersion?: string
+    tenantId: string
+    organizationId: string
+    version?: string
+    allowTenantWide?: boolean
+  },
 ): Promise<{ action: UpgradeActionDefinition; status: UpgradeActionStatus }> {
   if (!isUpgradeActionsEnabled()) {
     throw new UpgradeActionError('UPGRADE_ACTIONS_DISABLED')
   }
   const definition = resolveAvailableDefinition(actionId, actionVersion, version)
+  if (!allowTenantWide && resolveUpgradeActionScope(definition) === 'tenant') {
+    throw new UpgradeActionError('UPGRADE_ACTION_TENANT_SCOPE_REQUIRED')
+  }
   const em = container.resolve<EntityManager>('em')
   const afterCommitCallbacks: Array<() => void | Promise<void>> = []
   let status: UpgradeActionStatus

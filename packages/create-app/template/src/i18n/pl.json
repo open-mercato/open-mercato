@@ -1395,6 +1395,7 @@
   "upgrades.loading": "Ładowanie aktualizacji…",
   "upgrades.runFailed": "Nie udało się uruchomić tej akcji aktualizacji.",
   "upgrades.scopeRequired": "Wybierz organizację i tenant, aby zastosować tę aktualizację.",
+  "upgrades.tenantScopeRequired": "Aby uruchomić tę akcję aktualizacji, wymagane są uprawnienia konfiguracyjne w całym tenancie.",
   "upgrades.v0313.cta": "Zainstaluj przykładowe dane, waluty i workflowy",
   "upgrades.v0313.loading": "Instalowanie…",
   "upgrades.v0313.message": "Wersja {{version}} została zainstalowana. Zainstaluj przykładowe dane, waluty i workflowy.",

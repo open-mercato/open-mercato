@@ -239,6 +239,7 @@
   "entities.userEntities.edit.errors.restoreFieldFailed": "Nie udało się przywrócić pola",
   "entities.userEntities.edit.errors.saveEntityFailed": "Nie udało się zapisać encji",
   "entities.userEntities.edit.errors.saveOrderFailed": "Nie udało się zapisać kolejności",
+  "entities.userEntities.edit.errors.systemEntityRegistration": "Nie można zarejestrować encji systemowych jako encji niestandardowych.",
   "entities.userEntities.edit.errors.validationFailed": "Walidacja nie powiodła się",
   "entities.userEntities.edit.fieldsetTitle": "Edytuj zestaw pól: {{name}}",
   "entities.userEntities.edit.flash.entityDeleted": "Encja została usunięta",

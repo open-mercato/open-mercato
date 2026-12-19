@@ -761,6 +761,51 @@ describe('attachments API', () => {
     expect(payload.error).toMatch(/reserved for system use/i)
   })
 
+  it('rejects uploads targeting the reserved formLogos partition via override or custom field configJson', async () => {
+    const { POST: upload } = await loadHandlers()
+    const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+
+    const overrideReq = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { partitionCode: 'formLogos' }) as any },
+    )
+    const overrideRes = await upload(overrideReq)
+    expect(overrideRes.status).toBe(400)
+    expect((await overrideRes.json()).error).toMatch(/reserved for system use/i)
+
+    mockEm.findOne.mockImplementation(async (entity: any, where: any) => {
+      if (entity?.name === 'CustomFieldDef') {
+        return { configJson: { partitionCode: 'formLogos', acceptExtensions: ['pdf'] } }
+      }
+      if (entity?.name === 'AttachmentPartition' && where?.code === 'formLogos') {
+        return { id: 'p-form-logos', code: 'formLogos', title: 'Form logos', isPublic: true, storageDriver: 'local', requiresOcr: false }
+      }
+      return defaultFindOneImpl(entity, where)
+    })
+
+    const customFieldReq = new Request(
+      'http://x/api/attachments',
+      { method: 'POST', body: fdWith(file, { fieldKey: 'logo_attachment' }) as any },
+    )
+    const customFieldRes = await upload(customFieldReq)
+    expect(customFieldRes.status).toBe(400)
+    expect((await customFieldRes.json()).error).toMatch(/reserved for system use/i)
+    expect(mockEm.findOne).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        key: 'logo_attachment',
+        deletedAt: null,
+        $and: [
+          { $or: [{ organizationId: defaultAuth().orgId }, { organizationId: null }] },
+          { $or: [{ tenantId: defaultAuth().tenantId }, { tenantId: null }] },
+        ],
+      }),
+      expect.objectContaining({
+        orderBy: { tenantId: 'DESC NULLS LAST', organizationId: 'DESC NULLS LAST', updatedAt: 'DESC' },
+      }),
+    )
+  })
+
   it('lists attachments with sanitized metadata via GET', async () => {
     const { GET: list } = await loadHandlers()
     mockEm.find.mockResolvedValue([

@@ -288,5 +288,8 @@
   "communication_channels.status.error": "Błąd",
   "communication_channels.status.inactive": "Nieaktywny",
   "communication_channels.status.requiresReauth": "Wymaga ponownego połączenia",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "Usuń diagnostykę",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "Usuń historyczne dane diagnostyczne zakończonych wiadomości systemowych w całym tenancie, także bez organizacji. Oczekujące wiadomości zostaną zachowane.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "Usunięto historyczne dane diagnostyczne zakończonych wiadomości systemowych.",
   "notifications.categories.communication_channels": "Komunikacja"
 }
