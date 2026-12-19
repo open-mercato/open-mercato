@@ -2,6 +2,7 @@
 
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { createFallbackGuardedMutationRunner } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import type { AddressDataAdapter } from '@open-mercato/ui/backend/detail'
 import type { AddressTypesAdapter } from '@open-mercato/ui/backend/detail'
 import { loadStaffDictionaryEntries, createStaffDictionaryEntry } from './dictionaries'
@@ -16,17 +17,47 @@ export type StaffAddressesGuardedMutation = <T>(
 ) => Promise<T>
 
 export type CreateStaffAddressAdapterOptions = {
+  /**
+   * @deprecated Omitting `runMutation` is deprecated (earliest-removal=0.14.0).
+   * Pass `{ runMutation }` or use `createGuardedStaffAddressAdapter`.
+   */
+  runMutation?: StaffAddressesGuardedMutation
+}
+
+export type CreateGuardedStaffAddressAdapterOptions = {
   runMutation: StaffAddressesGuardedMutation
 }
 
+export function createGuardedStaffAddressAdapter(
+  translator: Translator,
+  options: CreateGuardedStaffAddressAdapterOptions,
+): AddressDataAdapter {
+  return createStaffAddressAdapter(translator, options)
+}
+
+/**
+ * @deprecated Calling `createStaffAddressAdapter` without `{ runMutation }` is
+ * deprecated (earliest-removal=0.14.0); omitted runners fall back to the shared
+ * guard-backed compatibility bridge (`runGuardedMutationDirect`). Pass
+ * `{ runMutation }` or migrate to `createGuardedStaffAddressAdapter`.
+ */
 export function createStaffAddressAdapter(
   translator: Translator,
-  options: CreateStaffAddressAdapterOptions,
+  options?: CreateStaffAddressAdapterOptions,
 ): AddressDataAdapter {
+  const effectiveRunMutation: StaffAddressesGuardedMutation =
+    options?.runMutation ??
+    createFallbackGuardedMutationRunner({
+      contextId: 'staff.addresses.adapter.compat',
+      resourceKind: 'staff.teamMember',
+      deprecationMessage:
+        'createStaffAddressAdapter called without options.runMutation; using guard-backed compatibility bridge. Pass { runMutation } or migrate to createGuardedStaffAddressAdapter (earliest-removal=0.14.0).',
+      translator,
+    })
   const runWrite = async <T,>(
     runner: () => Promise<T>,
     payload: Record<string, unknown>,
-  ): Promise<T> => options.runMutation(runner, payload)
+  ): Promise<T> => effectiveRunMutation(runner, payload)
 
   return {
     list: async ({ entityId }) => {

@@ -8,6 +8,7 @@ import { ActivitiesSection } from './ActivitiesSection'
 import { InlineActivityComposer } from './InlineActivityComposer'
 import { PlannedActivitiesSection } from './PlannedActivitiesSection'
 import { useCanManageInteractions } from './hooks/useCanManageInteractions'
+import { useDetailGuardedMutation } from './hooks/useDetailGuardedMutation'
 import type { InteractionSummary } from './types'
 
 type GuardedMutationRunner = <T,>(
@@ -36,8 +37,11 @@ type ActivityLogTabProps = {
    * Guarded-mutation runner from the parent page. Routes composer saves and
    * per-row mutations through `useGuardedMutation` so the global injection
    * contract and retry-last-mutation context apply.
+   *
+   * @deprecated Omitting `runGuardedMutation` is deprecated (earliest-removal=0.14.0);
+   * when omitted, writes still execute through an internal `useGuardedMutation` bridge.
    */
-  runGuardedMutation: GuardedMutationRunner
+  runGuardedMutation?: GuardedMutationRunner
   refreshKey?: number
   useCanonicalInteractions?: boolean
   canViewLegacyActivities?: boolean
@@ -76,6 +80,13 @@ export function ActivityLogTab({
 }: ActivityLogTabProps) {
   const t = useT()
   const canManage = useCanManageInteractions()
+  const effectiveRunGuardedMutation = useDetailGuardedMutation({
+    runGuardedMutation,
+    componentName: 'ActivityLogTab',
+    contextId: `customers.activity-log-tab:${entityType}:${entityId}`,
+    resourceKind: entityType === 'person' ? 'customers.person' : 'customers.company',
+    resourceId: entityId,
+  })
   const [selectedDay, setSelectedDay] = React.useState<Date | null>(null)
   const defaultAddActionLabel = entityType === 'person'
     ? t('customers.people.detail.activities.add', 'Log activity')
@@ -97,7 +108,7 @@ export function ActivityLogTab({
           entityType={entityType}
           entityId={entityId}
           onActivityCreated={onActivityCreated}
-          runGuardedMutation={runGuardedMutation}
+          runGuardedMutation={effectiveRunGuardedMutation}
           useCanonicalInteractions={useCanonicalInteractions || canViewLegacyActivities === false}
           refreshKey={refreshKey}
           onSelectedDayChange={setSelectedDay}
@@ -117,7 +128,7 @@ export function ActivityLogTab({
         entityName={entityName}
         useCanonicalInteractions={useCanonicalInteractions}
         canViewLegacyActivities={canViewLegacyActivities}
-        runGuardedMutation={runGuardedMutation}
+        runGuardedMutation={effectiveRunGuardedMutation}
         onDataRefresh={onActivityCreated}
         refreshKey={refreshKey}
         addActionLabel={addActionLabel ?? defaultAddActionLabel}

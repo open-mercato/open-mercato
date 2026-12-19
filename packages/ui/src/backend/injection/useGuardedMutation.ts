@@ -1,11 +1,14 @@
 "use client"
 
 import * as React from 'react'
+import type { InjectionSpotId, WidgetBeforeSaveResult, WidgetInjectionEventHandlers } from '@open-mercato/shared/modules/widgets/injection'
+import { loadInjectionWidgetsForSpot } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { useInjectionSpotEvents } from './InjectionSpot'
 import { GLOBAL_MUTATION_INJECTION_SPOT_ID, dispatchBackendMutationError, type BackendMutationErrorEventDetail } from './mutationEvents'
+import { getWidgetSharedState } from './WidgetSharedState'
 import { withScopedApiRequestHeaders } from '../utils/apiCall'
 import { surfaceRecordConflict } from '../conflicts'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('ui').child({ component: 'useGuardedMutation' })
@@ -149,5 +152,233 @@ export function useGuardedMutation<TContext extends GuardedMutationContext>({
   return {
     runMutation,
     retryLastMutation,
+  }
+}
+
+type DirectTranslator =
+  | TranslateFn
+  | ((key: string, fallback?: string, params?: Record<string, string | number>) => string)
+
+export type DirectGuardedMutationInput<TResult, TContext extends GuardedMutationContext = GuardedMutationContext> = {
+  contextId: string
+  operation: (requestHeaders?: Readonly<Record<string, string>>) => Promise<TResult>
+  context: TContext
+  mutationPayload?: Record<string, unknown>
+  headerMode?: 'request-local'
+  blockedMessage?: string
+  spotId?: InjectionSpotId
+  translator?: DirectTranslator
+  onSuccess?: () => void | Promise<void>
+}
+
+function normalizeDirectBeforeSave(
+  result: WidgetBeforeSaveResult,
+): { ok: boolean; message?: string; fieldErrors?: Record<string, string>; requestHeaders?: Record<string, string>; details?: unknown } {
+  if (result === false) return { ok: false }
+  if (result === true || typeof result === 'undefined') return { ok: true }
+  if (result && typeof result === 'object') {
+    const ok = typeof result.ok === 'boolean' ? result.ok : true
+    const message = typeof result.message === 'string' ? result.message : undefined
+    const fieldErrors =
+      result.fieldErrors && typeof result.fieldErrors === 'object'
+        ? Object.fromEntries(Object.entries(result.fieldErrors).map(([key, value]) => [key, String(value)]))
+        : undefined
+    const requestHeaders =
+      result.requestHeaders && typeof result.requestHeaders === 'object'
+        ? Object.fromEntries(Object.entries(result.requestHeaders).map(([key, value]) => [key, String(value)]))
+        : undefined
+    return { ok, message, fieldErrors, requestHeaders, details: result.details }
+  }
+  return { ok: true }
+}
+
+function withDirectSharedState<TContext extends GuardedMutationContext>(context: TContext, moduleId: string): TContext {
+  return {
+    ...context,
+    sharedState: getWidgetSharedState(moduleId),
+  }
+}
+
+const fallbackDirectTranslator: TranslateFn = (key, fallbackOrParams) =>
+  typeof fallbackOrParams === 'string' ? fallbackOrParams : key
+
+function toTranslateFn(translator?: DirectTranslator): TranslateFn {
+  if (!translator) return fallbackDirectTranslator
+  return (key, fallbackOrParams, params) => {
+    if (typeof fallbackOrParams === 'string') {
+      return (translator as (key: string, fallback?: string, params?: Record<string, string | number>) => string)(
+        key,
+        fallbackOrParams,
+        params,
+      )
+    }
+    return (translator as TranslateFn)(key, fallbackOrParams, params)
+  }
+}
+
+/**
+ * Non-hook guarded mutation executor used by compatibility bridges when a legacy
+ * caller invokes a plain adapter factory without supplying `runMutation`.
+ * Runs the same global mutation injection `onBeforeSave` / `onAfterSave`,
+ * scoped request header propagation, mutation error dispatch, and 409 conflict
+ * surfacing as `useGuardedMutation` so legacy call sites cannot bypass guards.
+ */
+export async function runGuardedMutationDirect<
+  TResult,
+  TContext extends GuardedMutationContext = GuardedMutationContext,
+>({
+  contextId,
+  operation,
+  context,
+  mutationPayload,
+  headerMode,
+  blockedMessage = 'Save blocked by validation',
+  spotId = GLOBAL_MUTATION_INJECTION_SPOT_ID,
+  translator = fallbackDirectTranslator,
+  onSuccess,
+}: DirectGuardedMutationInput<TResult, TContext>): Promise<TResult> {
+  const payload = mutationPayload ?? {}
+  const retryMutation: NonNullable<BackendMutationErrorEventDetail['retryMutation']> = async (formId?: string) => {
+    try {
+      await runGuardedMutationDirect({
+        contextId: formId ?? contextId,
+        operation,
+        context: formId ? { ...context, formId } : context,
+        mutationPayload: payload,
+        headerMode,
+        blockedMessage,
+        spotId,
+        translator,
+        onSuccess,
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+  const emitMutationSaveError = (error: unknown) => {
+    dispatchBackendMutationError({
+      contextId,
+      formId: contextId,
+      error,
+      retryMutation,
+    })
+    try {
+      surfaceRecordConflict(error, toTranslateFn(translator))
+    } catch {
+      // ignore conflict-bar dispatch failures
+    }
+  }
+
+  let loadedWidgets: Awaited<ReturnType<typeof loadInjectionWidgetsForSpot>> = []
+  try {
+    loadedWidgets = (await loadInjectionWidgetsForSpot(spotId)).filter(
+      (widget) => widget.metadata.enabled !== false,
+    )
+  } catch (error) {
+    logger.error('Failed to load widgets for direct guarded mutation', { spotId, err: error })
+  }
+
+  const mergedRequestHeaders: Record<string, string> = {}
+  let hasRequestHeaders = false
+  const currentOperation = typeof context.operation === 'string' ? context.operation : undefined
+
+  for (const widget of loadedWidgets) {
+    const eventHandlers = widget.eventHandlers as
+      | WidgetInjectionEventHandlers<TContext, Record<string, unknown>>
+      | undefined
+    const operationFilter = eventHandlers?.filter?.operations
+    if (operationFilter && currentOperation && !operationFilter.includes(currentOperation as 'create' | 'update' | 'delete')) {
+      continue
+    }
+    const onBeforeSave = eventHandlers?.onBeforeSave
+    if (!onBeforeSave) continue
+    const widgetContext = withDirectSharedState(context, widget.moduleId)
+    const normalized = normalizeDirectBeforeSave(await onBeforeSave(payload, widgetContext))
+    if (normalized.requestHeaders) {
+      Object.assign(mergedRequestHeaders, normalized.requestHeaders)
+      hasRequestHeaders = true
+    }
+    if (!normalized.ok) {
+      emitMutationSaveError(normalized.details ?? normalized)
+      throw new Error(normalized.message || blockedMessage)
+    }
+  }
+
+  const requestHeaders = hasRequestHeaders ? mergedRequestHeaders : undefined
+  let result: TResult
+  try {
+    result = headerMode === 'request-local'
+      ? await operation(requestHeaders)
+      : requestHeaders
+        ? await withScopedApiRequestHeaders(requestHeaders, () => operation(requestHeaders))
+        : await operation()
+
+    for (const widget of loadedWidgets) {
+      const eventHandlers = widget.eventHandlers as
+        | WidgetInjectionEventHandlers<TContext, Record<string, unknown>>
+        | undefined
+      const operationFilter = eventHandlers?.filter?.operations
+      if (operationFilter && currentOperation && !operationFilter.includes(currentOperation as 'create' | 'update' | 'delete')) {
+        continue
+      }
+      const onAfterSave = eventHandlers?.onAfterSave
+      if (!onAfterSave) continue
+      try {
+        await onAfterSave(payload, withDirectSharedState(context, widget.moduleId))
+      } catch (error) {
+        logger.error('Error in onAfterSave injection event', { widgetId: widget.metadata.id, err: error })
+      }
+    }
+  } catch (error) {
+    emitMutationSaveError(error)
+    throw error
+  }
+
+  await onSuccess?.()
+  return result
+}
+
+const warnedFallbackContexts = new Set<string>()
+
+export type FallbackGuardedMutationOptions = {
+  contextId: string
+  resourceKind: string
+  deprecationMessage: string
+  translator?: DirectTranslator
+}
+
+/**
+ * Creates a guard-backed compatibility runner for legacy adapter factories called
+ * without an explicit `runMutation`. Logs a single deprecation warning per factory
+ * context and routes every write through `runGuardedMutationDirect`.
+ */
+export function createFallbackGuardedMutationRunner({
+  contextId,
+  resourceKind,
+  deprecationMessage,
+  translator,
+}: FallbackGuardedMutationOptions): <T>(runner: () => Promise<T>, payload?: Record<string, unknown>) => Promise<T> {
+  if (!warnedFallbackContexts.has(contextId)) {
+    warnedFallbackContexts.add(contextId)
+    logger.warn(deprecationMessage, { contextId, resourceKind })
+  }
+  return async <T,>(runner: () => Promise<T>, payload?: Record<string, unknown>): Promise<T> => {
+    const resourceId = typeof payload?.id === 'string'
+      ? payload.id
+      : typeof payload?.entityId === 'string'
+        ? payload.entityId
+        : undefined
+    return runGuardedMutationDirect({
+      contextId,
+      operation: () => runner(),
+      context: {
+        formId: contextId,
+        resourceKind,
+        ...(resourceId ? { resourceId } : {}),
+      },
+      mutationPayload: payload,
+      translator,
+    })
   }
 }

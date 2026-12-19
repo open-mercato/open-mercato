@@ -12,6 +12,7 @@ import type { RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
 import type { SectionAction, TabEmptyStateConfig, Translator } from './types'
+import { useDetailGuardedMutation } from './hooks/useDetailGuardedMutation'
 import { CreatePersonDialog } from './CreatePersonDialog'
 import { coerceDisplayName } from '../../lib/displayName'
 import { DecisionMakersFooter } from './DecisionMakersFooter'
@@ -49,7 +50,11 @@ export type CompanyPeopleSectionProps = {
   translator?: Translator
   onLoadingChange?: (isLoading: boolean) => void
   onDataRefresh?: () => Promise<void> | void
-  runGuardedMutation: GuardedMutationRunner
+  /**
+   * @deprecated Omitting `runGuardedMutation` is deprecated (earliest-removal=0.14.0);
+   * when omitted, writes still execute through an internal `useGuardedMutation` bridge.
+   */
+  runGuardedMutation?: GuardedMutationRunner
 }
 
 function normalizeCompanyPerson(record: Record<string, unknown>): CompanyPersonSummary | null {
@@ -206,13 +211,13 @@ export function CompanyPeopleSection({
     void onDataRefresh?.()
   }, [onDataRefresh, requestRefresh])
 
-  const runWriteMutation = React.useCallback(
-    async <T,>(
-      operation: () => Promise<T>,
-      mutationPayload?: Record<string, unknown>,
-    ): Promise<T> => runGuardedMutation(operation, mutationPayload),
-    [runGuardedMutation],
-  )
+  const runWriteMutation = useDetailGuardedMutation({
+    runGuardedMutation,
+    componentName: 'CompanyPeopleSection',
+    contextId: `customers.company-people-section:${companyId}`,
+    resourceKind: 'customers.company',
+    resourceId: companyId,
+  })
 
   React.useEffect(() => {
     onActionChange?.(null)

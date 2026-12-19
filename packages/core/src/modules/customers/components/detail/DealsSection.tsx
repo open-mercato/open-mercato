@@ -24,6 +24,7 @@ import { DealDialog } from './DealDialog'
 import type { DealFormBaseValues, DealFormSubmitPayload } from './DealForm'
 import { generateTempId } from '@open-mercato/core/modules/customers/lib/detailHelpers'
 import { useCurrencyDictionary } from './hooks/useCurrencyDictionary'
+import { useDetailGuardedMutation } from './hooks/useDetailGuardedMutation'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { CustomFieldValuesList } from './CustomFieldValuesList'
 import { useCustomFieldDisplay } from './hooks/useCustomFieldDisplay'
@@ -312,7 +313,11 @@ export type DealsSectionProps = {
   onLoadingChange?: (isLoading: boolean) => void
   onDataRefresh?: () => Promise<void> | void
   translator?: Translator
-  runGuardedMutation: GuardedMutationRunner
+  /**
+   * @deprecated Omitting `runGuardedMutation` is deprecated (earliest-removal=0.14.0);
+   * when omitted, writes still execute through an internal `useGuardedMutation` bridge.
+   */
+  runGuardedMutation?: GuardedMutationRunner
 }
 
 export function DealsSection({
@@ -372,12 +377,13 @@ export function DealsSection({
     },
     [t],
   )
-  const runWriteMutation = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => (
-      runGuardedMutation(operation, mutationPayload)
-    ),
-    [runGuardedMutation],
-  )
+  const runWriteMutation = useDetailGuardedMutation({
+    runGuardedMutation,
+    componentName: 'DealsSection',
+    contextId: `customers.deals-section:${scope?.entityId ?? 'global'}`,
+    resourceKind: 'customers.deal',
+    resourceId: scope?.entityId ?? null,
+  })
   const refreshParentData = React.useCallback(async () => {
     await Promise.resolve(onDataRefresh?.())
   }, [onDataRefresh])

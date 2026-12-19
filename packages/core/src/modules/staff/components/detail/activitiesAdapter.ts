@@ -2,6 +2,7 @@
 
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
+import { createFallbackGuardedMutationRunner } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import type { ActivitiesDataAdapter, ActivitySummary } from '@open-mercato/ui/backend/detail'
 
 type Translator = (key: string, fallback?: string, params?: Record<string, string | number>) => string
@@ -12,17 +13,47 @@ export type StaffActivitiesGuardedMutation = <T>(
 ) => Promise<T>
 
 export type CreateStaffActivitiesAdapterOptions = {
+  /**
+   * @deprecated Omitting `runMutation` is deprecated (earliest-removal=0.14.0).
+   * Pass `{ runMutation }` or use `createGuardedStaffActivitiesAdapter`.
+   */
+  runMutation?: StaffActivitiesGuardedMutation
+}
+
+export type CreateGuardedStaffActivitiesAdapterOptions = {
   runMutation: StaffActivitiesGuardedMutation
 }
 
+export function createGuardedStaffActivitiesAdapter(
+  translator: Translator,
+  options: CreateGuardedStaffActivitiesAdapterOptions,
+): ActivitiesDataAdapter {
+  return createStaffActivitiesAdapter(translator, options)
+}
+
+/**
+ * @deprecated Calling `createStaffActivitiesAdapter` without `{ runMutation }` is
+ * deprecated (earliest-removal=0.14.0); omitted runners fall back to the shared
+ * guard-backed compatibility bridge (`runGuardedMutationDirect`). Pass
+ * `{ runMutation }` or migrate to `createGuardedStaffActivitiesAdapter`.
+ */
 export function createStaffActivitiesAdapter(
   translator: Translator,
-  options: CreateStaffActivitiesAdapterOptions,
+  options?: CreateStaffActivitiesAdapterOptions,
 ): ActivitiesDataAdapter {
+  const effectiveRunMutation: StaffActivitiesGuardedMutation =
+    options?.runMutation ??
+    createFallbackGuardedMutationRunner({
+      contextId: 'staff.activities.adapter.compat',
+      resourceKind: 'staff.teamMember',
+      deprecationMessage:
+        'createStaffActivitiesAdapter called without options.runMutation; using guard-backed compatibility bridge. Pass { runMutation } or migrate to createGuardedStaffActivitiesAdapter (earliest-removal=0.14.0).',
+      translator,
+    })
   const runWrite = async <T,>(
     runner: () => Promise<T>,
     payload: Record<string, unknown>,
-  ): Promise<T> => options.runMutation(runner, payload)
+  ): Promise<T> => effectiveRunMutation(runner, payload)
 
   return {
     list: async ({ entityId }) => {
