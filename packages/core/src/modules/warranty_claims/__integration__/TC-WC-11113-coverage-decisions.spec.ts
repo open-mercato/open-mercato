@@ -185,6 +185,7 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
       )
       expect(updatedExtendedTermResponse.status()).toBe(200)
       const extendedLineAfterTermEdit = await listClaimLines(request, adminToken, extendedViaLineCreate.id!)
+      expect(extendedLineAfterTermEdit[0]?.warrantyMonths).toBe(6)
       expect(extendedLineAfterTermEdit[0]?.warrantyExpiresAt?.slice(0, 10)).toBe(extendedExpiry.slice(0, 10))
       expect(extendedLineAfterTermEdit[0]?.warrantyStatus).toBe('in_warranty')
 
@@ -218,6 +219,7 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
       expect(shortenedLines[0]?.warrantyStatus, 'intake snapshot should remain preserved').toBe('in_warranty')
       const shortenedSuggest = await readTriageSuggestion(request, adminToken, shortenedViaLineCreate.id!)
       expect(shortenedSuggest.lines?.[0]?.eligibility?.status).toBe('out_of_warranty')
+      expect(shortenedSuggest.lines?.[0]?.eligibility?.warrantyExpiresAt).toBe(shortenedExpiry.slice(0, 10))
       expect(shortenedSuggest.lines?.[0]?.suggestedPath).toBe('deny')
       expect((await submitAndRead(request, adminToken, shortenedClaimAfterLine)).status).toBe('submitted')
 
@@ -328,13 +330,17 @@ test.describe('TC-WC-11113: unified warranty coverage decisions across triage an
         ],
       }, trackCreated)
       const riskSuggest = await readTriageSuggestion(request, adminToken, coveredHighRiskClaim.id!)
+      expect(riskSuggest.risk?.level).toBe('high')
       expect(riskSuggest.lines?.[0]?.eligibility?.status).toBe('in_warranty')
       expect(riskSuggest.eligibility?.status).toBe('review_required')
       expect((await submitAndRead(request, adminToken, coveredHighRiskClaim)).status).toBe('submitted')
     } finally {
-      await restoreWarrantyClaimSettings(request, adminToken, settingsBefore)
-      for (const claimId of createdClaimIds.reverse()) {
-        await cancelThenDeleteClaimIfPossible(request, adminToken, claimId)
+      try {
+        await restoreWarrantyClaimSettings(request, adminToken, settingsBefore)
+      } finally {
+        for (const claimId of createdClaimIds.reverse()) {
+          await cancelThenDeleteClaimIfPossible(request, adminToken, claimId)
+        }
       }
     }
   })

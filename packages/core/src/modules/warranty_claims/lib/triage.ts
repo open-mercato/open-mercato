@@ -3,7 +3,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
 import { evaluateClaimRisk, type ClaimRiskAssessment } from './risk'
-import { resolveWarrantyCoverageDecision } from './coverage'
+import { assertValidAssessmentDate, resolveWarrantyCoverageDecision } from './coverage'
 import type {
   WarrantyClaimDisposition,
   WarrantyClaimPriority,
@@ -311,7 +311,7 @@ export async function buildWarrantyClaimTriageSuggestion(input: {
   now?: Date
   risk?: ClaimRiskAssessment
 }): Promise<WarrantyClaimTriageSuggestion> {
-  const now = input.now ?? new Date()
+  const now = assertValidAssessmentDate(input.now ?? new Date())
   const claim = await findOneWithDecryption(
     input.em,
     WarrantyClaim,

@@ -381,6 +381,17 @@ describe('warranty eligibility resolution', () => {
     expect(persistedLine.warrantyStatus).toBe('in_warranty')
   })
 
+  test('rejects an invalid assessment date even before loading lines', async () => {
+    await expect(
+      buildWarrantyClaimTriageSuggestion({
+        em: {} as EntityManager,
+        claimId: CLAIM_ID,
+        scope: SCOPE,
+        now: new Date('invalid'),
+      }),
+    ).rejects.toThrow('[internal] invalid warranty coverage assessment date')
+  })
+
   // An unparseable purchase date is missing data, not proof the warranty lapsed: an
   // Invalid Date is truthy, so without an explicit NaN guard it reached the `>= now`
   // comparison and denied the claim. Matches computeWarrantyEntitlementPreview

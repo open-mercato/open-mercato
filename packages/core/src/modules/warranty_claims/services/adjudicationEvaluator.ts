@@ -3,7 +3,7 @@ import type { WarrantyClaimEffectiveSettings } from '../lib/settings'
 import type { ClaimRiskAssessment } from '../lib/risk'
 import type { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
 import { tryResolve } from '../lib/tryResolve'
-import { resolveWarrantyCoverageDecision } from '../lib/coverage'
+import { assertValidAssessmentDate, resolveWarrantyCoverageDecision } from '../lib/coverage'
 import { parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 export interface WarrantyAdjudicationDecision {
@@ -349,10 +349,7 @@ async function evaluateWithBusinessRules(
 export function createWarrantyAdjudicationEvaluator(): WarrantyAdjudicationEvaluator {
   return {
     async evaluate(args) {
-      const assessedAt = args.now ?? new Date()
-      if (!(assessedAt instanceof Date) || Number.isNaN(assessedAt.getTime())) {
-        throw new Error('[internal] invalid warranty coverage assessment date')
-      }
+      const assessedAt = assertValidAssessmentDate(args.now ?? new Date())
       if (args.risk.level === 'high') {
         const light = evaluateLightEligibility(args, assessedAt)
         return {

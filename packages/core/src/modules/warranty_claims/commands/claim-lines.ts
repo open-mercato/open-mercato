@@ -356,8 +356,10 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
   const prevPurchaseDate = line.purchaseDate ?? null
   const prevWarrantyMonths = line.warrantyMonths ?? null
   const prevExpiresAt = line.warrantyExpiresAt ?? null
-  const purchaseDateChanged = hasOwn(input, 'purchaseDate') && !sameDateValue(prevPurchaseDate, input.purchaseDate ?? null)
-  const warrantyMonthsChanged = hasOwn(input, 'warrantyMonths') && prevWarrantyMonths !== (input.warrantyMonths ?? null)
+  const hasPurchaseDateInput = hasOwn(input, 'purchaseDate') && input.purchaseDate !== undefined
+  const hasWarrantyMonthsInput = hasOwn(input, 'warrantyMonths') && input.warrantyMonths !== undefined
+  const purchaseDateChanged = hasPurchaseDateInput && !sameDateValue(prevPurchaseDate, input.purchaseDate ?? null)
+  const warrantyMonthsChanged = hasWarrantyMonthsInput && prevWarrantyMonths !== (input.warrantyMonths ?? null)
   const warrantyExpiresAtChanged = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
     && !sameDateValue(prevExpiresAt, input.warrantyExpiresAt ?? null)
   const hasExplicitExpiresAt = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
@@ -370,8 +372,8 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
   if (hasOwn(input, 'orderLineId')) line.orderLineId = input.orderLineId ?? null
   if (hasOwn(input, 'serialNumber')) line.serialNumber = input.serialNumber ?? null
   if (hasOwn(input, 'lotNumber')) line.lotNumber = input.lotNumber ?? null
-  if (hasOwn(input, 'purchaseDate')) line.purchaseDate = input.purchaseDate ?? null
-  if (hasOwn(input, 'warrantyMonths')) line.warrantyMonths = input.warrantyMonths ?? null
+  if (hasPurchaseDateInput) line.purchaseDate = input.purchaseDate ?? null
+  if (hasWarrantyMonthsInput) line.warrantyMonths = input.warrantyMonths ?? null
   if (hasExplicitExpiresAt) line.warrantyExpiresAt = input.warrantyExpiresAt ?? null
   if (hasExplicitStatus && input.warrantyStatus) line.warrantyStatus = input.warrantyStatus
   if (hasOwn(input, 'faultCode')) line.faultCode = input.faultCode ?? null

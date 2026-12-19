@@ -192,11 +192,31 @@ describe('resolveWarrantyCoverageDecision', () => {
       { purchaseDate: new Date('2025-01-15T00:00:00.000Z'), warrantyMonths: 0 },
       AT,
     )
+    const negativeZero = resolveWarrantyCoverageDecision(
+      { purchaseDate: new Date('2025-01-15T00:00:00.000Z'), warrantyMonths: -0 },
+      AT,
+    )
 
     expect(decision.source).toBe('derived_term')
     expect(decision.status).toBe('out_of_warranty')
     expect(decision.warrantyMonths).toBe(0)
     expect(decision.warrantyExpiresAt?.toISOString()).toBe('2025-01-15T00:00:00.000Z')
+    expect(Object.is(negativeZero.warrantyMonths, 0)).toBe(true)
+  })
+
+  test('falls through when derived expiry overflows valid Date range', () => {
+    const decision = resolveWarrantyCoverageDecision(
+      {
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 100_000_000,
+        warrantyStatus: 'in_warranty',
+      },
+      AT,
+    )
+
+    expect(decision.source).toBe('stored_status')
+    expect(decision.status).toBe('in_warranty')
+    expect(decision.warrantyExpiresAt).toBeNull()
   })
 
   test('clones dates so callers cannot mutate inputs or returned timestamps', () => {

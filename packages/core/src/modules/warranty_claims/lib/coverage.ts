@@ -24,11 +24,19 @@ export type WarrantyCoverageDecision = {
   evaluatedAt: Date
 }
 
+export function assertValidAssessmentDate(value: Date): Date {
+  if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+    throw new Error('[internal] invalid warranty coverage assessment date')
+  }
+  return new Date(value.getTime())
+}
+
 function normalizeValidDate(value: Date | string | null | undefined): Date | null {
   if (value === null || value === undefined) return null
   if (value instanceof Date) {
     return Number.isNaN(value.getTime()) ? null : new Date(value.getTime())
   }
+  if (typeof value !== 'string') return null
   const trimmed = value.trim()
   if (!trimmed.length) return null
   const parsed = new Date(trimmed)
@@ -37,7 +45,7 @@ function normalizeValidDate(value: Date | string | null | undefined): Date | nul
 
 function normalizeWarrantyMonths(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return null
-  return value
+  return value === 0 ? 0 : value
 }
 
 function normalizeStoredStatus(value: WarrantyClaimWarrantyStatus | null | undefined): WarrantyClaimWarrantyStatus {
@@ -62,10 +70,7 @@ export function resolveWarrantyCoverageDecision(
   facts: WarrantyCoverageFacts,
   evaluatedAt: Date,
 ): WarrantyCoverageDecision {
-  if (!(evaluatedAt instanceof Date) || Number.isNaN(evaluatedAt.getTime())) {
-    throw new Error('[internal] invalid warranty coverage assessment date')
-  }
-  const assessedAt = new Date(evaluatedAt.getTime())
+  const assessedAt = assertValidAssessmentDate(evaluatedAt)
   const purchaseDate = normalizeValidDate(facts.purchaseDate)
   const warrantyMonths = normalizeWarrantyMonths(facts.warrantyMonths)
   const explicitExpiry = normalizeValidDate(facts.warrantyExpiresAt)
@@ -85,14 +90,16 @@ export function resolveWarrantyCoverageDecision(
 
   if (purchaseDate && warrantyMonths !== null) {
     const derivedExpiry = addWarrantyMonths(purchaseDate, warrantyMonths)
-    return {
-      status: derivedExpiry.getTime() >= assessedAt.getTime() ? 'in_warranty' : 'out_of_warranty',
-      source: 'derived_term',
-      purchaseDate,
-      warrantyMonths,
-      warrantyExpiresAt: derivedExpiry,
-      storedStatus,
-      evaluatedAt: assessedAt,
+    if (!Number.isNaN(derivedExpiry.getTime())) {
+      return {
+        status: derivedExpiry.getTime() >= assessedAt.getTime() ? 'in_warranty' : 'out_of_warranty',
+        source: 'derived_term',
+        purchaseDate,
+        warrantyMonths,
+        warrantyExpiresAt: derivedExpiry,
+        storedStatus,
+        evaluatedAt: assessedAt,
+      }
     }
   }
 

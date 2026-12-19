@@ -3108,6 +3108,26 @@ describe('unified warranty coverage decisions across claim commands and triage (
       expect(manualOnlyRecord.warrantyExpiresAt).toBeNull()
       expect(manualOnlyRecord.warrantyStatus).toBe('in_warranty')
 
+      // Explicit undefined purchaseDate/warrantyMonths keys are treated as omitted, not cleared.
+      const untouchedDerivedLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 24,
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: untouchedDerivedLine.lineId,
+        purchaseDate: undefined,
+        warrantyMonths: undefined,
+      }, ctx)
+      const untouchedDerivedRecord = mockLines.find((line) => line.id === untouchedDerivedLine.lineId)!
+      expect(untouchedDerivedRecord.purchaseDate?.toISOString()).toBe('2025-01-15T00:00:00.000Z')
+      expect(untouchedDerivedRecord.warrantyMonths).toBe(24)
+      expect(untouchedDerivedRecord.warrantyExpiresAt?.toISOString()).toBe('2027-01-15T00:00:00.000Z')
+      expect(untouchedDerivedRecord.warrantyStatus).toBe('in_warranty')
+
       // Clearing purchaseDate on a normal derived line still clears its derived expiry and status.
       const derivedLine = await createClaimLineCommand.execute({
         tenantId: TENANT_ID,
