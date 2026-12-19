@@ -168,6 +168,8 @@ describe('formatActionLabel', () => {
   const polish = createTranslator({
     'workflows.tasks.complete': 'Zakończ zadanie',
     'catalog.audit.products.update': 'Zaktualizuj produkt',
+    'catalog.audit.optionSchemas.create': 'Utwórz schemat opcji',
+    'catalog.audit.optionSchemas---.create': 'Utwórz schemat z sufiksem',
     'currencies.audit.create': 'Utwórz walutę',
   })
 
@@ -180,6 +182,18 @@ describe('formatActionLabel', () => {
       .toBe('Zaktualizuj produkt')
     expect(formatActionLabel({ commandId: 'currencies.currencies.create', actionLabel: null }, polish))
       .toBe('Utwórz walutę')
+  })
+
+  it('normalizes hyphen/underscore segments and handles trailing separator runs linearly', () => {
+    expect(formatActionLabel({ commandId: 'catalog.option-schemas.create', actionLabel: null }, polish))
+      .toBe('Utwórz schemat opcji')
+    expect(formatActionLabel({ commandId: 'catalog.option__--schemas.create', actionLabel: null }, polish))
+      .toBe('Utwórz schemat opcji')
+    expect(formatActionLabel({ commandId: 'catalog.option-schemas---.create', actionLabel: null }, polish))
+      .toBe('Utwórz schemat z sufiksem')
+    const longTrailing = `catalog.unknown${'_'.repeat(20_000)}.create`
+    expect(formatActionLabel({ commandId: longTrailing, actionLabel: null }, polish))
+      .toBe(longTrailing)
   })
 
   it('preserves already-localized labels and falls back cleanly without a translator', () => {

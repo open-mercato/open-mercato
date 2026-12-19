@@ -56,6 +56,26 @@ describe('deriveCommandAuditKeys', () => {
       'currencies.audit.create',
       'currencies.currencies.create',
     ])
+    expect(deriveCommandAuditKeys('catalog.option--__schemas.create')).toEqual([
+      'catalog.audit.option--__schemas.create',
+      'catalog.audit.optionSchemas.create',
+      'catalog.option--__schemas.create',
+    ])
+    expect(deriveCommandAuditKeys('catalog.option-schemas---.create')).toEqual([
+      'catalog.audit.option-schemas---.create',
+      'catalog.audit.optionSchemas---.create',
+      'catalog.option-schemas---.create',
+    ])
+    expect(deriveCommandAuditKeys('catalog.option--!schemas.create')).toEqual([
+      'catalog.audit.option--!schemas.create',
+      'catalog.option--!schemas.create',
+    ])
+    const longTrailing = `catalog.option-schemas${'-'.repeat(20_000)}.create`
+    expect(deriveCommandAuditKeys(longTrailing)).toEqual([
+      `catalog.audit.option-schemas${'-'.repeat(20_000)}.create`,
+      `catalog.audit.optionSchemas${'-'.repeat(20_000)}.create`,
+      longTrailing,
+    ])
     expect(deriveCommandAuditKeys('cmd-1')).toEqual(['cmd-1'])
     expect(deriveCommandAuditKeys('   ')).toEqual([])
   })

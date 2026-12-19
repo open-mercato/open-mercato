@@ -56,8 +56,37 @@ export function safeStringify(value: unknown) {
   }
 }
 
+function isAsciiAlnumCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+  )
+}
+
 function toCamelSegment(segment: string): string {
-  return segment.replace(/[-_]+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase())
+  let result = ''
+  let index = 0
+  while (index < segment.length) {
+    const ch = segment[index]
+    if (ch === '-' || ch === '_') {
+      let runEnd = index + 1
+      while (runEnd < segment.length && (segment[runEnd] === '-' || segment[runEnd] === '_')) {
+        runEnd += 1
+      }
+      if (runEnd < segment.length && isAsciiAlnumCode(segment.charCodeAt(runEnd))) {
+        result += segment[runEnd].toUpperCase()
+        index = runEnd + 1
+      } else {
+        result += segment.slice(index, runEnd)
+        index = runEnd
+      }
+    } else {
+      result += ch
+      index += 1
+    }
+  }
+  return result
 }
 
 function deriveCommandAuditKeys(commandId: string): string[] {

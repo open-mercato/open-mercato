@@ -29,6 +29,8 @@ describe('getVersionHistoryActionLabel', () => {
   const t = createTranslator({
     'workflows.tasks.complete': 'Zakończ zadanie',
     'catalog.audit.products.update': 'Zaktualizuj produkt',
+    'catalog.audit.optionSchemas.create': 'Utwórz schemat opcji',
+    'catalog.audit.optionSchemas---.create': 'Utwórz schemat z sufiksem',
     'audit_logs.version_history.action.undo': 'Cofnij {action}',
     'audit_logs.version_history.action.redo': 'Ponów {action}',
   })
@@ -55,6 +57,18 @@ describe('getVersionHistoryActionLabel', () => {
       .toBe('Zaktualizuj produkt')
     expect(getVersionHistoryActionLabel(makeEntry({ actionLabel: 'catalog.products.update' }), t))
       .toBe('Zaktualizuj produkt')
+  })
+
+  it('normalizes hyphen/underscore command segments and handles trailing separator runs linearly', () => {
+    expect(getVersionHistoryActionLabel(makeEntry({ commandId: 'catalog.option-schemas.create', actionLabel: null }), t))
+      .toBe('Utwórz schemat opcji')
+    expect(getVersionHistoryActionLabel(makeEntry({ commandId: 'catalog.option__--schemas.create', actionLabel: null }), t))
+      .toBe('Utwórz schemat opcji')
+    expect(getVersionHistoryActionLabel(makeEntry({ commandId: 'catalog.option-schemas---.create', actionLabel: null }), t))
+      .toBe('Utwórz schemat z sufiksem')
+    const longTrailing = `catalog.unknown${'-'.repeat(20_000)}.create`
+    expect(getVersionHistoryActionLabel(makeEntry({ commandId: longTrailing, actionLabel: null }), t))
+      .toBe(longTrailing)
   })
 
   it('preserves already-localized actionLabel strings unchanged', () => {
