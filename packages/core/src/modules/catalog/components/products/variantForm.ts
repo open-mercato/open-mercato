@@ -208,7 +208,7 @@ export function isPublicVariantPriceItem(item: Record<string, unknown>): boolean
   const rawMinQuantity = item.min_quantity ?? item.minQuantity
   if (rawMinQuantity !== null && rawMinQuantity !== undefined && rawMinQuantity !== '') {
     const minQuantity = Number(rawMinQuantity)
-    if (Number.isFinite(minQuantity) && minQuantity > 1) return false
+    if (!Number.isFinite(minQuantity) || minQuantity > 1) return false
   }
   return true
 }

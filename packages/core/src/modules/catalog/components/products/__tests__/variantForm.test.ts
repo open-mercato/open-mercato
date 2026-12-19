@@ -471,6 +471,7 @@ describe('isPublicVariantPriceItem', () => {
     ['snake bulk integer', { min_quantity: 10 }],
     ['camel bulk integer', { minQuantity: 2 }],
     ['serialized bulk string', { min_quantity: '10' }],
+    ['malformed min_quantity string', { min_quantity: 'invalid' }],
     ['customer_id', { customer_id: 'cust-1' }],
     ['customerId', { customerId: 'cust-1' }],
     ['customer_group_id', { customer_group_id: 'cg-1' }],
