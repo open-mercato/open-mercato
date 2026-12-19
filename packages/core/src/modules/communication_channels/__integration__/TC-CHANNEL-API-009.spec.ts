@@ -127,11 +127,14 @@ test.describe('TC-CHANNEL-API-009: reaction routes mask other users\' personal m
 
       await login(page, 'admin')
       await page.context().addCookies([{ name: 'locale', value: 'pl', url: baseURL ?? 'http://localhost:3000' }])
+      const detailPath = `/backend/messages/${seeded.messageId}`
+      const appOrigin = new URL(page.url()).origin
       const liveStream = page.waitForResponse((response) =>
-        new URL(response.url()).pathname === '/api/events/stream'
-        && response.request().resourceType() === 'eventsource',
+        response.request().resourceType() === 'eventsource'
+        && new URL(response.url()).origin === appOrigin
+        && new URL(page.url()).pathname === detailPath,
       )
-      await page.goto(`/backend/messages/${seeded.messageId}`)
+      await page.goto(detailPath)
       const stream = await liveStream
       expect(stream.status()).toBe(200)
       expect(stream.headers()['content-type']).toContain('text/event-stream')
