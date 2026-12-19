@@ -1067,7 +1067,7 @@ describe('SalesDocumentAddressesSection issue #8881 fixes', () => {
     await waitFor(() => expect(document.activeElement).toBe(headerAdd))
   })
 
-  it('translates 404 address-not-found on PUT, closes the edit card, and refreshes the list', async () => {
+  it('translates 404 address-not-found on PUT (raw key, code, or translated wire message), closes the edit card, and refreshes the list', async () => {
     let documentAddressLoads = 0
     let removed = false
     mockApiCall.mockImplementation(async (url: string) => {
@@ -1085,10 +1085,13 @@ describe('SalesDocumentAddressesSection issue #8881 fixes', () => {
       if (url === '/api/customers/settings/address-format') return { ok: true, result: { addressFormat: 'line_first' } }
       return { ok: true, result: { items: [] } }
     })
-    mockApiCallOrThrow.mockRejectedValueOnce(Object.assign(new Error('sales.document.address.not_found'), {
-      status: 404,
-      error: 'sales.document.address.not_found',
-    }))
+    mockApiCallOrThrow.mockRejectedValueOnce(Object.assign(
+      new Error('This address was removed or is no longer available. Refreshing the list.'),
+      {
+        status: 404,
+        error: 'This address was removed or is no longer available. Refreshing the list.',
+      },
+    ))
 
     render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
     fireEvent.click(await screen.findByRole('button', { name: 'Edit address' }))
@@ -1105,7 +1108,7 @@ describe('SalesDocumentAddressesSection issue #8881 fixes', () => {
     await waitFor(() => expect(documentAddressLoads).toBeGreaterThan(loadsBeforeSave))
   })
 
-  it('does not mislabel a document-level 404 as address-removed', async () => {
+  it('does not mislabel a document-level or generic 404 as address-removed', async () => {
     mockApiCall.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/sales/document-addresses?')) {
         return {
@@ -1118,16 +1121,28 @@ describe('SalesDocumentAddressesSection issue #8881 fixes', () => {
       if (url === '/api/customers/settings/address-format') return { ok: true, result: { addressFormat: 'line_first' } }
       return { ok: true, result: { items: [] } }
     })
-    mockApiCallOrThrow.mockRejectedValueOnce(Object.assign(new Error('sales.document.not_found'), {
-      status: 404,
-      error: 'sales.document.not_found',
-    }))
+    mockApiCallOrThrow
+      .mockRejectedValueOnce(Object.assign(new Error('sales.document.not_found'), {
+        status: 404,
+        error: 'sales.document.not_found',
+      }))
+      .mockRejectedValueOnce(Object.assign(new Error('Document not found'), {
+        status: 404,
+        error: 'Document not found',
+      }))
 
     render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
     fireEvent.click(await screen.findByRole('button', { name: 'Edit address' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save address' }))
 
     await waitFor(() => expect(flash).toHaveBeenCalledWith('sales.document.not_found', 'error'))
+    expect(flash).not.toHaveBeenCalledWith(
+      'This address was removed or is no longer available. Refreshing the list.',
+      'error',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save address' }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Document not found', 'error'))
     expect(flash).not.toHaveBeenCalledWith(
       'This address was removed or is no longer available. Refreshing the list.',
       'error',
@@ -1246,7 +1261,7 @@ describe('SalesDocumentAddressesSection issue #8881 fixes', () => {
     await waitFor(() => expect(documentAddressLoads).toBeGreaterThanOrEqual(2))
   })
 
-  it('selects and focuses the other Address source radio immediately on arrow keys, ignoring modifier combos', async () => {
+  it('selects and focuses the other Address source radio immediately on arrow keys without timer reversion, ignoring modifier combos', async () => {
     render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
     await openAdditionalForm()
     const saved = await screen.findByRole('radio', { name: 'Saved address' })
@@ -1254,15 +1269,115 @@ describe('SalesDocumentAddressesSection issue #8881 fixes', () => {
     await waitFor(() => expect(saved).toBeChecked())
 
     fireEvent.keyDown(saved, { key: 'ArrowRight', altKey: true })
+    fireEvent.keyDown(saved, { key: 'ArrowRight', shiftKey: true })
     expect(saved).toBeChecked()
     expect(fresh).not.toBeChecked()
 
+    // Rapid consecutive arrow presses toggle via ref instead of stale render closure.
     fireEvent.keyDown(saved, { key: 'ArrowRight' })
-    expect(fresh).toBeChecked()
-    expect(document.activeElement).toBe(fresh)
-
     fireEvent.keyDown(fresh, { key: 'ArrowLeft' })
     expect(saved).toBeChecked()
     expect(document.activeElement).toBe(saved)
+
+    fireEvent.keyDown(saved, { key: 'ArrowDown' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(fresh).toBeChecked()
+    expect(document.activeElement).toBe(fresh)
+
+    fireEvent.keyDown(fresh, { key: 'ArrowUp' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(saved).toBeChecked()
+    expect(document.activeElement).toBe(saved)
+  })
+
+  it('keeps unsaved custom-field edits in New address mode when a delayed reload reveals the previously selected saved address is now assigned', async () => {
+    let resolveDocAddresses!: (value: unknown) => void
+    const docAddressesPromise = new Promise((resolve) => {
+      resolveDocAddresses = resolve
+    })
+    mockFetchStructure.mockImplementation(async (entityId) => entityId === 'sales:sales_document_address'
+      ? { fields: [{ id: 'memo', type: 'text', label: 'Memo' }], definitions: [{ key: 'memo', kind: 'text' }] }
+      : { fields: [], definitions: [] })
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/addresses?')) {
+        return {
+          ok: true,
+          result: {
+            items: [{ id: 'customer-address-1', name: 'Main warehouse', address_line1: '12 Market Street', city: 'London' }],
+          },
+        }
+      }
+      if (url.startsWith('/api/sales/document-addresses?')) return docAddressesPromise
+      if (url === '/api/customers/settings/address-format') return { ok: true, result: { addressFormat: 'line_first' } }
+      return { ok: true, result: { items: [] } }
+    })
+
+    try {
+      render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
+      await openAdditionalForm()
+      await waitFor(() => expect(screen.getByRole('radio', { name: 'Saved address' })).toBeChecked())
+      fireEvent.change(screen.getByRole('combobox', { name: 'Saved address' }), { target: { value: 'customer-address-1' } })
+      fireEvent.click(screen.getByRole('radio', { name: 'New address' }))
+      const memo = await screen.findByRole('textbox', { name: 'Memo' })
+      fireEvent.change(memo, { target: { value: 'Keep this note' } })
+
+      await act(async () => {
+        resolveDocAddresses({
+          ok: true,
+          result: {
+            items: [{ id: 'doc-addr-1', customer_address_id: 'customer-address-1', address_line1: '12 Market Street' }],
+          },
+        })
+        await docAddressesPromise
+      })
+
+      await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Address source' })).toBeNull())
+      expect(screen.getByRole('textbox', { name: 'Memo' })).toHaveValue('Keep this note')
+    } finally {
+      mockFetchStructure.mockImplementation(async () => ({ fields: [], definitions: [] }))
+    }
+  })
+
+  it('recovers focus into AddressEditor when delayed document-address loading hides the last saved address', async () => {
+    let resolveDocAddresses!: (value: unknown) => void
+    const docAddressesPromise = new Promise((resolve) => {
+      resolveDocAddresses = resolve
+    })
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/customers/addresses?')) {
+        return {
+          ok: true,
+          result: {
+            items: [{ id: 'customer-address-1', name: 'Main warehouse', address_line1: '12 Market Street', city: 'London' }],
+          },
+        }
+      }
+      if (url.startsWith('/api/sales/document-addresses?')) return docAddressesPromise
+      if (url === '/api/customers/settings/address-format') return { ok: true, result: { addressFormat: 'line_first' } }
+      return { ok: true, result: { items: [] } }
+    })
+
+    render(<SalesDocumentAddressesSection documentId="order-1" kind="order" customerId="customer-1" />)
+    await openAdditionalForm()
+    const savedRadio = await screen.findByRole('radio', { name: 'Saved address' })
+    await waitFor(() => expect(document.activeElement).toBe(savedRadio))
+
+    await act(async () => {
+      resolveDocAddresses({
+        ok: true,
+        result: {
+          items: [{ id: 'doc-addr-1', customer_address_id: 'customer-address-1', address_line1: '12 Market Street' }],
+        },
+      })
+      await docAddressesPromise
+    })
+
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Address source' })).toBeNull())
+    expect(screen.getByTestId('additional-address-form').contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).not.toBe(document.body)
   })
 })

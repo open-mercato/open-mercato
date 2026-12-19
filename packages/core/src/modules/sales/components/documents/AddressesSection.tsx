@@ -211,25 +211,26 @@ function readStringField(item: Record<string, unknown>, keys: string[]): string 
   return null
 }
 
-function isAddressNotFoundError(err: unknown): boolean {
+const ADDRESS_NOT_FOUND_KEY = 'sales.document.address.not_found'
+const ADDRESS_NOT_FOUND_FALLBACK = 'This address was removed or is no longer available. Refreshing the list.'
+
+function isAddressNotFoundError(err: unknown, translatedMessage: string): boolean {
   if (!err || typeof err !== 'object') return false
-  const record = err as { status?: unknown; body?: unknown; error?: unknown; message?: unknown }
-  const bodyError = record.body && typeof record.body === 'object'
-    ? (record.body as { error?: unknown }).error
-    : undefined
-  if (
-    bodyError === 'sales.document.address.not_found' ||
-    record.error === 'sales.document.address.not_found' ||
-    record.message === 'sales.document.address.not_found'
-  ) {
-    return true
-  }
+  const record = err as { code?: unknown; error?: unknown; message?: unknown }
   return (
-    record.status === 404 &&
-    bodyError !== 'sales.document.not_found' &&
-    record.error !== 'sales.document.not_found' &&
-    record.message !== 'sales.document.not_found'
+    record.code === ADDRESS_NOT_FOUND_KEY ||
+    record.error === ADDRESS_NOT_FOUND_KEY ||
+    record.message === ADDRESS_NOT_FOUND_KEY ||
+    record.error === translatedMessage ||
+    record.message === translatedMessage
   )
+}
+
+function focusFirstEditableAdditionalControl(container: HTMLElement): void {
+  const firstControl = container.querySelector<HTMLElement>(
+    'input:not([disabled]):not([type="hidden"]):not([aria-hidden="true"]):not([tabindex="-1"]), textarea:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"]), select:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"]), [role="combobox"]:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"])',
+  )
+  ;(firstControl ?? container).focus()
 }
 
 function mapApiAddress(item: Record<string, unknown>, format: AddressFormatStrategy): AddressOption | null {
@@ -424,10 +425,14 @@ export function SalesDocumentAddressesSection({
   const wasAdditionalFormOpenRef = React.useRef(false)
   const restoreAdditionalFocusRef = React.useRef(false)
   const wasAdditionalUseCustomRef = React.useRef(false)
+  const additionalUseCustomRef = React.useRef(additionalUseCustom)
+  additionalUseCustomRef.current = additionalUseCustom
   const additionalFieldsReset = additionalFields.reset
   const openAdditionalForm = React.useCallback(() => {
+    const nextUseCustom = !hasAvailableAdditionalAddresses
     additionalModeTouchedRef.current = false
-    setAdditionalUseCustom(!hasAvailableAdditionalAddresses)
+    additionalUseCustomRef.current = nextUseCustom
+    setAdditionalUseCustom(nextUseCustom)
     setAdditionalSelectedId('')
     additionalFieldsReset()
     setAdditionalCopySource(null)
@@ -435,6 +440,7 @@ export function SalesDocumentAddressesSection({
   }, [additionalFieldsReset, hasAvailableAdditionalAddresses])
   const closeAdditionalForm = React.useCallback((restoreFocus = true) => {
     additionalModeTouchedRef.current = false
+    additionalUseCustomRef.current = false
     setAdditionalFormOpen(false)
     setAdditionalUseCustom(false)
     setAdditionalSelectedId('')
@@ -445,15 +451,22 @@ export function SalesDocumentAddressesSection({
   }, [additionalFieldsReset])
   React.useEffect(() => {
     if (!additionalFormOpen || addressesLoading) return
-    if (!hasAvailableAdditionalAddresses) setAdditionalUseCustom(true)
-    else if (!additionalModeTouchedRef.current) setAdditionalUseCustom(false)
+    if (!hasAvailableAdditionalAddresses) {
+      additionalUseCustomRef.current = true
+      setAdditionalUseCustom(true)
+    } else if (!additionalModeTouchedRef.current) {
+      additionalUseCustomRef.current = false
+      setAdditionalUseCustom(false)
+    }
   }, [additionalFormOpen, addressesLoading, hasAvailableAdditionalAddresses])
   React.useEffect(() => {
     if (!additionalSelectedId || !assignedCustomerAddressIds.has(additionalSelectedId)) return
     setAdditionalSelectedId('')
-    additionalFieldsReset()
-    setAdditionalCopySource(null)
-  }, [additionalFieldsReset, additionalSelectedId, assignedCustomerAddressIds])
+    if (!additionalUseCustom) {
+      additionalFieldsReset()
+      setAdditionalCopySource(null)
+    }
+  }, [additionalFieldsReset, additionalSelectedId, additionalUseCustom, assignedCustomerAddressIds])
   React.useEffect(() => {
     const wasOpen = wasAdditionalFormOpenRef.current
     const wasCustom = wasAdditionalUseCustomRef.current
@@ -463,19 +476,23 @@ export function SalesDocumentAddressesSection({
       const container = additionalFormRef.current
       if (!container) return
       const checkedRadio = container.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])')
-      const firstControl = container.querySelector<HTMLElement>(
-        'input:not([disabled]):not([type="hidden"]):not([aria-hidden="true"]):not([tabindex="-1"]), textarea:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"]), select:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"]), [role="combobox"]:not([disabled]):not([aria-hidden="true"]):not([tabindex="-1"])',
-      )
-      ;(checkedRadio ?? firstControl ?? container).focus()
+      if (checkedRadio) {
+        checkedRadio.focus()
+        return
+      }
+      focusFirstEditableAdditionalControl(container)
       return
     }
-    if (additionalFormOpen && wasOpen && wasCustom && !additionalUseCustom && !additionalModeTouchedRef.current) {
+    if (additionalFormOpen && wasOpen && wasCustom !== additionalUseCustom) {
       const active = document.activeElement
       if (!active || active === document.body) {
-        const checkedRadio = additionalFormRef.current?.querySelector<HTMLElement>(
-          '[role="radio"][aria-checked="true"]:not([disabled])',
-        )
-        checkedRadio?.focus()
+        const container = additionalFormRef.current
+        if (!container) return
+        if (!additionalUseCustom && !additionalModeTouchedRef.current) {
+          container.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not([disabled])')?.focus()
+        } else if (additionalUseCustom) {
+          focusFirstEditableAdditionalControl(container)
+        }
       }
       return
     }
@@ -1058,14 +1075,9 @@ export function SalesDocumentAddressesSection({
         handleCancelEdit()
         void loadDocumentAddresses()
       } }) || editingFields.showErrors(err)) return
-      if (isAddressNotFoundError(err)) {
-        flash(
-          t(
-            'sales.document.address.not_found',
-            'This address was removed or is no longer available. Refreshing the list.',
-          ),
-          'error',
-        )
+      const addressNotFoundMessage = t(ADDRESS_NOT_FOUND_KEY, ADDRESS_NOT_FOUND_FALLBACK)
+      if (isAddressNotFoundError(err, addressNotFoundMessage)) {
+        flash(addressNotFoundMessage, 'error')
         handleCancelEdit()
         void loadDocumentAddresses()
         return
@@ -1122,14 +1134,9 @@ export function SalesDocumentAddressesSection({
         flash(t('sales.documents.detail.addresses.removed', 'Address unassigned.'), 'success')
       } catch (err) {
         if (surfaceRecordConflict(err, t, { onRefresh: loadDocumentAddresses })) return
-        if (isAddressNotFoundError(err)) {
-          flash(
-            t(
-              'sales.document.address.not_found',
-              'This address was removed or is no longer available. Refreshing the list.',
-            ),
-            'error',
-          )
+        const addressNotFoundMessage = t(ADDRESS_NOT_FOUND_KEY, ADDRESS_NOT_FOUND_FALLBACK)
+        if (isAddressNotFoundError(err, addressNotFoundMessage)) {
+          flash(addressNotFoundMessage, 'error')
           if (editingAddressId === id) {
             handleCancelEdit()
           }
@@ -1348,6 +1355,36 @@ export function SalesDocumentAddressesSection({
   const previewSelectedAddress = (id: string | null, fields: typeof shippingFields, setSource: (source: string | null) => void) => {
     fields.reset(copyPreview(id) ?? {})
     setSource(id)
+  }
+
+  const handleAdditionalModeChange = (next: string) => {
+    const nextIsCustom = next === 'new'
+    additionalModeTouchedRef.current = true
+    additionalUseCustomRef.current = nextIsCustom
+    setAdditionalUseCustom(nextIsCustom)
+    if (next === 'saved') previewSelectedAddress(additionalSelectedId, additionalFields, setAdditionalCopySource)
+    else {
+      additionalFieldsReset()
+      setAdditionalCopySource(null)
+    }
+  }
+
+  const handleAdditionalModeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (customerRequired || locked) return
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'ArrowDown'
+    ) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    const next = additionalUseCustomRef.current ? 'saved' : 'new'
+    handleAdditionalModeChange(next)
+    event.currentTarget.querySelector<HTMLElement>(`[role="radio"][value="${next}"]`)?.focus()
   }
 
   const renderCustomFields = (
@@ -1776,49 +1813,23 @@ export function SalesDocumentAddressesSection({
               </Button>
             </div>
 
-            {hasAvailableAdditionalAddresses ? (() => {
-              const handleAdditionalModeChange = (next: string) => {
-                additionalModeTouchedRef.current = true
-                setAdditionalUseCustom(next === 'new')
-                if (next === 'saved') previewSelectedAddress(additionalSelectedId, additionalFields, setAdditionalCopySource)
-                else {
-                  additionalFieldsReset()
-                  setAdditionalCopySource(null)
-                }
-              }
-              return (
-                <SegmentedControl
-                  value={additionalUseCustom ? 'new' : 'saved'}
-                  onValueChange={handleAdditionalModeChange}
-                  onKeyDown={(event) => {
-                    if (customerRequired || locked) return
-                    if (event.metaKey || event.ctrlKey || event.altKey) return
-                    if (
-                      event.key !== 'ArrowLeft' &&
-                      event.key !== 'ArrowRight' &&
-                      event.key !== 'ArrowUp' &&
-                      event.key !== 'ArrowDown'
-                    ) {
-                      return
-                    }
-                    event.preventDefault()
-                    const next = additionalUseCustom ? 'saved' : 'new'
-                    handleAdditionalModeChange(next)
-                    event.currentTarget.querySelector<HTMLElement>(`[role="radio"][value="${next}"]`)?.focus()
-                  }}
-                  size="sm"
-                  disabled={customerRequired || locked}
-                  aria-label={t('sales.documents.detail.addresses.mode.label', 'Address source')}
-                >
-                  <SegmentedControlItem value="saved">
-                    {t('sales.documents.detail.addresses.mode.saved', 'Saved address')}
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="new">
-                    {t('sales.documents.detail.addresses.mode.new', 'New address')}
-                  </SegmentedControlItem>
-                </SegmentedControl>
-              )
-            })() : null}
+            {hasAvailableAdditionalAddresses ? (
+              <SegmentedControl
+                value={additionalUseCustom ? 'new' : 'saved'}
+                onValueChange={handleAdditionalModeChange}
+                onKeyDownCapture={handleAdditionalModeKeyDown}
+                size="sm"
+                disabled={customerRequired || locked}
+                aria-label={t('sales.documents.detail.addresses.mode.label', 'Address source')}
+              >
+                <SegmentedControlItem value="saved">
+                  {t('sales.documents.detail.addresses.mode.saved', 'Saved address')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="new">
+                  {t('sales.documents.detail.addresses.mode.new', 'New address')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            ) : null}
 
             {!additionalUseCustom
               ? renderAddressSelect(
