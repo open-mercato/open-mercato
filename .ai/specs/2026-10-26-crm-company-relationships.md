@@ -191,7 +191,7 @@ Feature `customers.companies.view`. This is a read-only route modelled on `api/c
   total, page, pageSize, totalPages }
 ```
 
-Related company names are loaded with `findWithDecryption`, selecting only the id and `display_name` so no other encrypted column is decrypted. `display_name` is encrypted (`encryption.ts`), so `search` and the name sort can't run in SQL. Unlike the People tab's single unbounded read, this route reads the **complete** candidate set in bounded keyset batches, so no saved relationship is silently dropped from search, the type filter, `total` or pagination:
+Related company names are loaded with `findWithDecryption`, selecting only the id, the scope columns and `display_name`, so no other encrypted column is decrypted. `display_name` is encrypted (`encryption.ts`), so `search` and the name sort can't run in SQL. Unlike the People tab's single unbounded read, this route reads the **complete** candidate set in bounded keyset batches, so no saved relationship is silently dropped from search, the type filter, `total` or pagination:
 
 - `linkTypeId` and the tenant/organization scope are applied in the SQL `WHERE` clause.
 - Record access applies as on the sibling company routes: the viewed company must pass `resolveRouteRecordReadGuard(...).canRead(customers:customer_entity, id)` (else 404), and each batch's related companies go through `filterRows`, so relationships to unreadable companies are dropped before search, `total` and pagination.
@@ -203,7 +203,7 @@ Completeness is bounded rather than assumed: writes cap each company at `MAX_COM
 
 ### Invariant checks (`lib/companyLinks.ts`)
 
-These run inside `withAtomicFlush(em, …, { transaction: true })` in the create, update, undo-of-update and undo-of-delete commands:
+These run inside `withAtomicFlush(em, …, { transaction: true })` in the create, redo-of-create, update, undo-of-update and undo-of-delete commands:
 
 1. Lock the involved type rows with `PESSIMISTIC_WRITE` (`SELECT … FOR UPDATE`): the one type on create/undo-of-delete; the old and the new type on update/undo-of-update, always in ascending id order to avoid deadlocks. This serializes all writes for one type, so two concurrent inserts can't together form a cycle. The type's `dependency_type` is read **after** the lock is taken.
 2. Lock both company `customer_entities` rows with `PESSIMISTIC_WRITE`, in ascending id order. `deleteCompanyCommand` takes the same lock (issue #7613), so a relationship insert and a company delete serialize instead of racing into an FK violation. The paths that restore a removed row (undo of a delete, redo of a create) take the company locks before the relationship row, in the order a company delete uses when it purges that company's removed rows.
@@ -393,6 +393,9 @@ Known gaps (deliberately not done in this iteration):
 - `CompanyLinksSection` and `CompanyLinkTypeSettings` are about 500 LOC each, above the 300-LOC guidance; neither aborts in-flight loads on unmount (late answers are ignored);
 - the settings table searches, sorts and paginates the loaded types in the browser (types are few per organization);
 - while a search or type filter is active, the tab count follows only this tab's own add and remove; other changes show once the filter is cleared;
+- the count on the Relationships tab comes from the tab's own list, so it appears once the tab has been opened and does not change while another tab is shown (People and Deals take theirs from the company detail payload);
+- update and undo-of-update lock the relationship row before the company rows, while the two restore paths lock the companies first; an edit of a relationship that runs at the same moment as a replay of that same relationship can therefore deadlock (`40P01` → 500, no data damage);
+- two simultaneous runs of the seeder in one organization can make the second fail on the unique name index; the type is seeded once either way;
 - existing organizations get the "Partner" type only after an administrator runs the upgrade action `customers.seed-company-link-types` there (it needs the optional `upgrade_actions` module); until then the tab points to the settings.
 
 Repo surfaces touched outside the module: the shared table inventory (`packages/shared/src/lib/db/tableInventory.generated.ts`) lists both new tables as `deferred`, and the CLI module-facts fixture counts 30 customers entities and 60 events. Inside the module, `privacy.ts` exempts both tables and `data-exit.ts` declares them for GDPR return.
