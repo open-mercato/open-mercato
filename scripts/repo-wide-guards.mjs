@@ -132,29 +132,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'starters/docker and packages/create-app/template full-app Compose defaults — production bootstrap credential safety (#7809)',
       },
       {
-<<<<<<< HEAD
-=======
-        path: 'src/lib/__tests__/agentic-setup.privacy-parity.test.ts',
-        scans: 'packages/cli and packages/create-app agentic setup templates — privacy & data-exit guidance parity across generated agentic assets (#11961)',
-      },
-      {
-        path: 'src/__tests__/documented-queue-subcommands.test.ts',
-        scans: 'apps/docs/docs/**/*.mdx — documented queue subcommands resolve through the real CLI dispatcher (#8511)',
-      },
-      {
         path: 'src/__tests__/mercato.test.ts',
         scans: 'docker/scripts and packages/create-app/template/docker/scripts — actual initialization output preserves credential redaction, exit status and marker behavior through both first-run flows (#7822)',
       },
       {
-        path: 'src/lib/generators/__tests__/attachment-access.test.ts',
-        scans: 'packages/core attachments generator plugin — installed-package and monorepo owner-policy discovery/bootstrap (#6726)',
-      },
-      {
-        path: 'src/lib/generators/__tests__/module-subset.test.ts',
-        scans: 'live Catalog and Entities dependency metadata across packages/core and all three module-generator variants — standalone dependency closure (#6517)',
-      },
-      {
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
         path: 'src/lib/generators/__tests__/module-facts.bc-guard.test.ts',
         scans: 'every package module source — generator BC resolve guard',
       },
