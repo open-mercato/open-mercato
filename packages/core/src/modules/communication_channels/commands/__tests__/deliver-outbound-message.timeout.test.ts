@@ -47,7 +47,6 @@ import {
   ChannelThreadMapping,
   CommunicationChannel,
   ExternalConversation,
-  ExternalMessage,
   MessageChannelLink,
 } from '../../data/entities'
 import { Message } from '../../../messages/data/entities'
@@ -253,5 +252,31 @@ describe('deliverOutboundMessageCommand send timeout (#11198)', () => {
     }))
     expect(fastSend).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it('classifies timeout as transient even when an adapter synchronously resolves failed on signal abort', async () => {
+    jest.useFakeTimers()
+    process.env.OM_CHANNEL_SEND_TIMEOUT_MS = '5000'
+
+    const abortAwareSend = jest.fn((input: { signal?: AbortSignal }) => new Promise((resolve) => {
+      input.signal?.addEventListener('abort', () => {
+        resolve({ externalMessageId: '', status: 'failed', error: 'SES_SEND_FAILED: Request aborted' })
+      }, { once: true })
+    }))
+    const { ctx } = buildFixture(abortAwareSend)
+
+    const execution = deliverOutboundMessageCommand.execute(
+      { messageId: MESSAGE_ID, scope: { tenantId: TENANT_ID, organizationId: ORG_ID } },
+      ctx as never,
+    )
+
+    await jest.advanceTimersByTimeAsync(5_000)
+    const result = await execution
+
+    expect(result).toEqual(expect.objectContaining({
+      status: 'failed',
+      transient: true,
+    }))
+    expect((result as { error: string }).error).toContain(CHANNEL_SEND_TIMEOUT_CODE)
   })
 })

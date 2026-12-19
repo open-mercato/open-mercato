@@ -89,6 +89,7 @@ async function sendAdapterMessageWithTimeout(
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let settled = false
+  let timeoutErr: ChannelSendTimeoutError | null = null
   const sendPromise = Promise.resolve().then(() =>
     adapter.sendMessage({
       ...input,
@@ -99,14 +100,19 @@ async function sendAdapterMessageWithTimeout(
     timer = setTimeout(() => {
       if (settled) return
       const err = new ChannelSendTimeoutError(adapter.providerKey, timeoutMs)
-      controller.abort(err)
+      timeoutErr = err
+      // Reject the race first so synchronous abort listeners in the adapter cannot
+      // turn a timeout into a non-transient "Request aborted" failure.
+      reject(err)
       // Suppress an unhandled rejection if the hung adapter rejects after timeout.
       sendPromise.catch(() => {})
-      reject(err)
+      controller.abort(err)
     }, timeoutMs)
   })
   try {
-    return await Promise.race([sendPromise, timeoutPromise])
+    const result = await Promise.race([sendPromise, timeoutPromise])
+    if (timeoutErr) throw timeoutErr
+    return result
   } finally {
     settled = true
     if (timer !== undefined) clearTimeout(timer)

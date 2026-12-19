@@ -69,12 +69,26 @@ jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
   useInjectionWidgets: () => ({ widgets: [] }),
 }))
 
+const runMutationSpy = jest.fn(async <T,>({ operation }: { operation: () => Promise<T> }) => operation())
+let capturedNotesAdapterOptions: { runMutation?: (...args: unknown[]) => Promise<unknown> } | undefined
+
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
+    runMutation: runMutationSpy,
     retryLastMutation: async () => true,
   }),
 }))
+
+jest.mock('../../../../../components/detail/notesAdapter', () => {
+  const actual = jest.requireActual('../../../../../components/detail/notesAdapter')
+  return {
+    ...actual,
+    createCustomerNotesAdapter: (translator: unknown, options: { runMutation?: (...args: unknown[]) => Promise<unknown> }) => {
+      capturedNotesAdapterOptions = options
+      return actual.createCustomerNotesAdapter(translator, options)
+    },
+  }
+})
 
 jest.mock('@open-mercato/ui/backend/messages', () => ({
   SendObjectMessageDialog: () => null,
@@ -139,5 +153,24 @@ describe('CustomerCompanyDetailPage — malformed id handling (#6158)', () => {
       expect(screen.getByTestId('error-message')).toBeInTheDocument()
     })
     expect(screen.queryByTestId('record-not-found')).not.toBeInTheDocument()
+  })
+
+  it('wires createCustomerNotesAdapter with runMutationWithContext (#11204)', async () => {
+    capturedNotesAdapterOptions = undefined
+    runMutationSpy.mockClear()
+    readApiResultOrThrowMock.mockRejectedValue(
+      Object.assign(new Error('Company not found'), { status: 404 }),
+    )
+
+    renderWithProviders(<CompanyDetailPage params={{ id: '2408107d-0000-4000-8000-000000000099' }} />)
+
+    await waitFor(() => {
+      expect(capturedNotesAdapterOptions?.runMutation).toBeDefined()
+    })
+    await capturedNotesAdapterOptions!.runMutation!(async () => 'ok', { operation: 'updateNote' })
+    expect(runMutationSpy).toHaveBeenCalledWith(expect.objectContaining({
+      mutationPayload: { operation: 'updateNote' },
+      context: expect.objectContaining({ resourceKind: 'customers.company' }),
+    }))
   })
 })

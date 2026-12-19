@@ -133,6 +133,9 @@ class SesChannelAdapter implements ChannelAdapter {
         metadata: info.response ? { response: info.response } : undefined,
       }
     } catch (error) {
+      if (input.signal?.aborted) {
+        throw input.signal.reason instanceof Error ? input.signal.reason : error
+      }
       const message = error instanceof Error ? error.message : 'Unknown error'
       return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}` }
     } finally {
