@@ -909,6 +909,105 @@ function appValueRegistrar(key: string, value: unknown): BootstrapData['diRegist
   })
 }
 
+const API_ROUTES_WORKER_DIR = 'api-routes-worker'
+
+/**
+ * Compile and import `api-routes.generated.ts` into its own code-split bundle so
+ * standalone workers (e.g. events worker running CALL_OPEN_MERCATO rules) have the
+ * full API route manifest without eagerly evaluating app-local route modules
+ * (`next/server`, `@open-mercato/ui`, etc.) at process boot, and without letting a
+ * broken app-local route break the shared bootstrap chunk graph.
+ */
+async function loadApiRoutesManifestWithActiveEsbuild(
+  appDir: string,
+  generatedDir: string,
+): Promise<Record<string, unknown>> {
+  const tsPath = path.join(generatedDir, 'api-routes.generated.ts')
+  if (!fs.existsSync(tsPath)) {
+    logger.debug('Optional generated registry not present, using empty fallback', {
+      file: path.basename(tsPath),
+    })
+    return { apiRoutes: [] }
+  }
+
+  const appTsconfig = path.join(appDir, 'tsconfig.json')
+  if (!fs.existsSync(appTsconfig)) {
+    logger.error('Failed to load generated registry', {
+      file: path.basename(tsPath),
+      filePath: tsPath,
+      err: new Error(`App TypeScript config not found: ${appTsconfig}`),
+    })
+    return { apiRoutes: [] }
+  }
+
+  const outdir = path.join(generatedDir, API_ROUTES_WORKER_DIR)
+  const outFile = path.join(outdir, 'api-routes.generated.mjs')
+  const metadataPath = cacheMetadataPath(outFile)
+
+  try {
+    ensureMikroOrmV7GeneratedCacheCompatibility(appDir)
+    const tsconfigPaths = collectTsconfigPaths(appTsconfig)
+    const inputHash = cacheInputHash(tsPath, appDir, tsconfigPaths)
+    const isCached = cacheIsValid(appDir, outFile, metadataPath, inputHash, { requireShared: true })
+    if (isCached) {
+      touchChunks(outdir, readCacheMetadata(metadataPath)?.chunks ?? [])
+    } else {
+      fs.mkdirSync(outdir, { recursive: true })
+      const esbuild = await getEsbuildRuntime()
+      const rewrittenPackageManifests = new Set<string>()
+      const result = await esbuild.build({
+        entryPoints: [{ in: tsPath, out: 'api-routes.generated' }],
+        outdir,
+        outExtension: { '.js': '.mjs' },
+        chunkNames: `${SHARED_CHUNK_DIR}/[name]-[hash]`,
+        absWorkingDir: appDir,
+        bundle: true,
+        splitting: true,
+        metafile: true,
+        format: 'esm',
+        logLevel: 'silent',
+        platform: 'node',
+        target: 'node18',
+        tsconfig: appTsconfig,
+        plugins: createCliBundlePlugins(appDir, {
+          onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
+        }),
+        loader: { '.json': 'json' },
+      })
+      const entryOutput = path.resolve(outFile)
+      const chunkPaths = Object.keys(result.metafile.outputs)
+        .map((outputPath) => path.resolve(appDir, outputPath))
+        .filter((outputPath) => outputPath !== entryOutput)
+      const metadata: DynamicLoaderCacheMetadata = {
+        version: DYNAMIC_LOADER_CACHE_VERSION,
+        inputHash,
+        outputHash: contentHash(fs.readFileSync(outFile)),
+        dependencies: {
+          ...collectDependencyHashes(appDir, result.metafile.inputs),
+          ...hashFilesRelativeTo(appDir, tsconfigPaths),
+          ...hashFilesRelativeTo(appDir, [...rewrittenPackageManifests]),
+          ...hashFilesRelativeTo(appDir, chunkPaths),
+        },
+        buildId: crypto.randomUUID(),
+        chunks: chunkPaths.map((chunkPath) => path.relative(outdir, chunkPath)),
+      }
+      fs.writeFileSync(metadataPath, JSON.stringify(metadata))
+      pruneStaleChunks(outdir, new Set(chunkPaths))
+    }
+
+    const outputHash = contentHash(fs.readFileSync(outFile))
+    return await import(`${pathToFileURL(outFile).href}?cache=${outputHash}`)
+  } catch (error) {
+    logger.error('Failed to load generated registry', {
+      file: path.basename(tsPath),
+      filePath: tsPath,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_routes_load_failed' })
+    return { apiRoutes: [] }
+  }
+}
+
 /**
  * Load a generated registry that older apps may not have generated yet.
  *
@@ -1642,6 +1741,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     workflowsModule,
     eventsModule,
     crudFormSectionModule,
+    apiRoutesModule,
   ] = await Promise.all([
     compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts'), { bootstrapEntry: true }),
     compileAndImport(path.join(generatedDir, 'di.generated.ts'), { bootstrapEntry: true }),
@@ -1666,6 +1766,11 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     loadOptionalGeneratedModule(path.join(generatedDir, 'crud-form-section-facts.generated.ts'), {
       crudFormSectionServerModules: [],
     }),
+    // Standalone workers (e.g. events worker running CALL_OPEN_MERCATO rules) never
+    // execute the Next.js API catch-all dispatcher, so they need the API route manifest
+    // registered during bootstrap. Compile it in its own code-split bundle so app-local
+    // routes stay lazy and cannot break the shared bootstrap chunk graph.
+    loadApiRoutesManifestWithActiveEsbuild(resolved.appDir, generatedDir),
   ])
   const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
     ? null
@@ -1678,6 +1783,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
+    apiRoutes: (Array.isArray(apiRoutesModule.apiRoutes) ? apiRoutesModule.apiRoutes : []) as BootstrapData['apiRoutes'],
     entities: entities as BootstrapData['entities'],
     ...(Array.isArray(entityOwnershipEntries) ? { entityOwnershipEntries } : {}),
     diRegistrars: [

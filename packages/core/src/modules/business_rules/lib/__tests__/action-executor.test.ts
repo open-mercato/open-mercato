@@ -984,6 +984,44 @@ describe('Action Executor', () => {
         expect(result.error).toContain('currently available /api/* endpoint')
         expect(mockFetch).not.toHaveBeenCalled()
       })
+
+      it('resolves the endpoint from registered API route manifests when openMercatoEndpointOptions is omitted', async () => {
+        const { registerApiRouteManifests } = await import('@open-mercato/shared/modules/registry')
+        const { registerModules } = await import('@open-mercato/shared/lib/modules/registry')
+        const loadTarget = jest.fn(async () => ({
+          openApi: { methods: { GET: { summary: 'List people' } } },
+        }))
+        const loadOther = jest.fn(async () => ({}))
+        registerModules([{ id: 'customers' }])
+        registerApiRouteManifests([
+          { moduleId: 'customers', kind: 'route-file', path: '/customers/people', methods: ['GET'], load: loadTarget },
+          { moduleId: 'sales', kind: 'route-file', path: '/sales/orders', methods: ['GET'], load: loadOther },
+        ])
+        mockSuccessfulResponse()
+        const { context, createdApiKeys } = createOpenMercatoContext({
+          openMercatoEndpointOptions: undefined,
+        })
+
+        try {
+          const result = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: {
+              endpoint: '/api/customers/people',
+              method: 'GET',
+              apiKeyId: apiKeyProfileId,
+            },
+          }, context)
+
+          expect(result.success).toBe(true)
+          expect(loadTarget).toHaveBeenCalledTimes(1)
+          expect(loadOther).not.toHaveBeenCalled()
+          expect(createdApiKeys).toHaveLength(1)
+          expect(mockFetch).toHaveBeenCalledTimes(1)
+          expect(mockFetch.mock.calls[0]?.[0]).toBe('http://localhost:3000/api/customers/people')
+        } finally {
+          registerApiRouteManifests([])
+        }
+      })
     })
 
     describe('EMIT_EVENT', () => {

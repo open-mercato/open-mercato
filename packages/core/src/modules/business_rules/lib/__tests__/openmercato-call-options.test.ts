@@ -3,6 +3,7 @@ import type { ApiRouteManifestEntry } from '@open-mercato/shared/modules/registr
 import {
   collectOpenMercatoEndpointOptionsFromDocument,
   dedupeOpenMercatoEndpointOptions,
+  findCurrentOpenMercatoEndpointOption,
   findOpenMercatoEndpointOption,
   getCurrentOpenMercatoEndpointOptions,
 } from '../openmercato-call-options'
@@ -50,6 +51,61 @@ describe('OpenMercato call options', () => {
     })
     expect(options.map((option) => option.id)).toEqual(['GET /api/customers/companies', 'PUT /api/customers/companies'])
     expect(loadExcludedRoute).not.toHaveBeenCalled()
+  })
+
+  test('findCurrentOpenMercatoEndpointOption loads only the matching manifest entry and preserves exclusions', async () => {
+    registerModules([{ id: 'customers' }])
+    const loadPeopleRoute = jest.fn(async () => ({
+      openApi: { methods: { GET: { summary: 'List people' } } },
+    }))
+    const loadUnrelatedRoute = jest.fn(async () => ({
+      openApi: { methods: { GET: { summary: 'Unrelated' } } },
+    }))
+    const loadDeprecatedRoute = jest.fn(async () => ({
+      openApi: { methods: { GET: { summary: 'Deprecated', deprecated: true } } },
+    }))
+    loadApiBundleRouteRegistry().registerApiRouteManifests([
+      { moduleId: 'customers', kind: 'route-file', path: '/customers/people', methods: ['GET', 'POST'], load: loadPeopleRoute },
+      { moduleId: 'sales', kind: 'route-file', path: '/sales/orders', methods: ['GET'], load: loadUnrelatedRoute },
+      { moduleId: 'sales', kind: 'route-file', path: '/sales/legacy', methods: ['GET'], load: loadDeprecatedRoute },
+      { moduleId: 'auth', kind: 'route-file', path: '/auth/login', methods: ['POST'], load: loadUnrelatedRoute },
+      { moduleId: 'business_rules', kind: 'route-file', path: '/business_rules/execute', methods: ['POST'], load: loadUnrelatedRoute },
+    ])
+
+    await expect(findCurrentOpenMercatoEndpointOption('/api/customers/people', 'get')).resolves.toMatchObject({
+      id: 'GET /api/customers/people',
+      path: '/api/customers/people',
+      method: 'GET',
+      summary: 'List people',
+    })
+    expect(loadPeopleRoute).toHaveBeenCalledTimes(1)
+    expect(loadUnrelatedRoute).not.toHaveBeenCalled()
+
+    await expect(findCurrentOpenMercatoEndpointOption('/api/sales/legacy', 'GET')).resolves.toBeNull()
+    expect(loadDeprecatedRoute).toHaveBeenCalledTimes(1)
+
+    for (const [endpoint, method] of [
+      ['/api/auth/login', 'POST'],
+      ['/api/business_rules/execute', 'POST'],
+      ['/api/business_rules/execute/', 'POST'],
+      ['/api/customers/people/', 'GET'],
+      ['/api/customers/people/options', 'GET'],
+      ['/api/customers/people/{id}', 'GET'],
+      ['/api/docs/openapi', 'GET'],
+      ['/api/business_rules/openmercato-call-options', 'GET'],
+      ['https://evil.example/api/customers/people', 'GET'],
+      ['/api/customers/people', 'DELETE'],
+    ] as const) {
+      await expect(findCurrentOpenMercatoEndpointOption(endpoint, method)).resolves.toBeNull()
+    }
+    expect(loadUnrelatedRoute).not.toHaveBeenCalled()
+  })
+
+  test('findCurrentOpenMercatoEndpointOption returns null when no manifests are registered', async () => {
+    registerModules([{ id: 'customers' }])
+    loadApiBundleRouteRegistry().registerApiRouteManifests([])
+
+    await expect(findCurrentOpenMercatoEndpointOption('/api/customers/people', 'GET')).resolves.toBeNull()
   })
 
   test('deduplicates endpoint options by method and path id', () => {

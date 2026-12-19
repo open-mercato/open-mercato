@@ -212,6 +212,41 @@ export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercat
   return collectOpenMercatoEndpointOptionsFromApiRouteManifests(apiRoutes)
 }
 
+/**
+ * Resolves a single CALL_OPEN_MERCATO endpoint option without eagerly loading
+ * every API route module in the manifest. Preserves the same discoverability,
+ * exclusion (#11105), and deprecated-method checks as `getCurrentOpenMercatoEndpointOptions`.
+ */
+export async function findCurrentOpenMercatoEndpointOption(
+  endpoint: string,
+  method: string,
+): Promise<OpenMercatoEndpointOption | null> {
+  const normalizedMethod = method.trim().toUpperCase()
+  if (!isDiscoverableEndpointPath(endpoint) || !isOpenMercatoCallMethod(normalizedMethod)) {
+    return null
+  }
+
+  try {
+    const moduleOptions = collectOpenMercatoEndpointOptions(getModules())
+    if (moduleOptions.length > 0) {
+      return findOpenMercatoEndpointOption(endpoint, normalizedMethod, moduleOptions)
+    }
+  } catch {
+    // The runtime app route registry is the source of truth when modules were not
+    // registered in this package instance.
+  }
+
+  const apiRoutes = getApiRouteManifests()
+  if (apiRoutes.length === 0) return null
+  const matchingRoutes = apiRoutes.filter((route) => (
+    normalizeManifestPath(route.path) === endpoint
+    && route.methods.some((routeMethod) => routeMethod.toUpperCase() === normalizedMethod)
+  ))
+  if (matchingRoutes.length === 0) return null
+  const options = await collectOpenMercatoEndpointOptionsFromApiRouteManifests(matchingRoutes)
+  return findOpenMercatoEndpointOption(endpoint, normalizedMethod, options)
+}
+
 export function findOpenMercatoEndpointOption(
   endpoint: string,
   method: string,
