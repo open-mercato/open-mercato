@@ -73,7 +73,12 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
   test.beforeAll(async ({ request }) => {
     token = await getAuthToken(request, 'admin');
     store = await createCartStorefrontFixture(request, token, {});
-    product = await createCartProductFixture(request, token, { stamp: uniqueStamp(), label: 'price', salesChannelId: store.salesChannelId });
+    product = await createCartProductFixture(request, token, {
+      stamp: uniqueStamp(),
+      label: 'price',
+      salesChannelId: store.salesChannelId,
+      taxRate: 20,
+    });
     // Add a USD catalog price alongside the fixture's EUR price so currency switches
     // from EUR -> USD resolve a real USD price row on the first reprice (#11099).
     const usdRes = await apiRequest(request, 'POST', PRICES_PATH, {
@@ -85,6 +90,7 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
         currencyCode: 'USD',
         unitPriceNet: 15,
         unitPriceGross: 18,
+        taxRate: 20,
       },
     });
     expect(usdRes.status(), `USD price fixture should return 201 (${await usdRes.text()})`).toBe(201);
