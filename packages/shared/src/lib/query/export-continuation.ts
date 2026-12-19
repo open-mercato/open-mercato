@@ -38,7 +38,8 @@ export function queryExportContinuation<T = unknown>(
     capability?.query === query &&
     pageEligible && !options.extensions && options.omitAutomaticTenantOrgScope !== true
   ) {
-    return capability.read<T>(entity, options, continuationOptions?.readIds)
+    const readIds = continuationOptions?.readIds
+    return readIds ? capability.read<T>(entity, options, readIds) : capability.read<T>(entity, options)
   }
   return Reflect.apply(query, engine, [entity, options])
 }
