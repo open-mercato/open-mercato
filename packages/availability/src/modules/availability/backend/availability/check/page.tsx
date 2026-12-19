@@ -1,6 +1,6 @@
 "use client"
 import * as React from 'react'
-import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -132,6 +132,7 @@ export default function AvailabilityCheckPage() {
 
   return (
     <Page>
+      <PageHeader title={t('availability.check.title')} />
       <PageBody>
         <div
           className="space-y-6"
@@ -142,7 +143,6 @@ export default function AvailabilityCheckPage() {
             }
           }}
         >
-          <h1 className="text-xl font-semibold">{t('availability.check.title')}</h1>
           <div className="grid grid-cols-1 gap-4 rounded-md border p-4 sm:grid-cols-4">
             <div className="space-y-1.5">
               <Label htmlFor="availability-check-product-id">{t('availability.policies.form.field.productId')}</Label>

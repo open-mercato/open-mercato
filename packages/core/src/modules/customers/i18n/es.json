@@ -1575,6 +1575,7 @@
   "customers.deals.kanban.filter.aria.chip": "Filtrar por: {label}",
   "customers.deals.kanban.filter.cancel": "Cancelar",
   "customers.deals.kanban.filter.clear": "Limpiar",
+  "customers.deals.kanban.filter.clearAll": "Borrar filtros",
   "customers.deals.kanban.filter.close": "Cerrar",
   "customers.deals.kanban.filter.close.title": "Filtro: Cierre previsto",
   "customers.deals.kanban.filter.closeDate": "Cierre",
