@@ -1,3 +1,7 @@
+import { LockMode } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { AwilixContainer } from 'awilix'
 import { productCreateSchema, productUpdateSchema } from '../../data/validators'
 
 const registerCommand = jest.fn()
@@ -16,6 +20,43 @@ describe('catalog.products.create', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.resetModules()
+  })
+
+  it('refuses undo before removing a product whose variants still have stock', async () => {
+    jest.isolateModules(() => { require('../products') })
+    const command = registerCommand.mock.calls.find(([handler]) => handler.id === 'catalog.products.create')?.[0] as CommandHandler
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const product = { id: 'product-1', ...scope }
+    const variant = { id: 'variant-1', ...scope }
+    const em = {
+      findOne: jest.fn().mockResolvedValue(product),
+      find: jest.fn().mockResolvedValue([variant]),
+      begin: jest.fn(),
+      commit: jest.fn(),
+      rollback: jest.fn(),
+      flush: jest.fn(),
+      remove: jest.fn(),
+      fork: jest.fn(),
+    }
+    em.fork.mockReturnValue(em)
+    const refusal = new CrudHttpError(409, { error: 'Product still has stock', code: 'product_has_stock' })
+    const guard = jest.fn().mockRejectedValue(refusal)
+    const container = {
+      resolve: (name: string) => name === 'catalogDeleteStockGuard' ? guard : em,
+    } as unknown as AwilixContainer
+
+    await expect(command.undo!({
+      input: undefined,
+      logEntry: { commandPayload: { undo: { after: product } } },
+      ctx: { container, auth: { sub: 'user-1', tenantId: scope.tenantId, orgId: scope.organizationId } },
+    })).rejects.toBe(refusal)
+
+    expect(em.findOne).toHaveBeenLastCalledWith(expect.anything(), { id: product.id, ...scope }, expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE }))
+    expect(em.find).toHaveBeenCalledWith(expect.anything(), { product, ...scope }, expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE }))
+    expect(guard).toHaveBeenCalledWith(em, 'product', scope, [variant.id])
+    expect(guard.mock.invocationCallOrder[0]).toBeGreaterThan(em.find.mock.invocationCallOrder[0])
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.remove).not.toHaveBeenCalled()
   })
 
   it('accepts listing dates and instants and rejects values that JavaScript would coerce into dates', () => {
