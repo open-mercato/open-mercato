@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import { CUSTOMER_GROUPS_CREDIT_EXPOSURE_AUDIT_QUEUE, CUSTOMER_GROUPS_EXPIRE_APPROVALS_QUEUE } from './queues'
 
 // The schedules of this module, registered with `@open-mercato/scheduler` by one helper
@@ -26,10 +26,7 @@ type ContainerLike = {
 export const EXPIRE_APPROVALS_SCHEDULE_VALUE = '3600s'
 export const CREDIT_EXPOSURE_AUDIT_CRON = '0 3 * * *'
 
-export function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
+export { stableScheduleUuid }
 
 export function expireApprovalsScheduleId(tenantId: string): string {
   return stableScheduleUuid(`customer_groups:expire-approvals:${tenantId}`)

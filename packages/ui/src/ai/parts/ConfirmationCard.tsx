@@ -68,7 +68,10 @@ export function ConfirmationCard(props: ConfirmationCardProps) {
     disabled: !pendingActionId,
   })
 
-  const effectiveAction = action ?? injected ?? null
+  const effectiveAction =
+    action && action.status === 'pending' && injected && injected.status !== 'pending'
+      ? injected
+      : action ?? injected ?? null
   const effectiveStatus = effectiveAction?.status ?? status
 
   const [isCancelling, setIsCancelling] = React.useState(false)
