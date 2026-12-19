@@ -21,8 +21,8 @@
 | 1 | 1.3 | Events, queues, scheduling, workers, setup and the queue dependency | inline | done | b6756e49cb |
 | 2 | 2.1 | Expiry sweep with per-hold isolation | inline | done | 52b0195dee |
 | 2 | 2.2 | Drift check (a)-(d) | inline | done | a030773827 |
-| 2 | 2.3 | Upgrade action, i18n, compat copies, TC-AVAIL-008 and the gated-tests row | inline | done | (this commit) |
-| 3 | 3.1 | Real-Postgres sweep and drift suite | inline | todo | — |
+| 2 | 2.3 | Upgrade action, i18n, compat copies, TC-AVAIL-008 and the gated-tests row | inline | done | b4f65f01cb |
+| 3 | 3.1 | Real-Postgres sweep and drift suite | inline | done | (this commit) |
 | 3 | 3.2 | Upgrade-notes fragment and spec changelog entry | inline | todo | — |
 
 All Steps run inline: they share one design (CAS state machine, lock order, per-hold isolation, the duck-typed wms surface) that an executor would have to re-derive, and the PG suite asserts that design against real rows.
