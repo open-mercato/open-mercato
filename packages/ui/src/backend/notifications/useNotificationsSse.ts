@@ -21,7 +21,10 @@ export function useNotificationsSse(): UseNotificationsSseResult {
   const {
     result,
     fetchNotifications,
+    invalidatePendingFetch,
     lastIdRef,
+    seenIdsRef,
+    recordSeenId,
     setNotifications,
     setUnreadCount,
     triggerPulse,
@@ -38,15 +41,30 @@ export function useNotificationsSse(): UseNotificationsSseResult {
         return
       }
       if (notification.id === lastIdRef.current) return
+      const alreadySeen = seenIdsRef.current.has(notification.id)
+      invalidatePendingFetch()
       lastIdRef.current = notification.id
+      recordSeenId(notification.id)
       setNotifications((prev) => [notification, ...prev.filter((item) => item.id !== notification.id)].slice(0, 50))
-      if (notification.status === 'unread') {
-        setUnreadCount((prev) => prev + 1)
+      if (!alreadySeen) {
+        if (notification.status === 'unread') {
+          setUnreadCount((prev) => prev + 1)
+        }
+        triggerPulse()
       }
-      triggerPulse()
       dispatchNotifications([notification])
     },
-    [fetchNotifications, dispatchNotifications, lastIdRef, setNotifications, setUnreadCount, triggerPulse],
+    [
+      fetchNotifications,
+      invalidatePendingFetch,
+      dispatchNotifications,
+      lastIdRef,
+      seenIdsRef,
+      recordSeenId,
+      setNotifications,
+      setUnreadCount,
+      triggerPulse,
+    ],
   )
 
   useAppEvent(

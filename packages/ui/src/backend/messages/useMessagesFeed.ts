@@ -50,6 +50,8 @@ export function useMessagesFeed(): UseMessagesFeedResult {
 
   const lastMessageIdRef = React.useRef<string | null>(null)
   const pulseTimeoutRef = React.useRef<number | null>(null)
+  const fetchSeqRef = React.useRef(0)
+  const mountedRef = React.useRef(true)
 
   const clearPulseTimeout = React.useCallback(() => {
     if (pulseTimeoutRef.current !== null && typeof window !== 'undefined') {
@@ -69,11 +71,14 @@ export function useMessagesFeed(): UseMessagesFeedResult {
   }, [clearPulseTimeout])
 
   const fetchMessages = React.useCallback(async () => {
+    const seq = ++fetchSeqRef.current
     try {
       const [listResult, countResult] = await Promise.all([
         apiCall<{ items?: MessagePollItem[] }>('/api/messages?folder=inbox&page=1&pageSize=20', MESSAGES_REQUEST_INIT),
         apiCall<{ unreadCount?: number }>('/api/messages/unread-count', MESSAGES_REQUEST_INIT),
       ])
+
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return
 
       if (listResult.ok) {
         const nextMessages = Array.isArray(listResult.result?.items) ? listResult.result.items : []
@@ -94,18 +99,27 @@ export function useMessagesFeed(): UseMessagesFeedResult {
 
       setError(null)
     } catch (err) {
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return
       const message = err instanceof Error ? err.message : 'Failed to load messages'
       setError(message)
     } finally {
-      setIsLoading(false)
+      if (mountedRef.current && seq === fetchSeqRef.current) {
+        setIsLoading(false)
+      }
     }
   }, [triggerPulse])
 
   React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearPulseTimeout()
+    }
+  }, [clearPulseTimeout])
+
+  React.useEffect(() => {
     void fetchMessages()
   }, [fetchMessages])
-
-  React.useEffect(() => clearPulseTimeout, [clearPulseTimeout])
 
   return {
     messages,

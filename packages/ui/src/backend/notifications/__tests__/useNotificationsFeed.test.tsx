@@ -269,6 +269,76 @@ describe.each([
     await flushMicrotasks()
     expect(result.current.error).toBeNull()
   })
+
+  it('does not falsely pulse when dismissing the leading notification reveals an already-seen item', async () => {
+    listItems = [makeNotification('n-2'), makeNotification('n-1')]
+    unreadCountValue = 2
+    const { result } = renderHook(useHook, { wrapper })
+    await flushMicrotasks()
+    expect(result.current.hasNew).toBe(false)
+
+    // Dismiss leading item n-2; next fetch returns already-seen n-1
+    listItems = [makeNotification('n-1')]
+    unreadCountValue = 1
+    await act(async () => {
+      result.current.refresh()
+    })
+    await flushMicrotasks()
+    expect(result.current.notifications.map((n) => n.id)).toEqual(['n-1'])
+    expect(result.current.hasNew).toBe(false)
+
+    // Genuinely unseen item n-3 pulses
+    listItems = [makeNotification('n-3'), makeNotification('n-1')]
+    unreadCountValue = 2
+    await act(async () => {
+      result.current.refresh()
+    })
+    await flushMicrotasks()
+    expect(result.current.hasNew).toBe(true)
+  })
+
+  it('normalizes non-array items and invalid unread counts and ignores responses after unmount', async () => {
+    mockApiCall.mockImplementation(async (url) => {
+      if (url === '/api/notifications/unread-count') {
+        return { ok: true, result: { unreadCount: -7 } } as Awaited<ReturnType<typeof apiCall>>
+      }
+      return { ok: true, result: { items: { bad: true } } } as Awaited<ReturnType<typeof apiCall>>
+    })
+    const { result } = renderHook(useHook, { wrapper })
+    await flushMicrotasks()
+    expect(result.current.notifications).toEqual([])
+    expect(result.current.unreadCount).toBe(0)
+
+    // Seed an item, then unmount while a fetch with a new item is in flight
+    installDefaultApiMock()
+    listItems = [makeNotification('n-1')]
+    unreadCountValue = 1
+    await act(async () => {
+      result.current.refresh()
+    })
+    await flushMicrotasks()
+
+    let resolveLate: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+    mockApiCall.mockImplementation(async (url) => {
+      if (url === '/api/notifications/unread-count') {
+        return { ok: true, result: { unreadCount: 2 } } as Awaited<ReturnType<typeof apiCall>>
+      }
+      return new Promise((resolve) => { resolveLate = resolve }) as ReturnType<typeof apiCall>
+    })
+    const setTimeoutSpy = jest.spyOn(window, 'setTimeout')
+    const dispatchBefore = mockDispatch.mock.calls.length
+    const { unmount } = renderHook(useHook, { wrapper })
+    await flushMicrotasks()
+    unmount()
+    const timersBefore = setTimeoutSpy.mock.calls.length
+    await act(async () => {
+      resolveLate({ ok: true, result: { items: [makeNotification('n-late')] } } as Awaited<ReturnType<typeof apiCall>>)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(setTimeoutSpy.mock.calls.length).toBe(timersBefore)
+    expect(mockDispatch.mock.calls.length).toBe(dispatchBefore)
+  })
 })
 
 describe('useNotificationsPoll transport', () => {
@@ -456,5 +526,110 @@ describe('useNotificationsSse transport', () => {
     expect(result.current.notifications).toHaveLength(50)
     expect(result.current.notifications[0]?.id).toBe('n-40')
     expect(result.current.notifications.filter((n) => n.id === 'n-40')).toHaveLength(1)
+  })
+
+  it('does not double-increment unreadCount or re-pulse when an existing older unread item is re-delivered via SSE', async () => {
+    listItems = [makeNotification('n-2', 'unread'), makeNotification('n-1', 'unread')]
+    unreadCountValue = 2
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    expect(result.current.unreadCount).toBe(2)
+    expect(result.current.hasNew).toBe(false)
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: {
+          id: 'notifications.notification.created',
+          payload: { notification: makeNotification('n-1', 'unread') },
+        },
+      }))
+    })
+    await flushMicrotasks()
+    expect(result.current.notifications.map((n) => n.id)).toEqual(['n-1', 'n-2'])
+    expect(result.current.unreadCount).toBe(2)
+    expect(result.current.hasNew).toBe(false)
+  })
+
+  it('discards stale in-flight fetches superseded by an optimistic SSE notification insert', async () => {
+    const counts: number[] = []
+    const unsub = subscribeNotificationCountChanged((count) => counts.push(count))
+    try {
+      listItems = [makeNotification('n-1', 'unread')]
+      unreadCountValue = 1
+      const { result } = renderHook(useNotificationsSse, { wrapper })
+      await flushMicrotasks()
+      expect(counts).toEqual([1])
+
+      let resolveStaleList: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+      mockApiCall.mockImplementation(async (url) => {
+        if (url === '/api/notifications/unread-count') {
+          return { ok: true, result: { unreadCount: 1 } } as Awaited<ReturnType<typeof apiCall>>
+        }
+        return new Promise((resolve) => { resolveStaleList = resolve }) as ReturnType<typeof apiCall>
+      })
+
+      // Start an in-flight refetch, then deliver n-2 optimistically over SSE before it resolves
+      act(() => {
+        result.current.refresh()
+      })
+      act(() => {
+        window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+          detail: {
+            id: 'notifications.notification.created',
+            payload: { notification: makeNotification('n-2', 'unread') },
+          },
+        }))
+      })
+      await flushMicrotasks()
+      expect(result.current.notifications.map((n) => n.id)).toEqual(['n-2', 'n-1'])
+      expect(result.current.unreadCount).toBe(2)
+      expect(counts).toEqual([1, 2])
+
+      // Stale fetch resolving with [n-1] / unreadCount: 1 must not clobber optimistic state
+      await act(async () => {
+        resolveStaleList({ ok: true, result: { items: [makeNotification('n-1', 'unread')] } } as Awaited<ReturnType<typeof apiCall>>)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(result.current.notifications.map((n) => n.id)).toEqual(['n-2', 'n-1'])
+      expect(result.current.unreadCount).toBe(2)
+      expect(counts).toEqual([1, 2])
+    } finally {
+      unsub()
+    }
+  })
+
+  it('clears isLoading if an optimistic SSE insert supersedes the initial in-flight fetch', async () => {
+    let resolveInitial: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+    mockApiCall.mockImplementation(async (url) => {
+      if (url === '/api/notifications/unread-count') {
+        return { ok: true, result: { unreadCount: 0 } } as Awaited<ReturnType<typeof apiCall>>
+      }
+      return new Promise((resolve) => { resolveInitial = resolve }) as ReturnType<typeof apiCall>
+    })
+
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    expect(result.current.isLoading).toBe(true)
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: {
+          id: 'notifications.notification.created',
+          payload: { notification: makeNotification('n-first', 'unread') },
+        },
+      }))
+    })
+    await flushMicrotasks()
+    expect(result.current.isLoading).toBe(false)
+    expect(result.current.notifications.map((n) => n.id)).toEqual(['n-first'])
+    expect(result.current.unreadCount).toBe(1)
+
+    await act(async () => {
+      resolveInitial({ ok: true, result: { items: [] } } as Awaited<ReturnType<typeof apiCall>>)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.notifications.map((n) => n.id)).toEqual(['n-first'])
+    expect(result.current.unreadCount).toBe(1)
   })
 })

@@ -58,7 +58,7 @@ describe.each([
   ['poll', useMessagesPoll],
   ['SSE', useMessagesSse],
 ] as const)('useMessages (%s) shared feed behavior', (_transport, useHook) => {
-  it('loads inbox messages and unread count with forbidden-redirect header without pulsing on initial load', async () => {
+  it('returns only the public result keys and loads inbox messages and unread count with forbidden-redirect header without pulsing on initial load', async () => {
     const initial = [makeMessage('msg-1')]
     mockMessagesResponses(initial, 2)
 
@@ -67,6 +67,14 @@ describe.each([
 
     await flushMicrotasks()
 
+    expect(Object.keys(result.current).sort()).toEqual([
+      'error',
+      'hasNew',
+      'isLoading',
+      'messages',
+      'refresh',
+      'unreadCount',
+    ])
     expect(result.current.isLoading).toBe(false)
     expect(result.current.messages).toEqual(initial)
     expect(result.current.unreadCount).toBe(2)
@@ -173,6 +181,59 @@ describe.each([
     })
     expect(result.current.error).toBeNull()
     expect(result.current.messages).toHaveLength(1)
+  })
+
+  it('ignores stale out-of-order fetches and skips pulse scheduling after unmount', async () => {
+    let resolveFirst: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+    let resolveSecond: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+    mockApiCall
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      .mockImplementationOnce(async () => ({ ok: true, result: { unreadCount: 1 } } as Awaited<ReturnType<typeof apiCall>>))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
+      .mockImplementationOnce(async () => ({ ok: true, result: { unreadCount: 2 } } as Awaited<ReturnType<typeof apiCall>>))
+
+    const { result } = renderHook(useHook)
+    await act(async () => {
+      void result.current.refresh()
+    })
+
+    // Newer request resolves first
+    await act(async () => {
+      resolveSecond({ ok: true, result: { items: [makeMessage('msg-2'), makeMessage('msg-1')] } } as Awaited<ReturnType<typeof apiCall>>)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.messages.map((m) => m.id)).toEqual(['msg-2', 'msg-1'])
+    expect(result.current.unreadCount).toBe(2)
+    expect(result.current.hasNew).toBe(false)
+
+    // Stale first request resolves later and must be discarded
+    await act(async () => {
+      resolveFirst({ ok: true, result: { items: [makeMessage('msg-1')] } } as Awaited<ReturnType<typeof apiCall>>)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.messages.map((m) => m.id)).toEqual(['msg-2', 'msg-1'])
+    expect(result.current.unreadCount).toBe(2)
+    expect(result.current.hasNew).toBe(false)
+
+    // Unmount during in-flight fetch must not schedule a pulse timer
+    let resolveLate: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
+    mockApiCall
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveLate = resolve }))
+      .mockImplementationOnce(async () => ({ ok: true, result: { unreadCount: 3 } } as Awaited<ReturnType<typeof apiCall>>))
+    const setTimeoutSpy = jest.spyOn(window, 'setTimeout')
+    const { result: unmountResult, unmount } = renderHook(useHook)
+    await flushMicrotasks()
+    unmount()
+    const callsBeforeLate = setTimeoutSpy.mock.calls.length
+    await act(async () => {
+      resolveLate({ ok: true, result: { items: [makeMessage('msg-3')] } } as Awaited<ReturnType<typeof apiCall>>)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(unmountResult.current.hasNew).toBe(false)
+    expect(setTimeoutSpy.mock.calls.length).toBe(callsBeforeLate)
   })
 })
 

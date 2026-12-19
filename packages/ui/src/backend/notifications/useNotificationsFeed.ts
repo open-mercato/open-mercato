@@ -33,7 +33,10 @@ export type UseNotificationsFeedOptions = {
 export type UseNotificationsFeedInternal = {
   result: UseNotificationsFeedResult
   fetchNotifications: () => Promise<void>
+  invalidatePendingFetch: () => void
   lastIdRef: React.MutableRefObject<string | null>
+  seenIdsRef: React.MutableRefObject<Set<string>>
+  recordSeenId: (id: string) => void
   setNotifications: React.Dispatch<React.SetStateAction<NotificationDto[]>>
   setUnreadCount: React.Dispatch<React.SetStateAction<number>>
   triggerPulse: () => void
@@ -41,6 +44,7 @@ export type UseNotificationsFeedInternal = {
 }
 
 const PULSE_DURATION_MS = 3000
+const MAX_SEEN_NOTIFICATION_IDS = 200
 
 export function useNotificationsFeed(
   options: UseNotificationsFeedOptions = {},
@@ -56,8 +60,11 @@ export function useNotificationsFeed(
   const translateRef = React.useRef(translate)
   React.useEffect(() => { translateRef.current = translate }, [translate])
   const lastIdRef = React.useRef<string | null>(null)
+  const seenIdsRef = React.useRef<Set<string>>(new Set())
   const prevUnreadRef = React.useRef(0)
   const pulseTimeoutRef = React.useRef<number | null>(null)
+  const fetchSeqRef = React.useRef(0)
+  const mountedRef = React.useRef(true)
   const fetchNotificationsRef = React.useRef<() => Promise<void>>(async () => {})
   const {
     markAsRead,
@@ -69,6 +76,23 @@ export function useNotificationsFeed(
     markAsReadRef,
     dismissRef,
   } = useNotificationActions(notifications, setNotifications, setUnreadCount)
+
+  const recordSeenId = React.useCallback((id: string) => {
+    const seen = seenIdsRef.current
+    if (seen.has(id)) return
+    if (seen.size >= MAX_SEEN_NOTIFICATION_IDS) {
+      const oldest = seen.values().next().value
+      if (oldest !== undefined) {
+        seen.delete(oldest)
+      }
+    }
+    seen.add(id)
+  }, [])
+
+  const invalidatePendingFetch = React.useCallback(() => {
+    fetchSeqRef.current += 1
+    setIsLoading(false)
+  }, [])
 
   const clearPulseTimeout = React.useCallback(() => {
     if (pulseTimeoutRef.current !== null && typeof window !== 'undefined') {
@@ -112,21 +136,27 @@ export function useNotificationsFeed(
   }, [grantedFeaturesRef, markAsReadRef, dismissRef, refreshNotificationsOnDispatch])
 
   const fetchNotifications = React.useCallback(async () => {
+    const seq = ++fetchSeqRef.current
     try {
       const [notifResult, countResult] = await Promise.all([
         apiCall<{ items: NotificationDto[] }>('/api/notifications?pageSize=50'),
         apiCall<{ unreadCount: number }>('/api/notifications/unread-count'),
       ])
 
-      if (notifResult.ok && notifResult.result) {
-        const fetched = notifResult.result.items
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return
 
-        if (lastIdRef.current && fetched.length > 0 && fetched[0].id !== lastIdRef.current) {
-          triggerPulse()
-        }
+      if (notifResult.ok && notifResult.result) {
+        const fetched = Array.isArray(notifResult.result.items) ? notifResult.result.items : []
 
         if (fetched.length > 0) {
-          lastIdRef.current = fetched[0].id
+          const firstId = fetched[0].id
+          if (lastIdRef.current && firstId !== lastIdRef.current && !seenIdsRef.current.has(firstId)) {
+            triggerPulse()
+          }
+          for (const item of fetched) {
+            recordSeenId(item.id)
+          }
+          lastIdRef.current = firstId
         }
 
         setNotifications(fetched)
@@ -134,16 +164,30 @@ export function useNotificationsFeed(
       }
 
       if (countResult.ok && countResult.result) {
-        setUnreadCount(countResult.result.unreadCount)
+        const nextCount = Number(countResult.result.unreadCount ?? 0)
+        if (Number.isFinite(nextCount)) {
+          setUnreadCount(Math.max(0, nextCount))
+        }
       }
 
       setError(null)
     } catch (err) {
+      if (!mountedRef.current || seq !== fetchSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to fetch notifications')
     } finally {
-      setIsLoading(false)
+      if (mountedRef.current && seq === fetchSeqRef.current) {
+        setIsLoading(false)
+      }
     }
-  }, [dispatchNotifications, triggerPulse])
+  }, [dispatchNotifications, recordSeenId, triggerPulse])
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearPulseTimeout()
+    }
+  }, [clearPulseTimeout])
 
   React.useEffect(() => {
     fetchNotificationsRef.current = fetchNotifications
@@ -156,8 +200,6 @@ export function useNotificationsFeed(
   React.useEffect(() => {
     void fetchNotifications()
   }, [fetchNotifications])
-
-  React.useEffect(() => clearPulseTimeout, [clearPulseTimeout])
 
   const replayedGrantsRef = React.useRef<string[] | undefined>(undefined)
   React.useEffect(() => {
@@ -195,7 +237,10 @@ export function useNotificationsFeed(
   return {
     result,
     fetchNotifications,
+    invalidatePendingFetch,
     lastIdRef,
+    seenIdsRef,
+    recordSeenId,
     setNotifications,
     setUnreadCount,
     triggerPulse,
