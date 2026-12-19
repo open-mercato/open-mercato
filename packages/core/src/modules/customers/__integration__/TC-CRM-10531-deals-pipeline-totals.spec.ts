@@ -184,7 +184,7 @@ test.describe('TC-CRM-10531: deals pipeline board totals match effective status 
       await statusTrigger.click()
       const wonPopover = page.locator('[data-slot="popover-content"]').first()
       await wonPopover.getByRole('button', { name: 'Open', exact: true }).click()
-      await wonPopover.getByRole('button', { name: 'Won', exact: true }).click()
+      await wonPopover.getByRole('button', { name: /^(Win|Won)$/ }).click()
       const wonAggregatePromise = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === AGGREGATE_PATH
