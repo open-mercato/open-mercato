@@ -1,0 +1,31 @@
+{
+  "id": "2026-12-19-leave-request-range-cap",
+  "title": "Unbounded leave-request date range expands into one availability rule per day on approval",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/leave-request-range-cap",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T02:15:43.695Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/staff/commands/__tests__/leave-requests.max-range.test.ts",
+    "red": {
+      "state": "2e4fe4db7a11",
+      "code": 1,
+      "at": "2026-12-19T02:13:57.162Z"
+    },
+    "green": null
+  }
+}
