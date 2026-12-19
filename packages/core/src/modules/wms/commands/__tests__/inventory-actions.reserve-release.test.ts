@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -49,6 +50,8 @@ const BALANCE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 function createEm() {
   const em = {
+    getConnection: () => ({ execute: jest.fn(async () => []) }),
+    execute: jest.fn(async () => []),
     findOne: jest.fn(),
     create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => ({
       id: 'generated-id',
@@ -80,7 +83,7 @@ function createCtx(em: ReturnType<typeof createEm>) {
     organizationScope: null,
     selectedOrganizationId: ORG,
     organizationIds: [ORG],
-  }
+  } as unknown as CommandRuntimeContext
 }
 
 function makeBalance(overrides: Record<string, unknown> = {}) {
@@ -174,6 +177,21 @@ describe('wms inventory reserve command', () => {
     expect(result).toMatchObject({ reservationId: expect.any(String) })
     expect(em.persist).toHaveBeenCalled()
     expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('checks remaining order demand under lock before adding an equal top-up', async () => {
+    const em = createEm()
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown) =>
+      entity === Warehouse ? { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG } : null,
+    )
+    findWithDecryption.mockImplementation((_em: unknown, entity: unknown) =>
+      entity === InventoryReservation ? [makeReservation()] : [],
+    )
+    const command = commandRegistry.get('wms.inventory.reserve')
+    await expect(command!.execute!(makeReserveInput({ requiredQuantity: 5, priorReservationCount: 1 }), createCtx(em)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'reservation_demand_already_covered' } })
+    expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(findWithDecryption.mock.invocationCallOrder[0])
+    expect(em.persist).not.toHaveBeenCalled()
   })
 
   it('throws insufficient_stock when no available quantity exists', async () => {
@@ -464,6 +482,51 @@ describe('wms inventory release command', () => {
     expect(result).toMatchObject({ reservationId: RESERVATION_ID })
     expect(Number(balance.quantityReserved)).toBe(0)
     expect(reservation.status).toBe('released')
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('preserves stock allocated after the order was read', async () => {
+    const em = createEm()
+    const reservation = makeReservation({ metadata: { allocationState: 'allocated' } })
+    findOneWithDecryption.mockResolvedValueOnce(reservation)
+    const command = commandRegistry.get('wms.inventory.release')
+    await expect(command!.execute!({
+      organizationId: ORG, tenantId: TENANT, reservationId: RESERVATION_ID,
+      reason: 'sales.order.lines_changed', quantity: 2, rejectIfAllocated: true,
+    }, createCtx(em))).rejects.toMatchObject({ status: 409, body: { error: 'invalid_reservation_state' } })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('trims only the excess and keeps the remaining hold', async () => {
+    const em = createEm()
+    const reservation = makeReservation()
+    const balance = makeBalance({ quantityReserved: '5' })
+
+    findOneWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+      if (entity === InventoryReservation) return reservation
+      if (entity === InventoryBalance) {
+        if (where?.id === BALANCE_ID || where?.location === LOCATION_A) return balance
+      }
+      return null
+    })
+
+    const handler = commandRegistry.get('wms.inventory.release')
+    const result = await handler!.execute!(
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        reservationId: RESERVATION_ID,
+        reason: 'manual_release', quantity: 2, rejectIfAllocated: true,
+        reasonCode: 'manual_release',
+        performedBy: USER_ID,
+      },
+      createCtx(em),
+    )
+
+    expect(result).toMatchObject({ reservationId: RESERVATION_ID })
+    expect(Number(balance.quantityReserved)).toBe(3)
+    expect(reservation.status).toBe('active')
+    expect(Number(reservation.quantity)).toBe(3)
     expect(em.flush).toHaveBeenCalled()
   })
 

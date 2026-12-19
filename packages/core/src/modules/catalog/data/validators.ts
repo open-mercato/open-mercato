@@ -534,6 +534,7 @@ export const priceUpdateSchema = z
     id: uuid(),
   })
   .merge(priceBaseSchema.partial())
+  .extend({ customerGroupId: priceBaseSchema.shape.customerGroupId.nullable() })
   .superRefine(priceQuantityRangeRefinement)
   .superRefine(priceValidityWindowRefinement)
 

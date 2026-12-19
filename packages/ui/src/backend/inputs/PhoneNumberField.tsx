@@ -693,15 +693,16 @@ export function PhoneNumberField({
     <div className="space-y-2">
       <div
         className={cn(
-          'flex items-stretch w-full rounded-md border bg-background shadow-xs transition-colors',
+          'flex items-stretch w-full rounded-md border shadow-xs transition-colors',
           size === 32 && 'h-8',
           size === 36 && 'h-9',
           size === 40 && 'h-10 rounded-lg',
           disabled
             ? 'bg-bg-disabled border-border-disabled cursor-not-allowed'
-            : focused
-              ? containerFocusBorder
-              : `${containerErrorBorder} hover:border-foreground/30`,
+            : [
+                'bg-control',
+                focused ? containerFocusBorder : `${containerErrorBorder} hover:border-foreground/30`,
+              ],
         )}
         aria-invalid={errorMessage ? 'true' : undefined}
         data-slot="phone-input-wrapper"

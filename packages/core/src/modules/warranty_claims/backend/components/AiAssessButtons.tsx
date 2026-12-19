@@ -3,12 +3,13 @@
 import * as React from 'react'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AiIcon } from '@open-mercato/ui/ai/AiIcon'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -23,13 +24,13 @@ type AiAssessLine = {
   assessmentPayload: Record<string, unknown> | null
 }
 
-type AttachmentItem = {
+export type AiAssessAttachmentItem = {
   id: string
   fileName: string
 }
 
 type AttachmentsResponse = {
-  items?: AttachmentItem[]
+  items?: unknown[]
 }
 
 type DamageAssessment = {
@@ -64,9 +65,13 @@ type AiAssessButtonsProps = {
   claimId: string
   line: AiAssessLine
   canManage: boolean
+  canViewAttachments?: boolean
+  claimAttachments?: AiAssessAttachmentItem[]
+  claimAttachmentsLoading?: boolean
   onRefresh: () => Promise<void>
 }
 
+const CLAIM_ATTACHMENT_ENTITY_ID = 'warranty_claims:warranty_claim'
 const LINE_ATTACHMENT_ENTITY_ID = 'warranty_claims:warranty_claim_line'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -123,6 +128,38 @@ function readPayloadDamage(payload: Record<string, unknown> | null): DamageAsses
 
 function readPayloadProof(payload: Record<string, unknown> | null): ProofExtraction | null {
   return payload ? readProofExtraction(payload.proof) : null
+}
+
+export function hasSavedLineAssessment(payload: Record<string, unknown> | null | undefined): boolean {
+  if (!payload) return false
+  return Boolean(readPayloadDamage(payload) || readPayloadProof(payload))
+}
+
+function normalizeAttachmentItems(items: unknown): AiAssessAttachmentItem[] {
+  if (!Array.isArray(items)) return []
+  const normalized: AiAssessAttachmentItem[] = []
+  for (const item of items) {
+    if (!isRecord(item)) continue
+    const id = readString(item.id)
+    const fileName = readString(item.fileName)
+    if (!id || !fileName) continue
+    normalized.push({ id, fileName })
+  }
+  return normalized
+}
+
+function mergeAttachmentItems(
+  lineItems: AiAssessAttachmentItem[],
+  claimItems: AiAssessAttachmentItem[],
+): AiAssessAttachmentItem[] {
+  const seen = new Set<string>()
+  const merged: AiAssessAttachmentItem[] = []
+  for (const item of [...lineItems, ...claimItems]) {
+    if (!item.id || !item.fileName || seen.has(item.id)) continue
+    seen.add(item.id)
+    merged.push(item)
+  }
+  return merged
 }
 
 function formatConfidence(value: number | null | undefined): string | null {
@@ -221,11 +258,22 @@ function ResultCard({
   )
 }
 
-export function AiAssessButtons({ claimId, line, canManage, onRefresh }: AiAssessButtonsProps) {
+export function AiAssessButtons({
+  claimId,
+  line,
+  canManage,
+  canViewAttachments = true,
+  claimAttachments,
+  claimAttachmentsLoading = false,
+  onRefresh,
+}: AiAssessButtonsProps) {
   const t = useT()
-  const [attachments, setAttachments] = React.useState<AttachmentItem[]>([])
+  const [lineAttachments, setLineAttachments] = React.useState<AiAssessAttachmentItem[]>([])
+  const [fetchedClaimAttachments, setFetchedClaimAttachments] = React.useState<AiAssessAttachmentItem[]>([])
   const [selectedAttachmentId, setSelectedAttachmentId] = React.useState<string | null>(null)
-  const [loadingAttachments, setLoadingAttachments] = React.useState(false)
+  const [loadingAttachments, setLoadingAttachments] = React.useState(
+    () => canManage && canViewAttachments !== false,
+  )
   const [loadingKind, setLoadingKind] = React.useState<AiAssessKind | null>(null)
   const [error, setError] = React.useState<string | null>(null)
   const [unavailable, setUnavailable] = React.useState(false)
@@ -236,26 +284,53 @@ export function AiAssessButtons({ claimId, line, canManage, onRefresh }: AiAsses
     blockedMessage: t('warranty_claims.common.saveBlocked', 'Save blocked by a mutation guard.'),
   })
 
+  const hasProvidedClaimAttachments = claimAttachments !== undefined
+  const allowAttachmentFetch = canManage && canViewAttachments !== false
+
   React.useEffect(() => {
     let cancelled = false
+    if (!allowAttachmentFetch) {
+      setLineAttachments([])
+      setFetchedClaimAttachments([])
+      setLoadingAttachments(false)
+      setError(null)
+      return
+    }
     setLoadingAttachments(true)
     setError(null)
-    readApiResultOrThrow<AttachmentsResponse>(
+    const requestInit: RequestInit = { headers: { 'x-om-forbidden-redirect': '0' } }
+    const linePromise = readApiResultOrThrow<AttachmentsResponse>(
       `/api/attachments?entityId=${encodeURIComponent(LINE_ATTACHMENT_ENTITY_ID)}&recordId=${encodeURIComponent(line.id)}`,
-      undefined,
+      requestInit,
       {
         fallback: { items: [] },
         errorMessage: t('warranty_claims.ai.assess.attachmentsError', 'Failed to load line attachments.'),
       },
     )
-      .then((payload) => {
+    const claimPromise = hasProvidedClaimAttachments
+      ? Promise.resolve<AttachmentsResponse>({ items: [] })
+      : readApiResultOrThrow<AttachmentsResponse>(
+        `/api/attachments?entityId=${encodeURIComponent(CLAIM_ATTACHMENT_ENTITY_ID)}&recordId=${encodeURIComponent(claimId)}`,
+        requestInit,
+        {
+          fallback: { items: [] },
+          errorMessage: t('warranty_claims.ai.assess.attachmentsError', 'Failed to load line attachments.'),
+        },
+      )
+    Promise.all([linePromise, claimPromise])
+      .then(([linePayload, claimPayload]) => {
         if (cancelled) return
-        const nextItems = Array.isArray(payload.items) ? payload.items.filter((item) => item.id && item.fileName) : []
-        setAttachments(nextItems)
-        setSelectedAttachmentId((current) => current ?? nextItems[0]?.id ?? null)
+        setLineAttachments(normalizeAttachmentItems(linePayload.items))
+        if (!hasProvidedClaimAttachments) {
+          setFetchedClaimAttachments(normalizeAttachmentItems(claimPayload.items))
+        }
       })
       .catch((err) => {
         if (cancelled) return
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'warranty_claims',
+          code: 'warranty_claims.ai_assess_attachments_load_failed',
+        })
         const message = err instanceof Error && err.message
           ? err.message
           : t('warranty_claims.ai.assess.attachmentsError', 'Failed to load line attachments.')
@@ -267,7 +342,29 @@ export function AiAssessButtons({ claimId, line, canManage, onRefresh }: AiAsses
     return () => {
       cancelled = true
     }
-  }, [line.id, t])
+  }, [allowAttachmentFetch, claimId, hasProvidedClaimAttachments, line.id, t])
+
+  const effectiveClaimAttachments = React.useMemo(
+    () => (hasProvidedClaimAttachments ? normalizeAttachmentItems(claimAttachments) : fetchedClaimAttachments),
+    [claimAttachments, fetchedClaimAttachments, hasProvidedClaimAttachments],
+  )
+  const attachments = React.useMemo(
+    () => (canViewAttachments === false ? [] : mergeAttachmentItems(lineAttachments, effectiveClaimAttachments)),
+    [canViewAttachments, effectiveClaimAttachments, lineAttachments],
+  )
+  const activeAttachmentId = React.useMemo(() => {
+    if (selectedAttachmentId && attachments.some((item) => item.id === selectedAttachmentId)) {
+      return selectedAttachmentId
+    }
+    return attachments[0]?.id ?? null
+  }, [attachments, selectedAttachmentId])
+
+  React.useEffect(() => {
+    setSelectedAttachmentId((current) => {
+      if (current && attachments.some((item) => item.id === current)) return current
+      return attachments[0]?.id ?? null
+    })
+  }, [attachments])
 
   const payloadDamage = readPayloadDamage(line.assessmentPayload)
   const payloadProof = readPayloadProof(line.assessmentPayload)
@@ -275,14 +372,14 @@ export function AiAssessButtons({ claimId, line, canManage, onRefresh }: AiAsses
   const proof = latestProof ?? payloadProof
 
   const runAssess = async (kind: AiAssessKind) => {
-    if (!selectedAttachmentId) return
+    if (!activeAttachmentId) return
     setLoadingKind(kind)
     setError(null)
     setUnavailable(false)
     const body = {
       claimId,
       lineId: line.id,
-      attachmentId: selectedAttachmentId,
+      attachmentId: activeAttachmentId,
       kind,
       updatedAt: line.updatedAt,
     }
@@ -330,25 +427,40 @@ export function AiAssessButtons({ claimId, line, canManage, onRefresh }: AiAsses
     }
   }
 
+  const isLoadingAttachments = loadingAttachments || claimAttachmentsLoading
   if (!canManage && !damage && !proof) return null
-  if (loadingAttachments && !damage && !proof) {
+  if (isLoadingAttachments && !attachments.length && !damage && !proof) {
     return (
-      <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <Spinner size="sm" />
         {t('warranty_claims.ai.assess.loadingAttachments', 'Loading attachments...')}
       </div>
     )
   }
 
-  if (!attachments.length && !damage && !proof) return null
-
   return (
-    <div className="mt-2 space-y-2">
+    <div className="space-y-2">
       {error ? <ErrorMessage label={error} /> : null}
-      {canManage && attachments.length ? (
+      {canManage && canViewAttachments === false ? (
+        <p className="text-xs text-muted-foreground">
+          {t(
+            'warranty_claims.ai.assess.attachmentsPermissionRequired',
+            'Attachment viewing permission is required to run AI line assessments.',
+          )}
+        </p>
+      ) : null}
+      {canManage && canViewAttachments !== false && !attachments.length && !isLoadingAttachments && !error ? (
+        <p className="text-xs text-muted-foreground">
+          {t(
+            'warranty_claims.ai.assess.noAttachments',
+            'Upload a photo or proof of purchase in the Attachments tab to run AI assessment.',
+          )}
+        </p>
+      ) : null}
+      {canManage && canViewAttachments !== false && attachments.length ? (
         <div className="flex flex-wrap items-center gap-2">
           {attachments.length > 1 ? (
-            <Select value={selectedAttachmentId ?? undefined} onValueChange={setSelectedAttachmentId}>
+            <Select value={activeAttachmentId ?? undefined} onValueChange={setSelectedAttachmentId}>
               <SelectTrigger className="w-44" aria-label={t('warranty_claims.ai.assess.attachment', 'Attachment')}>
                 <SelectValue />
               </SelectTrigger>
@@ -365,7 +477,7 @@ export function AiAssessButtons({ claimId, line, canManage, onRefresh }: AiAsses
             type="button"
             variant="outline"
             size="sm"
-            disabled={loadingKind !== null || !selectedAttachmentId}
+            disabled={loadingKind !== null || !activeAttachmentId}
             onClick={() => { void runAssess('damage') }}
           >
             {loadingKind === 'damage' ? <Spinner size="sm" /> : <AiIcon className="size-4" aria-hidden="true" />}
@@ -375,7 +487,7 @@ export function AiAssessButtons({ claimId, line, canManage, onRefresh }: AiAsses
             type="button"
             variant="outline"
             size="sm"
-            disabled={loadingKind !== null || !selectedAttachmentId}
+            disabled={loadingKind !== null || !activeAttachmentId}
             onClick={() => { void runAssess('proof') }}
           >
             {loadingKind === 'proof' ? <Spinner size="sm" /> : <AiIcon className="size-4" aria-hidden="true" />}

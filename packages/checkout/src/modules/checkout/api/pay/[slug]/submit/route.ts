@@ -318,12 +318,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       return NextResponse.json({ error: 'Idempotency-Key must be between 16 and 128 characters' }, { status: 400 })
     }
 
-<<<<<<< HEAD
-    const body = publicSubmitSchema.parse(await req.json().catch(() => ({})))
-=======
-    const rawBody = await readJsonSafe<unknown>(req, {})
-    const body = withExactAmounts(publicSubmitEnvelopeSchema.parse(rawBody), rawBody, ['amount'] as const)
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
+    const body = publicSubmitEnvelopeSchema.parse(await req.json().catch(() => ({})))
     const em = container.resolve('em')
     const commandBus = container.resolve('commandBus') as CommandBus
     const paymentGatewayService = container.resolve('paymentGatewayService') as PaymentGatewayService

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type { CommandHandler, CommandRuntimeContext } from "@open-mercato/shared/lib/commands";
+import { deriveGrossUnitPriceForDiscountedLine } from "../lib/calculations";
 import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
 import {
   buildChanges,
@@ -109,6 +110,7 @@ import {
   reconcileLinePersistedTotals,
   deriveLineNetFromGross,
   enforceSalesDocumentOptimisticLock,
+  SALES_RESOURCE_KIND_CREDIT_MEMO,
   SALES_RESOURCE_KIND_ORDER,
   SALES_RESOURCE_KIND_QUOTE,
 } from "./shared";
@@ -3199,6 +3201,7 @@ function convertLineCalculationToEntityInput(
     unitPriceGross:
       toNumericString(
         line.unitPriceGross ??
+          deriveGrossUnitPriceForDiscountedLine(lineResult) ??
           lineResult.grossAmount / Math.max(line.quantity || 1, 1),
       ) ?? "0",
     discountAmount: toNumericString(lineResult.discountAmount) ?? "0",
@@ -6764,6 +6767,16 @@ const convertQuoteToOrderCommand: CommandHandler<
           ),
         });
       }
+      if (isCancelledOrderStatus(quote.status)) {
+        logger.warn(
+          "[deprecated] sales.quotes.convert_to_order is converting a canceled quote; this will be refused with 409 in the next minor release",
+          {
+            quoteId: quote.id,
+            tenantId: quote.tenantId,
+            organizationId: quote.organizationId,
+          },
+        );
+      }
 
       const generator = ctx.container.resolve(
         "salesDocumentNumberGenerator",
@@ -10141,6 +10154,15 @@ function applyCreditMemoHeaderUpdate(
   if (input.metadata !== undefined) creditMemo.metadata = input.metadata;
 }
 
+function findCreditMemoHeader(
+  em: EntityManager,
+  id: string,
+  scope: Pick<SalesCreditMemo, "organizationId" | "tenantId">,
+  options: { refresh: true; lockMode: LockMode.PESSIMISTIC_WRITE },
+) {
+  return findOneWithDecryption(em, SalesCreditMemo, { id, ...scope, deletedAt: null }, options, scope);
+}
+
 const updateCreditMemoCommand: CommandHandler<
   z.infer<typeof creditMemoUpdateSchema>,
   { creditMemoId: string }
@@ -10162,24 +10184,36 @@ const updateCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, parsed.organizationId);
     ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    });
-    if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== creditMemo.creditMemoNumber) {
-      await ensureDocumentNumberEditPermission(ctx, creditMemo);
-    }
-
-    let resolvedStatus: string | null | undefined;
-    if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId });
-    }
-
-    applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: parsed.organizationId, tenantId: parsed.tenantId };
+    let creditMemo!: SalesCreditMemo;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          ensureOrganizationScope(ctx, locked.organizationId);
+          ensureTenantScope(ctx, locked.tenantId);
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
+          if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
+            await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          const resolvedStatus = parsed.statusEntryId === undefined
+            ? undefined
+            : await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: locked.tenantId });
+          applyCreditMemoHeaderUpdate(locked, parsed, resolvedStatus);
+          locked.updatedAt = new Date();
+          creditMemo = locked;
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -10291,15 +10325,28 @@ const deleteCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, rawInput.organizationId);
     ensureTenantScope(ctx, rawInput.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: rawInput.organizationId,
-      tenantId: rawInput.tenantId,
-      deletedAt: null,
-    });
-    creditMemo.deletedAt = new Date();
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: rawInput.organizationId, tenantId: rawInput.tenantId };
+    let creditMemo!: SalesCreditMemo;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
+          locked.deletedAt = new Date();
+          locked.updatedAt = new Date();
+          creditMemo = locked;
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({

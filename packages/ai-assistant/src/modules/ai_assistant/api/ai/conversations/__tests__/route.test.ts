@@ -3,6 +3,7 @@ const loadAclMock = jest.fn()
 const hasAllFeaturesMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const listConversationsMock = jest.fn()
+const serializeAiChatConversationMock = jest.fn((row: unknown, _options: unknown) => row)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -16,7 +17,7 @@ jest.mock('../../../../lib/conversation-storage', () => ({
   createConversationStorage: jest.fn(() => ({
     list: (...args: unknown[]) => listConversationsMock(...args),
   })),
-  serializeAiChatConversation: (row: unknown) => row,
+  serializeAiChatConversation: (row: unknown, options: unknown) => serializeAiChatConversationMock(row, options),
 }))
 
 import { GET } from '../route'
@@ -89,5 +90,25 @@ describe('GET /api/ai/conversations', () => {
       }),
       expect.any(Object),
     )
+  })
+
+  it('passes callerUserId when serializing listed conversations so isOwner is populated', async () => {
+    const ownedRow = { conversationId: 'conv-owned', ownerUserId: 'user-1' }
+    const otherRow = { conversationId: 'conv-other', ownerUserId: 'user-2' }
+    listConversationsMock.mockResolvedValueOnce({
+      items: [ownedRow, otherRow],
+      nextCursor: null,
+      nextPageToken: null,
+    })
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0])
+    expect(response.status).toBe(200)
+    expect(serializeAiChatConversationMock).toHaveBeenCalledTimes(2)
+    expect(serializeAiChatConversationMock).toHaveBeenNthCalledWith(1, ownedRow, {
+      callerUserId: 'user-1',
+    })
+    expect(serializeAiChatConversationMock).toHaveBeenNthCalledWith(2, otherRow, {
+      callerUserId: 'user-1',
+    })
   })
 })

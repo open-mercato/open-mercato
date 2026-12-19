@@ -76,6 +76,7 @@ export default async function handle(payload: ShortfallPayload, ctx: ResolverCon
     const shortfallQuantity = primaryShortfall ? String(primaryShortfall.shortfallQuantity) : '0'
     const notificationInput = buildFeatureNotificationFromType(typeDef, {
       requiredFeature: 'wms.view',
+      groupKey: `wms.inventory.reservation_shortfall:${payload.orderId}`,
       bodyVariables: {
         orderNumber: payload.orderNumber ?? payload.orderId,
         shortfallCount: String(payload.shortfalls.length),

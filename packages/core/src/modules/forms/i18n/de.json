@@ -352,6 +352,7 @@
   "forms.runner.signature.typed_placeholder": "Geben Sie Ihren vollständigen Namen ein",
   "forms.runner.start.cta": "Neue Einreichung starten",
   "forms.runner.submit.error": "Das Formular konnte nicht eingereicht werden. Versuchen Sie es erneut.",
+  "forms.runner.title": "Formular",
   "forms.runner.validation.address.required": "Bitte füllen Sie die erforderlichen Adressfelder aus.",
   "forms.runner.validation.email.default": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
   "forms.runner.validation.matrix.rowRequired": "Bitte beantworten Sie jede erforderliche Zeile.",

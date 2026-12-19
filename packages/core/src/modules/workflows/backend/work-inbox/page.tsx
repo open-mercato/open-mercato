@@ -394,55 +394,54 @@ export default function WorkInboxPage() {
           </span>
         ),
       },
-      {
-        id: 'actions',
-        header: '',
-        cell: ({ row }) => {
-          const item = row.original
-          const items: Array<{ id: string; label: string; href?: string; onSelect?: () => void }> = []
-
-          if (item.detailHref) {
-            items.push({
-              id: 'view',
-              label: t('workflows.tasks.actions.viewDetails'),
-              href: item.detailHref,
-            })
-          }
-
-          const claimable =
-            item.status === 'PENDING' &&
-            !item.assignedTo &&
-            !item.claimedBy &&
-            (item.assignedToRoles?.length ?? 0) > 0
-
-          if (claimable) {
-            items.push({
-              id: 'claim',
-              label: t('workflows.tasks.actions.claim'),
-              onSelect: () => void handleClaim(item),
-            })
-          }
-
-          if (item.status === 'IN_PROGRESS' && item.claimedBy) {
-            items.push({
-              id: 'unclaim',
-              label: t('workflows.tasks.actions.unclaim'),
-              onSelect: () => void handleRelease(item),
-            })
-          }
-
-          if (item.detailHref && (item.status === 'PENDING' || item.status === 'IN_PROGRESS')) {
-            items.push({
-              id: 'complete',
-              label: t('workflows.tasks.actions.complete'),
-              href: item.detailHref,
-            })
-          }
-
-          return <RowActions items={items} />
-        },
-      },
     ],
+    [t],
+  )
+
+  const rowActions = React.useCallback(
+    (item: WorkInboxWireRow) => {
+      const items: Array<{ id: string; label: string; href?: string; onSelect?: () => void }> = []
+
+      if (item.detailHref) {
+        items.push({
+          id: 'view',
+          label: t('workflows.tasks.actions.viewDetails'),
+          href: item.detailHref,
+        })
+      }
+
+      const claimable =
+        item.status === 'PENDING' &&
+        !item.assignedTo &&
+        !item.claimedBy &&
+        (item.assignedToRoles?.length ?? 0) > 0
+
+      if (claimable) {
+        items.push({
+          id: 'claim',
+          label: t('workflows.tasks.actions.claim'),
+          onSelect: () => void handleClaim(item),
+        })
+      }
+
+      if (item.status === 'IN_PROGRESS' && item.claimedBy) {
+        items.push({
+          id: 'unclaim',
+          label: t('workflows.tasks.actions.unclaim'),
+          onSelect: () => void handleRelease(item),
+        })
+      }
+
+      if (item.detailHref && (item.status === 'PENDING' || item.status === 'IN_PROGRESS')) {
+        items.push({
+          id: 'complete',
+          label: t('workflows.tasks.actions.complete'),
+          href: item.detailHref,
+        })
+      }
+
+      return <RowActions items={items} />
+    },
     [handleClaim, handleRelease, t],
   )
 
@@ -472,6 +471,7 @@ export default function WorkInboxPage() {
         <DataTable
           title={t('workflows.workInbox.list.title')}
           columns={columns}
+          rowActions={rowActions}
           data={rows}
           isLoading={isLoading}
           error={error ? t('workflows.workInbox.messages.loadFailed') : null}

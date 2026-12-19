@@ -1,7 +1,11 @@
-import { test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { createUserFixture, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
+import { apiRequest, getAuthToken, postForm, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { getTokenContext, getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
+  expectOperation,
+  undoOk,
   runCrudUndoRoundTrip,
   skipIfUndoTestsDisabled,
 } from '@open-mercato/core/helpers/integration/undoHarness'
@@ -34,6 +38,30 @@ test.describe('TC-UNDO-001 auth undo/redo', () => {
         tenantId,
       }),
     })
+  })
+
+  test('deleted users cannot log in until undo restores their email lookup', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const { organizationId } = getTokenContext(token)
+    const email = `undo-login-${randomUUID()}@example.com`
+    const password = `Qa!${randomUUID()}9`
+    const id = await createUserFixture(request, token, { email, password, organizationId, roles: [] })
+    try {
+      const removed = await apiRequest(request, 'DELETE', `/api/auth/users?id=${id}`, { token })
+      expect(removed.ok()).toBe(true)
+      const operation = expectOperation(removed, 'delete login fixture')
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const denied = await postForm(isolated, '/api/auth/login', { email, password })
+        expect(denied.status()).toBe(401)
+      })
+      await undoOk(request, token, operation.undoToken, 'restore login fixture')
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const restored = await getAuthToken(isolated, email, password)
+        expect(getTokenScope(restored)).toEqual({ ...getTokenContext(token), userId: id })
+      })
+    } finally {
+      await deleteUserIfExists(request, token, id)
+    }
   })
 
   test('users CRUD commands restore scalar state on undo/redo', async ({ request }) => {

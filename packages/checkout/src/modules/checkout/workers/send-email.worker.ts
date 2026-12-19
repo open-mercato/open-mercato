@@ -138,26 +138,13 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
     deletedAt: null,
   }, undefined, { organizationId: payload.organizationId, tenantId: payload.tenantId })
 
-<<<<<<< HEAD
-  const firstName = transaction.firstName ?? t('checkout.systemEmails.common.customerFallback')
-  const linkTitle = link?.title ?? link?.name ?? t('checkout.systemEmails.common.linkTitleFallback')
-  const amount = String(transaction.amount ?? '0.00')
-  const currencyCode = transaction.currencyCode ?? ''
-  const errorMessage = payload.type === 'error' ? (payload.errorMessage ?? null) : null
-=======
   const firstName = normalizeVariable(transaction.firstName ?? t('checkout.systemEmails.common.customerFallback'))
   const linkTitle = normalizeVariable(link?.title ?? link?.name ?? t('checkout.systemEmails.common.linkTitleFallback'))
+  const amount = normalizeVariable(String(transaction.amount ?? '0.00'))
   const currencyCode = normalizeVariable(transaction.currencyCode ?? '')
-  const currencyDecimalPlaces = await resolveCurrencyDecimalPlaces(ctx, {
-    code: currencyCode,
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
-  })
-  const amount = padDecimalPlaces(parseDecimal(transaction.amount) ?? 0, currencyDecimalPlaces ?? 2)
   const errorMessage = payload.type === 'error' && payload.errorMessage
     ? normalizeVariable(payload.errorMessage)
     : null
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
 
   const variables: Record<string, string> = {
     firstName,

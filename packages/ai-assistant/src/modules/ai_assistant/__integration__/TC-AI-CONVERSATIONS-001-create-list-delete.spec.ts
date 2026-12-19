@@ -1,6 +1,6 @@
 import { test, expect, request as playwrightRequest } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api';
 import {
   createRoleFixture,
   deleteRoleIfExists,
@@ -66,8 +66,6 @@ test.describe('TC-AI-CONVERSATIONS-001: Conversation CRUD lifecycle + org scopin
       expect(created?.title).toBe('Original title');
       expect(created?.status).toBe('open');
       expect(created?.visibility).toBe('private');
-      // `isOwner` is only enriched on the item GET (which passes callerUserId);
-      // on the create/list responses it is intentionally null.
       expect(created?.isOwner).toBeNull();
 
       const recreate = await apiRequest(request, 'POST', CONVERSATIONS, {
@@ -98,6 +96,7 @@ test.describe('TC-AI-CONVERSATIONS-001: Conversation CRUD lifecycle + org scopin
       const list = await readJsonSafe<{ items: SerializedConversation[]; nextCursor: string | null }>(listRes);
       expect(Array.isArray(list?.items)).toBe(true);
       expect(list?.items.some((c) => c.conversationId === conversationId)).toBe(true);
+      expect(list?.items.find((entry) => entry.conversationId === conversationId)?.isOwner).toBe(true);
 
       const patchRes = await apiRequest(
         request,
@@ -152,6 +151,50 @@ test.describe('TC-AI-CONVERSATIONS-001: Conversation CRUD lifecycle + org scopin
     }
   });
 
+  test('a shared viewer may read a conversation but cannot append a chat turn', async ({ request }) => {
+    const owner = await getAuthToken(request, 'admin');
+    const { tenantId, organizationId } = getTokenScope(owner);
+    const conversationId = `it-viewer-${randomUUID()}`;
+    const agentId = 'customers.account_assistant';
+    const email = `${conversationId}@example.com`;
+    const password = `Qa!${randomUUID()}9`;
+    const userId = await createUserFixture(request, owner, { email, password, organizationId, roles: [] });
+    try {
+      await setUserAclVisibility(request, owner, {
+        userId, organizations: [organizationId],
+        features: ['ai_assistant.view', 'customers.people.view', 'customers.companies.view', 'customers.deals.view'],
+      });
+      const created = await apiRequest(request, 'POST', CONVERSATIONS, {
+        token: owner, data: { agentId, conversationId },
+      });
+      expect(created.status()).toBe(201);
+      const path = `${CONVERSATIONS}/${conversationId}`;
+      const shared = await apiRequest(request, 'POST', `${path}/participants`, {
+        token: owner, data: { userId, role: 'viewer' },
+      });
+      expect(shared.status()).toBe(201);
+      await withCredentialIsolatedRequest(async (viewer) => {
+        const token = await getAuthToken(viewer, email, password);
+        const listed = await apiRequest(viewer, 'GET', `${CONVERSATIONS}?agent=${agentId}`, { token });
+        expect(listed.status()).toBe(200);
+        const list = await readJsonSafe<{ items: SerializedConversation[] }>(listed);
+        expect(list?.items.find((entry) => entry.conversationId === conversationId)?.isOwner).toBe(false);
+        const denied = await apiRequest(viewer, 'POST', `/api/ai_assistant/ai/chat?agent=${agentId}`, {
+          token, data: { conversationId, messages: [{ id: randomUUID(), role: 'user', content: 'Viewer reply' }] },
+        });
+        expect(denied.status()).toBe(403);
+        expect((await readJsonSafe<{ code: string }>(denied))?.code).toBe('conversation_read_only');
+      });
+      const transcript = await apiRequest(request, 'GET', path, { token: owner });
+      expect(transcript.status()).toBe(200);
+      expect((await readJsonSafe<{ messages: unknown[] }>(transcript))?.messages).toEqual([]);
+    } finally {
+      await deleteConversationCascadeInDb({ tenantId, conversationId });
+      await deleteUserAclInDb(userId);
+      await deleteUserIfExists(request, owner, userId);
+    }
+  });
+
   test('cross-org caller cannot GET/PATCH/DELETE another org conversation (404)', async ({ request }) => {
     test.slow();
     const adminToken = await getAuthToken(request, 'admin');
@@ -186,6 +229,13 @@ test.describe('TC-AI-CONVERSATIONS-001: Conversation CRUD lifecycle + org scopin
         data: { agentId, conversationId, title: 'Org A private' },
       });
       expect(createRes.status()).toBe(201);
+
+      const foreignList = await apiRequest(request, 'GET', `${CONVERSATIONS}?agent=${agentId}`, {
+        token: otherToken,
+      });
+      expect(foreignList.status()).toBe(200);
+      const listed = await readJsonSafe<{ items: SerializedConversation[] }>(foreignList);
+      expect(listed?.items).toEqual([]);
 
       const getRes = await apiRequest(
         request,

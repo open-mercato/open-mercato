@@ -288,6 +288,15 @@ test.describe('TC-WMS-002: Insufficient Stock Rejection And Locking', () => {
       expect(toNumber(balanceBefore.quantity_allocated)).toBe(0)
       expect(balanceBefore.quantity_available).toBe(1)
 
+      const reservationInput = {
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        warehouseId,
+        catalogVariantId: variantId,
+        quantity: 1,
+        sourceType: 'order',
+        sourceId: firstOrderId,
+      }
       const firstReserve = await postAction<{
         ok: true
         reservationId: string
@@ -296,15 +305,7 @@ test.describe('TC-WMS-002: Insufficient Stock Rejection And Locking', () => {
         request,
         adminToken,
         '/api/wms/inventory/reserve',
-        {
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          warehouseId,
-          catalogVariantId: variantId,
-          quantity: 1,
-          sourceType: 'order',
-          sourceId: firstOrderId,
-        },
+        reservationInput,
       )
 
       reservationId = firstReserve.reservationId
@@ -315,6 +316,12 @@ test.describe('TC-WMS-002: Insufficient Stock Rejection And Locking', () => {
           quantity: '1',
         },
       ])
+
+      const retry = await postAction<typeof firstReserve>(
+        request, adminToken, '/api/wms/inventory/reserve', reservationInput,
+      )
+      expect(retry.reservationId).toBe(reservationId)
+      expect(retry.allocatedBuckets).toEqual(firstReserve.allocatedBuckets)
 
       const secondReserveResponse = await apiRequest(request, 'POST', '/api/wms/inventory/reserve', {
         token: adminToken,

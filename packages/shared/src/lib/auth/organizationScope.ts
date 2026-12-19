@@ -1,4 +1,7 @@
-import { forbidden } from '../crud/errors'
+import { CrudHttpError, forbidden } from '../crud/errors'
+import type { TranslateWithFallbackFn } from '../i18n/translate'
+
+const ALL_ORGANIZATIONS_COOKIE_VALUE = '__all__'
 
 type OrganizationScopedAuth = {
   orgId?: string | null
@@ -11,6 +14,7 @@ type FiniteOrganizationScope = {
   selectedId?: string | null
   filterIds?: readonly string[] | null
   allowedIds?: readonly string[] | null
+  selectionRejected?: boolean
 } | null | undefined
 
 type OrganizationHomeAuth = {
@@ -84,6 +88,31 @@ export function resolveSingleOrganizationIdOrDeny(
   }
   if (scope?.selectedId) return scope.selectedId
   return auth?.orgId ?? null
+}
+
+/**
+ * Resolves the organization for a write. Feature-bound scopes can omit the rejection
+ * flag, so validate the original concrete selection against the resolved selection.
+ */
+export function resolveWriteOrganizationIdOrDeny(
+  scope: FiniteOrganizationScope,
+  auth: OrganizationHomeAuth,
+  options: { requestedOrganizationId?: string | null; translate: TranslateWithFallbackFn },
+): string | null {
+  const requestedId = normalizeId(options.requestedOrganizationId)
+  if (
+    scope?.selectionRejected
+    || (requestedId && requestedId !== ALL_ORGANIZATIONS_COOKIE_VALUE && requestedId !== scope?.selectedId)
+  ) {
+    throw new CrudHttpError(422, {
+      error: options.translate(
+        'api.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    })
+  }
+  return resolveSingleOrganizationIdOrDeny(scope, auth)
 }
 
 export const ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE = 'organization_scope_required'

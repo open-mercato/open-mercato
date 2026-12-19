@@ -1,4 +1,5 @@
 /** @jest-environment node */
+export {}
 
 const mockSharp = jest.fn()
 jest.mock('sharp', () => ({
@@ -75,6 +76,19 @@ const mockEm = {
   }),
 }
 
+function matchesWhere(where: Record<string, unknown>, record: Record<string, unknown>): boolean {
+  for (const [key, value] of Object.entries(where)) {
+    if (key === '$or') {
+      if (!Array.isArray(value) || !value.some((branch) => matchesWhere(branch as Record<string, unknown>, record))) {
+        return false
+      }
+      continue
+    }
+    if (record[key] !== value) return false
+  }
+  return true
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (key: string) => key === 'em' ? mockEm : null,
@@ -119,7 +133,7 @@ describe('attachments image route', () => {
     { name: 'tenant-only public', tenantId: 'tenant-1', organizationId: null, isPublic: true, anonymous: false, expected: 'private, max-age=60' },
     { name: 'organization-only public', tenantId: null, organizationId: 'org-1', isPublic: true, anonymous: false, expected: 'private, max-age=60' },
   ])('sets safe caching for $name bytes', async ({ tenantId, organizationId, isPublic, anonymous, expected }) => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as unknown as { getAuthFromRequest: jest.Mock }
     getAuthFromRequest.mockResolvedValueOnce(anonymous ? null : { isSuperAdmin: true })
     mockEm.findOne
       .mockResolvedValueOnce({ ...mockAttachment, tenantId, organizationId })
@@ -158,7 +172,7 @@ describe('attachments image route', () => {
     { name: 'wrong tenant public', auth: { tenantId: 'other-tenant', orgId: 'org-1' }, tenantId: 'tenant-1', organizationId: 'org-1', isPublic: true, status: 403 },
     { name: 'partial scope public', auth: { tenantId: 'tenant-1', orgId: 'org-1' }, tenantId: 'tenant-1', organizationId: null, isPublic: true, status: 403 },
   ])('denies $name before reading bytes', async ({ auth, tenantId, organizationId, isPublic, status }) => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as unknown as { getAuthFromRequest: jest.Mock }
     getAuthFromRequest.mockResolvedValueOnce(auth)
     mockEm.findOne
       .mockResolvedValueOnce({ ...mockAttachment, tenantId, organizationId })
@@ -179,8 +193,8 @@ describe('attachments image route', () => {
     { name: 'scoped public', tenantId: 'tenant-1', organizationId: 'org-1', expected: 'private, max-age=60' },
     { name: 'global public', tenantId: null, organizationId: null, expected: 'public, max-age=3600' },
   ])('uses the same policy for $name thumbnail cache hits', async ({ tenantId, organizationId, expected }) => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
-    const { readThumbnailCache } = await import('@open-mercato/core/modules/attachments/lib/thumbnailCache') as { readThumbnailCache: jest.Mock }
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as unknown as { getAuthFromRequest: jest.Mock }
+    const { readThumbnailCache } = await import('@open-mercato/core/modules/attachments/lib/thumbnailCache') as unknown as { readThumbnailCache: jest.Mock }
     getAuthFromRequest.mockResolvedValueOnce({ isSuperAdmin: true })
     mockEm.findOne
       .mockResolvedValueOnce({ ...mockAttachment, tenantId, organizationId })
@@ -200,8 +214,8 @@ describe('attachments image route', () => {
   })
 
   it('rejects anonymous scoped requests before reading the thumbnail cache', async () => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
-    const { readThumbnailCache } = await import('@open-mercato/core/modules/attachments/lib/thumbnailCache') as { readThumbnailCache: jest.Mock }
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as unknown as { getAuthFromRequest: jest.Mock }
+    const { readThumbnailCache } = await import('@open-mercato/core/modules/attachments/lib/thumbnailCache') as unknown as { readThumbnailCache: jest.Mock }
     getAuthFromRequest.mockResolvedValueOnce(null)
     mockEm.findOne
       .mockResolvedValueOnce(mockAttachment)
@@ -227,10 +241,110 @@ describe('attachments image route', () => {
     expect(response.status).toBe(200)
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
       id: 'att-1',
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      $or: [
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: null, organizationId: null },
+      ],
     })
     expect(mockStorageRead).toHaveBeenCalledWith('privateAttachments', 'stored/image')
+  })
+
+  it('serves a global public attachment to an authenticated non-superadmin admin', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as unknown as { getAuthFromRequest: jest.Mock }
+    getAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+      isSuperAdmin: false,
+    })
+    const globalLogo = {
+      ...mockAttachment,
+      partitionCode: 'formLogos',
+      tenantId: null,
+      organizationId: null,
+    }
+    mockEm.findOne
+      .mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, globalLogo) ? globalLogo : null,
+      )
+      .mockResolvedValueOnce({ code: 'formLogos', isPublic: true })
+    prepareValidImageRendering()
+
+    const response = await GET(
+      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=3600')
+    expect(await response.text()).toBe('rendered-image')
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({
+      id: 'att-1',
+      $or: [
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: null, organizationId: null },
+      ],
+    })
+    expect(mockStorageRead).toHaveBeenCalledWith('formLogos', 'stored/image')
+  })
+
+  it.each([
+    { name: 'cross-tenant public', tenantId: 'other-tenant', organizationId: 'org-1' },
+    { name: 'cross-organization public', tenantId: 'tenant-1', organizationId: 'other-org' },
+    { name: 'tenant-only partial-null public', tenantId: 'tenant-1', organizationId: null },
+    { name: 'organization-only partial-null public', tenantId: null, organizationId: 'org-1' },
+  ])('blocks $name attachments at the lookup filter for non-superadmins', async ({ tenantId, organizationId }) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as unknown as { getAuthFromRequest: jest.Mock }
+    const { readThumbnailCache } = await import('@open-mercato/core/modules/attachments/lib/thumbnailCache') as unknown as { readThumbnailCache: jest.Mock }
+    getAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+      isSuperAdmin: false,
+    })
+    const candidate = { ...mockAttachment, tenantId, organizationId }
+    mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+      matchesWhere(where, candidate) ? candidate : null,
+    )
+
+    const response = await GET(
+      new Request('http://localhost/api/attachments/image/att-1?width=100') as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+
+    expect(response.status).toBe(404)
+    expect(mockResolveForPartition).not.toHaveBeenCalled()
+    expect(mockStorageRead).not.toHaveBeenCalled()
+    expect(readThumbnailCache).not.toHaveBeenCalled()
+  })
+
+  it('blocks a global private attachment for an authenticated non-superadmin before reading bytes or cache', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as unknown as { getAuthFromRequest: jest.Mock }
+    const { readThumbnailCache } = await import('@open-mercato/core/modules/attachments/lib/thumbnailCache') as unknown as { readThumbnailCache: jest.Mock }
+    getAuthFromRequest.mockResolvedValueOnce({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+      isSuperAdmin: false,
+    })
+    const globalPrivate = { ...mockAttachment, tenantId: null, organizationId: null }
+    mockEm.findOne
+      .mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, globalPrivate) ? globalPrivate : null,
+      )
+      .mockResolvedValueOnce({ ...mockPartition, isPublic: false })
+
+    const response = await GET(
+      new Request('http://localhost/api/attachments/image/att-1?width=100') as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+
+    expect(response.status).toBe(403)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(mockResolveForPartition).not.toHaveBeenCalled()
+    expect(mockStorageRead).not.toHaveBeenCalled()
+    expect(readThumbnailCache).not.toHaveBeenCalled()
   })
 
   it('scopes the lookup to the currently selected organization, not the uploader home org (#3765)', async () => {
@@ -245,17 +359,19 @@ describe('attachments image route', () => {
     )
 
     expect(response.status).toBe(404)
-    expect(mockEm.findOne.mock.calls[0][1]).toMatchObject({
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({
       id: 'att-1',
-      tenantId: 'tenant-1',
-      organizationId: 'selected-org',
+      $or: [
+        { tenantId: 'tenant-1', organizationId: 'selected-org' },
+        { tenantId: null, organizationId: null },
+      ],
     })
   })
 
   it('keeps tenant and organization predicates for a spoofed superadmin role and never reaches storage', async () => {
     const { getAuthFromRequest } = await import(
       '@open-mercato/shared/lib/auth/server'
-    ) as { getAuthFromRequest: jest.Mock }
+    ) as unknown as { getAuthFromRequest: jest.Mock }
     getAuthFromRequest.mockResolvedValueOnce({
       tenantId: 'other-tenant',
       orgId: 'other-org',
@@ -263,12 +379,9 @@ describe('attachments image route', () => {
       isSuperAdmin: false,
     })
 
-    mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) => {
-      if (where.id !== 'att-1') return null
-      if ('tenantId' in where && where.tenantId !== mockAttachment.tenantId) return null
-      if ('organizationId' in where && where.organizationId !== mockAttachment.organizationId) return null
-      return mockAttachment
-    })
+    mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+      matchesWhere(where, mockAttachment) ? mockAttachment : null,
+    )
 
     const response = await GET(
       new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
@@ -277,10 +390,12 @@ describe('attachments image route', () => {
 
     expect(response.status).toBe(404)
     // Verify em.findOne was called WITH the caller's tenant scope — this is the defence-in-depth assertion
-    expect(mockEm.findOne.mock.calls[0][1]).toMatchObject({
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({
       id: 'att-1',
-      tenantId: 'other-tenant',
-      organizationId: 'other-org',
+      $or: [
+        { tenantId: 'other-tenant', organizationId: 'other-org' },
+        { tenantId: null, organizationId: null },
+      ],
     })
     expect(mockResolveForPartition).not.toHaveBeenCalled()
     expect(mockStorageRead).not.toHaveBeenCalled()
@@ -289,7 +404,7 @@ describe('attachments image route', () => {
   it('preserves unscoped lookup and storage access for a canonical superadmin', async () => {
     const { getAuthFromRequest } = await import(
       '@open-mercato/shared/lib/auth/server'
-    ) as { getAuthFromRequest: jest.Mock }
+    ) as unknown as { getAuthFromRequest: jest.Mock }
     getAuthFromRequest.mockResolvedValueOnce({
       tenantId: 'other-tenant',
       orgId: 'other-org',

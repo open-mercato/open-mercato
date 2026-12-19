@@ -1,8 +1,10 @@
+import { resolvePublicPageAccount } from '../../lib/publicPageAccount'
 import { ContentLayout } from '../components/ContentLayout'
 
-export default function TermsPage() {
+export default async function TermsPage() {
   return (
     <ContentLayout
+      isAuthenticated={await resolvePublicPageAccount()}
       title="Terms of Service"
       intro="Effective as of January 1, 2026"
       breadcrumb={[

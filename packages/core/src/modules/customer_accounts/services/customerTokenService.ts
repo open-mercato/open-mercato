@@ -63,9 +63,15 @@ export class CustomerTokenService {
     return rawToken
   }
 
-  async verifyEmailToken(token: string, purpose: string, tenantId?: string): Promise<{ userId: string; tenantId: string } | null> {
+  async verifyEmailToken(
+    token: string,
+    purpose: string,
+    tenantId?: string,
+    em = this.em,
+    beforeConsume?: (tenantId: string) => Promise<void>,
+  ): Promise<{ userId: string; tenantId: string } | null> {
     const tokenHashed = hashToken(token)
-    const record = await this.em.findOne(CustomerUserEmailVerification, {
+    const record = await em.findOne(CustomerUserEmailVerification, {
       token: tokenHashed,
       purpose,
     }, { populate: ['user'] })
@@ -75,9 +81,11 @@ export class CustomerTokenService {
 
     const user = record.user as CustomerUser
     if (tenantId && user?.tenantId !== tenantId) return null
-    if (purpose === 'magic_link' && !(await isCustomerTenantActive(this.em, user?.tenantId))) return null
+    if (purpose === 'magic_link' && !(await isCustomerTenantActive(em, user?.tenantId))) return null
 
-    const db = getKysely(this.em)
+    await beforeConsume?.(user.tenantId)
+
+    const db = getKysely(em)
     const updateResult = await db
       .updateTable('customer_user_email_verifications' as any)
       .set({ used_at: new Date() } as any)
@@ -93,9 +101,14 @@ export class CustomerTokenService {
     return { userId: resolvedUserId, tenantId: resolvedTenantId }
   }
 
-  async verifyPasswordResetToken(token: string, tenantId?: string): Promise<{ userId: string; tenantId: string } | null> {
+  async verifyPasswordResetToken(
+    token: string,
+    tenantId?: string,
+    em = this.em,
+    beforeConsume?: (tenantId: string) => Promise<void>,
+  ): Promise<{ userId: string; tenantId: string } | null> {
     const tokenHashed = hashToken(token)
-    const record = await this.em.findOne(CustomerUserPasswordReset, {
+    const record = await em.findOne(CustomerUserPasswordReset, {
       token: tokenHashed,
     }, { populate: ['user'] })
     if (!record) return null
@@ -103,9 +116,11 @@ export class CustomerTokenService {
     if (record.expiresAt.getTime() < Date.now()) return null
 
     const user = record.user as CustomerUser
-    if (tenantId && user?.tenantId !== tenantId) return null
+    if (!user || (tenantId && user.tenantId !== tenantId)) return null
 
-    const db = getKysely(this.em)
+    await beforeConsume?.(user.tenantId)
+
+    const db = getKysely(em)
     const updateResult = await db
       .updateTable('customer_user_password_resets' as any)
       .set({ used_at: new Date() } as any)

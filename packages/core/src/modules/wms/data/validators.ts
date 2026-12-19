@@ -186,6 +186,7 @@ export const inventoryBalanceListQuerySchema = z.object({
   lotId: uuid().optional(),
   serialNumber: z.string().trim().max(120).optional(),
   lowStock: inventoryLowStockFilterSchema.optional(),
+  hideEmpty: z.string().optional(),
   search: z.string().optional(),
 }).passthrough()
 
@@ -249,6 +250,16 @@ export const inventoryReservationReleaseSchema = scopedSchema.extend({
   reason: z.string().trim().min(1).max(120),
   reasonCode: z.string().trim().max(80).optional(),
   metadata: metadataSchema,
+})
+
+export const inventoryReservationCreateCommandSchema = inventoryReservationCreateSchema.extend({
+  priorReservationCount: z.coerce.number().int().min(0).optional(),
+  requiredQuantity: positiveQuantity.optional(),
+})
+
+export const inventoryReservationReleaseCommandSchema = inventoryReservationReleaseSchema.extend({
+  quantity: positiveQuantity.optional(),
+  rejectIfAllocated: z.boolean().optional(),
 })
 
 export const inventoryReservationAllocateSchema = scopedSchema.extend({

@@ -579,6 +579,7 @@ export async function fetchCycleCountScopeEstimate(input: {
 }
 
 export type InventoryBalanceLookupRow = {
+  serial_number?: string | null
   lot_id?: string | null
   quantity_on_hand?: string | number | null
   quantity_available?: number | null
@@ -953,6 +954,7 @@ export async function fetchBalanceOnHand(input: {
   warehouseId: string
   locationId: string
   catalogVariantId: string
+  serialNumber?: string | null
   lotId?: string | null
 }): Promise<number> {
   const params = buildQuery({
@@ -961,6 +963,7 @@ export async function fetchBalanceOnHand(input: {
     warehouseId: input.warehouseId,
     locationId: input.locationId,
     catalogVariantId: input.catalogVariantId,
+    serialNumber: input.serialNumber?.trim() || undefined,
     lotId: input.lotId?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<InventoryBalanceLookupRow>>(
@@ -969,7 +972,10 @@ export async function fetchBalanceOnHand(input: {
   if (!call.ok) {
     throw new BalanceLookupError()
   }
-  const row = selectBalanceLookupRow(call.result?.items ?? [], input.lotId)
+  const rows = input.serialNumber === undefined ? call.result?.items ?? [] : (call.result?.items ?? []).filter((row) =>
+    (row.serial_number?.trim() || '') === (input.serialNumber?.trim() || ''),
+  )
+  const row = selectBalanceLookupRow(rows, input.lotId)
   if (!row) return 0
   const onHand = Number(row.quantity_on_hand ?? 0)
   return Number.isFinite(onHand) ? onHand : 0

@@ -345,6 +345,127 @@ async function loadOrder(
   return order
 }
 
+const DEFAULT_AMOUNT_DECIMAL_PLACES = 2
+
+function parseScaledDecimal(value: unknown, scale: number): bigint | null {
+  if (value === null || value === undefined) return null
+  const raw = typeof value === 'number' ? (Number.isFinite(value) ? value.toString() : '') : String(value).trim()
+  if (!raw) return null
+  const match = /^([+-])?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw)
+  if (!match) return null
+  const sign = match[1] === '-' ? -1n : 1n
+  const intPart = match[2]
+  const fracPart = match[3] ?? ''
+  const exp = match[4] ? Number.parseInt(match[4], 10) : 0
+  const digits = intPart + fracPart
+  const totalShift = exp - fracPart.length + scale
+  let scaled = BigInt(digits)
+  if (totalShift >= 0) {
+    scaled *= 10n ** BigInt(totalShift)
+  } else {
+    const divisor = 10n ** BigInt(-totalShift)
+    scaled = (scaled + divisor / 2n) / divisor
+  }
+  return sign * scaled
+}
+
+function coversGrandTotal(
+  amount: unknown,
+  grandTotal: unknown,
+  amountDecimalPlaces: number = DEFAULT_AMOUNT_DECIMAL_PLACES,
+): boolean {
+  const scale = Number.isInteger(amountDecimalPlaces) && amountDecimalPlaces >= 0
+    ? amountDecimalPlaces
+    : DEFAULT_AMOUNT_DECIMAL_PLACES
+  const precision = Math.max(scale, 6)
+  const covered = parseScaledDecimal(amount, precision) ?? 0n
+  const total = parseScaledDecimal(grandTotal, precision) ?? 0n
+  const tolerance = 10n ** BigInt(precision - scale)
+  return covered >= total - tolerance
+}
+
+async function resolveCurrencyAmountDecimalPlaces(
+  container: { resolve<T = unknown>(name: string): T },
+  lookup: { code?: string | null; tenantId: string; organizationId?: string | null },
+): Promise<number> {
+  const code = lookup.code?.trim().toUpperCase()
+  if (!code) return DEFAULT_AMOUNT_DECIMAL_PLACES
+  try {
+    const service = container.resolve<{
+      getDecimalPlaces?: (args: { code: string; tenantId: string; organizationId?: string | null }) => Promise<number | null>
+    }>('currencyPrecisionService')
+    if (service && typeof service.getDecimalPlaces === 'function') {
+      const resolved = await service.getDecimalPlaces({
+        code,
+        tenantId: lookup.tenantId,
+        organizationId: lookup.organizationId ?? null,
+      })
+      if (typeof resolved === 'number' && Number.isInteger(resolved) && resolved >= 0) {
+        return resolved
+      }
+    }
+  } catch {
+    // Currency precision service is optional on v0.9.x
+  }
+  return DEFAULT_AMOUNT_DECIMAL_PLACES
+}
+
+async function lockSalesDocumentRow(
+  em: EntityManager,
+  table: 'sales_orders',
+  id: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (typeof (em as any)?.getKysely !== 'function') return true
+  const locked = await (em as any)
+    .getKysely()
+    .selectFrom(table)
+    .select('id')
+    .where('id', '=', id)
+    .where('tenant_id', '=', scope.tenantId)
+    .where('organization_id', '=', scope.organizationId)
+    .where('deleted_at', 'is', null)
+    .forNoKeyUpdate()
+    .executeTakeFirst()
+  return Boolean(locked)
+}
+
+async function lockOrderBeforeLines(em: EntityManager, order: SalesOrder): Promise<void> {
+  await lockSalesDocumentRow(em, 'sales_orders', order.id, {
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+  })
+}
+
+function assertOrderPaymentsNotFullyRefunded(
+  order: SalesOrder,
+  translate: Awaited<ReturnType<typeof resolveTranslations>>['translate'],
+  amountDecimalPlaces: number = DEFAULT_AMOUNT_DECIMAL_PLACES,
+): void {
+  const scale = Math.max(amountDecimalPlaces, 6)
+  const refundedAmount = parseScaledDecimal(order.refundedTotalAmount, scale) ?? 0n
+  const isFullyRefunded =
+    refundedAmount > 0n &&
+    coversGrandTotal(order.refundedTotalAmount, order.paidTotalAmount, amountDecimalPlaces) &&
+    coversGrandTotal(order.refundedTotalAmount, order.grandTotalGrossAmount, amountDecimalPlaces)
+  if (isFullyRefunded) {
+    throw new CrudHttpError(422, {
+      error: translate(
+        'sales.shipments.create_order_refunded',
+        "Cannot create a shipment: the order's payments have been fully refunded.",
+      ),
+    })
+  }
+}
+
+async function lockAndReloadOrder(em: EntityManager, order: SalesOrder): Promise<SalesOrder> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
+  await lockOrderBeforeLines(em, order)
+  const locked = await findOneWithDecryption(em, SalesOrder, { id: order.id, deletedAt: null, ...scope }, { refresh: true }, scope)
+  if (!locked) throw notFound('sales.shipments.not_found')
+  return locked
+}
+
 async function loadShippedTotals(
   em: EntityManager,
   order: SalesOrder,
@@ -445,7 +566,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     const shipment = await em.transactional(async (tx) => {
-      const order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
+      let order = await loadOrder(tx, input.orderId, { tenantId: input.tenantId, organizationId: input.organizationId })
       ensureSameScope(order, input.organizationId, input.tenantId)
       const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
       if (input.shippingMethodId) {
@@ -464,6 +585,14 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      order = await lockAndReloadOrder(tx, order)
+      await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+        code: order.currencyCode,
+        tenantId: order.tenantId,
+        organizationId: order.organizationId,
+      })
+      assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
       const { items: normalizedItems, lineMap } = await validateShipmentItems({
         em: tx,
         order,
@@ -624,9 +753,20 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for sales.shipments.create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const { translate } = await resolveTranslations()
     await em.transactional(async (tx) => {
+      const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+      await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
+      const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId, ...scope }, { refresh: true }, scope)
+      if (order) {
+        const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+          code: order.currencyCode,
+          tenantId: order.tenantId,
+          organizationId: order.organizationId,
+        })
+        assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
+      }
       await restoreShipmentSnapshot(tx, after)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId }, {}, { tenantId: after.tenantId, organizationId: after.organizationId })
       await tx.flush()
       if (order) {
         await recomputeFulfilledQuantities(tx, order)

@@ -170,7 +170,7 @@ export async function GET(req: NextRequest): Promise<Response> {
       },
     )
     return NextResponse.json({
-      items: result.items.map((row) => serializeAiChatConversation(row)),
+      items: result.items.map((row) => serializeAiChatConversation(row, { callerUserId: callerCtx.userId })),
       nextCursor: result.nextCursor,
     })
   } catch (error) {

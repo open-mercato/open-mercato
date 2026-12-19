@@ -4,7 +4,8 @@
 import * as React from 'react'
 import { render, screen, within } from '@testing-library/react'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { ChangedFieldsTable } from '../display-helpers'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import { ChangedFieldsTable, formatActionLabel } from '../display-helpers'
 
 const dict: Record<string, string> = {
   'audit_logs.actions.details.changed_fields': 'Changed fields',
@@ -94,5 +95,47 @@ describe('ChangedFieldsTable', () => {
     render(<ChangedFieldsTable changeRows={[]} noneLabel="None" t={t} />)
     expect(screen.getByText('No tracked field changes')).toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+})
+
+describe('formatActionLabel', () => {
+  const polish = createTranslator({
+    'workflows.tasks.complete': 'Zakończ zadanie',
+    'catalog.audit.products.update': 'Zaktualizuj produkt',
+    'catalog.audit.optionSchemas.create': 'Utwórz schemat opcji',
+    'catalog.audit.optionSchemas---.create': 'Utwórz schemat z sufiksem',
+    'currencies.audit.create': 'Utwórz walutę',
+  })
+
+  it('translates key-valued actionLabel and commandId-derived keys when label is absent or raw commandId', () => {
+    expect(formatActionLabel({ commandId: 'workflows.tasks.complete', actionLabel: 'workflows.tasks.complete' }, polish))
+      .toBe('Zakończ zadanie')
+    expect(formatActionLabel({ commandId: 'catalog.products.update', actionLabel: null }, polish))
+      .toBe('Zaktualizuj produkt')
+    expect(formatActionLabel({ commandId: 'catalog.products.update', actionLabel: 'catalog.products.update' }, polish))
+      .toBe('Zaktualizuj produkt')
+    expect(formatActionLabel({ commandId: 'currencies.currencies.create', actionLabel: null }, polish))
+      .toBe('Utwórz walutę')
+  })
+
+  it('normalizes hyphen/underscore segments and handles trailing separator runs linearly', () => {
+    expect(formatActionLabel({ commandId: 'catalog.option-schemas.create', actionLabel: null }, polish))
+      .toBe('Utwórz schemat opcji')
+    expect(formatActionLabel({ commandId: 'catalog.option__--schemas.create', actionLabel: null }, polish))
+      .toBe('Utwórz schemat opcji')
+    expect(formatActionLabel({ commandId: 'catalog.option-schemas---.create', actionLabel: null }, polish))
+      .toBe('Utwórz schemat z sufiksem')
+    const longTrailing = `catalog.unknown${'_'.repeat(20_000)}.create`
+    expect(formatActionLabel({ commandId: longTrailing, actionLabel: null }, polish))
+      .toBe(longTrailing)
+  })
+
+  it('preserves already-localized labels and falls back cleanly without a translator', () => {
+    expect(formatActionLabel({ commandId: 'catalog.products.update', actionLabel: 'Zaktualizuj produkt' }, polish))
+      .toBe('Zaktualizuj produkt')
+    expect(formatActionLabel({ commandId: 'custom.cmd', actionLabel: null }, polish))
+      .toBe('custom.cmd')
+    expect(formatActionLabel({ commandId: 'catalog.products.update', actionLabel: 'Update product' }))
+      .toBe('Update product')
   })
 })
