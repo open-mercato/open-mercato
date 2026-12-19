@@ -30,6 +30,8 @@ The DataTable Advanced filters value picker lists dictionary entries (and other 
 
 ## Progress
 
+PR: #13294
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Load remote options in advanced filter fields
