@@ -9,10 +9,12 @@ const WINDOWS_PROCESS_QUERY =
   "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{N='CreationDate';E={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{''}}},CommandLine,ExecutablePath | ConvertTo-Json -Compress"
 
 export function parseWindowsProcessTable(rawJson) {
-  if (typeof rawJson !== 'string' || !rawJson.trim()) return []
+  if (typeof rawJson !== 'string') return []
+  const trimmed = rawJson.replace(/^\uFEFF/, '').trim()
+  if (!trimmed) return []
   let parsed
   try {
-    parsed = JSON.parse(rawJson)
+    parsed = JSON.parse(trimmed)
   } catch {
     return null
   }

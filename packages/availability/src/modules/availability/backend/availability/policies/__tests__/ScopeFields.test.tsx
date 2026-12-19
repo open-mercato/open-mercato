@@ -93,4 +93,35 @@ describe('ScopeFields (#12079)', () => {
       )
     })
   })
+
+  it('does not select a stale option on Enter while a new search query is still debouncing', async () => {
+    const OTHER_ID = '33333333-3333-4333-8333-333333333333'
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.includes('search=Keyboard')) {
+        return { ok: true, status: 200, result: { items: [{ id: PRODUCT_ID, title: 'Keyboard', sku: 'KB-1' }] } }
+      }
+      return { ok: true, status: 200, result: { items: [{ id: OTHER_ID, title: 'Aurora Dress', sku: 'AD-1' }] } }
+    })
+
+    renderWithProviders(<ControlledScopeFields />, { dict: enDict as Record<string, string> })
+    const productInput = screen.getByLabelText(enDict['availability.policies.form.field.productId'])
+    fireEvent.focus(productInput)
+    await screen.findByText('Aurora Dress (AD-1)')
+
+    // Type a new query and press Enter immediately before the debounced search resolves
+    fireEvent.change(productInput, { target: { value: 'Keyboard' } })
+    fireEvent.keyDown(productInput, { key: 'Enter' })
+
+    const stateBefore = JSON.parse(screen.getByTestId('scope-state').textContent || '{}') as PolicyScope
+    expect(stateBefore.productId).toBe('Keyboard')
+    expect(stateBefore.productId).not.toBe(OTHER_ID)
+
+    // Once the filtered results arrive, Enter selects the matched product
+    await screen.findByText('Keyboard (KB-1)')
+    fireEvent.keyDown(productInput, { key: 'Enter' })
+    await waitFor(() => {
+      const stateAfter = JSON.parse(screen.getByTestId('scope-state').textContent || '{}') as PolicyScope
+      expect(stateAfter.productId).toBe(PRODUCT_ID)
+    })
+  })
 })

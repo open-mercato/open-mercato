@@ -228,6 +228,8 @@ function SearchableScopeInput({
               onChange(next.trim())
               if (!disabled) {
                 setOpen(true)
+                setLoading(true)
+                setActiveIndex(-1)
                 scheduleFetch(next)
               }
             }}
