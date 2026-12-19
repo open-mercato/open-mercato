@@ -17,6 +17,7 @@
   "assisted_selling.errors.thread_already_open": "Ya hay una conversación abierta para este carrito.",
   "assisted_selling.errors.unauthorized": "No autorizado",
   "assisted_selling.errors.unexpected": "Algo salió mal. Inténtalo de nuevo.",
+  "assisted_selling.optionalRequires.scheduler": "Cierre horario de conversaciones de venta inactivas y borrado diario de las caducadas",
   "assisted_selling.upgradeActions.schedules.cta": "Programar la limpieza de conversaciones",
   "assisted_selling.upgradeActions.schedules.loading": "Programando la limpieza de conversaciones…",
   "assisted_selling.upgradeActions.schedules.message": "Registra en esta organización el cierre horario de las conversaciones de venta inactivas y el borrado diario tras el período de conservación.",

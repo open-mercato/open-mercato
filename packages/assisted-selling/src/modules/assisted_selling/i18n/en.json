@@ -17,6 +17,7 @@
   "assisted_selling.errors.thread_already_open": "A conversation is already open for this basket.",
   "assisted_selling.errors.unauthorized": "Unauthorized",
   "assisted_selling.errors.unexpected": "Something went wrong. Try again.",
+  "assisted_selling.optionalRequires.scheduler": "Hourly idle-close and daily retention sweeps of selling conversations",
   "assisted_selling.upgradeActions.schedules.cta": "Schedule conversation cleanup",
   "assisted_selling.upgradeActions.schedules.loading": "Scheduling conversation cleanup…",
   "assisted_selling.upgradeActions.schedules.message": "Register the hourly idle-close and daily retention sweeps for selling conversations in this organization.",

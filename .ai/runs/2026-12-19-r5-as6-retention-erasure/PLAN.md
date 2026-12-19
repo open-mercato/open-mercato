@@ -21,7 +21,8 @@
 | 2 | 2.3 | Idle-close and retention sweepers with their workers | inline | done | ea788d5843 |
 | 2 | 2.4 | Best-effort schedule registration in seedDefaults and onOrganizationCreated | inline | done | 143ab2c3ac |
 | 2 | 2.5 | Upgrade action assisted_selling.register-schedules with five locales | inline | done | 67d68e762e |
-| 2 | 2.6 | Privacy class erasure through the erase routine | inline | done | 12fddc7702 |
+| 2 | 2.6 | Privacy class erasure through the erase routine | inline | done | ab18b68bfc |
+| 2 | 2.7 | Declare scheduler as an optional module dependency with its capability label | inline | done | 7f84ce38c2 |
 | 3 | 3.1 | Playwright TC-ASSIST-004 erasure triggers | inline | todo | — |
 | 3 | 3.2 | Playwright TC-ASSIST-005 schedules and upgrade action | inline | todo | — |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-retention-erasure | inline | todo | — |
@@ -70,6 +71,8 @@ Close idle selling conversations, erase closed ones after the store's retention 
 
 **2.6 Privacy class erasure through the erase routine.** `capabilities: ['export', 'erase']`; `eraseSubject` modelled on cart's: buyer subjects erase threads, staff subject clears rep names in `request.scope`, staff ids retained as references (blockers with `requiresRootRef` under strict `hard_delete`, none with `fallbackToAnonymize`), dry run counts only, `withReceipt('erase', …)`, `tableBreakdown`, delete/anonymize refs. Tests: `__tests__/privacy.test.ts`.
 
+**2.7 Declare scheduler as an optional module dependency with its capability label.** Added at checkpoint 1: `yarn check:module-coupling --fail` reported the new pair `R1:assisted_selling:scheduler` for `resolve('schedulerService')`. Fix as customer_groups does: `optionalRequires: ['scheduler']` in `index.ts` and the `assisted_selling.optionalRequires.scheduler` capability label in five locales + compat copies (no baseline row).
+
 ### Phase 3 — Proofs and notes
 
 **3.1 Playwright TC-ASSIST-004 erasure triggers.** Staff deletion through `DELETE /api/auth/users` in two organizations; portal-user deletion through `DELETE /api/customer_accounts/admin/users/:id`; second tenant untouched; bounded DB polling.
@@ -107,6 +110,7 @@ From `.ai/analysis/pre-implement-2026-09-22-assisted-selling-release-5.md` (no s
 12. Privacy class gains `erase` (RL-45 D1); the reference had no privacy class.
 13. `cart.cart.purged` after CA8 (#13312, merged) carries `tenantId` / `organizationId` in the payload as well as the emit options; the docs-prerequisite sentence "carries only `{ cartId, kind, proposedToCartId }`" is adjusted to the current emitter. The rule "a payload without scope fields is not a reason to ignore the event" stays and keeps a test.
 14. `customer_accounts.user.deleted` admin emit now lives in `customer_accounts/commands/users.ts` (#13279 merged 2026-12-19), same payload `{ id, email, tenantId, organizationId, deletedBy }` and `organizationEventScope`; the emit is fire-and-forget (`void … .catch`), so TC-ASSIST-004 polls.
+16. `index.ts` gains `optionalRequires: ['scheduler']` and one more i18n key (`assisted_selling.optionalRequires.scheduler`) beyond the four upgrade-action keys: the module-coupling gate requires a declared, labelled optional dependency for the `schedulerService` resolve (customer_groups precedent). Not in the card's file list; no baseline row added.
 15. Real-database proofs are Playwright specs; sweepers are unit-proven only (no async queue in Playwright) — RL-45 D3, RL-2.
 
 ## Risks

@@ -17,6 +17,7 @@
   "assisted_selling.errors.thread_already_open": "이 장바구니에 대한 대화가 이미 열려 있습니다.",
   "assisted_selling.errors.unauthorized": "권한이 없습니다",
   "assisted_selling.errors.unexpected": "문제가 발생했습니다. 다시 시도해 주세요.",
+  "assisted_selling.optionalRequires.scheduler": "비활성 판매 대화의 매시간 종료 및 보존 기간이 지난 대화의 매일 삭제",
   "assisted_selling.upgradeActions.schedules.cta": "대화 정리 예약",
   "assisted_selling.upgradeActions.schedules.loading": "대화 정리를 예약하는 중…",
   "assisted_selling.upgradeActions.schedules.message": "이 조직에서 비활성 판매 대화를 매시간 종료하고 보존 기간이 지난 대화를 매일 삭제하는 작업을 등록합니다.",
