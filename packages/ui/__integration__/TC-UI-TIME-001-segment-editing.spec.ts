@@ -16,7 +16,13 @@ test.beforeAll(async () => {
     platform: 'browser',
     format: 'iife',
     jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: {
+      'process.env.NODE_ENV': '"production"',
+      'process.env.NEXT_PUBLIC_OM_DATE_FORMAT': 'undefined',
+      'process.env.NEXT_PUBLIC_DATE_FORMAT': 'undefined',
+      'process.env.NEXT_PUBLIC_OM_DATE_TIME_FORMAT': 'undefined',
+      'process.env.NEXT_PUBLIC_DATE_TIME_FORMAT': 'undefined',
+    },
     logLevel: 'silent',
   })
   const script = bundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script')
