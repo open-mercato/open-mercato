@@ -113,9 +113,7 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
         // read the error, ask for a re-proposal, or retry.
         setConfirmError(result.error)
         setPhase('preview')
-        setIsConfirming(false)
-        confirmInFlightRef.current = false
-        await refresh()
+        void refresh()
         return
       }
       if (result.data?.pendingAction) {

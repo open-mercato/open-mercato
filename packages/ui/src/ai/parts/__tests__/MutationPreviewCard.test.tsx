@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
 jest.mock('../useAiPendingActionPolling', () => ({
@@ -487,5 +487,52 @@ describe('MutationPreviewCard', () => {
     expect(previewCancel.disabled).toBe(false)
     fireEvent.click(previewCancel)
     await waitFor(() => expect(cancelPendingAction).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps Cancel disabled during a retry when the previous confirm refresh completes', async () => {
+    const pendingAction = makeAction({ status: 'pending' })
+    const previousRefresh = Promise.withResolvers<AiPendingActionCardAction>()
+    const retry = Promise.withResolvers<Awaited<ReturnType<typeof confirmPendingAction>>>()
+    const refresh = jest.fn().mockReturnValueOnce(previousRefresh.promise).mockResolvedValue(pendingAction)
+    jest.mocked(useAiPendingActionPolling).mockReturnValue({
+      action: pendingAction,
+      status: 'pending',
+      isPolling: true,
+      error: null,
+      unavailable: false,
+      refresh,
+    })
+    jest.mocked(confirmPendingAction)
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { status: 412, code: 'schema_drift', message: 'Tool input changed.' },
+      })
+      .mockReturnValueOnce(retry.promise)
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    const retryButton = await screen.findByRole('button', { name: 'Confirm' })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    fireEvent.click(retryButton)
+
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancelButton).toBeDisabled()
+    await act(async () => {
+      previousRefresh.resolve(pendingAction)
+    })
+
+    expect(cancelButton).toBeDisabled()
+    fireEvent.click(cancelButton)
+    fireEvent.keyDown(cancelButton, { key: 'Escape' })
+    expect(confirmPendingAction).toHaveBeenCalledTimes(2)
+    expect(cancelPendingAction).not.toHaveBeenCalled()
+
+    await act(async () => {
+      retry.resolve({ ok: true, data: { ok: true, pendingAction: makeAction({ status: 'confirmed' }) } })
+    })
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
   })
 })
