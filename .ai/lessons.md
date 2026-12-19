@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 154 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 156 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -17,6 +17,10 @@ This catalog indexes 154 focused lessons. Route the task first, then read only r
 - Run `yarn lessons:check` before committing.
 
 ## Catalog
+
+- [Shared send budgets must disable per-process insurance fallback](lessons/shared-rate-limits-must-disable-insurance-fallback.md) — area:architecture,testing; module:checkout,shared; topic:rate-limiting,network-security,failure-states
+
+- [Semantic validators must not coerce structured JSON](lessons/semantic-validators-must-not-coerce-structured-json.md) — area:module-data,testing; module:checkout; topic:validation-errors,api-contracts,untrusted-input
 
 - [Verify disposable targets after child configuration loading](lessons/verify-disposable-target-after-child-config-loading.md) — area:testing,architecture; module:cli; topic:database-isolation,runtime-startup,environment-forwarding
 
