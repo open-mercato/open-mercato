@@ -2,7 +2,8 @@ import { attachmentPartitionVisibility, canUseAttachmentPartition, resolveAttach
 import { attachmentErrorSchema } from './openapi'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, QueryOrder } from '@mikro-orm/core'
+import { createVisibleDefinitionScopeClause } from '@open-mercato/core/modules/entities/lib/definition-scope-where'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
 import { assertUploadOwnerAccess } from '../lib/upload-owner-access'
@@ -19,7 +20,7 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { DATA_EXIT_PARTITION_CODE, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { RESERVED_SYSTEM_PARTITION_CODES, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
@@ -430,15 +431,20 @@ async function uploadAttachment(req: Request) {
       const def = await em.findOne(CustomFieldDef, {
         entityId,
         key: fieldKey,
-        $and: [
-          { $or: [ { tenantId: auth.tenantId }, { tenantId: null } ] },
-        ],
+        ...createVisibleDefinitionScopeClause({ tenantId, organizationId: orgId }),
         isActive: true,
+        deletedAt: null,
+      }, {
+        orderBy: {
+          tenantId: QueryOrder.DESC_NULLS_LAST,
+          organizationId: QueryOrder.DESC_NULLS_LAST,
+          updatedAt: QueryOrder.DESC,
+        },
       })
-      const cfg = (def as any)?.configJson || {}
+      const cfg: Record<string, unknown> = def?.configJson ?? {}
       const ext = (file.name || '').split('.').pop()?.toLowerCase() || ''
       if (Array.isArray(cfg.acceptExtensions) && cfg.acceptExtensions.length) {
-        const allowed = new Set((cfg.acceptExtensions as any[]).map((x: any) => String(x).toLowerCase().replace(/^\./, '')))
+        const allowed = new Set(cfg.acceptExtensions.map((extension: unknown) => String(extension).toLowerCase().replace(/^\./, '')))
         if (!allowed.has(ext)) return NextResponse.json({ error: 'File type not allowed' }, { status: 400 })
       }
       if (typeof cfg.maxAttachmentSizeMb === 'number' && cfg.maxAttachmentSizeMb > 0) {
@@ -449,7 +455,10 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
-  if (partitionOverride === DATA_EXIT_PARTITION_CODE || partitionFromField === DATA_EXIT_PARTITION_CODE) {
+  if (
+    (partitionOverride && RESERVED_SYSTEM_PARTITION_CODES.has(partitionOverride))
+    || (partitionFromField && RESERVED_SYSTEM_PARTITION_CODES.has(partitionFromField))
+  ) {
     return NextResponse.json({
       error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
     }, { status: 400 })
@@ -511,6 +520,11 @@ async function uploadAttachment(req: Request) {
   if (!partition || !canUseAttachmentPartition(partition, { tenantId, organizationId: orgId })) {
     assertAttachmentStoragePartitionExists(false)
     return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
+  }
+  if (RESERVED_SYSTEM_PARTITION_CODES.has(partition.code)) {
+    return NextResponse.json({
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
+    }, { status: 400 })
   }
   const requestedPublicOverride =
     typeof partitionOverride === 'string' &&
