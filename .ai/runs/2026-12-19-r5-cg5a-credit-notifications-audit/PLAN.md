@@ -20,7 +20,7 @@
 | 1 | 1.2 | Shared account-manager and entity-kind lookups, reinstatement notifier moved onto them | inline | done | pending |
 | 1 | 1.3 | credit.limit_exceeded notification type and helper with the Credit-tab link | inline | done | pending |
 | 1 | 1.4 | Limit-exceeded subscriber with zod payload, scope check and rethrow | inline | done | pending |
-| 1 | 1.5 | Credit exposure audit worker with the one-statement drift query | inline | todo | — |
+| 1 | 1.5 | Credit exposure audit worker with the one-statement drift query | inline | done | pending |
 | 2 | 2.1 | Audit schedule registration in the shared helper, seedDefaults and onOrganizationCreated | inline | todo | — |
 | 2 | 2.2 | Organization-scoped upgrade action customer_groups.register-credit-exposure-audit-schedule | inline | todo | — |
 | 2 | 2.3 | Real-Postgres credit exposure audit suite | inline | todo | — |
