@@ -344,7 +344,7 @@ export function buildPeopleSuggestedMapping(
   const conflictingFields = new Set(
     resolved.ok ? [] : resolved.conflicts.flatMap((conflict) => {
       const validLabels = conflict.columnIndices
-        .filter((index) => index >= 0 && index < normalizedHeaders.length)
+        .filter((index) => Number.isInteger(index) && index >= 0 && index < normalizedHeaders.length)
         .map((index) => normalizedHeaders[index])
       return validLabels.length > 0 ? validLabels : [conflict.externalField.trim()]
     }),

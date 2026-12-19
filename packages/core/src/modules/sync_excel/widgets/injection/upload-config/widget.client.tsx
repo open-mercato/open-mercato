@@ -485,6 +485,7 @@ export default function SyncExcelUploadConfigWidget({
   const restoringSnapshotRef = React.useRef<PersistedSessionSnapshot | null>(null)
   const completedRestoreUploadIdRef = React.useRef<string | null>(null)
   const userEditRevisionRef = React.useRef(0)
+  const sessionEpochRef = React.useRef(0)
   const { runMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: mutationContextId,
     spotId: context.integrationDetailWidgetSpotId,
@@ -579,7 +580,10 @@ export default function SyncExcelUploadConfigWidget({
     const shouldRestoreSnapshot = Boolean(
       restoredSnapshot
       && restoredSnapshot.uploadId === nextPreview.uploadId
-      && restoredSnapshot.mappingRows.length > 0,
+      && (
+        restoredSnapshot.mappingRows.length > 0
+        || (restoredSnapshot.ambiguousMappingColumns?.length ?? 0) > 0
+      ),
     )
 
     if (shouldRestoreSnapshot) {
@@ -719,17 +723,18 @@ export default function SyncExcelUploadConfigWidget({
 
     let cancelled = false
     const startEditRevision = userEditRevisionRef.current
+    const startSessionEpoch = sessionEpochRef.current
     restoringSnapshotRef.current = persistedSnapshot
     const persistedPreview = restoringSnapshotRef.current?.preview?.uploadId === resolvedUploadId
       ? restoringSnapshotRef.current.preview
       : null
 
-    if (persistedPreview) {
+    if (persistedPreview && previewUploadIdRef.current !== resolvedUploadId) {
       syncPreviewStateRef.current(persistedPreview, {
         restoredSnapshot: restoringSnapshotRef.current,
       })
       setIsRestoringSession(false)
-    } else {
+    } else if (!persistedPreview) {
       setIsRestoringSession(true)
     }
 
@@ -740,7 +745,7 @@ export default function SyncExcelUploadConfigWidget({
         { fallback: null },
       )
 
-      if (cancelled) return
+      if (cancelled || sessionEpochRef.current !== startSessionEpoch) return
 
       if (!call.ok || !call.result) {
         setPreview(null)
@@ -765,7 +770,7 @@ export default function SyncExcelUploadConfigWidget({
         })
       }
 
-      if (resolvedRunId && !(restoringSnapshotRef.current?.runId)) {
+      if (resolvedRunId && !(restoringSnapshotRef.current?.runId) && !runIdRef.current) {
         setRunId(resolvedRunId)
       }
 
@@ -847,6 +852,7 @@ export default function SyncExcelUploadConfigWidget({
         return
       }
 
+      sessionEpochRef.current += 1
       completedRestoreUploadIdRef.current = call.result.uploadId
       userEditRevisionRef.current += 1
       syncPreviewState(call.result)
@@ -864,6 +870,7 @@ export default function SyncExcelUploadConfigWidget({
 
   const handleRefreshPreview = React.useCallback(async () => {
     if (!preview) return
+    const startSessionEpoch = sessionEpochRef.current
     setIsRefreshingPreview(true)
     try {
       const call = await apiCall<UploadResponse>(
@@ -871,6 +878,7 @@ export default function SyncExcelUploadConfigWidget({
         undefined,
         { fallback: null },
       )
+      if (sessionEpochRef.current !== startSessionEpoch) return
       if (!call.ok || !call.result) {
         flash(t('sync_excel.widget.messages.previewError', 'Failed to refresh preview.'), 'error')
         return
@@ -878,6 +886,7 @@ export default function SyncExcelUploadConfigWidget({
       syncPreviewState(call.result, { preserveManualState: true })
       flash(t('sync_excel.widget.messages.previewRefreshed', 'Preview refreshed.'), 'success')
     } catch {
+      if (sessionEpochRef.current !== startSessionEpoch) return
       flash(t('sync_excel.widget.messages.previewError', 'Failed to refresh preview.'), 'error')
     } finally {
       setIsRefreshingPreview(false)

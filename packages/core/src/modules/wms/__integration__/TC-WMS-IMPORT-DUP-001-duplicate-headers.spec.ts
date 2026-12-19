@@ -108,7 +108,8 @@ test.describe('TC-WMS-IMPORT-DUP-001: Inventory CSV import handles duplicate hea
         mimeType: 'text/csv',
         buffer: Buffer.from(csv),
       })
-      await expect(dialog.getByText(`wms-dup-${suffix}.csv`)).toBeVisible()
+      await expect(dialog.getByText('wms-dup-' + suffix + '.csv')).toBeVisible()
+      await expect(dialog.getByText(/1 rows · .* · detected/)).toBeVisible()
 
       const nextButton = dialog.getByRole('button', { name: 'Next', exact: true })
       await nextButton.click()

@@ -671,7 +671,7 @@ describe('SyncExcelUploadConfigWidget', () => {
 
   it('retries preview refresh after URL sync and preserves edits made while preview refresh is in flight', async () => {
     const cachedPreview = {
-      uploadId: 'upload-dup-urlsunc',
+      uploadId: 'upload-dup-urlsync',
       filename: 'Dup.csv',
       mimeType: 'text/csv',
       fileSize: 512,
@@ -696,7 +696,7 @@ describe('SyncExcelUploadConfigWidget', () => {
     }
     const resolvers: Array<(value: any) => void> = []
     window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
-      uploadId: 'upload-dup-urlsunc',
+      uploadId: 'upload-dup-urlsync',
       filename: 'Dup.csv',
       preview: cachedPreview,
       mappingRows: [
@@ -728,9 +728,12 @@ describe('SyncExcelUploadConfigWidget', () => {
 
     await waitFor(() => expect(screen.getByText('Preview and mapping')).toBeTruthy())
     expect(resolvers).toHaveLength(1)
+    // Before sampleRowValues arrives, Object.prototype header toString renders as em-dash rather than a function.
+    const toStringRow = screen.getAllByText('toString').find((element) => element.tagName === 'TD')?.closest('tr')
+    expect(within(toStringRow as HTMLElement).getByText('—')).toBeTruthy()
 
     // Simulate router.replace updating uploadId in URL before the first fetch resolves.
-    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-urlsunc')
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-dup-urlsync')
     rerender(
       <SyncExcelUploadConfigWidget
         context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
@@ -752,5 +755,210 @@ describe('SyncExcelUploadConfigWidget', () => {
     expect(screen.getByText('proto-val')).toBeTruthy()
     expect(screen.getByLabelText('Email (Column 3)')).toHaveValue('')
     expect(screen.getByLabelText('Email (Column 4)')).toHaveValue('person.primaryEmail')
+  })
+
+  it('preserves ambiguity when every persisted mappingRow has an invalid non-number columnIndex', async () => {
+    const singlePreview = {
+      uploadId: 'upload-all-invalid',
+      filename: 'Single.csv',
+      mimeType: 'text/csv',
+      fileSize: 128,
+      entityType: 'customers.person' as const,
+      headers: ['Email'],
+      sampleRows: [{ Email: 'ada@example.test' }],
+      sampleRowValues: [['ada@example.test']],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Email', externalColumnIndex: 0, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: [],
+      },
+    }
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-all-invalid',
+      filename: 'Single.csv',
+      preview: singlePreview,
+      mappingRows: [
+        { sourceColumn: 'Email', columnIndex: '0', targetField: 'person.primaryEmail' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-all-invalid')
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?')) {
+        return { ok: true, result: singlePreview } as any
+      }
+      return { ok: false, result: null } as any
+    })
+
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Ambiguous column mapping')).toBeTruthy())
+    expect(screen.getByText('Multiple CSV columns share a header label. Select the exact column position for: Email')).toBeTruthy()
+    expect(screen.getByLabelText('Email')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Start import' })).toBeDisabled()
+  })
+
+  it('ignores stale restoreSession responses and failures after a newer CSV upload finishes', async () => {
+    const oldPreview = {
+      uploadId: 'upload-old',
+      filename: 'Old.csv',
+      mimeType: 'text/csv',
+      fileSize: 128,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'Email'],
+      sampleRows: [{ 'Lead Name': 'Old Lead', Email: 'old@example.test' }],
+      sampleRowValues: [['Old Lead', 'old@example.test']],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: [],
+      },
+    }
+    const newPreview = {
+      ...oldPreview,
+      uploadId: 'upload-new',
+      filename: 'New.csv',
+      sampleRows: [{ 'Lead Name': 'New Lead', Email: 'new@example.test' }],
+      sampleRowValues: [['New Lead', 'new@example.test']],
+    }
+    let resolveOldRestore: ((value: any) => void) | null = null
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-old',
+      filename: 'Old.csv',
+      preview: oldPreview,
+      mappingRows: [
+        { sourceColumn: 'Lead Name', columnIndex: 0, targetField: 'person.displayName' },
+        { sourceColumn: 'Email', columnIndex: 1, targetField: 'person.primaryEmail' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-old')
+    mockApiCall.mockImplementation((async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?uploadId=upload-old')) {
+        return await new Promise((resolve) => {
+          resolveOldRestore = resolve
+        })
+      }
+      if (url === '/api/sync_excel/upload') {
+        return { ok: true, result: newPreview } as any
+      }
+      return { ok: false, result: null } as any
+    }) as any)
+
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Old.csv')).toBeTruthy())
+    expect(resolveOldRestore).toBeTruthy()
+
+    const fileInput = screen.getByLabelText('CSV file')
+    fireEvent.change(fileInput, { target: { files: [new File(['Lead Name,Email\nNew Lead,new@example.test\n'], 'New.csv', { type: 'text/csv' })] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload and preview' }))
+    await waitFor(() => expect(screen.getByText('New Lead')).toBeTruthy())
+
+    // Late resolution of the superseded restore request must not overwrite New.csv.
+    resolveOldRestore?.({ ok: true, result: oldPreview })
+    await waitFor(() => expect(screen.queryByText('Old.csv')).toBeNull())
+    expect(screen.getByText('New.csv')).toBeTruthy()
+    expect(screen.getByText('New Lead')).toBeTruthy()
+  })
+
+  it('ignores stale restoreSession failures after a newer CSV upload finishes', async () => {
+    const oldPreview = {
+      uploadId: 'upload-old-fail',
+      filename: 'OldFail.csv',
+      mimeType: 'text/csv',
+      fileSize: 128,
+      entityType: 'customers.person' as const,
+      headers: ['Lead Name', 'Email'],
+      sampleRows: [{ 'Lead Name': 'Old Lead', Email: 'old@example.test' }],
+      sampleRowValues: [['Old Lead', 'old@example.test']],
+      totalRows: 1,
+      suggestedMapping: {
+        entityType: 'customers.person' as const,
+        matchStrategy: 'email' as const,
+        matchField: 'person.primaryEmail',
+        fields: [
+          { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
+          { externalField: 'Email', externalColumnIndex: 1, localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
+        ],
+        unmappedColumns: [],
+      },
+    }
+    const newPreview = {
+      ...oldPreview,
+      uploadId: 'upload-new-win',
+      filename: 'NewWin.csv',
+      sampleRows: [{ 'Lead Name': 'Winner Lead', Email: 'winner@example.test' }],
+      sampleRowValues: [['Winner Lead', 'winner@example.test']],
+    }
+    let resolveOldRestore: ((value: any) => void) | null = null
+    window.sessionStorage.setItem('om:sync_excel:session:sync_excel', JSON.stringify({
+      uploadId: 'upload-old-fail',
+      filename: 'OldFail.csv',
+      preview: oldPreview,
+      mappingRows: [
+        { sourceColumn: 'Lead Name', columnIndex: 0, targetField: 'person.displayName' },
+        { sourceColumn: 'Email', columnIndex: 1, targetField: 'person.primaryEmail' },
+      ],
+      matchStrategy: 'email',
+      runId: null,
+      progressJobId: null,
+    }))
+    currentSearchParams = new URLSearchParams('tab=sync_excel.injection.upload-config&uploadId=upload-old-fail')
+    mockApiCall.mockImplementation((async (url: string) => {
+      if (url.startsWith('/api/sync_excel/preview?uploadId=upload-old-fail')) {
+        return await new Promise((resolve) => {
+          resolveOldRestore = resolve
+        })
+      }
+      if (url === '/api/sync_excel/upload') {
+        return { ok: true, result: newPreview } as any
+      }
+      return { ok: false, result: null } as any
+    }) as any)
+
+    render(
+      <SyncExcelUploadConfigWidget
+        context={{ integrationId: 'sync_excel', state: { isEnabled: true } }}
+        data={{ state: { isEnabled: true } }}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('OldFail.csv')).toBeTruthy())
+    const fileInput = screen.getByLabelText('CSV file')
+    fireEvent.change(fileInput, { target: { files: [new File(['Lead Name,Email\nWinner Lead,winner@example.test\n'], 'NewWin.csv', { type: 'text/csv' })] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Upload and preview' }))
+    await waitFor(() => expect(screen.getByText('Winner Lead')).toBeTruthy())
+
+    // Late failure of the superseded restore request must not wipe NewWin.csv.
+    resolveOldRestore?.({ ok: false, result: null })
+    await Promise.resolve()
+    expect(screen.getByText('NewWin.csv')).toBeTruthy()
+    expect(screen.getByText('Winner Lead')).toBeTruthy()
   })
 })

@@ -219,7 +219,7 @@ test.describe('TC-SX-010: sync_excel duplicate CSV headers', () => {
           { headers: syncExcelHeaders(token) },
         ).catch(() => null)
         if (fallbackList?.ok()) {
-          const fallbackBody = await readJson(fallbackList)
+          const fallbackBody = await readJson(fallbackList).catch(() => ({} as JsonRecord))
           const fallbackItems = Array.isArray(fallbackBody.items) ? fallbackBody.items as JsonRecord[] : []
           const match = fallbackItems.find((item) => item.display_name === displayName || item.displayName === displayName)
           if (match?.id) createdPersonId = String(match.id)
