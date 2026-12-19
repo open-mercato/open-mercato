@@ -30,6 +30,7 @@ test.describe('TC-CRM-037: Company people and roles payload extensions', () => {
     try {
       token = await getAuthToken(request, 'admin')
       const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token })
+      expect(dictRes.ok(), `role types dictionary should load: ${dictRes.status()}`).toBeTruthy()
       const dictBody = (await readJsonSafe<{ items?: Array<{ value?: string }> }>(dictRes)) ?? {}
       if (!(dictBody.items ?? []).some((item) => item.value === 'account_manager')) {
         const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {

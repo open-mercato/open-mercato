@@ -49,13 +49,23 @@ describe('roleMutationError', () => {
     )
   })
 
-  it('prefers specific fieldErrors when a 400 returns generic Validation failed', () => {
+  it('prefers specific fieldErrors when a 400 returns generic Validation failed (en or localized)', () => {
     const invalidRole = Object.assign(new Error('Validation failed'), {
       status: 400,
       fieldErrors: { roleType: 'Role type is not configured in the dictionary' },
     })
     expect(resolveRoleMutationErrorMessage(invalidRole, 'Failed to assign role', t)).toBe(
       'Role type is not configured in the dictionary',
+    )
+
+    const tPl = (key: string, fallback?: string) =>
+      key === 'customers.errors.validationFailed' ? 'Walidacja nie powiodła się' : (fallback ?? key)
+    const invalidRolePl = Object.assign(new Error('Walidacja nie powiodła się'), {
+      status: 400,
+      fieldErrors: { roleType: 'Typ roli nie jest skonfigurowany w słowniku' },
+    })
+    expect(resolveRoleMutationErrorMessage(invalidRolePl, 'Nie udało się przypisać roli', tPl)).toBe(
+      'Typ roli nie jest skonfigurowany w słowniku',
     )
   })
 

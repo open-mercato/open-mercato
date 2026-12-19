@@ -15,17 +15,21 @@ export function isStaleRoleMutationError(error: unknown): boolean {
   return status === 404 || status === 409
 }
 
-function extractServerReason(error: unknown): string | null {
+function extractServerReason(error: unknown, t: TranslateFn): string | null {
   const normalized = normalizeCrudServerError(error)
   const rawMessage = typeof normalized.message === 'string' ? normalized.message.trim() : ''
   const firstFieldError = normalized.fieldErrors
     ? Object.values(normalized.fieldErrors).find((value) => typeof value === 'string' && value.trim().length > 0)?.trim() ?? null
     : null
+  const localizedValidationFailed = t('customers.errors.validationFailed', 'Validation failed').trim().toLowerCase()
+  const isGenericValidationMessage =
+    !rawMessage ||
+    rawMessage.toLowerCase() === 'validation failed' ||
+    rawMessage.toLowerCase() === localizedValidationFailed
 
-  const candidate =
-    (!rawMessage || rawMessage.toLowerCase() === 'validation failed') && firstFieldError
-      ? firstFieldError
-      : rawMessage || firstFieldError
+  const candidate = isGenericValidationMessage && firstFieldError
+    ? firstFieldError
+    : rawMessage || firstFieldError
 
   if (!candidate) return null
   if (candidate.startsWith('[internal]')) return null
@@ -47,7 +51,7 @@ export function resolveRoleMutationErrorMessage(
     return fallback
   }
 
-  const serverReason = extractServerReason(error)
+  const serverReason = extractServerReason(error, t)
   if (status === 404 || status === 409) {
     return t('customers.roles.staleRefreshHint', '{{reason}} Showing the latest assignments.', {
       reason: ensureSentenceEnding(serverReason ?? fallback),

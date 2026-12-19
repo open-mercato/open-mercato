@@ -24,7 +24,8 @@ test.describe('TC-UX-003: Multi-Role Assignment', () => {
     try {
       token = await getAuthToken(request, 'admin')
       const dictRes = await apiRequest(request, 'GET', '/api/customers/dictionaries/person-company-roles', { token })
-      const dictBody = dictRes.ok() ? ((await dictRes.json()) as { items?: Array<{ value?: string }> }) : { items: [] }
+      expect(dictRes.ok(), `role types dictionary should load: ${dictRes.status()}`).toBeTruthy()
+      const dictBody = (await dictRes.json()) as { items?: Array<{ value?: string }> }
       if (!(dictBody.items ?? []).some((item) => item.value === 'sales_owner')) {
         const createDictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
           token,
