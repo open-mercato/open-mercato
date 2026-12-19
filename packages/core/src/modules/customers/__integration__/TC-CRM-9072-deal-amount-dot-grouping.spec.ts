@@ -41,6 +41,24 @@ test.describe('TC-CRM-9072: Dot-grouped deal amounts in decimal-comma locales', 
       const verifyBody = await readJsonSafe<{ items?: Array<{ value_amount?: string | number; valueAmount?: string | number }> }>(verifyRes)
       const storedAmount = Number(verifyBody?.items?.[0]?.valueAmount ?? verifyBody?.items?.[0]?.value_amount)
       expect(storedAmount).toBe(15000)
+
+      // Also verify DealForm (CrudForm decimal input) in German locale parses 25.000 as 25000 (not 25)
+      await page.goto(`/backend/customers/deals/${encodeURIComponent(createdDealId!)}`)
+      const editAmountInput = page.locator('input[id="valueAmount"], input[name="valueAmount"]').first()
+      await expect(editAmountInput).toBeVisible({ timeout: 20_000 })
+      await editAmountInput.fill('25.000')
+      const updateResponsePromise = page.waitForResponse(
+        (res) => res.url().includes('/api/customers/deals') && res.request().method() === 'PUT',
+      )
+      await page.locator('button[type="submit"]').first().click()
+      const updateResponse = await updateResponsePromise
+      expect(updateResponse.status()).toBe(200)
+
+      const verifyEditRes = await apiRequest(request, 'GET', `/api/customers/deals?id=${encodeURIComponent(createdDealId!)}`, { token })
+      expect(verifyEditRes.status()).toBe(200)
+      const verifyEditBody = await readJsonSafe<{ items?: Array<{ value_amount?: string | number; valueAmount?: string | number }> }>(verifyEditRes)
+      const editedAmount = Number(verifyEditBody?.items?.[0]?.valueAmount ?? verifyEditBody?.items?.[0]?.value_amount)
+      expect(editedAmount).toBe(25000)
     } finally {
       await deleteEntityByBody(request, token, '/api/customers/deals', createdDealId)
     }

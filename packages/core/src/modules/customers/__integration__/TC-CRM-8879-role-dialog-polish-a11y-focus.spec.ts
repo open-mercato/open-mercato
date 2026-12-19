@@ -73,9 +73,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
         { name: 'locale', value: 'pl', url: page.url() },
       ])
 
-      await page.goto(`/backend/customers/companies-v2/${encodeURIComponent(companyId)}`)
-      const peopleTab = page.getByRole('tab', { name: /Osoby|People/i })
-      await peopleTab.click()
+      await page.goto(`/backend/customers/companies-v2/${encodeURIComponent(companyId)}?tab=people`)
 
       // Verify positive vertical gap between role cards section and empty People box
       const roleCard = page.locator(`[data-role-card="qa_8879_r1_${stamp}"]`)
@@ -93,6 +91,7 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       await expect(dialog).toBeVisible()
       const describedBy = await dialog.getAttribute('aria-describedby')
       expect(describedBy).toBeTruthy()
+      await expect(dialog).toContainText('Każda rola ma jednego opiekuna.')
 
       const memberBtn = dialog.getByRole('button', { name: new RegExp(`RosterName ${stamp}`) })
       await expect(memberBtn).toBeVisible({ timeout: 15_000 })
@@ -107,12 +106,29 @@ test.describe('TC-CRM-8879: Role assignment dialog Polish copy, spacing, ARIA, a
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()
       await expect(triggerButton).toBeFocused()
+
+      // Open Change assignee on role 1 and verify "Obecna osoba" badge, consistent RosterName, and focus restore
+      const changeUserBtn = roleCard.getByRole('button', { name: /Zmień osobę|Change user/i })
+      await changeUserBtn.focus()
+      await changeUserBtn.click()
+
+      const reassignDialog = page.getByRole('dialog')
+      await expect(reassignDialog).toBeVisible()
+      await expect(reassignDialog).toContainText(`Obecnie: RosterName ${stamp}`)
+      const incumbentRow = reassignDialog.getByRole('button', { name: new RegExp(`RosterName ${stamp}`) })
+      await expect(incumbentRow).toBeVisible({ timeout: 15_000 })
+      await expect(incumbentRow).toContainText('Obecna osoba')
+      await expect(incumbentRow).not.toContainText('Bieżąca')
+
+      await page.keyboard.press('Escape')
+      await expect(reassignDialog).toBeHidden()
+      await expect(changeUserBtn).toBeFocused()
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
       await deleteStaffEntityIfExists(request, token, '/api/staff/team-members', teamMemberId)
       await deleteUserIfExists(request, token, userId)
       for (const id of roleTypeIds) {
-        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles?id=${encodeURIComponent(id)}`, {
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(id)}`, {
           token,
         }).catch(() => {})
       }
