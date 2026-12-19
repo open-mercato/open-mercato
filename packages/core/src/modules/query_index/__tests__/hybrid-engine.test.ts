@@ -1192,6 +1192,78 @@ describe('HybridQueryEngine', () => {
     expect(fallbackQuery).not.toHaveBeenCalled()
   })
 
+  test('phase-1 encrypted sort uses createFieldDecryptor once per scope with top-k page selection (#11486)', async () => {
+    const namesById = new Map<string, string>()
+    const rows = Array.from({ length: 40 }, (_, index) => {
+      const id = `id-${String(39 - index).padStart(3, '0')}`
+      const plain = `Name ${String(index % 10).padStart(2, '0')}`
+      namesById.set(id, plain)
+      return { id, tenant_id: 't1', organization_id: 'org1', display_name: `cipher-${id}` }
+    })
+    const db = createFakeKysely({
+      baseTable: 'customer_entities',
+      hasIndexAny: true,
+      baseCount: rows.length,
+      indexCount: rows.length,
+      columns: [
+        { table_name: 'customer_entities', column_name: 'id' },
+        { table_name: 'customer_entities', column_name: 'tenant_id' },
+        { table_name: 'customer_entities', column_name: 'organization_id' },
+        { table_name: 'customer_entities', column_name: 'deleted_at' },
+        { table_name: 'customer_entities', column_name: 'display_name' },
+      ],
+      rows: { customer_entities: rows },
+    })
+    const em = buildEm(db)
+    const fallback = new BasicQueryEngine(em)
+    let phase1SyncCalls = 0
+    const createFieldDecryptor = jest.fn(async () => ({
+      decrypt: (payload: Record<string, unknown>) => {
+        phase1SyncCalls += 1
+        return {
+          payload: { display_name: namesById.get(String(payload.id)) ?? payload.display_name },
+          needsSlowPath: false as const,
+        }
+      },
+    }))
+    const decryptEntityPayload = jest.fn(async (_entityId: string, payload: Record<string, unknown>) => ({
+      display_name: namesById.get(String(payload.id)) ?? payload.display_name,
+    }))
+    const engine = new HybridQueryEngine(
+      em,
+      fallback,
+      () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+      undefined,
+      () => ({
+        isEnabled: () => true,
+        getEncryptedFieldNames: async () => ['display_name'],
+        createFieldDecryptor,
+        decryptEntityPayload,
+      }) as any,
+    )
+
+    const result = await engine.query<{ id: string; display_name: string }>('customers:customer_entity', {
+      fields: ['id', 'display_name'],
+      organizationId: 'org1',
+      tenantId: 't1',
+      sort: [{ field: 'display_name', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 5 },
+    })
+
+    expect(createFieldDecryptor).toHaveBeenCalledTimes(1)
+    expect(createFieldDecryptor).toHaveBeenCalledWith('customers:customer_entity', 't1', 'org1', { em })
+    expect(phase1SyncCalls).toBe(40)
+    // createFakeKysely returns all 40 rows for phase 2, so decryptEntityPayload runs 40 times (phase 2 only, never 80).
+    expect(decryptEntityPayload).toHaveBeenCalledTimes(40)
+    expect(result.items.map(({ id, display_name }) => ({ id, display_name }))).toEqual([
+      { id: 'id-009', display_name: 'Name 00' },
+      { id: 'id-019', display_name: 'Name 00' },
+      { id: 'id-029', display_name: 'Name 00' },
+      { id: 'id-039', display_name: 'Name 00' },
+      { id: 'id-008', display_name: 'Name 01' },
+    ])
+  })
+
   test('sorts encrypted base fields in all-organization scope', async () => {
     const db = createFakeKysely({
       baseTable: 'customer_entities',

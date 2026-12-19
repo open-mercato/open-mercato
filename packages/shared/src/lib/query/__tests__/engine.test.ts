@@ -1220,6 +1220,87 @@ describe('BasicQueryEngine (Kysely)', () => {
     ])
   })
 
+  test('phase-1 encrypted sort uses createFieldDecryptor once per scope and top-k selection (#11486)', async () => {
+    const dek = generateDek()
+    const seal = (value: string) => encryptWithAesGcm(value, dek).value
+    const candidateRows = Array.from({ length: 40 }, (_, index) => ({
+      id: `id-${String(39 - index).padStart(3, '0')}`,
+      tenant_id: 't1',
+      organization_id: 'org1',
+      display_name: seal(`Name ${String(index % 10).padStart(2, '0')}`),
+    }))
+    const fakeDb = createFakeKysely({
+      customer_entities: candidateRows,
+      'information_schema.columns': [
+        { table_name: 'customer_entities', column_name: 'id' },
+        { table_name: 'customer_entities', column_name: 'tenant_id' },
+        { table_name: 'customer_entities', column_name: 'organization_id' },
+        { table_name: 'customer_entities', column_name: 'deleted_at' },
+        { table_name: 'customer_entities', column_name: 'display_name' },
+      ],
+    })
+    const policyEm = {
+      execute: jest.fn(async () => [
+        {
+          entity_id: 'customers:customer_entity',
+          tenant_id: 't1',
+          organization_id: null,
+          fields_json: [{ field: 'display_name' }],
+        },
+      ]),
+    }
+    const encryptionService = new TenantDataEncryptionService(policyEm as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: dek, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+      },
+      isolatedKeyCache: true,
+    })
+    const origCreateFieldDecryptor = encryptionService.createFieldDecryptor.bind(encryptionService)
+    let phase1SyncCalls = 0
+    const createFieldDecryptorSpy = jest.spyOn(encryptionService, 'createFieldDecryptor').mockImplementation(
+      async (...args) => {
+        const decryptor = await origCreateFieldDecryptor(...args)
+        return {
+          decrypt: (payload: Record<string, unknown>) => {
+            phase1SyncCalls += 1
+            return decryptor.decrypt(payload)
+          },
+        }
+      },
+    )
+    const protoDecryptSpy = jest.spyOn(TenantDataEncryptionService.prototype, 'decryptEntityPayload')
+    try {
+      const engine = new BasicQueryEngine(policyEm as any, () => fakeDb as any, () => encryptionService)
+
+      const result = await engine.query<{ id: string; display_name: string }>('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 5 },
+      })
+
+      // Phase 1 creates one field decryptor for the single scope and opens all 40 candidates synchronously
+      // (without calling decryptEntityPayload during phase 1; createFakeKysely returns all 40 rows in phase 2,
+      // so decryptEntityPayload runs once per phase-2 row = 40, never 80).
+      expect(createFieldDecryptorSpy).toHaveBeenCalledTimes(1)
+      expect(createFieldDecryptorSpy).toHaveBeenCalledWith('customers:customer_entity', 't1', 'org1')
+      expect(phase1SyncCalls).toBe(40)
+      expect(protoDecryptSpy).toHaveBeenCalledTimes(40)
+      expect(result.items.map(({ id, display_name }) => ({ id, display_name }))).toEqual([
+        { id: 'id-009', display_name: 'Name 00' },
+        { id: 'id-019', display_name: 'Name 00' },
+        { id: 'id-029', display_name: 'Name 00' },
+        { id: 'id-039', display_name: 'Name 00' },
+        { id: 'id-008', display_name: 'Name 01' },
+      ])
+    } finally {
+      protoDecryptSpy.mockRestore()
+    }
+  })
+
   describe('OM_ENCRYPTED_SORT_MAX_ROWS cap', () => {
     const originalEnv = process.env.OM_ENCRYPTED_SORT_MAX_ROWS
 
