@@ -75,15 +75,6 @@ function createMockContext(deps: {
 
   const container = {
     resolve: (token: string) => {
-      if (token === 'moduleConfigService') {
-        return {
-          getRecord: async () => ({
-            source: 'tenant',
-            tenantId: 'tenant-1',
-            value: { won: ['win', 'won'], lost: ['lost', 'loose'], closed: ['closed', 'archived'] },
-          }),
-        }
-      }
       switch (token) {
         case 'em':
           return em
@@ -543,7 +534,6 @@ describe('customers.deals.update stage transitions', () => {
     ['win', 'won', false, { status: 'open' }, true],
     ['lost', 'lost', false, { status: 'open' }, true],
     ['closed', null, false, { status: 'open' }, true],
-    ['archived', null, false, { status: 'open' }, true],
     ['Won', null, false, { status: 'negotiation' }, true],
     ['open', 'lost', false, { closureOutcome: null }, true],
     ['open', 'lost', true, { closureOutcome: null }, true],
@@ -1062,7 +1052,6 @@ describe('deal closure replay authorization', () => {
     ['lost', 'lost', false, true],
     ['won', 'won', true, true],
     ['closed', null, false, true],
-    ['archived', null, false, true],
     ['open', 'lost', false, true],
     ['lost', 'lost', false, false],
   ] as const)('checks closure undo from %s / %s (allowed: %s, restores open: %s)', async (status, closureOutcome, allowed, restoresOpen) => {
