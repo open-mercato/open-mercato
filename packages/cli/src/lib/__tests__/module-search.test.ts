@@ -251,6 +251,18 @@ describe('module search fixture', () => {
     }
   })
 
+  it('accepts the install command shapes the published catalog uses', () => {
+    const ksef = index.entries.find((entry) => entry.locator === 'npm:@fastwhitecat/integration-ksef-direct') as CatalogEntry
+    for (const cli of [
+      'yarn add @open-mercato/storage-s3@0.10.1 && echo OM_ENABLE_STORAGE_S3=true >> .env && yarn generate',
+      'yarn add pg-boss@^12 && yarn mercato module add @fullstackhouse/open-mercato-durable-work@0.6.0 --allow-third-party',
+      'npx create-mercato-module install owner/repo --ref 1bf9ada1b3e3bb9022b07684252b5aeaf23191b1',
+    ]) {
+      const entries = index.entries.map((entry) => (entry === ksef ? { ...entry, install: { ...entry.install, cli } } : entry))
+      expect(parseCatalogIndex({ ...index, entries })).not.toBeNull()
+    }
+  })
+
   it('AC-2: rejects a built-in index whose enable command or module id carries shell metacharacters', () => {
     const core = builtIn.modules[0] as BuiltInModule
     for (const change of [{ install: 'yarn mercato module enable x; id' }, { id: 'currencies$(id)' }]) {
