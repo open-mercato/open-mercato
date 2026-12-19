@@ -1,0 +1,162 @@
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
+import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { conflict, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isRecord } from '@open-mercato/shared/lib/utils'
+import type { RbacService } from '../../auth/services/rbacService'
+import type { BusinessRule, RuleSet, RuleSetMember } from '../data/entities'
+import { invalidateBusinessRuleDiscoveryCache, resolveBusinessRuleDiscoveryCache } from '../lib/rule-engine'
+
+type Entity = 'rule' | 'rule_set' | 'rule_set_member'
+type Snapshot = Record<string, unknown> & { id: string }
+type Change = { id: string }
+type History = UndoPayload<Snapshot> & { updatedAt?: string }
+
+type Write = (state: WriteContext, input: Record<string, unknown>, restoreId?: string) => Promise<Change>
+type Reverse = (state: WriteContext, saved: Snapshot) => Promise<unknown>
+
+const history = new WeakMap<Change, History>()
+
+function scopeFor(ctx: CommandRuntimeContext) {
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = ctx.auth?.orgId
+  if (!tenantId || !organizationId || !ctx.auth?.sub) throw forbidden()
+  return { tenantId, organizationId }
+}
+
+async function writeContext(ctx: CommandRuntimeContext) {
+  const scope = scopeFor(ctx)
+  const { t } = await resolveTranslations()
+  const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
+  const lock = ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined
+  return { ctx, em, scope, lock, t, actor: ctx.auth!.sub }
+}
+
+export type WriteContext = Awaited<ReturnType<typeof writeContext>> & {
+  saved?: ReturnType<typeof readHistory>
+}
+
+function readHistory(log: CommandUndoLogEntry, t: Awaited<ReturnType<typeof resolveTranslations>>['t']) {
+  const payload = extractUndoPayload<History>(log, {
+    datePaths: ['before.effectiveFrom', 'before.effectiveTo'],
+  })
+  const saved = payload?.before ?? payload?.after
+  if (!saved || saved.id !== log.resourceId) throw conflict(t('business_rules.errors.undoConflict'))
+  return { snapshot: saved, updatedAt: payload?.updatedAt }
+}
+
+export function writeHandlers(
+  entity: Entity,
+  action: 'create' | 'update' | 'delete' | 'add' | 'remove',
+  write: Write,
+  reverse: Reverse,
+): Omit<CommandHandler<unknown, Change>, 'id'> {
+  const resourceKind = `business_rules.${entity}`
+  const create = action === 'create' || action === 'add'
+  return {
+    atomicWrite: true,
+    atomicReplay: true,
+    isUndoable: true,
+    async execute(input, ctx) {
+      if (!isRecord(input)) throw forbidden()
+      const state = await writeContext(ctx)
+      await ctx.beforeTransactionalWrite?.(state.em, input)
+      return write(state, input)
+    },
+    async buildLog({ ctx, result }) {
+      const undo = history.get(result)
+      if (!undo) throw new Error('[internal] Missing business rule write history')
+      const { t } = await resolveTranslations()
+      return {
+        ...scopeFor(ctx),
+        actionLabel: t(`business_rules.commands.${entity}.${action}`),
+        resourceKind,
+        resourceId: result.id,
+        payload: { undo },
+        ...(create ? { redoInput: { id: result.id } } : {}),
+      }
+    },
+    async authorizeReplay({ ctx, logEntry }) {
+      const scope = scopeFor(ctx)
+      if (scope.tenantId !== logEntry.tenantId || scope.organizationId !== logEntry.organizationId) throw forbidden()
+      const feature = entity === 'rule' ? 'business_rules.manage' : 'business_rules.manage_sets'
+      const rbac = ctx.container.resolve<RbacService>('rbacService')
+      if (!await rbac.userHasAllFeatures(ctx.auth!.sub, [feature], scope)) throw forbidden()
+    },
+    async undo({ ctx, logEntry }) {
+      const state = await writeContext(ctx)
+      const saved = readHistory(logEntry, state.t)
+      await reverse({ ...state, saved }, saved.snapshot)
+    },
+    async redo({ ctx, input, logEntry }) {
+      const state = await writeContext(ctx)
+      const { snapshot: saved } = readHistory(logEntry, state.t)
+      if (!isRecord(input)) throw forbidden()
+      if (!create && (input.memberId ?? input.id) !== saved.id) throw forbidden()
+      if (!create && entity === 'rule_set_member' && input.ruleSetId !== saved.ruleSetId) throw forbidden()
+      return create ? write(state, saved, saved.id) : write(state, input)
+    },
+  }
+}
+
+export async function checkVersion(state: WriteContext, entity: 'rule' | 'rule_set', record: BusinessRule | RuleSet) {
+  if (state.saved?.updatedAt && record.updatedAt?.toISOString() !== state.saved.updatedAt) {
+    throw conflict(state.t('business_rules.errors.undoConflict'))
+  }
+  await enforceCommandOptimisticLockWithGuards(state.ctx.container, {
+    resourceKind: entity === 'rule' ? 'business_rules.rule' : 'business_rules.ruleSet',
+    resourceId: record.id,
+    current: record.updatedAt ?? null,
+    request: state.ctx.request,
+  })
+}
+
+export function previousFields(record: BusinessRule | RuleSet, patch: Record<string, unknown>): Snapshot {
+  const before: Snapshot = { id: record.id }
+  for (const key of Object.keys(patch)) {
+    if (key !== 'id') before[key] = Reflect.get(record, key) ?? null
+  }
+  return before
+}
+
+export async function finishWrite(
+  state: WriteContext,
+  entity: Entity,
+  action: 'created' | 'updated' | 'deleted',
+  record: BusinessRule | RuleSet | RuleSetMember,
+  snapshot: Snapshot = { id: record.id },
+): Promise<Change> {
+  const { ctx, em, scope, actor } = state
+  const id = record.id
+  const entityType = entity === 'rule' ? 'business_rules:business_rule' : `business_rules:${entity}`
+  const emit = state.saved ? emitCrudUndoSideEffects : emitCrudSideEffects
+  const notify = async () => {
+    await emit({
+      dataEngine: ctx.container.resolve<DataEngine>('dataEngine'),
+      action, entity: record, identifiers: { ...scope, id },
+      actorUserId: actor, syncOrigin: ctx.syncOrigin,
+      events: { module: 'business_rules', entity, persistent: true },
+      indexer: { entityType, cacheAliases: [`business_rules.${entity}`] },
+    })
+    if (entity === 'rule') {
+      const cache = resolveBusinessRuleDiscoveryCache(ctx.container.resolve)
+      await invalidateBusinessRuleDiscoveryCache(cache, scope.tenantId, scope.organizationId)
+    }
+  }
+  if (ctx.transactionalEm) await deferAfterTransactionCommit(em, notify)
+  else await notify()
+  const result = { id }
+  if (!state.saved) {
+    history.set(result, {
+      ...(action === 'created' ? { after: snapshot } : { before: snapshot }),
+      ...('updatedAt' in record ? { updatedAt: record.updatedAt.toISOString() } : {}),
+    })
+  }
+  return result
+}
