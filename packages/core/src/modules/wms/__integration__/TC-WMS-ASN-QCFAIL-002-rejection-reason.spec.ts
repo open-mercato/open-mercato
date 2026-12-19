@@ -2,11 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
+  createProductFixture,
+  createVariantFixture,
+  deleteCatalogProductIfExists,
+} from '@open-mercato/core/helpers/integration/catalogFixtures'
+import {
   deleteGeneralEntityIfExists,
   expectId,
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createCrudFixture } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog'],
@@ -22,18 +28,6 @@ type ReceivingLineListResponse = {
     qc_status?: string | null
     rejection_reason?: string | null
   }>
-}
-
-async function createFixture(
-  request: Parameters<typeof apiRequest>[0],
-  token: string,
-  path: string,
-  data: Record<string, unknown>,
-): Promise<string> {
-  const response = await apiRequest(request, 'POST', path, { token, data })
-  expect(response.ok(), `Failed POST ${path}: ${response.status()}`).toBeTruthy()
-  const body = await readJsonSafe<{ id?: string }>(response)
-  return expectId(body?.id, `Missing id from POST ${path}`)
 }
 
 async function fetchReceivingLine(
@@ -74,20 +68,16 @@ test.describe('TC-WMS-ASN-QCFAIL-002: QC-fail receipt requires a rejection reaso
     let asnId: string | null = null
 
     try {
-      productId = await createFixture(request, adminToken, '/api/catalog/products', {
+      productId = await createProductFixture(request, adminToken, {
         title: `TC-WMS-ASN-QCFAIL-002 ${suffix}`,
         sku: `QCR-${suffix}`,
-        description:
-          'Long enough description for SEO checks in QA automation flows. This text keeps the create validation satisfied.',
       })
-      variantId = await createFixture(request, adminToken, '/api/catalog/variants', {
+      variantId = await createVariantFixture(request, adminToken, {
         productId,
         name: `TC-WMS-ASN-QCFAIL-002 Variant ${suffix}`,
         sku: `QCRV-${suffix}`,
-        isDefault: false,
-        isActive: true,
       })
-      warehouseId = await createFixture(request, adminToken, '/api/wms/warehouses', {
+      warehouseId = await createCrudFixture(request, adminToken, '/api/wms/warehouses', {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         name: `TC-WMS-ASN-QCFAIL-002 WH ${suffix}`,
@@ -149,7 +139,7 @@ test.describe('TC-WMS-ASN-QCFAIL-002: QC-fail receipt requires a rejection reaso
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/asns', asnId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/catalog/variants', variantId)
-      await deleteGeneralEntityIfExists(request, adminToken, '/api/catalog/products', productId)
+      await deleteCatalogProductIfExists(request, adminToken, productId)
     }
   })
 })
