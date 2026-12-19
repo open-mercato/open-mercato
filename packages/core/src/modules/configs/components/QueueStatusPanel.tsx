@@ -236,7 +236,7 @@ function QueueCard({
   return (
     <article className="flex min-w-0 flex-col gap-4 rounded-lg border bg-card p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 flex-1 space-y-1">
           <h3 className="break-words text-base font-semibold">{entry.queue}</h3>
           <p className="break-words text-xs text-muted-foreground">
             {t('configs.queuesStatus.strategy', 'Strategy: {{strategy}}', { strategy: entry.strategy })}
@@ -245,7 +245,7 @@ function QueueCard({
               : ''}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <StatusBadge variant={FIDELITY_BADGE_VARIANTS[entry.fidelity]}>
             {entry.fidelity === 'partial'
               ? t('configs.queuesStatus.fidelity.partial', 'Partial (approximate)')
@@ -270,7 +270,7 @@ function QueueCard({
         />
       ) : (
         <>
-          <div className="flex flex-wrap gap-3">
+          <div className="flex flex-wrap gap-2">
             {([
               ['waiting', entry.counts.waiting, 'neutral'],
               ['active', entry.counts.active, 'info'],
@@ -278,7 +278,7 @@ function QueueCard({
               ['failed', entry.counts.failed, 'error'],
               ...(entry.counts.delayed !== undefined ? [['delayed', entry.counts.delayed, 'neutral']] as const : []),
             ] as const).map(([key, value, variant]) => (
-              <div key={key} className="flex min-w-fit max-w-full flex-1 flex-col items-start gap-1 rounded border bg-background p-2">
+              <div key={key} className="flex min-w-fit max-w-full flex-col items-start gap-1 rounded border bg-background p-2">
                 <StatusBadge variant={variant} className="h-auto min-h-6 max-w-full whitespace-normal break-words py-0.5 leading-tight">
                   {t(`configs.queuesStatus.counts.${key}`, key)}
                 </StatusBadge>
@@ -544,11 +544,11 @@ export function QueueStatusPanel() {
 
       <form className="flex flex-wrap items-end gap-3" onSubmit={handleApplyFilters}>
         <div className="space-y-1">
-          <label className="text-xs font-medium text-muted-foreground" htmlFor="queue-status-queue-filter">
+          <label className="block text-xs font-medium text-muted-foreground" htmlFor="queue-status-queue-filter">
             {t('configs.queuesStatus.filter.queue', 'Queue')}
           </label>
           <Select value={queueFilter || '__all__'} onValueChange={(value) => setQueueFilter(value === '__all__' ? '' : value)}>
-            <SelectTrigger id="queue-status-queue-filter" className="w-48">
+            <SelectTrigger id="queue-status-queue-filter" className="w-48 max-w-full">
               <SelectValue placeholder={t('configs.queuesStatus.filter.allQueues', 'All queues')} />
             </SelectTrigger>
             <SelectContent>
@@ -560,7 +560,7 @@ export function QueueStatusPanel() {
           </Select>
         </div>
         <div className="space-y-1">
-          <label className="text-xs font-medium text-muted-foreground" htmlFor="queue-status-type-filter">
+          <label className="block text-xs font-medium text-muted-foreground" htmlFor="queue-status-type-filter">
             {t('configs.queuesStatus.filter.type', 'Job type')}
           </label>
           <Input
@@ -568,7 +568,7 @@ export function QueueStatusPanel() {
             value={typeFilter}
             onChange={(event) => setTypeFilter(event.target.value)}
             placeholder={t('configs.queuesStatus.filter.typePlaceholder', 'Any')}
-            className="w-48"
+            className="w-48 max-w-full"
           />
         </div>
         <Button type="submit" variant="outline">{t('configs.queuesStatus.filter.apply', 'Apply')}</Button>

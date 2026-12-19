@@ -147,9 +147,12 @@ describe('QueueStatusPanel', () => {
 
       const tile = completed.parentElement!
       expect(tile.className).toContain('min-w-fit')
+      expect(tile.className).not.toContain('flex-1')
       expect(tile.parentElement!.className).toContain('flex-wrap')
       expect(tile.parentElement!.className).not.toContain('sm:grid-cols-5')
       expect(completed.closest('article')!.className).toContain('min-w-0')
+      expect(screen.getByText('Queue').className).toContain('block')
+      expect(screen.getByText('Job type').className).toContain('block')
     } finally {
       i18n.useT = origUseT
     }
