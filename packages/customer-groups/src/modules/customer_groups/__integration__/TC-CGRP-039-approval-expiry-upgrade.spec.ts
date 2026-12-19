@@ -8,7 +8,7 @@ import { CUSTOMER_GROUPS_EXPIRE_APPROVALS_QUEUE } from '../lib/queues'
 import { createTenantFixture, deleteTenantIfExists } from './helpers'
 
 export const integrationMeta = {
-  dependsOnModules: ['customer_groups', 'directory', 'scheduler', 'upgrade_actions'],
+  dependsOnModules: ['configs', 'customer_groups', 'directory', 'scheduler', 'upgrade_actions'],
 }
 
 const ACTION_ID = 'customer_groups.register-approval-expiry-schedule'
@@ -16,9 +16,15 @@ const ACTIONS_PATH = '/api/upgrade_actions/actions'
 
 test('TC-CGRP-039: an existing tenant gets one approval expiry schedule across organization upgrades', async ({ request }) => {
   const token = await getAuthToken(request, 'superadmin')
+  const inventory = await apiRequest(request, 'GET', '/api/configs/modules', { token })
+  expect(inventory.status()).toBe(200)
+  const modules = (await readJsonSafe<{ modules: { id: string }[] }>(inventory))?.modules
+  expect(Array.isArray(modules)).toBe(true)
+  test.skip(!modules?.some(({ id }) => id === 'upgrade_actions'), 'Requires the opt-in upgrade_actions module.')
+
   const probe = await apiRequest(request, 'POST', ACTIONS_PATH, { token, data: { actionId: '' } })
-  expect([400, 403]).toContain(probe.status())
   test.skip(probe.status() === 403, 'Requires the app server to run with UPGRADE_ACTIONS_ENABLED=true.')
+  expect(probe.status()).toBe(400)
 
   const tenantId = await createTenantFixture(request, token, `Approval expiry upgrade ${randomUUID()}`)
   const organizationIds: string[] = []
