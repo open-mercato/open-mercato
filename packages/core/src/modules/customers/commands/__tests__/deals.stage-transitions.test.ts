@@ -75,8 +75,6 @@ function createMockContext(deps: {
 
   const container = {
     resolve: (token: string) => {
-<<<<<<< HEAD
-=======
       if (token === 'moduleConfigService') {
         return {
           getRecord: async () => ({
@@ -86,7 +84,6 @@ function createMockContext(deps: {
           }),
         }
       }
->>>>>>> 0186e2a64d (fix(customers): bundle 6 CRM authorization, calendar, composer, and conflict-label fixes (#12982))
       switch (token) {
         case 'em':
           return em

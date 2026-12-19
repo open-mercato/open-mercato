@@ -1012,10 +1012,6 @@ const updateDealCommand = {
             await ctx.beforeTransactionalWrite?.(em, reopen)
           }
 
-<<<<<<< HEAD
-          requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
-=======
->>>>>>> 0186e2a64d (fix(customers): bundle 6 CRM authorization, calendar, composer, and conflict-label fixes (#12982))
           const requestedPipelineId = reopen
             ? reopenPipelineId
             : parsed.pipelineId !== undefined ? parsed.pipelineId ?? null : record.pipelineId ?? null
