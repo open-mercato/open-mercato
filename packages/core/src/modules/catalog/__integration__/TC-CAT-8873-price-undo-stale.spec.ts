@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
@@ -59,7 +60,7 @@ test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => 
   })
 
   test('refuses create-price undo with 409 after the variant create undo removed the price', async ({ request }) => {
-    const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
+    const stamp = randomUUID().replaceAll('-', '').slice(0, 12)
     let token: string | null = null
     let productId: string | null = null
     let priceKindId: string | null = null
@@ -116,7 +117,7 @@ test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => 
   })
 
   test('refuses update-price undo with 409 after a later edit or deletion', async ({ request }) => {
-    const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
+    const stamp = randomUUID().replaceAll('-', '').slice(0, 12)
     let actorAToken: string | null = null
     let actorBToken: string | null = null
     let productId: string | null = null

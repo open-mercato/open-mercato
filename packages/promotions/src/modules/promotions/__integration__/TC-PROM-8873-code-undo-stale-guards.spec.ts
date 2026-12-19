@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures';
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { expectOperation, skipIfUndoTestsDisabled, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness';
 import {
   CODES_PATH,
@@ -12,7 +12,7 @@ import {
   deleteCodeIfExists,
   uniqueStamp,
 } from './helpers';
-import { readCodeRow } from './helpers/db';
+import { countCodeUsageRowsInDb, readCodeRow } from './helpers/db';
 
 export const integrationMeta = { dependsOnModules: ['promotions', 'audit_logs'] };
 
@@ -56,14 +56,7 @@ test.describe('TC-PROM-8873: promotion code undo stale and usage guards', () => 
 
       const codeRow = await readCodeRow(codeId!);
       expect(codeRow, 'redeemed code row must remain intact').not.toBeNull();
-      const usageCount = await withClient(async (client) => {
-        const res = await client.query<{ count: string }>(
-          'select count(*)::text as count from promotion_code_usages where code_id = $1',
-          [codeId],
-        );
-        return Number(res.rows[0]?.count ?? '0');
-      });
-      expect(usageCount, 'redemption history row must not be wiped').toBe(1);
+      expect(await countCodeUsageRowsInDb(codeId!), 'redemption history row must not be wiped').toBe(1);
 
       // Negative control: an unredeemed code create can still be undone.
       const disposableRes = await apiRequest(request, 'POST', CODES_PATH, {
@@ -91,6 +84,7 @@ test.describe('TC-PROM-8873: promotion code undo stale and usage guards', () => 
   test('refuses update undo after a later deactivation and per-customer limit change', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin');
     const superadminToken = await getAuthToken(request, 'superadmin');
+    const { organizationId } = getTokenContext(adminToken);
     const stamp = uniqueStamp();
     const originalName = `QA PROM 8873 ${stamp}`;
     const renamedName = `${originalName} renamed`;
@@ -115,8 +109,9 @@ test.describe('TC-PROM-8873: promotion code undo stale and usage guards', () => 
       expect(renameRes.status(), 'first PUT should succeed').toBe(200);
       const renameOp = expectOperation(renameRes, 'promotions code rename');
 
-      const deactivateRes = await apiRequest(request, 'PUT', CODES_PATH, {
+      const deactivateRes = await apiRequestWithSelectedOrg(request, 'PUT', CODES_PATH, {
         token: superadminToken,
+        selectedOrgId: organizationId,
         data: { id: codeId, active: false, usagePerCustomer: 1 },
       });
       expect(deactivateRes.status(), 'second PUT deactivating code should succeed').toBe(200);

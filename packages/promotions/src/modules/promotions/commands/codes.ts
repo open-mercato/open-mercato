@@ -373,8 +373,7 @@ const createCodeCommand: CommandHandler<PromotionCodeCreateInput, { codeId: stri
             { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
             { lockMode: LockMode.PESSIMISTIC_WRITE },
           )
-          if (!code) return
-          if (code.deletedAt != null) await throwCodeUndoError('undoStale')
+          if (!code || code.deletedAt != null) return throwCodeUndoError('undoStale')
           const existingUsage = await em.findOne(CodeUsage, {
             codeId: code.id,
             tenantId: code.tenantId,
@@ -382,7 +381,8 @@ const createCodeCommand: CommandHandler<PromotionCodeCreateInput, { codeId: stri
           })
           // `promotion_code_usages.code_id` carries `ON DELETE CASCADE`, so hard-removing a
           // redeemed code would wipe its redemption trail (including reverted uses).
-          if (code.used > 0 || existingUsage) await throwCodeUndoError('undoHasUsage')
+          if (code.used > 0 || existingUsage) return throwCodeUndoError('undoHasUsage')
+          if (isCodeUpdateUndoStale(code, after)) return throwCodeUndoError('undoStale')
         },
         () => {
           if (!code) return

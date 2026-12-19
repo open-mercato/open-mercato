@@ -402,6 +402,62 @@ describe('promotions.code.create command', () => {
     })
     expect(tables.get(Code)?.find((row) => row.id === codeId)).toBeDefined()
   })
+
+  it('undo refuses with 409 when the created code was edited or deactivated before undo', async () => {
+    const { em, tables } = createFakeEm()
+    const { codeId, dataEngine, undo } = await runLoggedCreate(em, {
+      name: 'Edited code',
+      type: 'static',
+      code: 'EDIT10',
+      usage: 'unlimited',
+      active: true,
+    })
+    const code = tables.get(Code)!.find((row) => row.id === codeId)!
+    code.active = false
+    code.usagePerCustomer = 1
+    dataEngine.markOrmEntityChange.mockClear()
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+    expect(tables.get(Code)?.find((row) => row.id === codeId)).toBeDefined()
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it('undo removes an untouched dynamic code even after vouchers were generated', async () => {
+    const { em, tables } = createFakeEm()
+    const { codeId, undo } = await runLoggedCreate(em, {
+      name: 'Generated pool',
+      type: 'dynamic',
+      amount: 10,
+      length: 8,
+      usage: 'single',
+      active: true,
+    })
+    const code = tables.get(Code)!.find((row) => row.id === codeId)!
+    code.generated = 10
+
+    await undo()
+    expect(tables.get(Code)?.find((row) => row.id === codeId)).toBeUndefined()
+  })
+
+  it('undo refuses with 409 when the created code row is already missing', async () => {
+    const { em, tables } = createFakeEm()
+    const { codeId, undo } = await runLoggedCreate(em, {
+      name: 'Missing code',
+      type: 'static',
+      code: 'MISS10',
+      usage: 'unlimited',
+      active: true,
+    })
+    tables.set(Code, (tables.get(Code) ?? []).filter((row) => row.id !== codeId))
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+  })
 })
 
 describe('promotions.code.update command', () => {
