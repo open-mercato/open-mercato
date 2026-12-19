@@ -450,28 +450,6 @@ describe('resolveEmailThreadMembership', () => {
       expect(window.map((entry) => entry.messageId)).toEqual(thread.messages.slice(0, 12).map((message) => message.id))
       expect(window[0].linkId).toBe('link-001')
     })
-
-    it('batch the interaction lookup at 500 link ids for a message with thousands of recipients', async () => {
-      const recipientLinks: LinkRow[] = Array.from({ length: 1200 }, (_unused, index) => ({
-        id: `link-${String(index + 1).padStart(4, '0')}`,
-        messageId: 'message-001',
-      }))
-      const recipientInteractions: InteractionRow[] = [
-        { id: 'interaction-0900', externalMessageId: 'link-0900', occurredAt: null, authorUserId: 'user-ada' },
-        { id: 'interaction-0007', externalMessageId: 'link-0007', occurredAt: null, authorUserId: 'user-ada' },
-      ]
-      mockReads({ links: recipientLinks, interactions: recipientInteractions })
-      const { options, filterReadableInteractionIds } = buildOptions({ threadReader: buildReader(messages).reader })
-
-      const membership = await resolveEmailThreadMembership(em, options)
-
-      expect(readsOf(CustomerInteraction).map((read) => inList(read.where, 'externalMessageId')?.length)).toEqual([
-        500, 500, 200,
-      ])
-      expect(filterReadableInteractionIds).toHaveBeenCalledTimes(1)
-      expect(filterReadableInteractionIds).toHaveBeenCalledWith(['interaction-0007', 'interaction-0900'])
-      expect(membership.ok && membership.window.map((entry) => entry.linkId)).toEqual(['link-0007'])
-    })
   })
 
   describe('record-level read guard', () => {
@@ -629,19 +607,6 @@ describe('resolveEmailThreadMembership', () => {
       ])
     })
 
-    it('answers too_large instead of reading an unbounded number of links for one chunk of the thread', async () => {
-      const thread = buildThread(3)
-      const extraLinks = Array.from({ length: 2001 }, (_unused, index) => ({
-        id: `bulk-link-${index}`,
-        messageId: thread.messages[0].id,
-      }))
-      mockReads({ links: [...thread.links, ...extraLinks], interactions: thread.interactions })
-      const { options } = buildOptions({ threadReader: buildReader(thread.messages).reader })
-
-      await expect(resolveEmailThreadMembership(em, options)).resolves.toEqual({ ok: false, reason: 'too_large' })
-      expect(readsOf(CustomerInteraction)).toHaveLength(0)
-    })
-
     it('requests id projections only, so no email content is decrypted on the cache-hit path', async () => {
       const thread = buildThread(60)
       const interactions = thread.interactions.filter((_interaction, index) => index % 10 === 0)
@@ -653,7 +618,7 @@ describe('resolveEmailThreadMembership', () => {
       expect(linkReads).toHaveLength(2)
       expect(interactionReads).toHaveLength(2)
       for (const read of linkReads) {
-        expect(read.options).toEqual({ fields: ['id', 'messageId'], limit: 2001, disableIdentityMap: true })
+        expect(read.options).toEqual({ fields: ['id', 'messageId'], disableIdentityMap: true })
       }
       for (const read of interactionReads) {
         expect(read.options).toEqual({

@@ -88,6 +88,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/customers/__integration__/TC-CRM-8989-root-workload.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-001.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-002.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-003.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-004.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-005.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-006.spec.ts': 90_000,

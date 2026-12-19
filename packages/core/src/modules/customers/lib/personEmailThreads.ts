@@ -521,8 +521,6 @@ export async function isMessageOnPersonEmailHistory(
 
 const THREAD_READER_LIMIT = 200
 const THREAD_MESSAGE_CHUNK = 50
-const THREAD_LINK_BATCH = 500
-const THREAD_LINK_SCAN_CAP = 2000
 
 /** Structural view of the messages-owned `messageThreadReader` DI port. */
 export type EmailThreadMessageReader = {
@@ -543,7 +541,7 @@ export type EmailThreadWindowEntry = {
 
 export type EmailThreadMembership =
   | { ok: true; threadKey: string; window: EmailThreadWindowEntry[] }
-  | { ok: false; reason: 'unavailable' | 'not_found' | 'too_large' }
+  | { ok: false; reason: 'unavailable' | 'not_found' }
 
 export type ResolveEmailThreadMembershipOptions = {
   /** The clicked email interaction. Its own readability is the caller's check. */
@@ -620,10 +618,9 @@ export async function resolveEmailThreadMembership(
       em,
       'MessageChannelLink' as never,
       { messageId: { $in: messages.map((message) => message.id) }, tenantId, organizationId } as never,
-      { fields: ['id', 'messageId'], limit: THREAD_LINK_SCAN_CAP + 1, disableIdentityMap: true } as never,
+      { fields: ['id', 'messageId'], disableIdentityMap: true } as never,
       dscope,
     )) as JsonRecord[]
-    if (links.length > THREAD_LINK_SCAN_CAP) return { ok: false, reason: 'too_large' }
     const messageIdByLinkId = new Map<string, string>()
     for (const link of links) {
       if (typeof link.id === 'string' && typeof link.messageId === 'string') {
@@ -631,26 +628,25 @@ export async function resolveEmailThreadMembership(
       }
     }
 
-    const interactions: Array<Pick<CustomerInteraction, 'id' | 'externalMessageId' | 'occurredAt' | 'authorUserId'>> = []
-    for (const linkIds of chunk(Array.from(messageIdByLinkId.keys()), THREAD_LINK_BATCH)) {
-      const interactionWhere: JsonRecord = {
-        entity: opts.anchor.entityId,
-        interactionType: 'email',
-        deletedAt: null,
-        tenantId,
-        organizationId,
-        externalMessageId: { $in: linkIds },
-      }
-      Object.assign(interactionWhere, visibility)
-      const rows = await findWithDecryption(
+    if (messageIdByLinkId.size === 0) continue
+
+    const interactionWhere: JsonRecord = {
+      entity: opts.anchor.entityId,
+      interactionType: 'email',
+      deletedAt: null,
+      tenantId,
+      organizationId,
+      externalMessageId: { $in: Array.from(messageIdByLinkId.keys()) },
+    }
+    Object.assign(interactionWhere, visibility)
+    const interactions: Array<Pick<CustomerInteraction, 'id' | 'externalMessageId' | 'occurredAt' | 'authorUserId'>> =
+      await findWithDecryption(
         em,
         CustomerInteraction,
         interactionWhere as never,
         { fields: ['id', 'externalMessageId', 'occurredAt', 'authorUserId'], disableIdentityMap: true } as never,
         dscope,
       )
-      interactions.push(...rows)
-    }
     if (interactions.length === 0) continue
 
     const readableIds = new Set(

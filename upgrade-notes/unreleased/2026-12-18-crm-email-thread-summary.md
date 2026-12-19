@@ -40,5 +40,6 @@ generated again on demand. The erasure preview lists the class `customers.email_
 and the erased row count is shown in the per-table breakdown. A person's subject export includes that
 person's stored summaries (`email_thread_summaries`).
 
-**Rate limit.** Generation is limited per user and tenant (default 10 per minute). Tune it with
-`RATE_LIMIT_CRM_EMAIL_SUMMARY_POINTS` and `RATE_LIMIT_CRM_EMAIL_SUMMARY_DURATION`.
+**Rate limit.** Generation is limited per user within a tenant (default 10 per minute for each user;
+there is no tenant-wide ceiling). Tune it with `RATE_LIMIT_CRM_EMAIL_SUMMARY_POINTS` and
+`RATE_LIMIT_CRM_EMAIL_SUMMARY_DURATION`.

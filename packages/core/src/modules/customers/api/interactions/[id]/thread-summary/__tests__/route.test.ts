@@ -609,18 +609,6 @@ describe('POST /api/customers/interactions/[id]/thread-summary — organization 
 })
 
 describe('POST /api/customers/interactions/[id]/thread-summary — thread membership', () => {
-  it('answers failed when the thread has too many links to resolve its membership', async () => {
-    mockResolveEmailThreadMembership.mockResolvedValue({ ok: false, reason: 'too_large' })
-
-    const { status, body } = await callRoute()
-
-    expect(status).toBe(200)
-    expect(body).toEqual({ ok: false, reason: 'failed' })
-    expect(mockLoggerInfo).toHaveBeenCalledWith(expect.any(String), { reason: 'too_large', interactionId: INTERACTION_ID })
-    expect(harness.findSummary).not.toHaveBeenCalled()
-    expectNoGeneration()
-  })
-
   it('answers unavailable when the messages thread reader is not registered', async () => {
     harness = buildHarness({ withThreadReader: false })
     mockResolveEmailThreadMembership.mockImplementation(

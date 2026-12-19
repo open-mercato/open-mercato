@@ -207,7 +207,7 @@ describe('useEmailThreadSummary', () => {
     })
   })
 
-  it.each([400, 500, 502, 503])('maps a thrown %i response to the failed reason and reports it', async (status) => {
+  it.each([400, 405, 408, 413, 500, 502, 503])('maps a thrown %i response to the failed reason and reports it', async (status) => {
     const error = httpError(status)
     apiCallOrThrowMock.mockRejectedValue(error)
     const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
@@ -271,9 +271,83 @@ describe('useEmailThreadSummary', () => {
       component: 'useEmailThreadSummary',
       interactionId: INTERACTION_ID,
       payloadType: 'object',
+      keyCount: 3,
       keys: ['ok', 'sentiment', 'summary'],
       okType: 'string',
     })
+    expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), {
+      module: 'customers',
+      code: 'customers.email_thread_summary_malformed_response',
+      attributes: {
+        interactionId: INTERACTION_ID,
+        payloadType: 'object',
+        keyCount: 3,
+        keys: 'ok,sentiment,summary',
+        okType: 'string',
+      },
+    })
+  })
+
+  it('bounds the number and length of the key names reported for a malformed body', async () => {
+    const longKey = 'a'.repeat(200)
+    const payload: Record<string, unknown> = {}
+    for (let index = 48; index >= 0; index -= 1) {
+      payload[`field_${String(index).padStart(2, '0')}`] = index
+    }
+    payload[longKey] = 'secret text'
+    resolveApiWith(payload)
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    const expectedKeys = [
+      'a'.repeat(32),
+      'field_00',
+      'field_01',
+      'field_02',
+      'field_03',
+      'field_04',
+      'field_05',
+      'field_06',
+      'field_07',
+      'field_08',
+    ]
+    expect(loggerWarnMock).toHaveBeenCalledWith('Email thread summary response was malformed', {
+      component: 'useEmailThreadSummary',
+      interactionId: INTERACTION_ID,
+      payloadType: 'object',
+      keyCount: 50,
+      keys: expectedKeys,
+      okType: 'undefined',
+    })
+    expect(reportErrorMock).toHaveBeenCalledTimes(1)
+    expect(reportErrorMock.mock.calls[0][1]).toEqual({
+      module: 'customers',
+      code: 'customers.email_thread_summary_malformed_response',
+      attributes: {
+        interactionId: INTERACTION_ID,
+        payloadType: 'object',
+        keyCount: 50,
+        keys: expectedKeys.join(','),
+        okType: 'undefined',
+      },
+    })
+    const serialized = JSON.stringify([reportErrorMock.mock.calls, loggerWarnMock.mock.calls])
+    expect(serialized).not.toContain('a'.repeat(33))
+    expect(serialized).not.toContain('field_09')
+    expect(serialized).not.toContain('secret text')
+  })
+
+  it('cuts a reported key name on a whole character', async () => {
+    const keyWithEmoji = `${'a'.repeat(31)}😀tail`
+    resolveApiWith({ [keyWithEmoji]: 1 })
+    const { result } = renderHook(() => useEmailThreadSummary(INTERACTION_ID))
+
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.refusal).toBe('failed'))
+
+    expect(loggerWarnMock.mock.calls[0][1]).toMatchObject({ keys: [`${'a'.repeat(31)}😀`] })
   })
 
   it('does not report a well-formed failed refusal', async () => {

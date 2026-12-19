@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   createOrganizationFixture,
+  createRoleFixture,
   createUserFixture,
   deleteOrganizationIfExists,
   setUserAclVisibility,
@@ -40,6 +41,9 @@ export const integrationMeta = {
 const PREVIEW_PATH = '/api/data_exit/subjects/erasure/preview'
 const ERASURE_PATH = '/api/data_exit/subjects/erasure'
 const ERASURE_QUEUE = 'data-exit-run'
+const TENANTS_PATH = '/api/directory/tenants'
+const USERS_PATH = '/api/auth/users'
+const ROLES_PATH = '/api/auth/roles'
 const TERMINAL_STATUSES = /^(completed|incomplete|failed|cancelled|expired|refused)$/
 const DATA_EXIT_SKIP_REASON =
   'The data_exit enterprise module is not enabled in this environment (GET /api/data_exit/options returned 404)'
@@ -54,7 +58,7 @@ type Scenario = {
   organizationId: string
   ownerToken: string
   session: SummaryCredential
-  superadminToken: string
+  operatorToken: string
   tracker: SummaryFixtureTracker
   harness: SummaryHarness
   runIds: string[]
@@ -72,7 +76,7 @@ function erasureBody(scenario: Scenario, target: ErasureTarget): Record<string, 
 
 async function previewErasure(request: APIRequestContext, scenario: Scenario, target: ErasureTarget): Promise<Preview> {
   const response = await apiRequest(request, 'POST', PREVIEW_PATH, {
-    token: scenario.superadminToken,
+    token: scenario.operatorToken,
     data: erasureBody(scenario, target),
   })
   const body = await readJsonSafe<Preview>(response)
@@ -88,7 +92,7 @@ async function applyErasure(
   preview: Preview,
 ): Promise<void> {
   const response = await apiRequest(request, 'POST', ERASURE_PATH, {
-    token: scenario.superadminToken,
+    token: scenario.operatorToken,
     data: {
       ...erasureBody(scenario, target),
       planHash: preview.planHash,
@@ -105,7 +109,7 @@ async function applyErasure(
     .poll(
       async () => {
         const detail = await apiRequest(request, 'GET', `/api/data_exit/runs/${runId}`, {
-          token: scenario.superadminToken,
+          token: scenario.operatorToken,
         })
         run = (await readJsonSafe<RunDetail>(detail))?.run
         return run?.status ?? 'missing'
@@ -129,13 +133,87 @@ async function deleteErasureRun(runId: string): Promise<void> {
   })
 }
 
-async function deleteSummaryRowsInOrganization(tenantId: string, organizationId: string): Promise<void> {
-  await withClient((client) =>
-    client.query('delete from customer_email_thread_summaries where tenant_id = $1 and organization_id = $2', [
+async function deleteSummaryStateInTenant(tenantId: string): Promise<void> {
+  await withClient(async (client) => {
+    await client.query('delete from customer_email_thread_summaries where tenant_id = $1', [tenantId])
+    await client.query('delete from customer_email_thread_summary_epochs where tenant_id = $1', [tenantId])
+  })
+}
+
+function loginIsolated(email: string, password: string): Promise<string> {
+  return withCredentialIsolatedRequest((loginRequest) => getAuthToken(loginRequest, email, password))
+}
+
+async function createFixtureTenant(request: APIRequestContext, bootstrapToken: string, name: string): Promise<string> {
+  const response = await apiRequest(request, 'POST', TENANTS_PATH, { token: bootstrapToken, data: { name } })
+  const body = await readJsonSafe<{ id?: string }>(response)
+  expect(response.status(), `fixture tenant: ${JSON.stringify(body)}`).toBe(201)
+  return expectId(body?.id, 'the fixture tenant should have an id')
+}
+
+async function createTenantOperator(
+  request: APIRequestContext,
+  bootstrapToken: string,
+  fixture: { tenantId: string; organizationId: string; stamp: string },
+  created: { roleId: string | null; userId: string | null },
+): Promise<string> {
+  const name = `qa-crm-email-sum-006-operator-${fixture.stamp}`
+  created.roleId = await createRoleFixture(request, bootstrapToken, { name, tenantId: fixture.tenantId })
+  const roleAcl = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+    token: bootstrapToken,
+    data: {
+      roleId: created.roleId,
+      tenantId: fixture.tenantId,
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    },
+  })
+  expect(roleAcl.status(), 'the operator role is a superadmin role of the fixture tenant').toBe(200)
+  const email = `${name}@example.com`
+  const password = customerTestPassword()
+  created.userId = await createUserFixture(request, bootstrapToken, {
+    email,
+    password,
+    organizationId: fixture.organizationId,
+    roles: [created.roleId],
+  })
+  const operatorToken = await loginIsolated(email, password)
+  expect(getTokenScope(operatorToken).tenantId, 'the operator belongs to the fixture tenant').toBe(fixture.tenantId)
+  return operatorToken
+}
+
+async function deleteOperatorRecord(
+  request: APIRequestContext,
+  bootstrapToken: string,
+  path: string,
+  id: string | null,
+  label: string,
+): Promise<void> {
+  if (!id) return
+  const response = await apiRequest(request, 'DELETE', `${path}?id=${encodeURIComponent(id)}`, {
+    token: bootstrapToken,
+  })
+  expect(response.status(), `${label} is deleted: ${await response.text()}`).toBe(200)
+}
+
+async function deleteFixtureTenant(
+  request: APIRequestContext,
+  bootstrapToken: string,
+  tenantId: string | null,
+): Promise<void> {
+  if (!tenantId) return
+  const response = await apiRequest(request, 'DELETE', `${TENANTS_PATH}?id=${encodeURIComponent(tenantId)}`, {
+    token: bootstrapToken,
+  })
+  expect(response.status(), 'the fixture tenant is deleted').toBe(200)
+  const deletedAt = await withClient(async (client) => {
+    const result = await client.query<{ deleted_at: Date | null }>('select deleted_at from tenants where id = $1', [
       tenantId,
-      organizationId,
-    ]),
-  )
+    ])
+    return result.rows[0]?.deleted_at ?? null
+  })
+  expect(deletedAt, 'the fixture tenant is marked deleted').not.toBeNull()
 }
 
 async function withErasureScenario(
@@ -145,25 +223,30 @@ async function withErasureScenario(
 ): Promise<void> {
   const adminToken = await getAuthToken(request, 'admin')
   test.skip(!(await isChannelSeedingAvailable(request, adminToken)), SEEDING_SKIP_REASON)
-  const superadminToken = await getAuthToken(request, 'superadmin')
-  const dataExitProbe = await apiRequest(request, 'GET', '/api/data_exit/options', { token: superadminToken })
+  const bootstrapToken = await getAuthToken(request, 'superadmin')
+  const dataExitProbe = await apiRequest(request, 'GET', '/api/data_exit/options', { token: bootstrapToken })
   test.skip(dataExitProbe.status() === 404, DATA_EXIT_SKIP_REASON)
 
-  const { tenantId } = getTokenScope(adminToken)
   const stamp = uniqueSuffix()
-  const tracker = createSummaryFixtureTracker(superadminToken)
+  const tracker = createSummaryFixtureTracker(bootstrapToken)
   const runIds: string[] = []
+  const operator: { roleId: string | null; userId: string | null } = { roleId: null, userId: null }
+  let tenantId: string | null = null
   let organizationId: string | null = null
   let harness: SummaryHarness | null = null
   try {
     harness = await startSummaryHarness()
-    organizationId = await createOrganizationFixture(request, superadminToken, {
+    tenantId = await createFixtureTenant(request, bootstrapToken, `TC-CRM-EMAIL-SUM-006 ${label} ${stamp}`)
+    organizationId = await createOrganizationFixture(request, bootstrapToken, {
       name: `TC-CRM-EMAIL-SUM-006 ${label} ${stamp}`,
       tenantId,
     })
+    const operatorToken = await createTenantOperator(request, bootstrapToken, { tenantId, organizationId, stamp }, operator)
+    tracker.adminToken = operatorToken
+
     const email = `qa-crm-email-sum-006-${label}-${stamp}@acme.com`
     const password = customerTestPassword()
-    const userId = await createUserFixture(request, superadminToken, {
+    const userId = await createUserFixture(request, operatorToken, {
       email,
       password,
       organizationId,
@@ -171,23 +254,25 @@ async function withErasureScenario(
       name: `Summary006${stamp} Owner`,
     })
     tracker.userIds.push(userId)
-    await setUserAclVisibility(request, superadminToken, {
+    await setUserAclVisibility(request, operatorToken, {
       userId,
       organizations: [organizationId],
       features: [...MAILBOX_OWNER_FEATURES, SUMMARIZE_FEATURE],
     })
-    const ownerToken = await getAuthToken(request, email, password)
+    const ownerToken = await loginIsolated(email, password)
     tracker.recordsToken = ownerToken
-    expect(getTokenScope(ownerToken).organizationId, 'the owner works in the dedicated organization').toBe(
+    expect(getTokenScope(ownerToken), 'the owner works in the fixture tenant and organization').toMatchObject({
+      tenantId,
       organizationId,
-    )
+    })
+    expect(await readSummaryEpochInDb(tenantId), 'the fixture tenant starts without erasures').toBe(0)
     await run({
       stamp,
       tenantId,
       organizationId,
       ownerToken,
       session: { kind: 'session-cookie', token: ownerToken },
-      superadminToken,
+      operatorToken,
       tracker,
       harness,
       runIds,
@@ -195,12 +280,24 @@ async function withErasureScenario(
   } finally {
     try {
       for (const runId of runIds) await deleteErasureRun(runId).catch(() => undefined)
-      if (organizationId) await deleteSummaryRowsInOrganization(tenantId, organizationId).catch(() => undefined)
+      if (tenantId) await deleteSummaryStateInTenant(tenantId).catch(() => undefined)
     } finally {
       try {
         await finishSummaryScenario(request, tracker, harness)
       } finally {
-        await deleteOrganizationIfExists(request, superadminToken, organizationId)
+        try {
+          try {
+            await deleteOperatorRecord(request, bootstrapToken, USERS_PATH, operator.userId, 'the operator user')
+          } finally {
+            try {
+              await deleteOperatorRecord(request, bootstrapToken, ROLES_PATH, operator.roleId, 'the operator role')
+            } finally {
+              await deleteOrganizationIfExists(request, bootstrapToken, organizationId)
+            }
+          }
+        } finally {
+          await deleteFixtureTenant(request, bootstrapToken, tenantId)
+        }
       }
     }
   }
@@ -210,8 +307,13 @@ async function withErasureScenario(
  * TC-CRM-EMAIL-SUM-006: a GDPR erasure submitted through the `data_exit` HTTP
  * API purges the stored email summaries of its scope.
  *
- * The scenario runs in an organization of its own, so the org-wide purge cannot
- * touch rows of other tests. The summaries are generated in-process against
+ * The scenario runs in a tenant of its own, created and deleted by the test.
+ * The erasure epoch is one counter per tenant, so in a shared tenant any other
+ * erasure spec would move it under the assertions below, and this erasure would
+ * invalidate the generating calls of other summary specs. Inside the fixture
+ * tenant a temporary superadmin operator creates the mailbox owner and runs the
+ * erasure; the baseline superadmin only creates and removes the tenant, its
+ * organization and the operator. The summaries are generated in-process against
  * the fake model; preview, submit and the run status go over HTTP only.
  *
  * Erasing person A removes every summary row of the organization: the row on

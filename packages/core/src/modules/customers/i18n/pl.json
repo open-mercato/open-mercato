@@ -2159,7 +2159,7 @@
   "customers.emailSummary.errors.empty": "Ten wątek nie zawiera tekstu do podsumowania.",
   "customers.emailSummary.errors.failed": "Nie udało się wygenerować podsumowania. Spróbuj ponownie.",
   "customers.emailSummary.errors.forbidden": "Nie masz uprawnień do generowania podsumowań.",
-  "customers.emailSummary.errors.rateLimited": "Zażądano zbyt wielu podsumowań. Odczekaj minutę i spróbuj ponownie.",
+  "customers.emailSummary.errors.rateLimited": "Wysłano zbyt wiele próśb o podsumowanie. Odczekaj minutę i spróbuj ponownie.",
   "customers.emailSummary.errors.unavailable": "AI nie jest skonfigurowane dla tego obszaru roboczego.",
   "customers.emailSummary.footer": "Podsumowanie AI ostatnich wiadomości: {count}",
   "customers.emailSummary.log.created": "Wygenerowano podsumowanie AI wątku e-mailowego",

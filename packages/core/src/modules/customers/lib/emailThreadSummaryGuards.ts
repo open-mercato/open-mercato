@@ -19,7 +19,7 @@ const RATE_LIMIT_DEFAULTS = { points: 10, duration: 60, keyPrefix: 'crm_email_su
 const SINGLE_FLIGHT_TTL_MS = 45_000
 
 /**
- * Per-user and per-tenant ceiling on summary generation. Fail-open: when the
+ * Ceiling on summary generation for one user within one tenant. Fail-open: when the
  * limiter is not registered or errors, generation proceeds unthrottled.
  * Returns a 429 response when the bucket is exhausted, otherwise null.
  */

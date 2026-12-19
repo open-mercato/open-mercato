@@ -35,7 +35,8 @@ export const integrationMeta = { dependsOnModules: ['communication_channels', 'm
  * viewer, so a viewer-relative label would have something to attach to. The
  * route runs in-process against the fake model: the first call makes exactly
  * one model request whose user message names the staff sender only as
- * "Team member 1", stores one row and no agent run trace; the second call
+ * "Team member 1", without the viewer's name or the address of the mailbox
+ * the reply was sent from, stores one row and no agent run trace; the second call
  * returns the same text with `cached: true` and makes no model request.
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
@@ -103,7 +104,7 @@ test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache h
       expect(userMessage, 'the staff sender is labelled neutrally').toContain('Team member 1')
       expect(userMessage, 'the prompt has no viewer-relative label').not.toMatch(/\bYou\b/)
       expect(userMessage, "the prompt does not name the viewer").not.toContain(viewerName)
-      expect(userMessage, "the prompt does not hold the viewer's email").not.toContain(viewer.email)
+      expect(userMessage, 'the prompt does not hold the staff mailbox address').not.toContain(mailbox.address)
       expect(await countSummaryRowsForEntity(personId), 'one summary row is stored').toBe(1)
 
       const second = await harness.post(inbound.interactionId, { kind: 'session-bearer', token: viewer.token })

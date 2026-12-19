@@ -44,8 +44,9 @@ type EmailThreadSummaryOutcome =
 const FAILED_OUTCOME: EmailThreadSummaryOutcome = { ok: false, reason: 'failed' }
 const RATE_LIMITED_OUTCOME: EmailThreadSummaryOutcome = { ok: false, reason: 'rateLimited' }
 const RATE_LIMITED_STATUS = 429
-const BAD_REQUEST_STATUS = 400
-const SERVER_ERROR_STATUS = 500
+const EXPECTED_REJECTION_STATUSES: ReadonlySet<number> = new Set([401, 403, 404, 409, 422, 423, RATE_LIMITED_STATUS])
+const MAX_REPORTED_KEYS = 10
+const MAX_REPORTED_KEY_LENGTH = 32
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -91,11 +92,26 @@ export function parseEmailThreadSummaryResponse(payload: unknown): EmailThreadSu
   }
 }
 
-function describePayloadShape(payload: unknown): { payloadType: string; keys: string[]; okType: string } {
+type PayloadShape = { payloadType: string; keyCount: number; keys: string[]; okType: string }
+
+function describePayloadShape(payload: unknown): PayloadShape {
   if (!isRecord(payload)) {
-    return { payloadType: payload === null ? 'null' : Array.isArray(payload) ? 'array' : typeof payload, keys: [], okType: 'undefined' }
+    return {
+      payloadType: payload === null ? 'null' : Array.isArray(payload) ? 'array' : typeof payload,
+      keyCount: 0,
+      keys: [],
+      okType: 'undefined',
+    }
   }
-  return { payloadType: 'object', keys: Object.keys(payload).sort(), okType: typeof payload.ok }
+  const allKeys = Object.keys(payload).sort()
+  return {
+    payloadType: 'object',
+    keyCount: allKeys.length,
+    keys: allKeys
+      .slice(0, MAX_REPORTED_KEYS)
+      .map((key) => Array.from(key).slice(0, MAX_REPORTED_KEY_LENGTH).join('')),
+    okType: typeof payload.ok,
+  }
 }
 
 function reportMalformedResponse(interactionId: string, payload: unknown): void {
@@ -108,7 +124,13 @@ function reportMalformedResponse(interactionId: string, payload: unknown): void 
   reportTelemetryError(new Error('[internal] email_thread_summary_malformed_response'), {
     module: 'customers',
     code: 'customers.email_thread_summary_malformed_response',
-    attributes: { interactionId, payloadType: shape.payloadType, keys: shape.keys.join(','), okType: shape.okType },
+    attributes: {
+      interactionId,
+      payloadType: shape.payloadType,
+      keyCount: shape.keyCount,
+      keys: shape.keys.join(','),
+      okType: shape.okType,
+    },
   })
 }
 
@@ -123,7 +145,7 @@ function readErrorCode(error: unknown): string | undefined {
 }
 
 function isExpectedRejection(status: number | undefined): boolean {
-  return status !== undefined && status > BAD_REQUEST_STATUS && status < SERVER_ERROR_STATUS
+  return status !== undefined && EXPECTED_REJECTION_STATUSES.has(status)
 }
 
 function isSummaryRateLimit(error: unknown, status: number | undefined): boolean {
