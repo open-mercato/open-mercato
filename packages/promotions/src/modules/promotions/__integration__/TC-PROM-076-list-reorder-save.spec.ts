@@ -8,12 +8,13 @@ test.describe('TC-PROM-076: promotions list drag-sort and save', () => {
   test('keyboard reorder stays staged and saves alongside settings for the same row', async ({ page, request }) => {
     test.setTimeout(120_000);
     const token = await getAuthToken(request, 'admin');
-    const searchFragment = `QA PROM 076 ${uniqueStamp()}`;
+    const stamp = uniqueStamp();
+    const searchFragment = `QA PROM 076 ${stamp}`;
     const names = [`${searchFragment} A`, `${searchFragment} B`];
     const ids: string[] = [];
 
     const readList = async () => {
-      const params = new URLSearchParams({ search: searchFragment, sortField: 'order', sortDir: 'asc' });
+      const params = new URLSearchParams({ search: stamp, sortField: 'order', sortDir: 'asc' });
       const response = await apiRequest(request, 'GET', `${PROMOTIONS_PATH}?${params}`, { token });
       expect(response.status()).toBe(200);
       const body = await readJsonSafe<{ items: Array<{ id: string; active: boolean; cumulative: boolean }> }>(response);
@@ -27,7 +28,7 @@ test.describe('TC-PROM-076: promotions list drag-sort and save', () => {
 
       await login(page, 'admin');
       const listUrl = (search: string) => `/backend/promotions?${new URLSearchParams({ search })}`;
-      await page.goto(listUrl(names[0]), { waitUntil: 'domcontentloaded' });
+      await page.goto(listUrl(stamp), { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true');
       const cards = page.locator('[data-slot="card-content"]').filter({ hasText: searchFragment });
       await expect(cards).toHaveCount(1);
@@ -36,7 +37,7 @@ test.describe('TC-PROM-076: promotions list drag-sort and save', () => {
 
       const second = await createPromotionFixture(request, token, { name: names[1], order: 9002 });
       ids.push(second.id);
-      await page.goto(listUrl(searchFragment), { waitUntil: 'domcontentloaded' });
+      await page.goto(listUrl(stamp), { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true');
       await expect(cards).toHaveCount(2);
       await expect(cards.first()).toContainText(names[0]);
@@ -48,7 +49,10 @@ test.describe('TC-PROM-076: promotions list drag-sort and save', () => {
       await handle.focus();
       await page.keyboard.press('Space');
       await expect(handle).toHaveAttribute('aria-pressed', 'true');
+      const liveRegion = page.locator('[id^="DndLiveRegion-"]');
+      await expect(liveRegion).toContainText(`was moved over droppable area ${ids[1]}`);
       await page.keyboard.press('ArrowUp');
+      await expect(liveRegion).toContainText(`was moved over droppable area ${ids[0]}`);
       await page.keyboard.press('Space');
 
       await expect(cards.first()).toContainText(names[1]);
