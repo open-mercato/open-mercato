@@ -24,7 +24,7 @@
 | 2 | 2.1 | Audit schedule registration in the shared helper, seedDefaults and onOrganizationCreated | inline | done | pending |
 | 2 | 2.2 | Organization-scoped upgrade action customer_groups.register-credit-exposure-audit-schedule | inline | done | pending |
 | 2 | 2.3 | Real-Postgres credit exposure audit suite | inline | done | pending |
-| 2 | 2.4 | Playwright TC-CGRP-040 audit schedule per organization | inline | todo | — |
+| 2 | 2.4 | Playwright TC-CGRP-040 audit schedule per organization | inline | done | pending |
 | 3 | 3.1 | Docs: notification registry row and count, upgrade-notes fragment | inline | todo | — |
 | 3 | 3.2 | Spec changelog: CG5a implemented | inline | todo | — |
 
