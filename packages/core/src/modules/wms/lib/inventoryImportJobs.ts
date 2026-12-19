@@ -4,12 +4,11 @@ import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import { ProgressJob } from '../../progress/data/entities'
 import type { ProgressService } from '../../progress/lib/progressService'
 import type { InventoryImportApplyInput } from '../data/validators'
 
@@ -26,12 +25,10 @@ const logger = createLogger('wms')
 const publicationTimeoutMs = 10_000
 let queue: Queue<InventoryImportJobPayload> | undefined
 
-export async function enqueueInventoryImport(ctx: CommandRuntimeContext, input: InventoryImportApplyInput): Promise<string> {
-  const { translate } = await resolveTranslations()
+export async function enqueueInventoryImport(ctx: CommandRuntimeContext, input: InventoryImportApplyInput): Promise<string | null> {
   const progress = tryResolve<ProgressService>(ctx.container, 'progressService')
-  if (!progress) {
-    throw new CrudHttpError(503, { error: translate('wms.backend.inventory.import.errors.apply', 'Import failed.') })
-  }
+  if (!progress) return null
+  const { translate } = await resolveTranslations()
 
   const { tenantId, organizationId, performedBy: userId, importBatchId } = input
   const scope = { tenantId, organizationId, userId }
@@ -40,37 +37,24 @@ export async function enqueueInventoryImport(ctx: CommandRuntimeContext, input: 
   const em = ctx.container.resolve<EntityManager>('em')
   const afterCommit: Array<() => void | Promise<void>> = []
   const { job, publish } = await withAdvisoryXactLock(em, lockKey, async (transaction) => {
-    const matches = await transaction.getKysely<{
-      progress_jobs: {
-        id: string
-        tenant_id: string
-        organization_id: string
-        started_by_user_id: string
-        job_type: string
-        status: string
-        meta: Record<string, unknown> | null
-        result_summary: Record<string, unknown> | null
-        created_at: Date
-      }
-    }>().selectFrom('progress_jobs')
-      .select(['id', 'status', 'meta', 'result_summary'])
-      .where('tenant_id', '=', tenantId)
-      .where('organization_id', '=', organizationId)
-      .where('started_by_user_id', '=', userId)
-      .where('job_type', '=', INVENTORY_IMPORT_JOB_TYPE)
-      .where('status', 'in', ['pending', 'running', 'completed'])
-      .where(({ eb, fn, val }) => eb(fn<string>('jsonb_extract_path_text', ['meta', val('importBatchId')]), '=', importBatchId))
-      .orderBy('created_at', 'desc')
-      .execute()
+    const visibleScope = {
+      ...scope,
+      listViewer: { userId, managedOrganizationIds: [], canManageWithoutOrganization: false },
+    }
+    const activeJobs = await runOnPrimary(() => progress.getActiveJobs(visibleScope))
+    const matchesBatch = (job: (typeof activeJobs)[number]) =>
+      job.jobType === INVENTORY_IMPORT_JOB_TYPE
+        && job.startedByUserId === userId
+        && job.meta?.importBatchId === importBatchId
 
-    const active = matches.find(({ status }) => status === 'pending' || status === 'running')
+    const active = activeJobs.find(matchesBatch)
     if (active && active.meta?.payloadHash !== payloadHash) {
       throw new CrudHttpError(409, {
         error: translate('wms.backend.inventory.import.errors.alreadyApplying', 'This import is already running. Wait for it to finish before changing the rows.'),
       })
     }
-    const duplicate = active ?? matches.find(
-      ({ meta, result_summary: result }) => meta?.payloadHash === payloadHash && result?.ok === true,
+    const duplicate = active ?? (await runOnPrimary(() => progress.getRecentlyCompletedJobs(visibleScope))).find(
+      (job) => matchesBatch(job) && job.meta?.payloadHash === payloadHash && job.resultSummary?.ok === true,
     )
     if (duplicate) return { job: duplicate, publish: false }
 
@@ -112,15 +96,20 @@ export async function enqueueInventoryImport(ctx: CommandRuntimeContext, input: 
 export async function getInventoryImportJob(
   ctx: CommandRuntimeContext,
   progressJobId: string,
-): Promise<ProgressJob | null> {
+) {
   const { auth, selectedOrganizationId } = ctx
   if (!auth?.tenantId || !auth.sub || auth.isApiKey || !selectedOrganizationId) return null
-  const em = ctx.container.resolve<EntityManager>('em')
-  return findOneWithDecryption(em, ProgressJob, {
-    id: progressJobId,
+  const progress = tryResolve<ProgressService>(ctx.container, 'progressService')
+  const job = await progress?.getJob(progressJobId, {
     tenantId: auth.tenantId,
     organizationId: selectedOrganizationId,
-    startedByUserId: auth.sub,
-    jobType: INVENTORY_IMPORT_JOB_TYPE,
-  }, {}, { tenantId: auth.tenantId, organizationId: selectedOrganizationId })
+    userId: auth.sub,
+  })
+  if (
+    job?.jobType !== INVENTORY_IMPORT_JOB_TYPE
+    || job.startedByUserId !== auth.sub
+    || job.tenantId !== auth.tenantId
+    || job.organizationId !== selectedOrganizationId
+  ) return null
+  return job
 }

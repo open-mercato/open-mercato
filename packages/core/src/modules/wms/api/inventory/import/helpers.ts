@@ -207,8 +207,9 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
     }
 
     const serverInput = { ...input, performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
-    const result = background
-      ? { ok: true, importBatchId: input.importBatchId, progressJobId: await enqueueInventoryImport(ctx, serverInput) }
+    const progressJobId = background ? await enqueueInventoryImport(ctx, serverInput) : null
+    const result = progressJobId
+      ? { ok: true, importBatchId: input.importBatchId, progressJobId }
       : await applyInventoryImport(ctx, serverInput)
     await guard.runAfterSuccess()
 
@@ -222,7 +223,7 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
         headers: Object.fromEntries(options.request.headers.entries()),
       },
       response: {
-        statusCode: background ? 202 : 200,
+        statusCode: progressJobId ? 202 : 200,
         body: result as Record<string, unknown>,
         headers: {},
       },

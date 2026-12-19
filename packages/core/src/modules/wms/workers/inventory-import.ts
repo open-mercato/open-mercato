@@ -4,7 +4,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { RbacService } from '../../auth/services/rbacService'
-import { HEARTBEAT_INTERVAL_MS, type ProgressService } from '../../progress/lib/progressService'
+import type { ProgressService } from '../../progress/lib/progressService'
 import { applyInventoryImport } from '../lib/inventoryImportService'
 import {
   INVENTORY_IMPORT_JOB_TYPE,
@@ -12,6 +12,8 @@ import {
   INVENTORY_IMPORT_WORKER_ID,
   type InventoryImportJobPayload,
 } from '../lib/inventoryImportJobs'
+
+const heartbeatIntervalMs = 5_000
 
 export const metadata: WorkerMeta = {
   queue: INVENTORY_IMPORT_QUEUE,
@@ -35,7 +37,7 @@ export default async function handle(job: QueuedJob<InventoryImportJobPayload>, 
   const { translate } = await resolveTranslations()
   const heartbeat = setInterval(() => {
     void progress.touchJobHeartbeat?.(progressJobId, scope).catch(() => undefined)
-  }, HEARTBEAT_INTERVAL_MS)
+  }, heartbeatIntervalMs)
   heartbeat.unref()
 
   try {
