@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { DELETE, GET } from '@open-mercato/core/modules/auth/api/roles/route'
+import { GET } from '@open-mercato/core/modules/auth/api/roles/route'
 import { Role, RoleAcl } from '@open-mercato/core/modules/auth/data/entities'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -185,13 +185,12 @@ describe('GET /api/auth/roles', () => {
       return null
     })
 
-    const response = await DELETE(new Request(`http://localhost/api/auth/roles?id=${superAdminRoleId}`, {
-      method: 'DELETE',
-    }))
-    const body = await response.json()
-
-    expect(response.status).toBe(403)
-    expect(body.error).toContain('super administrator')
+    const parsed = { body: {}, query: { id: superAdminRoleId } }
+    await expect(mockCapturedCrudOpts?.actions?.delete.mapInput({
+      parsed,
+      raw: parsed,
+      ctx: { request: new Request('https://auth.test', { method: 'DELETE' }) },
+    })).rejects.toMatchObject({ status: 403, body: { error: expect.stringContaining('super administrator') } })
   })
 
   test('returns roles with usersCount and tenant visibility fields', async () => {
@@ -326,12 +325,14 @@ describe('roles route — cross-tenant tenant guard wiring (finding #3)', () => 
       tenantId: actorTenantId,
       existingRole: { id: roleIdForeign, tenantId: requestedTenantId },
     })
+    mockGetAuthFromRequest.mockResolvedValue(ctx.auth)
+    mockLoadAcl.mockResolvedValue({ isSuperAdmin: false })
 
     await expect(
       action!.mapInput({
         parsed: { body: {}, query: { id: roleIdForeign } },
         raw: { body: {}, query: { id: roleIdForeign } },
-        ctx,
+        ctx: { ...ctx, request: new Request('https://auth.test', { method: 'DELETE' }) },
       }),
     ).rejects.toMatchObject({ status: 404 })
   })
@@ -342,8 +343,14 @@ describe('roles route — cross-tenant tenant guard wiring (finding #3)', () => 
       tenantId: actorTenantId,
       existingRole: { id: roleIdOwn, tenantId: actorTenantId },
     })
+    mockGetAuthFromRequest.mockResolvedValue(ctx.auth)
+    mockLoadAcl.mockResolvedValue({ isSuperAdmin: false })
 
     const parsed = { body: {}, query: { id: roleIdOwn } }
-    await expect(action!.mapInput({ parsed, raw: parsed, ctx })).resolves.toBe(parsed)
+    await expect(action!.mapInput({
+      parsed,
+      raw: parsed,
+      ctx: { ...ctx, request: new Request('https://auth.test', { method: 'DELETE' }) },
+    })).resolves.toEqual({ ...parsed, id: roleIdOwn })
   })
 })

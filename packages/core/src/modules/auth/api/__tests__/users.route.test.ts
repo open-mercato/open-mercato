@@ -6,6 +6,7 @@ import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modul
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ARRAY_BOUND_LIST_THRESHOLD } from '@open-mercato/shared/lib/query/array-bound-list'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 
 beforeEach(() => {
   setSearchTokenStorageModeForTests('legacy_v1')
@@ -77,7 +78,10 @@ type MockCrudAction = {
 
 async function mockRunCrudAction(action: MockCrudAction | undefined, request: Request): Promise<Response> {
   try {
-    const raw = await request.json().catch(() => ({})) as Record<string, unknown>
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>
+    const raw = request.method === 'DELETE'
+      ? { body, query: buildQueryParams(new URL(request.url).searchParams) }
+      : body
     const parsed = action?.schema ? action.schema.parse(raw) : raw
     if (action?.mapInput) await action.mapInput({ parsed, raw, ctx: { request } })
     return new Response(JSON.stringify({ id: 'created-id' }), {
@@ -101,7 +105,7 @@ jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
     metadata: opts.metadata,
     POST: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.create, request)),
     PUT: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.update, request)),
-    DELETE: jest.fn(),
+    DELETE: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.delete, request)),
   })),
   logCrudAccess: jest.fn((args: unknown) => mockLogCrudAccess(args)),
 }))

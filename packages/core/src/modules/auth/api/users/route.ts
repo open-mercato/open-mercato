@@ -35,6 +35,7 @@ import {
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import { resolveSearchTokenKeyDepsFromContainer, type SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
+import { resolveAuthDeleteInput } from '@open-mercato/core/modules/auth/lib/deleteTarget'
 import {
   getSelectedTenantFromRequest,
   resolveOrganizationScopeForRequest,
@@ -220,13 +221,12 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     },
     delete: {
       commandId: 'auth.users.delete',
-      mapInput: async ({ parsed, raw, ctx }) => {
-        const targetId = resolveDeleteTargetId(parsed, raw)
-        if (ctx.request && targetId) {
-          await assertCanModifySuperAdminTarget(ctx.request, targetId)
-          await assertCanAccessUserTarget(ctx.request, targetId)
-        }
-        return parsed
+      mapInput: async ({ parsed, ctx }) => {
+        const input = resolveAuthDeleteInput(parsed, 'User id required')
+        if (!ctx.request) throw new CrudHttpError(401, { error: 'Unauthorized' })
+        await assertCanModifySuperAdminTarget(ctx.request, input.id)
+        await assertCanAccessUserTarget(ctx.request, input.id)
+        return input
       },
       response: () => ({ ok: true }),
     },
@@ -605,21 +605,7 @@ export const PUT = async (req: Request) => {
   return crud.PUT(req)
 }
 
-export const DELETE = async (req: Request) => {
-  const targetId = new URL(req.url).searchParams.get('id')
-  if (targetId) {
-    try {
-      await assertCanModifySuperAdminTarget(req, targetId)
-      await assertCanAccessUserTarget(req, targetId)
-    } catch (err) {
-      if (err instanceof CrudHttpError) {
-        return NextResponse.json(err.body, { status: err.status })
-      }
-      throw err
-    }
-  }
-  return crud.DELETE(req)
-}
+export const DELETE = crud.DELETE
 
 function resolveAuthorizedSearchTokenOrganizationScope(params: {
   effectiveOrganizationIds: string[] | null
@@ -705,18 +691,6 @@ async function assertCanAccessUserTarget(req: Request, targetUserId: string) {
     targetUserId,
     organizationScope,
   })
-}
-
-function resolveDeleteTargetId(parsed: unknown, raw: unknown): string | null {
-  const fromParsed = readId((parsed as Record<string, unknown> | null | undefined))
-  if (fromParsed) return fromParsed
-  const rawRecord = raw as { body?: Record<string, unknown>; query?: Record<string, unknown> } | null | undefined
-  return readId(rawRecord?.query) ?? readId(rawRecord?.body)
-}
-
-function readId(record: Record<string, unknown> | null | undefined): string | null {
-  const value = record?.id
-  return typeof value === 'string' && value.length > 0 ? value : null
 }
 
 async function assertCanAssignRoles(req: Request, roles: unknown, payload: Record<string, unknown>) {

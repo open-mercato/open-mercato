@@ -14,6 +14,9 @@ administrators modify account authority or replace a role or user ACL.
 - The role and user ACL commands check the stored ACL after taking the existing
   write lock and before persisting a replacement. The routes retain their
   existing checks on requested privileges.
+- User and role deletes use one canonical identifier for target authorization,
+  mutation guards, and command execution. A query ID, a body ID, or matching
+  IDs are accepted.
 - Routine profile edits and existing system call paths keep their authorization
   model. The target tenant and organization remain part of each grant check.
 
