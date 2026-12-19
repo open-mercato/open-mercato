@@ -10,7 +10,7 @@ const commandId = 'test.scoped-registration-admission'
 
 function fixture() {
   const parent = createContainer()
-  const prepare = jest.fn(async () => undefined)
+  const prepare = jest.fn(async () => null)
   const execute = jest.fn(async () => ({ value: 'legacy' }))
   registerCommand({ id: commandId, prepare, execute })
   const scoped = buildScopedContainerFromResolve(parent.resolve.bind(parent), parent.hasRegistration.bind(parent))
