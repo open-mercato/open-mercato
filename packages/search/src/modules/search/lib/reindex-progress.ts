@@ -48,6 +48,15 @@ async function findActiveJob(
   )
 }
 
+export async function findActiveReindexProgressJob(
+  em: EntityManager,
+  type: ReindexProgressType,
+  tenantId: string,
+  organizationId?: string | null,
+): Promise<Pick<ProgressJob, 'id' | 'createdAt'> | null> {
+  return findActiveJob(em, type, tenantId, organizationId)
+}
+
 export async function ensureReindexProgressJob(params: {
   em: EntityManager
   progressService: ProgressService | null
@@ -233,12 +242,14 @@ export async function failReindexProgress(params: {
   tenantId: string
   organizationId?: string | null
   errorMessage: string
+  progressJobId?: string
 }): Promise<void> {
   if (!params.progressService) return
-  const current = await findActiveJob(params.em, params.type, params.tenantId, params.organizationId)
-  if (!current) return
+  const targetJobId = params.progressJobId
+    ?? (await findActiveJob(params.em, params.type, params.tenantId, params.organizationId))?.id
+  if (!targetJobId) return
   await params.progressService.failJob(
-    current.id,
+    targetJobId,
     { errorMessage: params.errorMessage },
     {
       tenantId: params.tenantId,
