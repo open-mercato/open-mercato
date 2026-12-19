@@ -1,0 +1,104 @@
+/** @jest-environment node */
+import { createMemoryStrategy, type CacheStrategy } from '@open-mercato/cache'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { buildDeliveryRateCacheKey, getOrComputeDeliveryOptions } from '../deliveryRateCache'
+import type { QuotedDeliveryOption } from '../deliveryRateQuote'
+
+const scope = { tenantId: 'tenant-1', organizationId: 'org-1', sessionId: 'session-1' }
+
+const option: QuotedDeliveryOption = {
+  deliveryMethodCode: 'flat_rate',
+  providerKey: null,
+  serviceCode: null,
+  label: 'checkout.delivery.flatRateLabel',
+  labelKey: 'checkout.delivery.flatRateLabel',
+  cost: '14.90',
+  currencyCode: 'PLN',
+  estimatedDays: null,
+  source: 'flat_rate',
+  taxRate: '23',
+}
+
+function containerWith(cache: CacheStrategy | null) {
+  return {
+    resolve: jest.fn((name: string) => {
+      if (name === 'cache' && cache) return cache
+      const error = new Error(`Could not resolve '${name}'.`)
+      error.name = 'AwilixResolutionError'
+      throw error
+    }),
+  }
+}
+
+describe('getOrComputeDeliveryOptions (§5.3 cache)', () => {
+  it('computes once and serves the cache on a repeated identical request', async () => {
+    const container = containerWith(createMemoryStrategy())
+    const compute = jest.fn(async () => [option])
+
+    await expect(getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', compute)).resolves.toEqual([option])
+    await expect(getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', compute)).resolves.toEqual([option])
+    expect(compute).toHaveBeenCalledTimes(1)
+  })
+
+  it('recomputes when the address hash changes, including from no address to an address', async () => {
+    const container = containerWith(createMemoryStrategy())
+    const compute = jest.fn(async () => [option])
+
+    await getOrComputeDeliveryOptions(container, scope, null, 'cart-a', compute)
+    await getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', compute)
+    await getOrComputeDeliveryOptions(container, scope, 'address-b', 'cart-a', compute)
+    expect(compute).toHaveBeenCalledTimes(3)
+  })
+
+  it('recomputes when the cart hash changes', async () => {
+    const container = containerWith(createMemoryStrategy())
+    const compute = jest.fn(async () => [option])
+
+    await getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', compute)
+    await getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-b', compute)
+    expect(compute).toHaveBeenCalledTimes(2)
+  })
+
+  it('recomputes and never throws when the cache is missing or failing', async () => {
+    const compute = jest.fn(async () => [option])
+    await expect(getOrComputeDeliveryOptions(containerWith(null), scope, 'address-a', 'cart-a', compute)).resolves.toEqual([option])
+
+    const failing = {
+      ...createMemoryStrategy(),
+      get: jest.fn(async () => { throw new Error('redis down') }),
+      set: jest.fn(async () => { throw new Error('redis down') }),
+    } as unknown as CacheStrategy
+    await expect(getOrComputeDeliveryOptions(containerWith(failing), scope, 'address-a', 'cart-a', compute)).resolves.toEqual([option])
+    expect(compute).toHaveBeenCalledTimes(2)
+  })
+
+  it('keys by tenant, organization and session, and writes with the five-minute TTL and the tenant tag', async () => {
+    expect(buildDeliveryRateCacheKey(scope, 'address-a', 'cart-a')).toBe('checkout:delivery-rates:tenant-1:org-1:session-1:address-a:cart-a')
+    expect(buildDeliveryRateCacheKey(scope, null, 'cart-a')).toBe('checkout:delivery-rates:tenant-1:org-1:session-1:none:cart-a')
+    expect(buildDeliveryRateCacheKey({ ...scope, sessionId: 'session-2' }, 'address-a', 'cart-a')).not.toBe(
+      buildDeliveryRateCacheKey(scope, 'address-a', 'cart-a'),
+    )
+
+    const memory = createMemoryStrategy()
+    const setSpy = jest.spyOn(memory, 'set')
+    await getOrComputeDeliveryOptions(containerWith(memory), scope, 'address-a', 'cart-a', async () => [option])
+    expect(setSpy).toHaveBeenCalledWith(
+      'checkout:delivery-rates:tenant-1:org-1:session-1:address-a:cart-a',
+      [option],
+      { ttl: 5 * 60 * 1000, tags: ['checkout:delivery-rates:tenant-1'] },
+    )
+  })
+
+  it('never caches a 422', async () => {
+    const memory = createMemoryStrategy()
+    const container = containerWith(memory)
+    const refusal = new CrudHttpError(422, { error: '[internal] none', code: 'delivery_unavailable' })
+    const compute = jest.fn()
+      .mockRejectedValueOnce(refusal)
+      .mockResolvedValueOnce([option])
+
+    await expect(getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', compute)).rejects.toBe(refusal)
+    await expect(getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', compute)).resolves.toEqual([option])
+    expect(compute).toHaveBeenCalledTimes(2)
+  })
+})
