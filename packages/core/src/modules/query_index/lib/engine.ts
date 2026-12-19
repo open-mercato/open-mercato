@@ -101,6 +101,7 @@ import {
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
 import {
   resolveCfDefIndexOrgCandidates,
@@ -577,7 +578,7 @@ export class HybridQueryEngine implements QueryEngine {
     const cfTtl = Number.parseInt(process.env.QUERY_INDEX_CF_KEYS_CACHE_MS ?? '', 10)
     this.customFieldKeysTtlMs = Number.isFinite(cfTtl) && cfTtl >= 0 ? cfTtl : 5 * 60 * 1000
     if (new.target === HybridQueryEngine) {
-      registerExportContinuation(this, HybridQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
+      registerExportContinuation(this, HybridQueryEngine.#originalQuery, (entity, opts, readIds) => runReadWithFallback(() => this.executeQuery(entity, opts, true, readIds)))
     }
   }
 
@@ -646,8 +647,8 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
-  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
-  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true, readIds?: ScopedIdRead): Promise<ExportPage<T>>
+  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false, readIds?: ScopedIdRead): Promise<ExportPage<T>> {
     await validateQueryFieldAccess(
       resolveAccessScopeFieldHook(this.accessScopeFieldHookResolver),
       String(entity),
@@ -707,7 +708,7 @@ export class HybridQueryEngine implements QueryEngine {
       return result
     }
 
-    return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, false, rowsOnly)
+    return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, false, rowsOnly, readIds)
   }
 
   private async queryCore<T = unknown>(
@@ -718,6 +719,7 @@ export class HybridQueryEngine implements QueryEngine {
     applyAfterExtensions: <R>(queryResult: QueryResult<R>) => Promise<QueryResult<R>>,
     retriedSearchTokenMode: boolean,
     rowsOnly: boolean,
+    readIds?: ScopedIdRead,
   ): Promise<ExportPage<T>> {
     let usedSearchTokens = false
     const observedSearchTokenModes = new Set<SearchTokenStorageMode>()
@@ -816,7 +818,7 @@ export class HybridQueryEngine implements QueryEngine {
         if (!hasIndexRows) {
           if (debugEnabled) this.debug('query:fallback:no-index', { entity })
           if (rowsOnly) {
-            const result = await queryExportContinuation<T>(this.resolveFallback(entity), entity, opts)
+            const result = await queryExportContinuation<T>(this.resolveFallback(entity), entity, opts, { readIds })
             finishProfile({ result: 'fallback', reason: 'no_index_rows' })
             return result
           }
@@ -2047,7 +2049,15 @@ export class HybridQueryEngine implements QueryEngine {
         }
         const itemsRaw = await this.captureSqlTiming(
           'query:sql:data', entity,
-          () => dataBuilder.execute(),
+          async () => {
+            if (readIds && opts.decryptEncryptedFields === false && requestedFields?.length === 1 && requestedFields[0] === 'id') {
+              const ids = await readIds(db, dataBuilder, 'id', async () =>
+                (await dataBuilder.execute() as Record<string, unknown>[]).map((row) => row.id)
+                  .filter((id): id is string => typeof id === 'string'))
+              return ids.map((id) => ({ id }))
+            }
+            return dataBuilder.execute()
+          },
           { page, pageSize }, profiler,
         ) as Record<string, unknown>[]
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
@@ -2100,7 +2110,7 @@ export class HybridQueryEngine implements QueryEngine {
             this.searchAvailabilityInstance = null
             clearSearchTokenDictionaryCache()
             clearSearchTokenPresenceCache()
-            return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true, rowsOnly)
+            return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true, rowsOnly, readIds)
           }
         }
       }

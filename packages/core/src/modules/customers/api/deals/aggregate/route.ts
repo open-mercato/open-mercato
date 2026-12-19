@@ -25,6 +25,7 @@ import {
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
 import { buildQueryParams, readQueryParamList, toQueryValueList } from '@open-mercato/shared/lib/crud/query-params'
+import { runScopedIdReadBatch, type ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { isIdsParamProvided, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { deserializeAdvancedFilter, deserializeTree, flatToTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { compileTreeToWhere } from '@open-mercato/shared/lib/query/advanced-filter-tree'
@@ -240,6 +241,7 @@ async function resolveListFilterClause(args: {
   request: Request
   effectiveQuery: ParsedEffectiveQuery & { ok: true }
   useSyntheticRequest: boolean
+  readScopedIds?: ScopedIdRead
 }): Promise<{ ok: true; sql: string; values: Array<string | number | boolean | null> } | { ok: false; response: NextResponse }> {
   const rawListQuery = args.effectiveQuery.rawQuery
   const exactOrgParsed = exactScopeParamSchema.safeParse(rawListQuery.exactOrganizationId)
@@ -282,11 +284,11 @@ async function resolveListFilterClause(args: {
   try {
     ctx.listFieldPolicy = await prepareDealListFieldPolicy(query, ctx, args.em)
     const filters = {
-      ...await buildDealListFilters(query, ctx),
+      ...await buildDealListFilters(query, ctx, undefined, args.readScopedIds),
       ...(exactOrgParsed.data ? { organization_id: { $eq: exactOrgParsed.data } } : {}),
       ...(exactTenantParsed.data ? { tenant_id: { $eq: exactTenantParsed.data } } : {}),
     }
-    const matchingIds = await fetchDealIdsMatchingListFilters(ctx, filters)
+    const matchingIds = await fetchDealIdsMatchingListFilters(ctx, filters, args.readScopedIds)
     const finalIds = parsedIds === null
       ? matchingIds
       : (() => {
@@ -320,6 +322,7 @@ async function buildLegacyFilterClauses(args: {
   vocabulary: DealStatusVocabulary
   where: string[]
   values: Array<string | number | boolean | null>
+  readScopedIds?: ScopedIdRead
 }): Promise<void> {
   const { query, dealTypeTokens, vocabulary, where, values } = args
   if (query.pipelineId) {
@@ -339,6 +342,7 @@ async function buildLegacyFilterClauses(args: {
     const matchingIds = await findMatchingEntityIdsBySearchTokensAcrossSources({
       ctx: searchCtx,
       query: search,
+      ...(args.readScopedIds ? { readScopedIds: args.readScopedIds } : {}),
       sources: [
         {
           entityType: E.customers.customer_deal,
@@ -730,27 +734,27 @@ export async function GET(req: Request) {
   }
 
   if (isPerStage) {
-    const stageBranches: string[] = []
-    for (const stage of interceptorResolution.stages) {
+    const branches = await runScopedIdReadBatch(interceptorResolution.stages.map((stage) => async (readScopedIds) => {
       const parsedStage = parseEffectiveAggregateQuery(stage.query)
       if (!parsedStage.ok) {
         const { translate } = await resolveTranslations()
-        return NextResponse.json(
+        return { response: NextResponse.json(
           { error: translate(parsedStage.errorKey, parsedStage.errorFallback) },
           { status: parsedStage.status },
-        )
+        ) }
       }
       const stageWhere: string[] = []
+      const stageValues: typeof values = []
       if (stage.stageId === null) {
         stageWhere.push('customer_deals.pipeline_stage_id IS NULL')
       } else {
         stageWhere.push('customer_deals.pipeline_stage_id = ?')
-        values.push(stage.stageId)
+        stageValues.push(stage.stageId)
       }
       const stageAccessFragment = compileAccessTermsPositional(em, stage.accessTerms)
       if (stageAccessFragment) {
         stageWhere.push(`(${stageAccessFragment.sql})`)
-        values.push(...stageAccessFragment.parameters)
+        stageValues.push(...stageAccessFragment.parameters)
       }
       if (parsedStage.useListFilters || parsedStage.query.isStuck === true) {
         const listResult = await resolveListFilterClause({
@@ -763,10 +767,11 @@ export async function GET(req: Request) {
           request: req,
           effectiveQuery: parsedStage,
           useSyntheticRequest: true,
+          readScopedIds,
         })
-        if (!listResult.ok) return listResult.response
+        if (!listResult.ok) return { response: listResult.response }
         stageWhere.push(listResult.sql)
-        values.push(...listResult.values)
+        stageValues.push(...listResult.values)
       } else {
         await buildLegacyFilterClauses({
           container,
@@ -778,10 +783,17 @@ export async function GET(req: Request) {
           dealTypeTokens: parsedStage.dealTypeTokens,
           vocabulary,
           where: stageWhere,
-          values,
+          values: stageValues,
+          readScopedIds,
         })
       }
-      stageBranches.push(`(${stageWhere.join(' AND ')})`)
+      return { clause: `(${stageWhere.join(' AND ')})`, values: stageValues }
+    }))
+    const stageBranches: string[] = []
+    for (const branch of branches) {
+      if (branch.response) return branch.response
+      stageBranches.push(branch.clause)
+      values.push(...branch.values)
     }
     where.push(stageBranches.length > 0 ? `(${stageBranches.join(' OR ')})` : 'FALSE')
   } else if (useListFilters) {

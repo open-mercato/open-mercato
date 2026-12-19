@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { createEnricherRecordScope } from '@open-mercato/shared/lib/crud/enricher-scope'
@@ -312,7 +313,12 @@ const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   { allowCustomFields: true },
 )
 
-export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx, expandedVocabulary?: DealStatusVocabulary) {
+export async function buildDealListFilters(
+  query: DealListQuery,
+  ctx?: CrudCtx,
+  expandedVocabulary?: DealStatusVocabulary,
+  readScopedIds?: ScopedIdRead,
+) {
   const filters: Record<string, unknown> = {}
   let remainingDealTypeRules = Object.entries(query).filter(([key, value]) =>
     key.startsWith('filter[') && key.endsWith('[field]')
@@ -406,6 +412,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx, 
       ? await findMatchingEntityIdsBySearchTokensAcrossSources({
           ctx,
           query: query.search,
+          ...(readScopedIds ? { readScopedIds } : {}),
           sources: [
             {
               entityType: E.customers.customer_deal,
@@ -550,6 +557,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx, 
           { organizationIds, tenantId },
           query.needsAttention ? 'attention' : 'stuck',
           { id: query.id, pipelineIds, pipelineStageId: query.pipelineStageId, ownerUserIds },
+          readScopedIds,
         ))
       }
       if (filterByAssociation) {
@@ -559,6 +567,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx, 
           tenantId,
           selectedPersonIds,
           selectedCompanyIds,
+          readScopedIds,
         ))
       }
     }

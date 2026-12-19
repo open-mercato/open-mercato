@@ -1,10 +1,11 @@
 /** @jest-environment node */
 
-import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql } from 'kysely'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import type { ApiInterceptor } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
+import { registerExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -319,6 +320,74 @@ describe('GET /api/customers/deals/aggregate — deals list before interceptors 
     expect(sql).toContain('customer_deals.pipeline_stage_id IS NULL')
     expect(sql).toContain(' OR ')
     expect(values).toEqual(expect.arrayContaining([stageOneId, 'open', stageTwoId, 'win', 'won']))
+  })
+
+  it('batches distinct stage candidate filters and keeps their IDs and access terms separate', async () => {
+    const { GET } = await loadRoute()
+    const driver = new DummyDriver()
+    const connection = await driver.acquireConnection()
+    const executeCandidates = jest.spyOn(connection, 'executeQuery').mockImplementation(async (statement) => ({
+      rows: [Object.fromEntries(statement.parameters.map((id, index) => [`ids_${index}`, id ? [id] : []]))] as never[],
+    }))
+    jest.spyOn(driver, 'acquireConnection').mockResolvedValue(connection)
+    const batchDb = new Kysely<Record<string, Record<string, unknown>>>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => driver,
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    const engine = { query: queryMock }
+    const originalResolve = mockContainer.resolve.getMockImplementation()
+    mockContainer.resolve.mockImplementation((name: string) => name === 'queryEngine' ? engine : originalResolve?.(name))
+    const seenFilters: unknown[] = []
+    registerExportContinuation(engine, engine.query, async (_entity, options, readIds) => {
+      expect(options.tenantId).toBe(tenantId)
+      expect(options.organizationIds).toEqual([organizationId])
+      seenFilters.push(options.filters)
+      const filter = options.filters?.value_currency as { $eq: string }
+      const candidateId = filter.$eq === 'EUR' ? dealOneId : filter.$eq === 'GBP' ? dealTwoId : null
+      const statement = sql`select ${candidateId}::uuid as id`
+      const ids = await readIds?.(batchDb, statement, 'id', async () => candidateId ? [candidateId] : [])
+      return { items: (ids ?? []).map((id) => ({ id })) as never[] }
+    })
+    registerDealInterceptors([{
+      id: 'app.stage-currency',
+      targetRoute: 'customers/deals',
+      methods: ['GET'],
+      before: async (request) => ({
+        ok: true,
+        query: {
+          ...request.query,
+          valueCurrency: request.query?.pipelineStageId === stageOneId ? 'EUR'
+            : request.query?.pipelineStageId === stageTwoId ? 'GBP' : 'USD',
+        },
+        accessTerms: request.query?.pipelineStageId === stageOneId
+          ? [{ op: 'eq', column: 'owner_user_id', value: userId }]
+          : [],
+      }),
+    }])
+    executeMock.mockImplementation(async (statement: string) => {
+      if (statement.includes('SELECT DISTINCT pipeline_stage_id')) return stageQueryRows([stageOneId, stageTwoId, null])
+      return []
+    })
+
+    try {
+      const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}`))
+      expect(response.status).toBe(200)
+      expect(seenFilters).toEqual(expect.arrayContaining(['EUR', 'GBP', 'USD'].map((currency) =>
+        expect.objectContaining({ value_currency: { $eq: currency } }),
+      )))
+      expect(executeCandidates).toHaveBeenCalledTimes(1)
+      expect(String(executeCandidates.mock.calls[0][0].sql).match(/array\(select/g)).toHaveLength(3)
+      expect(executeMock).toHaveBeenCalledTimes(2)
+      const [aggregateSql, values] = executeMock.mock.calls[1]
+      expect(String(aggregateSql)).toContain('"customer_deals"."owner_user_id"')
+      expect(values.slice(2)).toEqual([stageOneId, userId, `{${dealOneId}}`, stageTwoId, `{${dealTwoId}}`, '{}'])
+    } finally {
+      await batchDb.destroy()
+    }
   })
 
   it('routes interceptor-added list-only filters and ids through the deal query engine with a synthetic request', async () => {

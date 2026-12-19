@@ -1,10 +1,11 @@
 import type { EntityId } from '../../modules/entities'
 import type { QueryEngine, QueryOptions, QueryResult } from './types'
+import type { ScopedIdRead } from './scoped-id-read-batch'
 
 /** @internal Only buffered export continuations can discard the list total and metadata. */
 export type ExportPage<T> = Pick<QueryResult<T>, 'items' | 'customFieldDefinitions' | 'meta'>
 
-type ReadExportPage = <T>(entity: EntityId, options: QueryOptions) => Promise<ExportPage<T>>
+type ReadExportPage = <T>(entity: EntityId, options: QueryOptions, readIds?: ScopedIdRead) => Promise<ExportPage<T>>
 type ExportContinuation = { query: QueryEngine['query']; read: ReadExportPage }
 
 // Standalone builds can load multiple copies of the shared package in one process.
@@ -28,7 +29,7 @@ export function queryExportContinuation<T = unknown>(
   engine: QueryEngine,
   entity: EntityId,
   options: QueryOptions,
-  continuationOptions?: { allowPageOne?: boolean },
+  continuationOptions?: { allowPageOne?: boolean; readIds?: ScopedIdRead },
 ): Promise<ExportPage<T>> {
   const capability = continuations.get(engine)
   const query = engine.query<T>
@@ -37,7 +38,7 @@ export function queryExportContinuation<T = unknown>(
     capability?.query === query &&
     pageEligible && !options.extensions && options.omitAutomaticTenantOrgScope !== true
   ) {
-    return capability.read<T>(entity, options)
+    return capability.read<T>(entity, options, continuationOptions?.readIds)
   }
   return Reflect.apply(query, engine, [entity, options])
 }

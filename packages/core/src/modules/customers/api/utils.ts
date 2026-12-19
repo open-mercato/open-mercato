@@ -12,6 +12,7 @@ import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
   messages: {
@@ -47,6 +48,7 @@ type SearchTokenSourcesInput = {
   ctx: CrudCtx
   sources: SearchTokenSource[]
   query: string
+  readScopedIds?: ScopedIdRead
 }
 
 function resolveSearchOrganizationIds(ctx: CrudCtx): string[] | null {
@@ -121,6 +123,7 @@ async function lookupSearchTokensAcrossSources({
   ctx,
   sources,
   query,
+  readScopedIds,
 }: SearchTokenSourcesInput): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
@@ -139,6 +142,7 @@ async function lookupSearchTokensAcrossSources({
       organizationIds: organizationIds ?? undefined,
     },
     keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
+    ...(readScopedIds ? { readScopedIds } : {}),
   })
 }
 
