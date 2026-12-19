@@ -17,17 +17,18 @@ Searched `grep -rln "preparePdfPagesForOcr\|getTextContent\|streamTextContent" p
 - `lib/ocrHost.ts` `processPdf` (managed OCR provider): affected through `preparePdfPagesForOcr`; repaired by this fix.
 - `lib/ocrService.ts` (legacy OCR service): affected through `preparePdfPagesForOcr`; repaired by this fix.
 - `lib/documentStructure/engines/ocr.ts`: calls `preparePdfPagesForOcr` with `alwaysRender: true`; the text layer was read and discarded. Repaired by this fix (AC-2).
-- `lib/textExtraction.ts` `extractPdfText`: not affected, already streams under a budget.
+- `lib/textExtraction.ts` `extractPdfText`: not affected by the unbounded read, it already streams under a budget. While checking the fix against the real `pdfjs-dist`, its `reader.cancel()` at the budget was found to crash the Node process (`Controller is already closed`), a different cause. Follow-up. This fix therefore reads the stream to the end and discards chunks past the budget instead of cancelling it.
 - `lib/documentStructure/engines/pdfLayout.ts` `readPdfJsPage` (line 463): same unbounded `getTextContent()` per page, up to `OM_ATTACHMENT_STRUCTURE_MAX_PAGES` (1000) pages, but it needs positioned runs for layout analysis, so the fix differs. Follow-up.
 - `packages/documents/.../TC-DOCUMENTS-017.spec.ts`: test only, not affected.
 
 ##### AC-1: The OCR path stops reading a PDF's text layer at the character budget
 - WHEN `preparePdfPagesForOcr` prepares pages whose text layer exceeds `OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS`
-- THEN it streams the text layer, stops reading (cancelling the stream) once the budget shared across pages is spent, truncates that page's text to the budget, and does not open later pages
+- THEN it streams the text layer, keeps no text past the budget shared across pages, truncates that page's text to the budget, and does not open later pages
 
 ##### AC-2: Rendering every page does not read the text layer
 - WHEN `preparePdfPagesForOcr` runs with `alwaysRender: true`
 - THEN it does not read the page text layer and renders every selected page
 
 ## Follow-ups
-- `documentStructure/engines/pdfLayout.ts` `readPdfJsPage` materializes each page's full text layer with no item or character budget: ISSUE_PLACEHOLDER
+- `documentStructure/engines/pdfLayout.ts` `readPdfJsPage` materializes each page's full text layer with no item or character budget: https://github.com/open-mercato/open-mercato/issues/13217
+- `textExtraction.ts` `extractPdfText` cancels the pdfjs text stream at the budget, which crashes the Node process: https://github.com/open-mercato/open-mercato/issues/13218
