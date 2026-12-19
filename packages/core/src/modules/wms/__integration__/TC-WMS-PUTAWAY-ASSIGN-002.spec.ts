@@ -45,6 +45,7 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
     let catalogVariantId: string | null = null
     let stocked = false
     let taskId: string | null = null
+    const strayTaskIds: string[] = []
 
     const readAssignee = async () => {
       const response = await apiRequest(
@@ -109,8 +110,11 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
             assignedTo: randomUUID(),
           },
         })
+        const refusedBody = await readJsonSafe<{ error?: string; id?: string; taskId?: string }>(refused)
+        const strayTaskId = refusedBody?.id ?? refusedBody?.taskId
+        if (strayTaskId) strayTaskIds.push(strayTaskId)
         expect(refused.status(), createPath).toBe(400)
-        expect(await readJsonSafe<{ error?: string }>(refused)).toMatchObject({ error: 'putaway_assignee_not_found' })
+        expect(refusedBody).toMatchObject({ error: 'putaway_assignee_not_found' })
       }
       taskId = await createCrudFixture(request, adminToken, '/api/wms/putaway-tasks', {
         organizationId: scope.organizationId,
@@ -139,12 +143,12 @@ test.describe('TC-WMS-PUTAWAY-ASSIGN-002: putaway assignee must be a user of the
         expect(await readAssignee()).toBe(assignedTo)
       }
     } finally {
-      if (taskId) {
-        await apiRequest(request, 'POST', `/api/wms/putaway-tasks/${taskId}/cancel`, {
+      for (const createdTaskId of [...strayTaskIds, ...(taskId ? [taskId] : [])]) {
+        await apiRequest(request, 'POST', `/api/wms/putaway-tasks/${createdTaskId}/cancel`, {
           token: adminToken,
           data: { organizationId: scope.organizationId, tenantId: scope.tenantId },
         }).catch(() => undefined)
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/putaway-tasks', taskId)
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/putaway-tasks', createdTaskId)
       }
       if (stocked && warehouseId && stagingId && catalogVariantId) {
         await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {

@@ -1,3 +1,7 @@
+---
+spec: .ai/specs/2026-04-15-wms-phase-2-inbound-putaway.md
+---
+
 ## WMS putaway tasks check the assignee
 
 No database migration.
