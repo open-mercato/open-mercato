@@ -80,7 +80,8 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
         { description: 'Polish sales quote email' },
       )
       expect(email.metadata?.subject).toMatch(/^Oferta /)
-      expect(email.content.html).toContain('Suma: 64,9994 EUR')
+      expect(email.content.bodyFormat).toBe('html')
+      expect(email.content.text ?? email.content.html).toContain('Suma: 64,9994 EUR')
     } finally {
       await deleteSalesEntityIfExists(request, token, '/api/sales/quotes', quoteId)
     }
