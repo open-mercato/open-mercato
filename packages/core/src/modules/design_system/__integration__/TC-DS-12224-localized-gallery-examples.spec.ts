@@ -54,11 +54,28 @@ test.describe('TC-DS-12224 localized gallery examples', () => {
       await page.goto(`${galleryPath}?family=blocks&entry=${entry}&variant=${variant}`)
       const example = page.locator(`#gallery-variant-${entry}-${variant}`)
       await expect(example.getByText(copy, { exact: true }).first()).toBeVisible()
+      if (entry === 'timeline') {
+        await expect(example.getByText('Negocjacje', { exact: true })).toBeVisible()
+        await expect(example.getByText('Zatwierdzone', { exact: true })).toBeVisible()
+        await expect(example.getByText('Niedostarczony', { exact: true })).toBeVisible()
+      }
       if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
         await example.screenshot({ path: testInfo.outputPath(`${entry}-pl.png`) })
       }
     })
   }
+
+  test('localizes the settings sender without translating user edits', async ({ page }, testInfo) => {
+    await page.goto(`${galleryPath}?family=blocks&entry=section&variant=settings-split`)
+    const example = page.locator('#gallery-variant-section-settings-split')
+    const sender = example.getByRole('textbox')
+    await expect(sender).toHaveValue('Zamówienia Harbour Line')
+    if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
+      await example.screenshot({ path: testInfo.outputPath('section-settings-pl.png') })
+    }
+    await sender.fill('Harbour Line orders')
+    await expect(sender).toHaveValue('Harbour Line orders')
+  })
 
   test('localizes all screen cards and keeps the selected screen title', async ({ page }, testInfo) => {
     await page.goto(`${galleryPath}?family=screens`)
