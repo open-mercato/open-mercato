@@ -15,7 +15,7 @@ jest.mock('@playwright/test', () => ({
   }),
 }))
 
-type LocatorKind = 'items' | 'open' | 'dialog' | 'custom' | 'input' | 'submit' | 'row'
+type LocatorKind = 'items' | 'open' | 'dialog' | 'custom' | 'loading' | 'input' | 'submit' | 'row'
 type TestLocator = {
   first: () => TestLocator
   isVisible: () => Promise<boolean>
@@ -24,13 +24,14 @@ type TestLocator = {
   click: () => Promise<void>
   waitFor: (options: { state: string; timeout: number }) => Promise<void>
   getByRole: (role: string, options: { name: string | RegExp }) => TestLocator
+  getByText: (pattern: RegExp) => TestLocator
   getByLabel: (label: string, options?: { exact?: boolean }) => TestLocator
 }
 
-function delayedLinePage(saveDelay: number | null) {
-  const state = { dialogOpen: false, pending: false, rowVisible: false, submissions: 0 }
+function delayedLinePage(saveDelay: number | null, loading = false) {
+  const state = { loading, dialogOpen: false, pending: false, rowVisible: false, submissions: 0 }
   const locator = (kind: LocatorKind): TestLocator => {
-    const visible = () => kind === 'dialog' ? state.dialogOpen : kind === 'row' ? state.rowVisible : true
+    const visible = () => kind === 'loading' ? state.loading : kind === 'dialog' ? state.dialogOpen : kind === 'row' ? state.rowVisible : true
     const target = {
       first: () => target,
       isVisible: async () => visible(),
@@ -62,6 +63,10 @@ function delayedLinePage(saveDelay: number | null) {
         if (role === 'textbox') return locator('input')
         return locator(options.name instanceof RegExp && options.name.test('Custom line') ? 'custom' : 'submit')
       },
+      getByText: (pattern: RegExp) => {
+        if (!pattern.test('Loading items…')) throw new Error('[internal] Unexpected loading message')
+        return locator('loading')
+      },
       getByLabel: () => locator('input'),
     }
     return target
@@ -79,6 +84,19 @@ function delayedLinePage(saveDelay: number | null) {
 describe('addCustomLine', () => {
   beforeEach(() => { jest.useFakeTimers() })
   afterEach(() => { jest.useRealTimers() })
+
+  it('waits for line fields to finish loading before submitting once without a tax class', async () => {
+    const { page, state } = delayedLinePage(100, true)
+    const outcome = addCustomLine(page, { name: 'Pending fields', quantity: 1, unitPriceGross: 60 })
+
+    await jest.advanceTimersByTimeAsync(500)
+    expect(state.submissions).toBe(0)
+    state.loading = false
+    await jest.runAllTimersAsync()
+    await outcome
+
+    expect(state).toMatchObject({ submissions: 1, rowVisible: true, dialogOpen: false })
+  })
 
   it('waits for a successful save longer than three seconds without submitting again', async () => {
     const { page, state } = delayedLinePage(3_400)
