@@ -1,5 +1,8 @@
 # Raport z researchu: Opcjonalny moduł Enterprise APM w Open Mercato
 
+> [!NOTE]
+> **Aktualizacja zakresu (2026-12-20):** Zakres produktu i podział specyfikacji zostały zawężone i zastąpione przez nowy brief [`.ai/analysis/enterprise-apm-brief.md`](./enterprise-apm-brief.md). Pomiary wydajności Tier M, wyniki Fazy 0 (`#12432`), lista błędów `PoC-1..6` oraz analiza izolacji PostgreSQL (Guard L1/L2) w tym raporcie pozostają aktualnym materiałem źródłowym.
+
 **Data:** 2026-12-08, stan na 2026-12-15 (rewizja v12.5). Historia rewizji v1–v12.4 jest w historii gita tego pliku; ostatnia pełna wersja z tabelami Challenger Gate i Architecture Review `R-01`–`R-16`: commit `b14537a122c`.
 **Baza kodu:** `origin/main` `85ef0fec35` (audyt), pomiary na `upstream/main` `32ce1a5753` (v8), `perf/apm-variants@9b0c6e7ad9` (baza `9cf87d00ae`, v9) i PoC Fazy 0 `poc/apm-phase0@e160d69322` (draft PR `#12432`, v11); statusy PR/issues sprawdzone na `origin/main` `7c6230e651` (2026-12-12), statusy PR/issues, bramkowanie metryk (§9.1) i błędne odwołania `plik:linia` ponownie na `origin/main` `c3c63ff2a82` (2026-12-15); pozostałe numery linii dotyczą bazy audytu.
 **Zakres:** audyt kodu i PR-ów `open-mercato`, audyt `open-mercato/performance-testing@perf` (`7e5456a5`), pomiary wydajności Tier M, standardy APM i strategia baseline'u, monitorowanie kluczowych kwerend, przyjmowanie metryk developerskich, wymienne drivery magazynu poza główną bazą, plan **Faza 0 (PoC) → MVP v1.0 → MVP v1.1 → Faza 2**.
