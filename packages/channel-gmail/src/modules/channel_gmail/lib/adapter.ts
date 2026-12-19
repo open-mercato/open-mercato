@@ -272,6 +272,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         status: 'sent',
         metadata: {
           gmailMessageId: response.id,
+          providerMessageId: response.id,
           gmailThreadId: response.threadId,
           labelIds: response.labelIds ?? [],
           ...(sentMessageId ? { messageId: sentMessageId } : {}),
