@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import {
   CustomerRole,
   CustomerUserRole,
@@ -62,6 +64,7 @@ const mockEm: Record<string, unknown> = {
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+    if (token === 'commandBus') return new CommandBus()
     if (token === 'rbacService') return mockRbac
     if (token === 'em') return mockEm
     if (token === 'customerUserService') return {
