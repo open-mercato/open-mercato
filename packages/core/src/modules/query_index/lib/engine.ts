@@ -2015,11 +2015,12 @@ export class HybridQueryEngine implements QueryEngine {
         ) as Record<string, unknown>[]
         const sortTruncated = cap !== null && candidateRowsRaw.length > cap
         const candidateRows = sortTruncated && cap !== null ? candidateRowsRaw.slice(0, cap) : candidateRowsRaw
-        const leanDecryptorFactory = encSvc && cfSortKeys.length === 0
+        const maybeFieldDecryptor = encSvc && cfSortKeys.length === 0 && typeof encSvc.decryptEntityPayload === 'function'
           ? (encSvc as { createFieldDecryptor?: (
             entityId: EntityId, tenantId: string | null, organizationId: string | null, options?: { em?: EntityManager },
           ) => Promise<SortCandidateDecryptor> }).createFieldDecryptor
           : undefined
+        const leanDecryptorFactory = typeof maybeFieldDecryptor === 'function' ? maybeFieldDecryptor : undefined
         const decryptedCandidates = leanDecryptorFactory
           ? await decryptSortCandidatesLean(candidateRows, {
             resolveScope: (item): SortCandidateScope => {
