@@ -77,14 +77,11 @@ function buildBalance(id: string, locationId: string, onHand: string): BalanceRo
 }
 
 function bucketKey(locationId: string): string {
-<<<<<<< HEAD
-  return ['wms:inventory-balance-bucket', WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
-=======
   return ['wms:inventory-balance-bucket', TENANT, ORG, WAREHOUSE_ID, locationId, VARIANT_ID, '', ''].join(':')
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
 }
 
 function createTrx(calls: string[]) {
+  const query = jest.fn(async (_sql: string, _params: unknown[]) => [{ product_id: 'catalog-product' }])
   return {
     create: jest.fn((entity: unknown, payload: Record<string, unknown>) => {
       if (entity === InventoryBalance) calls.push('create-balance')
@@ -92,12 +89,13 @@ function createTrx(calls: string[]) {
     }),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
-    execute: jest.fn(async (_sql: string, params: unknown[]) => {
+    execute: jest.fn(async (sql: string, params: unknown[]) => {
+      if (sql !== LOCK_SQL) return query(sql, params)
       calls.push(`lock:${String(params[0])}`)
       return [{ pg_advisory_xact_lock: '' }]
     }),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
-    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    query,
   }
 }
 
@@ -105,8 +103,9 @@ function createEm(calls: string[]) {
   const trx = createTrx(calls)
   const em = {
     trx,
-    execute: jest.fn(async () => {
-      throw new Error('advisory lock must run on the transactional EntityManager')
+    execute: jest.fn(async (sql: string) => {
+      if (sql === LOCK_SQL) throw new Error('advisory lock must run on the transactional EntityManager')
+      return []
     }),
     getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
     fork: jest.fn(),
@@ -205,7 +204,7 @@ describe('wms inventory balance bucket creation', () => {
       `find-balance:${LOCATION_ID}`,
       'create-balance',
     ])
-    expect(em.execute).not.toHaveBeenCalled()
+    expect(em.execute).not.toHaveBeenCalledWith(LOCK_SQL, expect.anything())
     expect(em.trx.execute).toHaveBeenCalledWith(LOCK_SQL, [bucketKey(LOCATION_ID)])
     const balanceReads = findOneWithDecryption.mock.calls.filter(([, entity]) => entity === InventoryBalance)
     expect(balanceReads).toEqual(Array(2).fill([
@@ -217,9 +216,22 @@ describe('wms inventory balance bucket creation', () => {
     ]))
   })
 
-<<<<<<< HEAD
-=======
-  it('requires a catalog variant in the stock scope before creating a bucket', async () => {
+  it('rejects a foreign or unscoped lotId before creating a new bucket', async () => {
+    const calls: string[] = []
+    const em = createEm(calls)
+    mockLookups(calls, [null, null])
+
+    await expect(
+      commandRegistry.get('wms.inventory.receive')!.execute!(
+        { ...receiveInput(5), lotId: 'cccccccc-8888-4888-8888-888888888888' },
+        createCtx(em) as never,
+      ),
+    ).rejects.toMatchObject({ status: 404, body: { error: 'wms.backend.lot.errors.notFound' } })
+
+    expect(em.trx.create).not.toHaveBeenCalled()
+  })
+
+  it('requires a catalog variant in the caller tenant and organization before creating a new bucket', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     mockLookups(calls, [null, null])
@@ -233,22 +245,6 @@ describe('wms inventory balance bucket creation', () => {
       expect.stringContaining('where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null'),
       [VARIANT_ID, ORG, TENANT],
     )
-    expect(em.trx.create).not.toHaveBeenCalled()
-  })
-
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
-  it('rejects a foreign or unscoped lotId before creating a new bucket', async () => {
-    const calls: string[] = []
-    const em = createEm(calls)
-    mockLookups(calls, [null, null])
-
-    await expect(
-      commandRegistry.get('wms.inventory.receive')!.execute!(
-        { ...receiveInput(5), lotId: 'cccccccc-8888-4888-8888-888888888888' },
-        createCtx(em) as never,
-      ),
-    ).rejects.toMatchObject({ status: 404, body: { error: 'wms.backend.lot.errors.notFound' } })
-
     expect(em.trx.create).not.toHaveBeenCalled()
   })
 
@@ -305,15 +301,12 @@ describe('wms inventory balance bucket creation', () => {
     expect(calls).toEqual([`find-balance:${LOCATION_ID}`])
   })
 
-<<<<<<< HEAD
-  it('locks only the new target bucket when moving into an empty location', async () => {
-=======
-  it('moves existing stock into an empty location after its catalog variant is removed', async () => {
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+  it('locks only the new target bucket when moving into an empty location even after its catalog variant is removed', async () => {
     const calls: string[] = []
     const em = createEm(calls)
     const source = buildBalance('balance-source', LOCATION_ID, '10')
     mockLookups(calls, [source, null, null])
+    em.trx.query.mockResolvedValue([])
 
     await commandRegistry.get('wms.inventory.move')!.execute!(moveInput(4), createCtx(em) as never)
 
@@ -324,6 +317,7 @@ describe('wms inventory balance bucket creation', () => {
       `find-balance:${TARGET_LOCATION_ID}`,
       'create-balance',
     ])
+    expect(em.trx.query).not.toHaveBeenCalled()
     expect(source.quantityOnHand).toBe('6')
   })
 

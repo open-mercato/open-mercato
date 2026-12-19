@@ -1,7 +1,19 @@
+import { z } from 'zod'
+
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const repoGetByIdMock = jest.fn()
+const ensureModuleToolsLoadedMock = jest.fn()
+const getToolMock = jest.fn()
+
+jest.mock('../../../../../lib/tool-loader', () => ({
+  ensureModuleToolsLoaded: () => ensureModuleToolsLoadedMock(),
+}))
+
+jest.mock('../../../../../lib/tool-registry', () => ({
+  toolRegistry: { getTool: (name: string) => getToolMock(name) },
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -143,6 +155,8 @@ describe('GET /api/ai/actions/:id route (Step 5.7)', () => {
     expect(body.resolvedAt).toBeNull()
     expect(body.resolvedByUserId).toBeNull()
     expect(body.queueMode).toBe('inline')
+    expect(body).not.toHaveProperty('providedParameterNames')
+    expect(ensureModuleToolsLoadedMock).not.toHaveBeenCalled()
 
     // Repository was called with the tenant/org scope from the auth context.
     expect(repoGetByIdMock).toHaveBeenCalledTimes(1)
@@ -150,6 +164,39 @@ describe('GET /api/ai/actions/:id route (Step 5.7)', () => {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
     })
+  })
+
+  it('lists only submitted schema fields when a detailed preview is unavailable', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({
+      fieldDiff: [],
+      targetRecordId: null,
+      normalizedInput: {
+        productId: 'private sample identifier',
+        patch: { title: 'private sample title' },
+        unregistered: 'private sample argument',
+      },
+    }))
+    getToolMock.mockReturnValueOnce({
+      inputSchema: z.object({ productId: z.string(), patch: z.object({ title: z.string() }), notes: z.string().optional() }),
+    })
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(getToolMock).toHaveBeenCalledWith('catalog.update_product')
+    expect(body.providedParameterNames).toEqual(['productId', 'patch'])
+    expect(body).not.toHaveProperty('normalizedInput')
+    expect(JSON.stringify(body)).not.toContain('private sample')
+    expect(JSON.stringify(body)).not.toContain('unregistered')
+  })
+
+  it('keeps only the fallback indicator when the original tool schema is unavailable', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({ fieldDiff: [], targetRecordId: null }))
+    getToolMock.mockReturnValueOnce(undefined)
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    expect((await response.json()).providedParameterNames).toEqual([])
   })
 
   describe('owner / approver visibility', () => {

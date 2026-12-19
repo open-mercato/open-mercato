@@ -455,3 +455,9 @@ None.
 - Added an explicit IANA timezone selector and nullable `customer_interactions.timezone` storage. `scheduledAt` remains an instant; null-zone legacy records retain browser-local behavior, while explicit zones restore local editor fields and preserve recurrence wall time across DST.
 - Visit reuses the standard Customers type panel and adds module-owned availability feedback. Weekly availability templates are evaluated before their next-occurrence DTSTART anchor without changing dated one-off schedules or existing planner caller defaults.
 - Integration coverage: TC-CAL-014 exercises API zone persistence/validation, editor restoration and changing zone, and Warsaw DST recurrence; TC-EXAMPLE-018 covers staff/resource weekly and dated availability, direct-save rejection, and metadata-only updates. Live execution is pending the approved timezone migration and test gate.
+
+
+### 2026-12-18 — Calendar footer hydration on v0.11 (#13094)
+
+- Defer the browser-local timezone footer until mounting so server and initial client HTML agree across different runtime timezones. The release line keeps its existing browser-local calendar behavior. No date-locale preferences, APIs or schema changes are introduced.
+- Regression: render and hydrate the actual footer with UTC server output and Warsaw or fractional-offset Kolkata browser defaults; assert identical initial markup, no recoverable hydration errors and the correct mounted label. Full browser QA remains separate.

@@ -20,16 +20,6 @@ import {
   AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
   createAuthRateLimitClientToken,
 } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
-<<<<<<< HEAD
-=======
-import {
-  AUTH_DEVICE_COOKIE,
-  buildAuthDeviceCookieOptions,
-  expireLegacyAuthDeviceCookie,
-  resolveOrCreateLoginDevice,
-  resolveVerifiedDeviceId,
-} from '@open-mercato/core/modules/auth/lib/deviceCookie'
->>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -217,45 +207,6 @@ async function handleLoginRequest(req: Request) {
     // guidance is delivered out-of-band via the activation/login link.
     user = users.length === 1 ? users[0] : null
   }
-<<<<<<< HEAD
-=======
-  const signInEventsEnabled = parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) === true
-  const loginEventScope = {
-    tenantId: user?.tenantId ? String(user.tenantId) : null,
-    organizationId: user?.organizationId ? String(user.organizationId) : null,
-  }
-  const loginEventOptions = {
-    ...loginEventScope,
-    persistent: true,
-    skipPersistentSubscribersInline: true,
-  }
-  async function emitLoginEvent(
-    event: 'auth.login.success' | 'auth.login.failed',
-    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null; mfaPending?: boolean },
-    attemptId: string,
-  ): Promise<void> {
-    try {
-      await emitAuthEvent(event, {
-        ...payload,
-        ...loginEventScope,
-        ...resolveLoginClientMeta(req, container),
-        attemptId,
-      }, loginEventOptions)
-    } catch {
-      const message = 'Failed to enqueue login event'
-      reportLoginFailure(new Error(message), 'auth.login_event_enqueue_failed', message)
-    }
-  }
-  const loginEmail = parsed.data.email
-  const loginUserId = user ? String(user.id) : null
-  function emitLoginFailure(reason: string): void {
-    if (signInEventsEnabled) {
-      void emitLoginEvent('auth.login.failed', { email: loginEmail, userId: loginUserId, reason }, randomUUID())
-    } else if (reason !== 'role_denied') {
-      void emitAuthEvent('auth.login.failed', { email: loginEmail, reason }).catch(() => undefined)
-    }
-  }
->>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
   // Always verify the password — verifyPassword runs a password-hash
   // verification even when the user is missing or has no hash — so unknown-email,
   // wrong-password, and multi-tenant cases return an identical 401 with
@@ -382,11 +333,8 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode },
     )
   }
-<<<<<<< HEAD
   void emitAuthEvent('auth.login.success', { id: String(user.id), email: sessionEmail, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
 
-=======
->>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
     ? interceptedBody.token
@@ -399,25 +347,7 @@ async function handleLoginRequest(req: Request) {
   // `mfa_pending` token) has not completed authentication. Any `session_token` still in the
   // browser from an earlier login would let `GET /api/auth/session/refresh` mint a full staff
   // token and skip the outstanding second factor, so it is cleared alongside the swap.
-  // Device identity issuance and adoption are likewise deferred until authentication completes.
   const authTokenReplacedByInterceptor = authTokenForCookie !== token
-  const loginDevice = authTokenReplacedByInterceptor ? null : resolveOrCreateLoginDevice(req)
-  const existingVerifiedDeviceId = authTokenReplacedByInterceptor ? resolveVerifiedDeviceId(req) : null
-  const eventDeviceId = loginDevice ? loginDevice.deviceId : existingVerifiedDeviceId
-  const successPayload = { id: String(user.id), email: sessionEmail }
-  if (signInEventsEnabled) {
-    void emitLoginEvent(
-      'auth.login.success',
-      {
-        ...successPayload,
-        ...(eventDeviceId ? { deviceId: eventDeviceId } : {}),
-        ...(authTokenReplacedByInterceptor ? { mfaPending: true } : {}),
-      },
-      String(loginSession.id),
-    )
-  } else {
-    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
-  }
 
   const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode })
   res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
@@ -448,7 +378,6 @@ async function handleLoginRequest(req: Request) {
   } else if (authTokenReplacedByInterceptor) {
     res.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 0 })
   }
-  if (loginDevice && !loginDevice.isNew) expireLegacyAuthDeviceCookie(res)
   return res
 }
 

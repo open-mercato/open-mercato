@@ -56,12 +56,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   try {
     updated = await service.healthCheck(id)
   } catch (err) {
-<<<<<<< HEAD
-    return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : 'Health check failed' },
-      { status: 500 },
-    )
-=======
     if (isCrudHttpError(err) && err.status === 409 && err.body.code === 'domain_mapping_not_verified') {
       const { translate } = await resolveTranslations()
       return NextResponse.json({
@@ -73,13 +67,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (hasDomainMappingErrorCode(err, 'domain_mapping_unavailable')) {
       return NextResponse.json({ ok: false, error: 'Not found' }, { status: 404 })
     }
-    return toRouteErrorResponse(err, {
-      request: req,
-      module: 'customer_accounts',
-      code: 'customer_accounts.domain_health_check_failed',
-      body: (message) => ({ ok: false, error: message }),
-    })
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+    return NextResponse.json(
+      { ok: false, error: err instanceof Error ? err.message : 'Health check failed' },
+      { status: 500 },
+    )
   }
 
   await guardResult.runAfterSuccess()

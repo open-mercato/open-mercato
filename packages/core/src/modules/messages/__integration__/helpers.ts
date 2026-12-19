@@ -208,28 +208,19 @@ export async function selectRecipientFromComposer(root: Page | Locator, email: s
 
 export async function searchMessages(page: Page, searchValue: string): Promise<void> {
   const input = page.getByPlaceholder('Search messages');
-  const currentValue = await input.inputValue().catch(() => '');
   const expectedSearch = searchValue.trim();
-  if (currentValue.trim() === expectedSearch) {
-    await page.waitForTimeout(200);
-    return;
+  const matchesSearch = (url: URL) => (url.searchParams.get('search') ?? '') === expectedSearch;
+  if ((await input.inputValue()).trim() !== expectedSearch) {
+    await Promise.all([
+      page.waitForResponse((response) => {
+        if (response.request().method() !== 'GET' || !response.ok()) return false;
+        const url = new URL(response.url());
+        return url.pathname === '/api/messages' && matchesSearch(url);
+      }),
+      input.fill(searchValue),
+    ]);
   }
-  // Register the response listener BEFORE filling so a fast network response is
-  // not missed. Accept any /api/messages OK GET — the initial unfiltered load
-  // or the debounced search-filtered response — either signals that the table
-  // has fresh data. Search tokens are populated by an ephemeral subscriber, so
-  // waiting strictly for `search=expected` can resolve against an empty index.
-  const listResponsePromise = page.waitForResponse(
-    (response) => {
-      if (response.request().method() !== 'GET' || !response.ok()) return false;
-      const url = new URL(response.url());
-      return url.pathname === '/api/messages';
-    },
-    { timeout: 10_000 },
-  ).catch(() => null);
-  await input.fill(searchValue);
-  await listResponsePromise;
-  await page.waitForTimeout(200);
+  await page.waitForURL(matchesSearch);
 }
 
 function escapeRegex(value: string): string {

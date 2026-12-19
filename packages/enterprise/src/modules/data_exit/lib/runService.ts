@@ -10,6 +10,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import { isAttachmentStorageConfigurationError } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
 import { DataExitRun, DataExitRunItem } from '../data/entities'
 import { emitDataExitEvent } from '../events'
@@ -17,7 +18,7 @@ import { estimatePlan } from './estimator'
 import { toEstimateSnapshot } from './estimateService'
 import { resolveDataExitConfig, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_RUN_QUEUE, DATA_EXIT_STORAGE_PARTITION } from './constants'
-import { createPartStorage, type PartStorage, type PartStorageDriver } from './partStorage'
+import { createPartStorage, resolveArchiveStorageDriver, type ArchiveStorageFactory, type PartStorage } from './partStorage'
 import {
   claimRun,
   DATA_EXIT_LEASE_LOST,
@@ -64,10 +65,6 @@ export async function enqueueDataExitRun(runId: string, delayMs?: number): Promi
   await getDataExitRunQueue().enqueue({ runId }, { jobType: 'data_exit.run', ...(delayMs ? { delayMs } : {}) })
 }
 
-type StorageFactory = {
-  resolveForPartition(partitionCode: string, scope?: { tenantId: string; organizationId: string }): Promise<PartStorageDriver>
-}
-
 export async function ensureDataExitPartition(em: EntityManager): Promise<void> {
   const fork = em.fork()
   const existing = await fork.findOne(AttachmentPartition, { code: DATA_EXIT_STORAGE_PARTITION, tenantId: null, organizationId: null })
@@ -109,13 +106,20 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
   return createPartStorage({
     warn: (message) => logger.warn(message),
     async resolveDriver() {
-      const factory = tryResolve<StorageFactory>(container, 'storageDriverFactory')
+      const factory = tryResolve<ArchiveStorageFactory>(container, 'storageDriverFactory')
       if (!factory) throw new DataExitError('storage_unavailable')
       if (!partitionReady) {
         await ensureDataExitPartition(em)
         partitionReady = true
       }
-      return factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION)
+      try {
+        return await resolveArchiveStorageDriver(factory)
+      } catch (error) {
+        if (isAttachmentStorageConfigurationError(error)) {
+          throw new DataExitError('storage_unavailable', '[internal] Data exit storage provider unavailable')
+        }
+        throw error
+      }
     },
   })
 }

@@ -10,10 +10,6 @@ import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { canViewTenantAuditLogs } from '@open-mercato/core/modules/audit_logs/api/audit-logs/readScope'
 import { resolveActionAgentAttribution } from '../../../../lib/identity/actionAgentAttribution'
-<<<<<<< HEAD
-=======
-import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../../lib/identity/userDisplayNames'
->>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
 import {
   RUN_CORRELATION_KEY,
   parseCorrelationKeys,
@@ -178,28 +174,6 @@ export async function GET(req: Request, ctx: RouteContext) {
     { tenantId: auth.tenantId, organizationId, organizationIds: scopedOrganizationIds ?? undefined },
     typedRows.map((row) => parseCorrelationKeys(readKeys(row))),
   )
-<<<<<<< HEAD
-=======
-  const displayNameScope = organizationId
-    ? { tenantId: auth.tenantId, organizationId }
-    : { tenantId: auth.tenantId, organizationId: null, organizationIds: scopedOrganizationIds ?? null }
-  const displayNameAccess = await resolveUserDisplayNameAccess(container, auth, displayNameScope)
-  const userNames =
-    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
-      ? await loadUserDisplayNames(
-          em,
-          displayNameScope,
-          [
-            parsedId.data,
-            ...typedRows.flatMap((row) => [
-              (row.actorUserId as string | null) ?? null,
-              (row.onBehalfOfUserId as string | null) ?? null,
-            ]),
-          ],
-          displayNameAccess,
-        )
-      : {}
->>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
 
   const items = typedRows.map((row, index) => {
     const decrypted = decryptedById.get(String(row.id))

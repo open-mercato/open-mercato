@@ -1,11 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
-<<<<<<< HEAD
-=======
-import type { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
-import { createAuthDeviceToken } from '@open-mercato/core/modules/auth/lib/deviceCookie'
->>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
 import { verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { MfaProviderRegistry } from '../../lib/mfa-provider-registry'
@@ -75,10 +70,9 @@ jest.mock('@open-mercato/core/modules/auth/events', () => ({
 }))
 jest.mock('../../events', () => ({ emitSecurityEvent: async () => undefined }))
 
-function login(remember: boolean, cookie?: string) {
+function login(remember: boolean) {
   return POST(new Request('http://localhost/api/auth/login', {
     method: 'POST',
-    ...(cookie ? { headers: { cookie } } : {}),
     body: new URLSearchParams({
       email: 'mfa-test@example.com', password: 'Test1!Password', remember: remember ? '1' : '0',
     }),
@@ -286,30 +280,11 @@ describe('login route with the registered MFA interceptor and verification servi
     expect(body.refreshToken).toBeUndefined()
     expect(response.headers.get('set-cookie')).toContain(`auth_token=${body.token}`)
     expect(response.headers.get('set-cookie')).toMatch(/session_token=;[^,]*Max-Age=0/i)
-    expect(response.headers.get('set-cookie')).not.toContain('om_device_id=')
     expect(mockEm.find).toHaveBeenCalledWith(expect.anything(), {
       userId, principalType: 'user', isActive: true, deletedAt: null,
     }, expect.anything())
     expect(mockAuthService.deleteSessionById).not.toHaveBeenCalled()
-<<<<<<< HEAD
     expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.login.success', expect.objectContaining({ id: userId }))
-=======
-    expectScopedLoginSuccess()
-    const successCall = mockEmitAuthEvent.mock.calls.find(([eventId]) => eventId === 'auth.login.success')
-    expect(successCall?.[1]).toMatchObject({ mfaPending: true })
-    expect(successCall?.[1]).not.toHaveProperty('deviceId')
-  })
-
-  test('carries signed legacy device identity without setting a device cookie while MFA is pending', async () => {
-    const device = createAuthDeviceToken()!
-    const response = await login(false, `om_device_id=${device.token}`)
-    expect(response.status).toBe(200)
-    expect(verifyJwt((await response.json()).token)).toMatchObject({
-      mfa_login_attempt: true,
-      mfa_existing_device: device.deviceId,
-    })
-    expect(response.headers.get('set-cookie')).not.toContain('om_device_id=')
->>>>>>> 72567f7d2a (fix(security): remediate five follow-up security findings from #12644 (#12972))
   })
 
   test('rejects invalid credentials before invoking MFA or creating a session', async () => {

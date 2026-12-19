@@ -13,6 +13,11 @@ const mockDefinitions = [
   { key: 'status', label: 'Status', kind: 'text', listVisible: true },
 ]
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChrome: () => ({ payload: { grantedFeatures: ['entities.records.manage'] } }),
+}))
+
 jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
   useInjectionDataWidgets: () => ({ widgets: [], isLoading: false }),
 }))
