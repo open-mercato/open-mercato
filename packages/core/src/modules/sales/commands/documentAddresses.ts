@@ -406,7 +406,7 @@ const updateDocumentAddress = {
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
     await rootEm.transactional(async (em) => {
       const entity = await lockAddressForUndo(em, before)
-      if (!entity || (changed && !isDeepStrictEqual(readAddressCustomValues(entity.customValues), after?.addressCustomValues ?? null))) {
+      if (!entity || (after != null && !isDeepStrictEqual(snapshotDocumentAddress(entity), after))) {
         return throwAddressUndoStale(before.documentKind)
       }
       await applyDocumentAddressSnapshot(em, ctx, entity, before, changed)

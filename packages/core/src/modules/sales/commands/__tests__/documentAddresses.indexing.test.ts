@@ -40,6 +40,7 @@ function fixture() {
     find: jest.fn(async () => []),
     fork: jest.fn().mockReturnThis(),
     create: jest.fn().mockReturnValue(address),
+    getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     persist: jest.fn().mockReturnThis(),
     remove: jest.fn().mockReturnThis(),
     flush: jest.fn().mockResolvedValue(undefined),
@@ -126,6 +127,51 @@ describe('sales document address indexing', () => {
     await expect(handler.undo?.({ ctx, input, logEntry: { commandPayload: log?.payload } }))
       .rejects.toMatchObject({ status: 409 })
     expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses with 409 when a non-custom scalar field changed after the logged update', async () => {
+    const { input, address, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.update')!
+    const updateInput = { ...input, city: 'Warsaw' }
+    const result = await handler.execute(updateInput, ctx)
+    const log = await handler.buildLog?.({ ctx, input: updateInput, result, snapshots: {} })
+    expect(log).not.toBeNull()
+    em.flush.mockClear()
+
+    address.city = 'Krakow'
+    await expect(handler.undo?.({ ctx, input: updateInput, logEntry: { commandPayload: log?.payload } }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(address.city).toBe('Krakow')
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses with 409 when custom values changed after a scalar-only update', async () => {
+    const { input, address, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.update')!
+    const updateInput = { ...input, city: 'Warsaw' }
+    const result = await handler.execute(updateInput, ctx)
+    const log = await handler.buildLog?.({ ctx, input: updateInput, result, snapshots: {} })
+    em.flush.mockClear()
+
+    address.customValues = { note: 'Later custom edit' }
+    await expect(handler.undo?.({ ctx, input: updateInput, logEntry: { commandPayload: log?.payload } }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('restores before when the address still matches the after snapshot', async () => {
+    const { input, address, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.update')!
+    address.city = 'Gdansk'
+    const updateInput = { ...input, city: 'Warsaw' }
+    const result = await handler.execute(updateInput, ctx)
+    const log = await handler.buildLog?.({ ctx, input: updateInput, result, snapshots: {} })
+    em.flush.mockClear()
+
+    await handler.undo?.({ ctx, input: updateInput, logEntry: { commandPayload: log?.payload } })
+    expect(address.city).toBe('Gdansk')
+    expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
   it('refuses a stale additional-address patch or source change and validates a current patch against active definitions', async () => {

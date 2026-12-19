@@ -11,7 +11,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { Code, GeneratedCode } from '../../data/entities'
+import { Code, CodeUsage, GeneratedCode } from '../../data/entities'
 import { createCodeCommand, updateCodeCommand, deleteCodeCommand } from '../codes'
 import { resolveCodeByString } from '../../lib/code-service'
 
@@ -161,6 +161,26 @@ function seedGeneratedCode(tables: Map<Function, Row[]>, overrides: Partial<Row>
   return row
 }
 
+function seedCodeUsage(tables: Map<Function, Row[]>, overrides: Partial<Row> = {}): Row {
+  const row: Row = {
+    id: randomUUID(),
+    organizationId: ORG,
+    tenantId: TENANT,
+    codeId: randomUUID(),
+    cartId: randomUUID(),
+    orderId: null,
+    generatedCodeId: null,
+    customerId: null,
+    usedAt: new Date(),
+    revertedAt: null,
+    ...overrides,
+  }
+  const rows = tables.get(CodeUsage) ?? []
+  rows.push(row)
+  tables.set(CodeUsage, rows)
+  return row
+}
+
 type FakeResolve = {
   dataEngine: { markOrmEntityChange: jest.Mock }
   promotionCodeGenerationService?: { triggerGeneration: jest.Mock }
@@ -268,6 +288,119 @@ describe('promotions.code.create command', () => {
 
     expect(resolvedLower?.code.id).toBe(result.codeId)
     expect(resolvedUpper?.code.id).toBe(result.codeId)
+  })
+
+  async function runLoggedCreate(em: FakeEm, data: Row) {
+    const dataEngine = fakeDataEngine()
+    const ctx = fakeCtx(em, { dataEngine })
+    const result = await createCodeCommand.execute(data as any, ctx)
+    const after = await createCodeCommand.captureAfter!(data as any, result, ctx)
+    const logEntry = await createCodeCommand.buildLog!({
+      input: data as any,
+      result,
+      ctx,
+      snapshots: { after },
+    })
+    const undo = () =>
+      createCodeCommand.undo!({
+        logEntry: { commandPayload: logEntry!.payload } as any,
+        ctx,
+        input: {} as any,
+      })
+    return { codeId: result.codeId, dataEngine, undo }
+  }
+
+  it('undo removes an unredeemed code and locks it inside its transaction', async () => {
+    const { em, tables } = createFakeEm()
+    const { codeId, dataEngine, undo } = await runLoggedCreate(em, {
+      name: 'Disposable code',
+      type: 'static',
+      code: 'DISP10',
+      usage: 'unlimited',
+      active: true,
+    })
+    const baseFindOne = em.findOne
+    const codeReads: Array<{ where: Row; options: unknown; inTransaction: boolean }> = []
+    em.findOne = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === Code) codeReads.push({ where, options, inTransaction: em.isInTransaction() })
+      return baseFindOne(entity, where)
+    }) as FakeEm['findOne']
+
+    await undo()
+    expect(tables.get(Code)?.find((row) => row.id === codeId)).toBeUndefined()
+    expect(codeReads).toEqual([
+      {
+        where: { id: codeId, tenantId: TENANT, organizationId: ORG },
+        options: { lockMode: LockMode.PESSIMISTIC_WRITE },
+        inTransaction: true,
+      },
+    ])
+    expect(dataEngine.markOrmEntityChange).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted' }))
+  })
+
+  it.each([
+    ['active usage row', { used: 1, revertedAt: null }],
+    ['reverted usage row', { used: 0, revertedAt: new Date() }],
+  ])('undo refuses with 409 when a %s exists so redemption history is preserved', async (_label, caseData) => {
+    const { em, tables } = createFakeEm()
+    const { codeId, dataEngine, undo } = await runLoggedCreate(em, {
+      name: 'Redeemed code',
+      type: 'static',
+      code: 'USED10',
+      usage: 'single',
+      active: true,
+    })
+    const code = tables.get(Code)!.find((row) => row.id === codeId)!
+    code.used = caseData.used
+    seedCodeUsage(tables, { codeId, revertedAt: caseData.revertedAt })
+    dataEngine.markOrmEntityChange.mockClear()
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoHasUsage' },
+    })
+    expect(tables.get(Code)?.find((row) => row.id === codeId)).toBeDefined()
+    expect(tables.get(CodeUsage)?.filter((row) => row.codeId === codeId)).toHaveLength(1)
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  it('undo refuses with 409 when the code usage counter is positive even without a usage row', async () => {
+    const { em, tables } = createFakeEm()
+    const { codeId, undo } = await runLoggedCreate(em, {
+      name: 'Counter-only code',
+      type: 'static',
+      code: 'CNT10',
+      usage: 'multiple',
+      usageAmount: 5,
+      active: true,
+    })
+    const code = tables.get(Code)!.find((row) => row.id === codeId)!
+    code.used = 1
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoHasUsage' },
+    })
+    expect(tables.get(Code)?.find((row) => row.id === codeId)).toBeDefined()
+  })
+
+  it('undo refuses with 409 when the created code was already soft-deleted', async () => {
+    const { em, tables } = createFakeEm()
+    const { codeId, undo } = await runLoggedCreate(em, {
+      name: 'Deleted code',
+      type: 'static',
+      code: 'DEL10',
+      usage: 'unlimited',
+      active: true,
+    })
+    const code = tables.get(Code)!.find((row) => row.id === codeId)!
+    code.deletedAt = new Date()
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+    expect(tables.get(Code)?.find((row) => row.id === codeId)).toBeDefined()
   })
 })
 
@@ -426,15 +559,118 @@ describe('promotions.code.update command', () => {
     expect(code.active).toBe(false)
   })
 
-  it('undo still restores the active flag of a dynamic code deactivated after the update', async () => {
+  it('undo refuses with 409 when a dynamic code was deactivated after the update', async () => {
     const { em, tables } = createFakeEm()
-    const code = seedCode(tables, { type: 'dynamic', code: null, usage: 'single', used: 1, active: true })
+    const code = seedCode(tables, { type: 'dynamic', code: null, name: 'Original', usage: 'single', used: 1, active: true })
     const undo = await runLoggedUpdate(em, code, { name: 'Changed' })
 
     code.active = false
 
-    await undo()
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+    expect(code.name).toBe('Changed')
+    expect(code.active).toBe(false)
+  })
+
+  it('undo still restores the active flag of a dynamic code when the log entry carries no after snapshot', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null, name: 'Original', usage: 'single', used: 1, active: true })
+    const ctx = fakeCtx(em, { dataEngine: fakeDataEngine() })
+    const before = { ...code, updatedAt: (code.updatedAt as Date).toISOString() }
+    code.name = 'Changed'
+    code.active = false
+
+    await undoUpdate({ undo: { before } }, ctx)
+    expect(code.name).toBe('Original')
     expect(code.active).toBe(true)
+  })
+
+  it('undo refuses with 409 when another admin deactivated the code and set a per-customer limit after a rename', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, {
+      name: 'Original',
+      usage: 'unlimited',
+      usagePerCustomer: null,
+      used: 0,
+      active: true,
+    })
+    const undo = await runLoggedUpdate(em, code, { name: 'Renamed' })
+
+    code.active = false
+    code.usagePerCustomer = 1
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+    expect(code.name).toBe('Renamed')
+    expect(code.active).toBe(false)
+    expect(code.usagePerCustomer).toBe(1)
+  })
+
+  it('undo refuses with 409 when a static code with remaining uses was deactivated afterwards', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { name: 'Original', usage: 'multiple', usageAmount: 5, used: 0, active: true })
+    const undo = await runLoggedUpdate(em, code, { name: 'Renamed' })
+
+    code.used = 1
+    code.active = false
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+    expect(code.active).toBe(false)
+  })
+
+  it('undo refuses with 409 when only usagePerCustomer changed afterwards', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { name: 'Original', usage: 'unlimited', usagePerCustomer: null, active: true })
+    const undo = await runLoggedUpdate(em, code, { name: 'Renamed' })
+
+    code.usagePerCustomer = 2
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+    expect(code.usagePerCustomer).toBe(2)
+  })
+
+  it('undo refuses with 409 when an inactive code became active afterwards', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { name: 'Original', usage: 'multiple', usageAmount: 2, used: 2, active: false })
+    const undo = await runLoggedUpdate(em, code, { name: 'Renamed' })
+
+    code.used = 1
+    code.active = true
+
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+    expect(code.active).toBe(true)
+    expect(code.name).toBe('Renamed')
+  })
+
+  it('undo refuses with 409 when the code was deleted or removed after the update', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { name: 'Original', active: true })
+    const undo = await runLoggedUpdate(em, code, { name: 'Renamed' })
+
+    code.deletedAt = new Date()
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
+
+    tables.set(Code, [])
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'promotions.codes.errors.undoStale' },
+    })
   })
 
   it('undo of a deactivation still reactivates a used-up code', async () => {
@@ -550,10 +786,10 @@ describe('promotions.code.update command', () => {
     const { em, tables } = createFakeEm()
     const code = seedCode(tables, { type: 'dynamic', code: null, usage: 'single', used: 0 })
     const undo = await runLoggedUpdate(em, code, { name: 'Changed', active: true })
-    code.used = 1
-    code.active = false
 
     await undo()
+    code.used = 1
+    code.active = false
     await undo.redo()
 
     expect(code.active).toBe(true)
