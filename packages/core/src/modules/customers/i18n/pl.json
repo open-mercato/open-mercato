@@ -2174,6 +2174,8 @@
   "customers.errors.invalid_date_time": "Nieprawidłowa data/godzina",
   "customers.errors.invalid_payload": "Nieprawidłowe dane wejściowe",
   "customers.errors.invalid_query": "Nieprawidłowe parametry zapytania",
+  "customers.errors.invalid_role_type": "Typ roli nie jest skonfigurowany w słowniku",
+  "customers.errors.invalid_role_user": "Nie znaleziono użytkownika",
   "customers.errors.kind_settings_load_failed": "Nie udało się załadować ustawień kategorii",
   "customers.errors.label_duplicate": "Etykieta o tym identyfikatorze już istnieje",
   "customers.errors.label_not_found": "Nie znaleziono etykiety",
@@ -2193,6 +2195,13 @@
   "customers.errors.primaryPersonMustBeLinked": "Główna osoba musi być powiązana z szansą",
   "customers.errors.profile_must_be_object": "profil musi być obiektem",
   "customers.errors.profile_unsupported_field": "Nieobsługiwane pole profilu: {{field}}",
+<<<<<<< HEAD
+=======
+  "customers.errors.relationship_health_filter_operator": "Ten operator filtra nie jest obsługiwany dla kondycji relacji.",
+  "customers.errors.relationship_health_filter_unavailable": "Filtrowanie według kondycji relacji jest niedostępne. Skontaktuj się z administratorem.",
+  "customers.errors.relationship_health_filter_value": "Wartości filtra kondycji relacji muszą być tekstem o długości do 150 znaków, z co najmniej jedną niepustą wartością.",
+  "customers.errors.role_already_assigned": "Ten typ roli jest już przypisany do tej encji",
+>>>>>>> 3d263f3a29 (fix(customers): surface role save errors, refresh stale cards, and validate roleType/userId (#8880) (#13334))
   "customers.errors.role_not_found": "Nie znaleziono roli",
   "customers.errors.save_failed": "Nie udało się zapisać rekordu klienta.",
   "customers.errors.tag_not_found": "Nie znaleziono tagu",
@@ -3186,6 +3195,7 @@
   "customers.roles.searchPlaceholder": "Szukaj członka zespołu...",
   "customers.roles.searchUser": "Szukaj pracownika...",
   "customers.roles.selectRoleType": "Wybierz typ roli...",
+  "customers.roles.staleRefreshHint": "{{reason}} Wyświetlam najnowsze przypisania.",
   "customers.roles.subtitle": "Kto po Twojej stronie odpowiada za tę relację",
   "customers.roles.subtitle.company": "Kto po Twojej stronie odpowiada za tę firmę",
   "customers.roles.subtitle.person": "Kto po Twojej stronie odpowiada za tę relację",

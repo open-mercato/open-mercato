@@ -2174,6 +2174,8 @@
   "customers.errors.invalid_date_time": "Fecha/hora no válida",
   "customers.errors.invalid_payload": "Datos de solicitud no válidos",
   "customers.errors.invalid_query": "Parámetros de consulta no válidos",
+  "customers.errors.invalid_role_type": "El tipo de rol no está configurado en el diccionario",
+  "customers.errors.invalid_role_user": "Usuario no encontrado",
   "customers.errors.kind_settings_load_failed": "No se pudo cargar la configuración de la categoría",
   "customers.errors.label_duplicate": "Ya existe una etiqueta con este slug",
   "customers.errors.label_not_found": "Etiqueta no encontrada",
@@ -2193,6 +2195,13 @@
   "customers.errors.primaryPersonMustBeLinked": "La persona principal debe estar vinculada al deal",
   "customers.errors.profile_must_be_object": "el perfil debe ser un objeto",
   "customers.errors.profile_unsupported_field": "Campo de perfil no soportado: {{field}}",
+<<<<<<< HEAD
+=======
+  "customers.errors.relationship_health_filter_operator": "Este operador de filtro no es compatible con la salud de la relación.",
+  "customers.errors.relationship_health_filter_unavailable": "No se puede filtrar por la salud de la relación. Contacta con tu administrador.",
+  "customers.errors.relationship_health_filter_value": "Los valores del filtro de salud de la relación deben ser texto de 150 caracteres como máximo, con al menos un valor no vacío.",
+  "customers.errors.role_already_assigned": "Este tipo de rol ya está asignado a esta entidad",
+>>>>>>> 3d263f3a29 (fix(customers): surface role save errors, refresh stale cards, and validate roleType/userId (#8880) (#13334))
   "customers.errors.role_not_found": "Rol no encontrado",
   "customers.errors.save_failed": "Error al guardar el registro del cliente.",
   "customers.errors.tag_not_found": "Etiqueta no encontrada",
@@ -3186,6 +3195,7 @@
   "customers.roles.searchPlaceholder": "Search team member...",
   "customers.roles.searchUser": "Search staff...",
   "customers.roles.selectRoleType": "Select role type...",
+  "customers.roles.staleRefreshHint": "{{reason}} Mostrando las asignaciones más recientes.",
   "customers.roles.subtitle": "Who is responsible for this relationship on your side",
   "customers.roles.subtitle.company": "Who is responsible for this company on your side",
   "customers.roles.subtitle.person": "Who owns the relationship on your side",
