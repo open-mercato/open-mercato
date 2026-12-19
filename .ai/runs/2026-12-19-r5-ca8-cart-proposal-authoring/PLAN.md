@@ -25,7 +25,7 @@
 | 4 | 4.1 | Real PostgreSQL: harness additions and the proposal authoring suite | inline | done | 5cc9b06e91 |
 | 4 | 4.2 | Real PostgreSQL: SWP-03, SWP-04, the FK case and the SWP-05 proposal half | inline | done | 6dce138bb8 |
 | 4 | 4.3 | Module AGENTS.md and the upgrade note | inline | done | 464e2b4580 |
-| 5 | 5.1-review-fix | Review fixes: reject scope checks, bulkAdd quantity parity, post-commit visibility emit, gift lines in result, uuid ids, no-op audit, PROP-17 | inline | done | pending |
+| 5 | 5.1-review-fix | Review fixes: reject scope checks, bulkAdd quantity parity, post-commit visibility emit, gift lines in result, uuid ids, no-op audit, PROP-17 | inline | done | b3d8ea4aec |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session and the Steps share `commands/proposal.ts`, `lib/sweepers.ts` and the race harness.
 
