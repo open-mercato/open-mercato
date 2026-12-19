@@ -6,6 +6,8 @@ import {
   createPipelineStageFixture,
   deleteEntityByBody,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 
 export const integrationMeta = { dependsOnModules: ['customers'] }
 
@@ -18,6 +20,7 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
     const token = await getAuthToken(request, 'admin')
     let pipelineId: string | null = null
     const stageIds: string[] = []
+    let testError: unknown = null
 
     try {
       const pipelineName = `QA 11089 Pipeline ${stamp}`
@@ -34,15 +37,14 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
         waitUntil: 'domcontentloaded',
       })
       await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true', { timeout: 15_000 })
-      await expect(page.getByRole('button', { name: 'New stage', exact: true }).first()).toBeEnabled({ timeout: 15_000 })
+      const newStageButton = page.getByRole('button', { name: 'New stage', exact: true }).first()
+      await expect(newStageButton).toBeEnabled({ timeout: 15_000 })
       const pipelineSwitcher = page.getByRole('combobox').first()
       if (await pipelineSwitcher.isVisible().catch(() => false)) {
         await pipelineSwitcher.click()
         await page.getByRole('option', { name: pipelineName, exact: true }).click()
       }
       await expect(page.getByText(`Initial Stage ${stamp}`)).toBeVisible({ timeout: 15_000 })
-
-      const newStageButton = page.getByRole('button', { name: 'New stage' }).first()
       await expect(newStageButton).toBeVisible({ timeout: 10_000 })
 
       // Verify Escape cancels without sending a create request
@@ -96,9 +98,12 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
       await page.keyboard.press('Control+Enter')
       const createResponse = await createResponsePromise
       expect(createResponse.ok(), `Stage creation failed: ${createResponse.status()}`).toBeTruthy()
-      const createResult = (await createResponse.json().catch(() => null)) as { id?: string; stage?: { id?: string } } | null
-      const createdStageId = createResult?.id ?? createResult?.stage?.id
-      if (createdStageId) stageIds.push(createdStageId)
+      const createResult = await readJsonSafe<{ id?: unknown; stage?: { id?: unknown } }>(
+        await createResponse.text(),
+        null,
+      )
+      const createdStageId = expectId(createResult?.id ?? createResult?.stage?.id, 'Created pipeline stage id')
+      stageIds.push(createdStageId)
 
       await expect(dialog).toHaveCount(0, { timeout: 10_000 })
       await expect(page.getByText(createdStageName)).toBeVisible({ timeout: 10_000 })
@@ -108,12 +113,27 @@ test.describe('TC-CRM-11089: Kanban New stage dialog submits from focused color 
         label: createdStageName,
         color: 'pink',
       })
+    } catch (error) {
+      testError = error
+      throw error
     } finally {
+      const cleanupErrors: unknown[] = []
       for (const stageId of [...stageIds].reverse()) {
-        await deleteEntityByBody(request, token, STAGES_PATH, stageId).catch(() => {})
+        try {
+          await deleteEntityByBody(request, token, STAGES_PATH, stageId)
+        } catch (error) {
+          cleanupErrors.push(error)
+        }
       }
       if (pipelineId) {
-        await deleteEntityByBody(request, token, PIPELINES_PATH, pipelineId).catch(() => {})
+        try {
+          await deleteEntityByBody(request, token, PIPELINES_PATH, pipelineId)
+        } catch (error) {
+          cleanupErrors.push(error)
+        }
+      }
+      if (cleanupErrors.length > 0 && !testError) {
+        throw new AggregateError(cleanupErrors, 'Failed to clean up TC-CRM-11089 fixtures')
       }
     }
   })
