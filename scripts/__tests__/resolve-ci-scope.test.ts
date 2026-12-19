@@ -705,6 +705,7 @@ function runJobScopeStep({
   changes = {} as Record<string, string | null>,
   baseFiles = baseJobScopeFiles as Record<string, string>,
   baseCommitPresent = true,
+  configSource = JSON.stringify(rawConfig),
   resolverSource = fs.readFileSync(new URL('../ci/resolve-ci-scope.mts', import.meta.url), 'utf8'),
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-job-scope-'))
@@ -746,11 +747,12 @@ function runJobScopeStep({
     commit(baseFiles, 'base')
     if (baseCommitPresent) commit(changes, 'head')
     fs.writeFileSync(path.join(scope, 'resolve-ci-scope.mts'), resolverSource)
-    fs.writeFileSync(path.join(scope, 'ci-scope.json'), JSON.stringify(rawConfig))
+    fs.writeFileSync(path.join(scope, 'ci-scope.json'), configSource)
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', jobScopeStep.run], { cwd: workspace, env, encoding: 'utf8', timeout: 10000 })
     assert.equal(result.status, 0, result.stderr)
     const output = fs.existsSync(env.GITHUB_OUTPUT) ? fs.readFileSync(env.GITHUB_OUTPUT, 'utf8').trim() : ''
     return {
+      stdout: result.stdout,
       values: Object.fromEntries(output.split('\n').filter(Boolean).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])),
       summary: fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
     }
@@ -1471,6 +1473,50 @@ test('integration-scope emits area_modules, existing specs, and run_* flags, and
   assert.equal(deleted.full, false)
   assert.match(deleted.summary, /deleted/)
 })
+
+test('unexpected parser failures still fail prepare', () => {
+  const step = runCiScopeStep({
+    resolverSource: `
+      export class CiScopeError extends Error {}
+      export function parseCiScopeConfig() { throw new SyntaxError('unexpected parser failure') }
+    `,
+  })
+  assert.notEqual(step.status, 0)
+  assert.match(step.stderr, /unexpected parser failure/)
+  assert.deepEqual(step.values, {})
+})
+
+const releaseConflict = [
+  '<<<<<<< HEAD',
+  '        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "workflows"]',
+  '=======',
+  '        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"]',
+  '>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))',
+].join('\n')
+
+for (const [name, configSource] of [
+  ['release conflict from cf63991297', `{\n${releaseConflict}\n}`],
+  ['invalid schema', '{}'],
+]) {
+  test(`invalid base config (${name}) runs full CI even for docs-only changes`, () => {
+    const step = runCiScopeStep({ changedFiles: ['README.md'], configSource })
+    assert.equal(step.status, 0, step.stderr)
+    assert.match(step.stdout, /::warning.*Invalid base/)
+    assert.equal(step.values.level, 'full')
+    assert.equal(step.values.skip, 'false')
+    for (const key of ['modules', 'area_modules', 'specs']) assert.equal(step.values[key], '')
+    for (const key of STEP_FLAG_OUTPUTS) assert.equal(step.values[key], 'true', key)
+    assert.deepEqual(JSON.parse(step.values.shard_matrix), FULL_SHARDS)
+    const plan = runShardPlanStep({ shardMatrix: step.values.shard_matrix })
+    assert.equal(plan.status, 0, plan.stderr)
+    assert.deepEqual(JSON.parse(plan.values.shard_matrix), FULL_SHARDS)
+
+    const jobs = runJobScopeStep({ configSource, level: step.values.level })
+    assert.match(jobs.stdout, /::warning.*Invalid base/)
+    assert.deepEqual(jobs.values, {})
+    assert.match(jobs.summary, /all run/)
+  })
+}
 
 test('integration-scope fails open with all run_* flags true when base resolver predates resolveStepScope', () => {
   const legacyResolver = `

@@ -127,8 +127,6 @@ import handleMessageSent from '@open-mercato/core/modules/messages/subscribers/m
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
-import fs from 'node:fs'
-import path from 'node:path'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'

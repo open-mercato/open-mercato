@@ -19,8 +19,9 @@ describe('buildInventoryCsv', () => {
     ['+1+1', "'+1+1"],
     ['-1+1', "'-1+1"],
     ['@SUM(A1)', "'@SUM(A1)"],
-    ['\t=1+1', "'\t=1+1"],
-    ['\n=1+1', `"'\n=1+1"`],
+    ['\t=1+1', "'\t'=1+1"],
+    ['\n=1+1', `"'\n'=1+1"`],
+    ['x;=1+1;y', "x;'=1+1;y"],
     ['A-01-03', 'A-01-03'],
   ])('renders the location code %j as %j', (code, expected) => {
     expect(buildInventoryCsv([[code]])).toBe(expected)

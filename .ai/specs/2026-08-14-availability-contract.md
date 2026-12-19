@@ -636,6 +636,8 @@ Cached results set `isAuthoritative: false`. A caller that needs certainty calls
 
 **Staleness budget: 60 seconds.** A storefront may display availability up to 60s stale. This is a deliberate trade against issuing a live aggregation per listing render. Cart re-validation and checkout bypass the cache.
 
+WMS only includes balances whose warehouse is live and belongs to the balance's tenant and organization. This also excludes balances left by warehouses archived before stocked-warehouse deletion was guarded (#11336).
+
 `wms` emits balance-change events already; this module subscribes and invalidates by tag. If `wms` is absent, nothing changes and nothing needs invalidating. The invalidation rides on the balance CRUD side effect: every balance row a reservation write touches goes through `emitCrudSideEffects` with `inventoryBalanceCrudEvents`, which emits `wms.inventory_balance.updated`, and the `wms:invalidate-availability-cache` subscriber listens to `wms.inventory_balance.*`. Reservation writes made through `wmsReservationService` return their touched balances in `sideEffects`, and `emitSideEffects` runs them after the owning transaction commits (§4.1b, A19), so a hold, release, commit, recovery or expiry invalidates browse reads like any other `wms` movement. The `wms.inventory.reserved` / `.released` domain events (D-R5-AV8) are emitted by the same call for their own consumers; the cache does not depend on them.
 
 ---

@@ -28,6 +28,16 @@ export type PartStorageDriver = {
   delete(partitionCode: string, storagePath: string): Promise<void>
 }
 
+export type ArchiveStorageFactory = {
+  resolveForPartition(partitionCode: string): Promise<PartStorageDriver | null | undefined>
+}
+
+export async function resolveArchiveStorageDriver(factory: ArchiveStorageFactory): Promise<PartStorageDriver> {
+  const driver = await factory.resolveForPartition(DATA_EXIT_STORAGE_PARTITION)
+  if (!driver) throw new DataExitError('storage_unavailable')
+  return driver
+}
+
 export type PartStorage = {
   upload(runId: string, scope: DataExitScope, part: SealedPart): Promise<string>
   prepareUpload(runId: string, scope: DataExitScope, part: SealedPart, leaseId: string): Promise<{ storageKey: string; upload(): Promise<void> }>

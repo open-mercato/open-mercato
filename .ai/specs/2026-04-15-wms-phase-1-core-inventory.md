@@ -371,7 +371,9 @@ All list routes:
 #### Cycle count
 - `POST /api/wms/inventory/cycle-count`
 - Request: `{ "warehouseId": "uuid", "locationId": "uuid", "catalogVariantId": "uuid", "countedQuantity": "12", "reason": "cycle_count" }`
+- Optional `expectedOnHand` accepts a quantity as a number or numeric string. It must match the on-hand in the tenant's warehouse, location, variant, lot, and serial bucket. The warehouse and location must belong to the requested organization. Legacy balances stamped with another organization in the same tenant remain addressable through their warehouse. The command checks this inside the transaction after acquiring the balance lock or the bucket creation lock and before making any writes. A missing bucket has an on-hand of zero.
 - Response: `{ "ok": true, "adjustmentDelta": "1" }`
+- Errors: `409 stale_balance` when `expectedOnHand` differs from the locked on-hand. The response supplies the locked quantity in `currentOnHand` for the next review. The balance and movement ledger stay unchanged. A retry of an already posted adjustment returns its existing movement without changing the balance.
 - Errors: `409 insufficient_stock` (body adds `countedQuantity`, `committedQuantity`) when a negative variance would drop on-hand below the bucket's `quantity_reserved + quantity_allocated`; the same availability bound as a negative `adjust`. Release the affected reservations first, then recount. Positive variances are never blocked by availability; on an inactive location they are refused with `422 inactive_location`, because they add stock there like a positive `adjust`.
 
 ### Inventory Strategy Rules
@@ -497,12 +499,16 @@ UI patterns:
 - `CrudForm` for warehouse, zone, location, and inventory-profile maintenance
 - `DataTable` for balances, movements, and reservations
 - `StatusBadge` for lot, reservation, and availability states
+- The cycle count wizard holds the on-hand preview fixed during review and sends it as `expectedOnHand` when the operator commits. A stale refusal returns the operator to the counting step with the entered count intact. The operator must load and review the updated variance before committing again.
 - injected sales and catalog widgets must use existing extension points rather than fork host pages
 
 ## Migration & Compatibility
 
 - This phase adds new WMS tables and `/api/wms/**` routes only.
 - No existing `catalog` or `sales` route is removed or renamed.
+- Cycle-count callers that omit `expectedOnHand` continue to reconcile against the current on-hand. The optional precondition requires no data migration or client upgrade.
+- Existing warehouse-assignment URLs and requests without `organizationId` continue to use the request organization. Explicit organization requests use the order organization for data and permissions. A scoped GET can return the optional `canManageAssignment` capability. Creating an assignment requires a live order that the `wms_sales` lookup can verify.
+- Targeted reservations can replay matching legacy reservations. During rollout or rollback, route targeted reservation writes through a consistent application version until outstanding requests with targeted keys complete. Older instances cannot replay those keys.
 - All foreign-module enrichments remain additive under `_wms`.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
@@ -705,6 +711,8 @@ None.
 ## Changelog
 
 ### 2026-12-16
+- The cycle count wizard requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, explicit re-review, and idempotent retry.
+- Product-level inventory profiles require a non-deleted catalog product in the profile's tenant and organization when a reference is first assigned or restored. `TC-WMS-11605` covers creation and update under a selected organization other than the actor's home organization.
 - Consolidated WMS location and stock-protection integrity guards (#12703, #12509, #11631, #11624, #11617, #11681, #11811):
   - `wms.locations.create` and `wms.locations.update` return a translated `422 location_parent_warehouse_mismatch` when `parentId` belongs to a different warehouse; `wms.locations.update` refuses self/descendant cycles with `422 location_parent_cycle` and undo re-roots instead of closing a loop.
   - `wms.locations.delete` and `wms.locations.create.undo` refuse archiving stocked locations with `409 location_has_stock`; `wms.locations.update` and its undo refuse moving a location to another warehouse while it holds child locations (`409 location_has_children`) or stock (`409 location_has_stock`).

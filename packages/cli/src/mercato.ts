@@ -25,13 +25,19 @@ import { requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
+import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { resetRedisForReinstall } from './lib/redis-reinstall-reset'
 import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { formatInitSummary } from './lib/init-summary'
 import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveInitSuperadminDisplayPassword, resolveStandaloneDevSuperadminWarning } from './lib/init-secrets'
+import {
+  resolveInitDerivedSecrets,
+  resolveInitSuperadminCredentials,
+  resolveInitSuperadminDisplayPassword,
+  resolveStandaloneDevSuperadminWarning,
+} from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
   decideExistingDatabase,
@@ -1432,7 +1438,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         if (encryptionExit !== null) return encryptionExit
       }
 
-      const { email, password, skipPasswordPolicy } = credentials ?? resolveInitSuperadminCredentials(initArgs)
+      const { email, password, skipPasswordPolicy, isDemoOwner } = credentials ?? resolveInitSuperadminCredentials(initArgs)
 
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
@@ -1526,9 +1532,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // unset, so without this the summary banner (which reads adminEmailDerived/
       // employeeEmailDerived directly) and the actually-seeded accounts silently disagree
       // for any --email domain other than acme.com (#5806). Skip when --no-demo-users
-      // (no accounts are created) or when the derived address equals the superadmin's
-      // own email — otherwise deactivateDemoUsersIfSelfOnboardingEnabled would treat
-      // the superadmin as a demo account and lock them out.
+      // is set or when the derived address already belongs to the setup owner.
       const primaryEmailLower = email.trim().toLowerCase()
       if (
         !skipDemoUsers &&
@@ -1564,6 +1568,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       if (skipPasswordPolicy) {
         setupArgs.push('--skip-password-policy')
       }
+      if (isDemoOwner) Object.defineProperty(setupArgs, BOOTSTRAP_DEMO_OWNER, { value: true })
       await runBeforeUsersExist(() => runModuleCommand(allModules, 'auth', 'setup', setupArgs))
       const initializedOrganization = await withInitializationClient(dbUrl, async (client) => {
         const orgResult = await client.query<{ tenant_id: string; org_id: string }>(
@@ -1719,7 +1724,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         if (createdUsers.some((entry) => entry.email.toLowerCase() === value.toLowerCase())) return
         createdUsers.push({ label, icon, email: value, password })
       }
-      pushUser('Superadmin', '👑', email, password)
+      const superadminDisplayPassword = resolveInitSuperadminDisplayPassword(password)
+      pushUser('Superadmin', '👑', email, superadminDisplayPassword)
       if (!skipDemoUsers) {
         pushUser('Admin', '🧰', adminEmailDerived, derivedSecrets.adminPassword ?? password)
         pushUser('Employee', '👷', employeeEmailDerived, derivedSecrets.employeePassword ?? password)

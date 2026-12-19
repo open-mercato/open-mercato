@@ -50,4 +50,6 @@ const { GET, metadata, openApi } = makeDashboardWidgetRoute({
   }),
 })
 
+metadata.GET.requireFeatures.push('sales.quotes.view')
+
 export { GET, metadata, openApi }
