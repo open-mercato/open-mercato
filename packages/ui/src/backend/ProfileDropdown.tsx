@@ -507,10 +507,19 @@ export function ProfileDropdown({
                   : renderBuiltInItem(item.id)}
               </React.Fragment>
             ))}
-            <InjectionSpot
-              spotId={BACKEND_TOPBAR_PROFILE_MENU_INJECTION_SPOT_ID}
-              context={injectionContext}
-            />
+            <div
+              role="presentation"
+              onClick={(event) => {
+                if (event.target instanceof Element && event.target.closest('[role="menuitem"]')) {
+                  setOpen(false)
+                }
+              }}
+            >
+              <InjectionSpot
+                spotId={BACKEND_TOPBAR_PROFILE_MENU_INJECTION_SPOT_ID}
+                context={injectionContext}
+              />
+            </div>
           </div>
         </div>,
         document.body,
