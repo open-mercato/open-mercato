@@ -15,6 +15,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { roleCrudEvents, roleCrudIndexer } from '@open-mercato/core/modules/auth/commands/roles'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { assertActorCanModifySuperAdminRoleTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { resolveAuthDeleteInput } from '@open-mercato/core/modules/auth/lib/deleteTarget'
 import { enforceRoleTenantAccess } from '@open-mercato/core/modules/auth/lib/roleTenantGuard'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -140,12 +141,11 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     },
     delete: {
       commandId: 'auth.roles.delete',
-      mapInput: async ({ parsed, raw, ctx }) => {
-        const targetId = resolveDeleteTargetId(parsed, raw)
-        if (ctx.request && targetId) {
-          await assertCanModifySuperAdminRole(ctx.request, targetId)
-        }
-        return enforceRoleTenantAccess('delete', parsed, { auth: ctx.auth, container: ctx.container })
+      mapInput: async ({ parsed, ctx }) => {
+        const input = resolveAuthDeleteInput(parsed, 'Role id required')
+        if (!ctx.request) throw new CrudHttpError(401, { error: 'Unauthorized' })
+        await assertCanModifySuperAdminRole(ctx.request, input.id)
+        return enforceRoleTenantAccess('delete', input, { auth: ctx.auth, container: ctx.container })
       },
       response: () => ({ ok: true }),
     },
@@ -337,20 +337,7 @@ export async function GET(req: Request) {
 
 export const POST = crud.POST
 export const PUT = crud.PUT
-export const DELETE = async (req: Request) => {
-  const targetId = new URL(req.url).searchParams.get('id')
-  if (targetId) {
-    try {
-      await assertCanModifySuperAdminRole(req, targetId)
-    } catch (err) {
-      if (err instanceof CrudHttpError) {
-        return NextResponse.json(err.body, { status: err.status })
-      }
-      throw err
-    }
-  }
-  return crud.DELETE(req)
-}
+export const DELETE = crud.DELETE
 
 async function assertCanModifySuperAdminRole(req: Request, targetRoleId: string) {
   const auth = await getAuthFromRequest(req)
@@ -365,18 +352,6 @@ async function assertCanModifySuperAdminRole(req: Request, targetRoleId: string)
     organizationId: auth.orgId ?? null,
     targetRoleId,
   })
-}
-
-function resolveDeleteTargetId(parsed: unknown, raw: unknown): string | null {
-  const fromParsed = readId(parsed as Record<string, unknown> | null | undefined)
-  if (fromParsed) return fromParsed
-  const rawRecord = raw as { body?: Record<string, unknown>; query?: Record<string, unknown> } | null | undefined
-  return readId(rawRecord?.query) ?? readId(rawRecord?.body)
-}
-
-function readId(record: Record<string, unknown> | null | undefined): string | null {
-  const value = record?.id
-  return typeof value === 'string' && value.length > 0 ? value : null
 }
 
 export const openApi: OpenApiRouteDoc = {
