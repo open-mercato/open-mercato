@@ -1,5 +1,7 @@
+import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { apiFetch } from '../src/backend/utils/api'
 import { act, render, screen } from '@testing-library/react'
-import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { emitOrganizationScopeChanged, ORGANIZATION_SCOPE_CHANGED_EVENT } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { AuthSessionGuard, notifyAuthIdentityChange } from '../src/backend/AuthSessionGuard'
 import { LastOperationBanner } from '../src/backend/operations/LastOperationBanner'
 import {
@@ -100,4 +102,83 @@ it('discards the previous selection on ordinary login until the switcher resolve
   expect(screen.queryByRole('status')).toBeNull()
   act(() => pushOperation(operation('South')))
   expect(screen.getByRole('status')).toHaveTextContent('South')
+})
+
+describe('saving a person before the organization switcher finishes loading', () => {
+  const browser = window as Window & { __omOriginalFetch?: () => Promise<Response> }
+  beforeEach(() => {
+    document.cookie = 'om_selected_org=north; path=/'
+    document.cookie = 'om_selected_tenant=tenant; path=/'
+  })
+
+  afterEach(() => {
+    document.cookie = 'om_selected_org=; max-age=0; path=/'
+    document.cookie = 'om_selected_tenant=; max-age=0; path=/'
+    delete browser.__omOriginalFetch
+  })
+
+  async function savePerson(beforeResponse?: () => void) {
+    browser.__omOriginalFetch = async () => {
+      beforeResponse?.()
+      return {
+        status: 200,
+        headers: new Headers({ 'x-om-operation': serializeOperationMetadata(operation('Edit person')) }),
+      } as Response
+    }
+    await act(async () => {
+      await apiFetch('/api/customers/people', { method: 'PUT' })
+    })
+  }
+
+  it('keeps Undo when the same workspace resolves during the save', async () => {
+    render(shell('user'))
+    await savePerson(() => {
+      window.dispatchEvent(new CustomEvent(ORGANIZATION_SCOPE_CHANGED_EVENT, { detail: north }))
+    })
+    expect(screen.getByRole('status')).toHaveTextContent('Edit person')
+  })
+
+  it('waits for confirmation before displaying or persisting an early response', async () => {
+    render(shell('user'))
+    await savePerson()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(Object.keys(window.localStorage).some((key) => key.includes('last-operations'))).toBe(false)
+    act(() => emitOrganizationScopeChanged(north))
+    expect(screen.getByRole('status')).toHaveTextContent('Edit person')
+  })
+
+  it.each(['om_selected_tenant', 'om_selected_org'])('discards a save without %s', async (cookie) => {
+    document.cookie = `${cookie}=; max-age=0; path=/`
+    render(shell('user'))
+    await savePerson()
+    act(() => emitOrganizationScopeChanged(north))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('discards an early response if the resolved organization differs', async () => {
+    render(shell('user'))
+    await savePerson()
+    act(() => emitOrganizationScopeChanged(south))
+    expect(screen.queryByRole('status')).toBeNull()
+    act(() => emitOrganizationScopeChanged(north))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('discards a response when the user changes during the save', async () => {
+    const view = render(shell('user'))
+    await savePerson(() => view.rerender(shell('other-user')))
+    act(() => emitOrganizationScopeChanged(north))
+    expect(screen.queryByRole('status')).toBeNull()
+    view.rerender(shell('user'))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('discards an early response when the guard unmounts', async () => {
+    const view = render(shell('user'))
+    await savePerson()
+    view.unmount()
+    render(shell('user'))
+    act(() => emitOrganizationScopeChanged(north))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
 })

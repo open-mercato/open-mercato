@@ -1,7 +1,7 @@
 "use client"
 import * as React from 'react'
 import type { OperationMetadataPayload } from '@open-mercato/shared/lib/commands/operationMetadata'
-import { getCurrentOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { getCurrentOrganizationScope, readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { workspaceStorageKey } from '../utils/workspaceStorage'
 
 export type OperationEntry = OperationMetadataPayload & {
@@ -43,16 +43,28 @@ const STACK_RETENTION_MS = 10 * 60_000
 let internalState: OperationStoreState = DEFAULT_STATE
 let storageKey: string | null = null
 
+let operationUserId: string | null = null
+let pending: { key: string; stack: OperationEntry[] } | null = null
+
 export function getOperationStorageKey() {
-  return storageKey
+  if (storageKey || !operationUserId) return storageKey
+  const scope = readRequestOrganizationScope()
+  return scope ? workspaceStorageKey(STORAGE_NAMESPACE, operationUserId, scope) : null
 }
 
 export function setOperationOwner(userId: string | null, scope = getCurrentOrganizationScope()) {
   if (typeof window === 'undefined') return
   const nextKey = workspaceStorageKey(STORAGE_NAMESPACE, userId, scope)
   if (nextKey && nextKey === storageKey) return
+  operationUserId = userId
   storageKey = nextKey
   internalState = nextKey ? loadState(nextKey) : DEFAULT_STATE
+  const early = pending
+  pending = null
+  if (early && early.key === nextKey) {
+    updateState((prev) => ({ stack: [...prev.stack, ...early.stack], undone: [] }))
+    return
+  }
   emit()
 }
 
@@ -179,11 +191,15 @@ export function useOperationStore<T>(selector: (state: OperationStoreState) => T
 
 export function pushOperation(meta: OperationMetadataPayload) {
   if (typeof window === 'undefined') return
+  const entry: OperationEntry = { ...meta, receivedAt: now() }
+  if (!storageKey) {
+    const key = getOperationStorageKey()
+    if (!key) return
+    const stack = pending?.key === key ? pending.stack : []
+    pending = { key, stack: [...stack, entry].slice(-STACK_LIMIT) }
+    return
+  }
   updateState((prev) => {
-    const entry: OperationEntry = {
-      ...meta,
-      receivedAt: now(),
-    }
     const stack = prev.stack.filter((item) => item.id !== entry.id && item.undoToken !== entry.undoToken)
     stack.push(entry)
     return { stack, undone: [] }
@@ -336,6 +352,7 @@ export function hasRedoCandidate(logId: string): boolean {
 
 export function clearAllOperations() {
   if (typeof window === 'undefined') return
+  pending = null
   internalState = DEFAULT_STATE
   persist(internalState)
   emit()
