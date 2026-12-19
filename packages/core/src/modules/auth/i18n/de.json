@@ -1,4 +1,8 @@
 {
+  "auth.delete.errors.idRequired": "Eine Ziel-ID ist erforderlich.",
+  "auth.delete.errors.invalidId": "Die Ziel-ID muss eine gültige UUID sein.",
+  "auth.delete.errors.conflictingIds": "Die Ziel-IDs in Abfrage und Nachrichtentext müssen übereinstimmen.",
+  "auth.delete.errors.unauthorized": "Nicht autorisiert",
   "auth.accessDenied.dashboard": "Zum Dashboard",
   "auth.accessDenied.home": "Zur Startseite",
   "auth.accessDenied.message": "Du hast keine Berechtigung, diese Seite anzuzeigen. Bitte wende dich an deinen Administrator.",

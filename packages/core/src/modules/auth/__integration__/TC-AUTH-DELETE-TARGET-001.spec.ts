@@ -45,8 +45,15 @@ for (const resource of ['users', 'roles'] as const) {
     try {
       deleter = await createMultiOrgAdmin(request, {
         label: `delete-target-writer-${resource}`,
-        features: ['auth.users.list', 'auth.users.delete', 'auth.roles.list', 'auth.roles.delete'],
+        features: ['auth.users.list', 'auth.users.delete', 'auth.roles.list', 'auth.roles.manage'],
       })
+      const featureCheck = await apiRequest(request, 'POST', '/api/auth/feature-check', {
+        token: deleter.token,
+        headers: deleter.selectedOrgHeaders,
+        data: { features: [resource === 'users' ? 'auth.users.delete' : 'auth.roles.manage'] },
+      })
+      expect(featureCheck.status()).toBe(200)
+      expect(await readJsonSafe(featureCheck)).toMatchObject({ ok: true })
       localId = resource === 'users'
         ? await createUserFixture(request, superadmin, {
           email: `delete-local-${suffix}@example.test`, password: `Delete!9-${suffix}`,

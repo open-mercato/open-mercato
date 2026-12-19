@@ -10,7 +10,8 @@ const targetId = '323e4567-e89b-42d3-a456-426614174001'
 const tenantId = '323e4567-e89b-42d3-a456-426614174002'
 const organizationId = '323e4567-e89b-42d3-a456-426614174003'
 const updatedAt = '2026-01-02T00:00:00.000Z'
-const mockAuth = { sub: 'staff-actor', tenantId, orgId: organizationId }
+const homeOrganizationId = '323e4567-e89b-42d3-a456-426614174004'
+const mockAuth = { sub: 'staff-actor', tenantId, orgId: homeOrganizationId }
 const mockEm = {} as EntityManager
 const mockReadVersion = jest.fn(async () => updatedAt)
 const mockExecute = jest.fn(async (_commandId: string, { input }: { input: unknown }) => ({
@@ -20,6 +21,10 @@ const mockAssertRole = jest.fn()
 const mockAssertUser = jest.fn()
 const mockAssertUserScope = jest.fn()
 const mockEnforceRoleTenantAccess = jest.fn(async (_mode: string, input: unknown) => input)
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => mockAuth,
@@ -67,6 +72,10 @@ test('requires a single canonical delete identity', () => {
   expect(() => resolveAuthDeleteInput({ body: identifier, query: otherIdentifier }, 'id')).toThrow('id')
   expect(() => resolveAuthDeleteInput({ query: { id: [targetId, tenantId] } }, 'id')).toThrow('id')
   expect(() => resolveAuthDeleteInput({}, 'id')).toThrow('id')
+  const messages = { invalid: 'invalid target', conflicting: 'conflicting targets' }
+  expect(() => resolveAuthDeleteInput({ query: { id: 'invalid' } }, 'missing', messages)).toThrow(messages.invalid)
+  expect(() => resolveAuthDeleteInput({ body: identifier, query: otherIdentifier }, 'missing', messages)).toThrow(messages.conflicting)
+  expect(() => resolveAuthDeleteInput({}, 'missing', messages)).toThrow('missing')
 })
 
 describe.each([
@@ -97,7 +106,7 @@ describe.each([
         targetUserId: targetId, organizationScope: expect.objectContaining({ allowedIds: [organizationId] }),
       }))
     } else {
-      expect(mockAssertRole).toHaveBeenCalledWith(expect.objectContaining({ targetRoleId: targetId, tenantId }))
+      expect(mockAssertRole).toHaveBeenCalledWith(expect.objectContaining({ targetRoleId: targetId, tenantId, organizationId }))
       expect(mockEnforceRoleTenantAccess).toHaveBeenCalledWith('delete', expect.objectContaining({ id: targetId }))
     }
     expect(mockReadVersion).toHaveBeenCalledWith(mockEm, { resourceKind, resourceId: targetId, tenantId, organizationId })

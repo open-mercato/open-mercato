@@ -1,4 +1,8 @@
 {
+  "auth.delete.errors.idRequired": "대상 ID가 필요합니다.",
+  "auth.delete.errors.invalidId": "대상 ID는 유효한 UUID여야 합니다.",
+  "auth.delete.errors.conflictingIds": "쿼리와 본문의 대상 ID가 일치해야 합니다.",
+  "auth.delete.errors.unauthorized": "인증되지 않음",
   "auth.accessDenied.dashboard": "대시보드로 이동",
   "auth.accessDenied.home": "홈으로 이동",
   "auth.accessDenied.message": "이 페이지를 볼 권한이 없습니다. 관리자에게 문의하세요.",

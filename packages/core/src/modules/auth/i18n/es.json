@@ -1,4 +1,8 @@
 {
+  "auth.delete.errors.idRequired": "Se requiere un identificador de destino.",
+  "auth.delete.errors.invalidId": "El identificador de destino debe ser un UUID válido.",
+  "auth.delete.errors.conflictingIds": "Los identificadores de destino de la consulta y el cuerpo deben coincidir.",
+  "auth.delete.errors.unauthorized": "No autorizado",
   "auth.accessDenied.dashboard": "Ir al panel",
   "auth.accessDenied.home": "Ir al inicio",
   "auth.accessDenied.message": "No tienes permiso para ver esta página. Por favor, contacta con tu administrador.",

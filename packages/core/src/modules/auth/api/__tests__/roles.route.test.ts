@@ -189,7 +189,12 @@ describe('GET /api/auth/roles', () => {
     await expect(mockCapturedCrudOpts?.actions?.delete.mapInput({
       parsed,
       raw: parsed,
-      ctx: { request: new Request('https://auth.test', { method: 'DELETE' }) },
+      ctx: {
+        request: new Request('https://auth.test', { method: 'DELETE' }),
+        auth: { sub: 'user-1', tenantId: actorTenantId, orgId: null },
+        container: mockContainer,
+        selectedOrganizationId: null,
+      },
     })).rejects.toMatchObject({ status: 403, body: { error: expect.stringContaining('super administrator') } })
   })
 
@@ -244,6 +249,9 @@ describe('roles route — cross-tenant tenant guard wiring (finding #3)', () => 
         },
       },
       request: undefined,
+      selectedOrganizationId: null,
+      organizationScope: null,
+      organizationIds: null,
     } as any
   }
 

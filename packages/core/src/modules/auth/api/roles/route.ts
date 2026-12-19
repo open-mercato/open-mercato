@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -142,9 +143,20 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     delete: {
       commandId: 'auth.roles.delete',
       mapInput: async ({ parsed, ctx }) => {
-        const input = resolveAuthDeleteInput(parsed, 'Role id required')
-        if (!ctx.request) throw new CrudHttpError(401, { error: 'Unauthorized' })
-        await assertCanModifySuperAdminRole(ctx.request, input.id)
+        const { translate } = await resolveTranslations()
+        const input = resolveAuthDeleteInput(parsed, translate('auth.delete.errors.idRequired'), {
+          invalid: translate('auth.delete.errors.invalidId'),
+          conflicting: translate('auth.delete.errors.conflictingIds'),
+        })
+        if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized') })
+        const targetContext = {
+          em: ctx.container.resolve('em') as EntityManager,
+          rbacService: ctx.container.resolve('rbacService') as RbacService,
+          actorUserId: ctx.auth.sub,
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId,
+        }
+        await assertActorCanModifySuperAdminRoleTarget({ ...targetContext, targetRoleId: input.id })
         return enforceRoleTenantAccess('delete', input, { auth: ctx.auth, container: ctx.container })
       },
       response: () => ({ ok: true }),
@@ -408,13 +420,17 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Delete role',
-      description: 'Deletes a role by identifier. Fails when users remain assigned.',
-      query: z.object({ id: z.string().uuid().describe('Role identifier') }),
+      description: 'Deletes a role by identifier. Accepts a query ID, a JSON body ID, or matching IDs in both; conflicting or invalid IDs return HTTP 400. Fails when users remain assigned.',
+      query: z.object({ id: z.string().uuid().optional().describe('Role identifier; required when absent from the JSON body') }),
+      requestBody: {
+        contentType: 'application/json',
+        schema: z.object({ id: z.string().uuid() }),
+      },
       responses: [
         { status: 200, description: 'Role deleted', schema: okResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Role cannot be deleted', schema: errorResponseSchema },
+        { status: 400, description: 'Missing, invalid or conflicting target IDs, or role cannot be deleted', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 404, description: 'Role not found', schema: errorResponseSchema },
       ],

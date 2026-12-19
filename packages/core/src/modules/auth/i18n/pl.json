@@ -1,4 +1,8 @@
 {
+  "auth.delete.errors.idRequired": "Identyfikator docelowy jest wymagany.",
+  "auth.delete.errors.invalidId": "Identyfikator docelowy musi być prawidłowym UUID.",
+  "auth.delete.errors.conflictingIds": "Identyfikatory docelowe w zapytaniu i treści muszą być zgodne.",
+  "auth.delete.errors.unauthorized": "Brak autoryzacji",
   "auth.accessDenied.dashboard": "Przejdź do panelu",
   "auth.accessDenied.home": "Przejdź na stronę główną",
   "auth.accessDenied.message": "Nie masz uprawnień do wyświetlenia tej strony. Skontaktuj się z administratorem.",

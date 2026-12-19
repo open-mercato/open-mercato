@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -222,10 +223,25 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     delete: {
       commandId: 'auth.users.delete',
       mapInput: async ({ parsed, ctx }) => {
-        const input = resolveAuthDeleteInput(parsed, 'User id required')
-        if (!ctx.request) throw new CrudHttpError(401, { error: 'Unauthorized' })
-        await assertCanModifySuperAdminTarget(ctx.request, input.id)
-        await assertCanAccessUserTarget(ctx.request, input.id)
+        const { translate } = await resolveTranslations()
+        const input = resolveAuthDeleteInput(parsed, translate('auth.delete.errors.idRequired'), {
+          invalid: translate('auth.delete.errors.invalidId'),
+          conflicting: translate('auth.delete.errors.conflictingIds'),
+        })
+        if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized') })
+        const targetContext = {
+          em: ctx.container.resolve('em') as EntityManager,
+          rbacService: ctx.container.resolve('rbacService') as RbacService,
+          actorUserId: ctx.auth.sub,
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId,
+        }
+        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
+        await assertActorCanAccessUserTarget({
+          ...targetContext,
+          targetUserId: input.id,
+          organizationScope: ctx.organizationScope,
+        })
         return input
       },
       response: () => ({ ok: true }),
@@ -854,13 +870,17 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Delete user',
-      description: 'Deletes a user by identifier. Rejected when the target is the last active holder of a protected role in the tenant. Undo support is provided via the command bus.',
-      query: z.object({ id: z.string().uuid().describe('User identifier') }),
+      description: 'Deletes a user by identifier. Accepts a query ID, a JSON body ID, or matching IDs in both; conflicting or invalid IDs return HTTP 400. Rejected when the target is the last active holder of a protected role in the tenant. Undo support is provided via the command bus.',
+      query: z.object({ id: z.string().uuid().optional().describe('User identifier; required when absent from the JSON body') }),
+      requestBody: {
+        contentType: 'application/json',
+        schema: z.object({ id: z.string().uuid() }),
+      },
       responses: [
         { status: 200, description: 'User deleted', schema: okResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'User cannot be deleted, or is the last active holder of a protected role', schema: errorResponseSchema },
+        { status: 400, description: 'Missing, invalid or conflicting target IDs; user cannot be deleted, or is the last active holder of a protected role', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 404, description: 'User not found', schema: errorResponseSchema },
       ],
