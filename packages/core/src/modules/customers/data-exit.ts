@@ -2,7 +2,7 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
 
 export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
-    'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash'],
+    'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash', 'relationship_health_hash'],
     'customers:customer_company_profile': ['domain_hash'],
     'customers:customer_company_identifier': ['value_hash'],
     'customers:customer_email_thread_summary': ['message_set_digest'],
@@ -25,6 +25,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'source',
           'temperature',
           'renewal_quarter',
+          'relationship_health',
           'next_interaction_at',
           'next_interaction_name',
           'next_interaction_ref_id',

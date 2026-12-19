@@ -47,6 +47,7 @@ import {
   CustomerTodoLink,
 } from '../data/entities'
 import { normalizePhoneLookupDigits, personPhoneHashCandidates } from './personPhoneLookup'
+import { applyRelationshipHealth } from './relationshipHealth'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
@@ -509,6 +510,7 @@ export function createCustomersPrivacyHandler(
               status: person.status ?? null,
               lifecycleStage: person.lifecycleStage ?? null,
               source: person.source ?? null,
+              relationshipHealth: person.relationshipHealth ?? null,
               isActive: person.isActive,
               createdAt: toIso(person.createdAt),
               updatedAt: toIso(person.updatedAt),
@@ -1068,6 +1070,7 @@ export function createCustomersPrivacyHandler(
               managedEntity.description = null
               managedEntity.primaryEmail = null
               managedEntity.primaryEmailHash = null
+              applyRelationshipHealth(managedEntity, null)
               managedEntity.primaryPhone = null
               managedEntity.primaryPhoneDigitsHash = null
               managedEntity.nextInteractionName = null

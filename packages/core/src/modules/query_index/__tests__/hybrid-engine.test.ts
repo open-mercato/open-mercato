@@ -2303,19 +2303,23 @@ describe('doc-field null equality (issue #4841)', () => {
   const runCfFilters = async (
     filters: Record<string, unknown>,
     authorizedCustomFields?: Readonly<Record<string, readonly string[]>>,
+    fixture: { fields?: string[]; nativeColumns?: string[] } = {},
   ) => {
     const db = createFakeKysely({
       baseTable: 'todos',
       hasIndexAny: true,
       baseCount: 5,
       indexCount: 5,
+      ...(fixture.nativeColumns && {
+        columns: fixture.nativeColumns.map((column_name) => ({ table_name: 'todos', column_name })),
+      }),
     })
     const em = buildEm(db)
     const fallback = { query: jest.fn() }
     const engine = new HybridQueryEngine(em, fallback as any, () => null)
 
     await engine.query('example:todo', {
-      fields: ['id', 'cf:priority'],
+      fields: fixture.fields ?? ['id', 'cf:priority'],
       includeCustomFields: true,
       organizationId: 'org1',
       tenantId: 't1',
@@ -2362,6 +2366,23 @@ describe('doc-field null equality (issue #4841)', () => {
     expect(combined).toContain('"value":"cf:priority"')
     expect(combined).toContain('"value":"standard"')
     expect(combined).not.toContain('"value":"priority"')
+  })
+
+  test('a custom field named like a native column never reads the native document key', async () => {
+    const predicates = await runCfFilters(
+      { 'cf:priority': 'standard', 'cf:severity': 'high' },
+      undefined,
+      {
+        fields: ['id', 'cf:priority', 'cf:severity'],
+        nativeColumns: ['id', 'tenant_id', 'organization_id', 'deleted_at', 'priority'],
+      },
+    )
+    const combined = predicates.join('\n')
+
+    expect(combined).toContain('"value":"cf:priority"')
+    expect(combined).not.toContain('"value":"priority"')
+    expect(combined).toContain('"value":"cf:severity"')
+    expect(combined).toContain('"value":"severity"')
   })
 
   test('a set custom field is matched with is not null rather than <> null', async () => {

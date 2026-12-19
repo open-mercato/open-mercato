@@ -16,13 +16,15 @@ const PG_URL = process.env.OM_COUNT_CAP_PG_URL
 const maybe = PG_URL ? describe : describe.skip
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
+const OTHER_TENANT = '11111111-1111-4111-8111-111111111112'
 const ORG = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG = '22222222-2222-4222-8222-222222222223'
 const ENTITY = 'capcheck:om_emptyids_order'
 const TABLE = 'om_emptyids_orders'
 const ID_A = '33333333-3333-4333-8333-000000000001'
 const ID_B = '33333333-3333-4333-8333-000000000002'
 
-maybe('empty $in/$nin filter against PostgreSQL', () => {
+maybe('empty filter expressions against PostgreSQL', () => {
   jest.setTimeout(30_000)
   let db: Kysely<any>
 
@@ -40,7 +42,9 @@ maybe('empty $in/$nin filter against PostgreSQL', () => {
     )`.execute(db)
     await sql`insert into om_emptyids_orders (id, tenant_id, organization_id, deleted_at, status) values
       (${ID_A}::uuid, ${TENANT}::uuid, ${ORG}::uuid, null, 'open'),
-      (${ID_B}::uuid, ${TENANT}::uuid, ${ORG}::uuid, null, 'closed')`.execute(db)
+      (${ID_B}::uuid, ${TENANT}::uuid, ${ORG}::uuid, null, 'closed'),
+      (gen_random_uuid(), ${OTHER_TENANT}::uuid, ${ORG}::uuid, null, 'closed'),
+      (gen_random_uuid(), ${TENANT}::uuid, ${OTHER_ORG}::uuid, null, 'closed')`.execute(db)
   })
 
   afterAll(async () => {
@@ -84,6 +88,15 @@ maybe('empty $in/$nin filter against PostgreSQL', () => {
       ...baseOpts,
       filters: { id: { $nin: [] } },
     })
+    expect(result.total).toBe(2)
+  })
+
+  test('an unconstrained OR alternative matches all rows in the selected tenant and organization', async () => {
+    const result = await makeEngine().query(ENTITY, {
+      ...baseOpts,
+      filters: { $or: [{ status: 'closed' }, {}] },
+    })
+    expect(result.items.map((row: { id: string }) => row.id).sort()).toEqual([ID_A, ID_B])
     expect(result.total).toBe(2)
   })
 })

@@ -3,7 +3,7 @@
  */
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import { ActivitiesSection as CustomerActivitiesSection } from '../ActivitiesSection'
 
 const activityTimelineMock = jest.fn(() => null)
@@ -99,6 +99,7 @@ describe('Customer ActivitiesSection wrapper', () => {
     activityTimelineMock.mockClear()
     activityTimelineFiltersMock.mockClear()
     act(() => {
+      setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
       clearAllOperations()
     })
     readApiResultOrThrowMock.mockReset()
