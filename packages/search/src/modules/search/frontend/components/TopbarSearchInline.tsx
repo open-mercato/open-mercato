@@ -360,6 +360,7 @@ export function TopbarSearchInline({
           variant="ghost"
           size="lg"
           onClick={expandAndFocus}
+          aria-expanded={false}
           aria-label={t('search.dialog.actions.openGlobalSearch', 'Open global search')}
           title={t('search.dialog.actions.openGlobalSearch', 'Open global search')}
         >

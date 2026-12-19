@@ -242,4 +242,15 @@ describe('AddStageDialog keyboard submit from focused swatch (#11089)', () => {
     })
     expect(mockCreateCrud).not.toHaveBeenCalled()
   })
+
+  it('ignores repeated keydown events while holding Ctrl+Enter on a swatch', () => {
+    renderDialog()
+    fireEvent.change(screen.getByLabelText('Stage name'), { target: { value: 'Holding' } })
+    const pinkSwatch = screen.getByRole('button', { name: 'Pink' })
+    pinkSwatch.focus()
+    fireEvent.click(pinkSwatch)
+
+    fireEvent.keyDown(pinkSwatch, { key: 'Enter', ctrlKey: true, repeat: true })
+    expect(mockCreateCrud).not.toHaveBeenCalled()
+  })
 })

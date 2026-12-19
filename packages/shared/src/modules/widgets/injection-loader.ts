@@ -309,12 +309,13 @@ async function loadWidgetEntries(): Promise<WidgetEntry[]> {
         moduleId: entry.moduleId || 'unknown',
       }))
     )
-    widgetEntriesPromise = promise.catch((err) => {
-      if (widgetEntriesPromise === promise) {
+    const trackedPromise = promise.catch((err) => {
+      if (widgetEntriesPromise === trackedPromise) {
         widgetEntriesPromise = null
       }
       throw err
     })
+    widgetEntriesPromise = trackedPromise
   }
   return widgetEntriesPromise
 }
@@ -356,12 +357,13 @@ async function loadInjectionTable(): Promise<Map<InjectionSpotId, TableEntry[]>>
 
       return table
     })
-    injectionTablePromise = promise.catch((err) => {
-      if (injectionTablePromise === promise) {
+    const trackedPromise = promise.catch((err) => {
+      if (injectionTablePromise === trackedPromise) {
         injectionTablePromise = null
       }
       throw err
     })
+    injectionTablePromise = trackedPromise
   }
   return injectionTablePromise
 }
@@ -534,8 +536,16 @@ async function tryLoadHintedWidgetById<T extends LoadedInjectionWidget | LoadedI
   try {
     module = await loadEntry(entry)
   } catch {
-    // Allow fallback entries for the same widgetId to resolve without immediately
-    // re-invoking the failing entry a second time within the same lookup.
+    // Only fall back to the full lookup index when another entry could plausibly
+    // provide this widgetId (another entry with the same widgetId or an unhinted
+    // entry). In the standard generated-registry case, avoid eagerly scanning every
+    // unrelated widget chunk in the app.
+    const hasAlternativeCandidate = widgetEntries.some(
+      (candidate) => candidate.key !== entry.key && (!candidate.widgetId || candidate.widgetId === widgetId),
+    )
+    if (!hasAlternativeCandidate) {
+      return { resolved: true, widget: null }
+    }
     return { resolved: false, failedKey: entry.key }
   }
   if (!module || module.metadata.id !== widgetId || !isExpectedKind(module)) {
