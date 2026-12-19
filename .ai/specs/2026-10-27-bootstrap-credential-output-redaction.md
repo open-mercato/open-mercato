@@ -62,3 +62,6 @@ Reviewed root `AGENTS.md`, `packages/cli/AGENTS.md`, `packages/create-app/AGENTS
 
 - 2026-12-18: Restored intentional non-production password display; limited summary hardening to production derived credentials and retained integration and diagnostic redaction.
 - 2026-12-18: Recorded non-author core-team maintainer `@pkarw`'s Emergency Security Exception waiver (#7822, [acknowledgment](https://github.com/open-mercato/open-mercato/pull/13063#issuecomment-7846053751)).
+
+### 2026-12-19 — v0.10 backport adaptation
+- Resolved committed conflicts against the actual release target, retained its bootstrap lifecycle and text rotation diagnostics, and restored production-only credential redaction plus unchanged original handler arguments. The newer managed-bootstrap lifecycle and structured rotation protocol are outside this release adaptation. Fresh release compatibility and personal QA assessment remain required.

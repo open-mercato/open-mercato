@@ -118,3 +118,5 @@ export function resolveInitSuperadminDisplayPassword(password: string, env: Node
     ? initTranslator(env)('cli.init.passwordProvided')
     : password
 }
+
+export { initTranslator as createInitTranslator }

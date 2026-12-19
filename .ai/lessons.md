@@ -1,10 +1,6 @@
 # Lessons
 
-<<<<<<< HEAD
-This catalog indexes 193 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
-=======
-This catalog indexes 213 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
+This catalog indexes 194 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -232,11 +228,7 @@ This catalog indexes 213 focused lessons. Route the task first, then read only r
 ### testing
 
 - [Verify persisted state with fresh CRUD reads](lessons/verify-persisted-state-with-fresh-crud-reads.md) — area:testing,integration,module-data; module:customers,shared; topic:cache,data-integrity,testing
-<<<<<<< HEAD
-- [Repository-source tests must register as cross-package guards](lessons/repository-source-tests-must-register-as-cross-package-guards.md) — area:testing; module:cli,catalog; topic:testing,module-boundaries,generated-files
-=======
 - [Repository-source tests must register as cross-package guards](lessons/repository-source-tests-must-register-as-cross-package-guards.md) — area:testing; module:cli,catalog,staff,create_app; topic:testing,module-boundaries,generated-files,source-guards,sorting,cross-package-tests
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
 - [Route contract edits must load the real handler](lessons/route-contract-edits-must-load-the-real-handler.md) — area:testing; module:attachments; topic:api-contracts,runtime-startup,testing
 
 - [Validate downloaded design assets before integration](lessons/validate-downloaded-design-assets-before-integration.md) — area:testing,backend-ui; module:design_system; topic:figma,asset-integrity,downloads
@@ -271,12 +263,5 @@ This catalog indexes 213 focused lessons. Route the task first, then read only r
 
 - [Resolve script entrypoints through symlinks](lessons/resolve-script-entrypoints-through-symlinks.md) — area:debugging,testing; module:starter,create_app; topic:symlinks,script-entrypoints,encryption,setup
 - [Handle timestamp ties when filtering undone price history](lessons/catalog-history-undo-timestamp-ties.md) — area:module-data,testing; module:catalog; topic:undo-redo,data-integrity,timestamp-ordering
-<<<<<<< HEAD
-=======
-- [Full spec requests require full delivery](lessons/full-spec-requests-require-full-delivery.md) — area:architecture,testing; module:platform; topic:spec-implementation,scope-management,completion-evidence
-- [Choose a JSON reader for the response type](lessons/choose-a-json-reader-for-the-response-type.md) — area:testing,integration; module:documents; topic:testing,type-normalization
-- [Route URL-bearing test fixtures by exact structured values](lessons/url-fixture-routing-needs-exact-structured-values.md) — area:testing; module:agent_orchestrator; topic:network-security,codeql,fixtures
-- [Keep transaction and profile SQL test mocks distinct](lessons/transaction-and-profile-sql-test-mocks.md) — area:testing; module:wms,wms_sales; topic:sql-mocks,merge-conflicts,negative-controls
 
 - [Preserve intentional development bootstrap credential summaries](lessons/preserve-development-bootstrap-credential-summary.md) — area:testing,architecture; module:cli; topic:credentials,development,backward-compatibility,regression-testing
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))

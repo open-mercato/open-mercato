@@ -19,12 +19,9 @@ function runScript({
   syncFails = false,
   migrateFails = false,
   migrateExitCode = 1,
-<<<<<<< HEAD
-=======
   script = scriptPath,
   extraEnv = {},
   scriptArgs = [],
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
 } = {}) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-or-migrate-'))
   const markerFile = path.join(tempDir, 'marker', '.seeded')
@@ -126,8 +123,6 @@ test('the create-app template ships the same boot script', () => {
   assert.equal(fs.readFileSync(templateScriptPath, 'utf8'), fs.readFileSync(scriptPath, 'utf8'))
 })
 
-<<<<<<< HEAD
-=======
 test('the create-app first-run flow preserves initialization success and failure', () => {
   for (const initFails of [false, true]) {
     const { markerExists, result, steps } = runScript({ script: templateScriptPath, initFails })
@@ -136,7 +131,6 @@ test('the create-app first-run flow preserves initialization success and failure
     assert.deepEqual(steps, ['init'])
   }
 })
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
 
 test('container setup rejects incompatible encryption before initialize, migrate, ACL sync or marker writes', () => {
   for (const seeded of [false, true]) {

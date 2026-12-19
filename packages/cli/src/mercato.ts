@@ -9,17 +9,11 @@ export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { BOOTSTRAP_DEMO_OWNER } from '@open-mercato/shared/lib/auth/bootstrapDemoOwner'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
-<<<<<<< HEAD
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
-=======
-import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
-import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { redactCliArgs, redactCliText } from './lib/cli-output'
-import { parseReinstallRedisConnection, resetRedisForReinstall } from './lib/redis-reinstall-reset'
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
 import { formatInitSummary } from './lib/init-summary'
 import {
+  createInitTranslator,
   resolveInitDerivedSecrets,
   resolveInitSuperadminCredentials,
   resolveInitSuperadminDisplayPassword,
@@ -1500,29 +1494,8 @@ export async function run(argv = process.argv) {
         console.log('')
       }
 
-<<<<<<< HEAD
-      const adminPasswordOverride = derivedSecrets.adminPassword
-      const employeePasswordOverride = derivedSecrets.employeePassword
-      const createdUsers: Array<{ label: string; icon: string; email: string }> = []
-      const createdPasswords = new Map<string, string>()
-      const pushUser = (label: string, icon: string, value: string | null, passwordValue: string) => {
-=======
-      await session.complete()
-
-      if (shouldEnableLoginDemoAccounts({ env: process.env, skipDemoUsers })) {
-        try {
-          const envPath = path.join(resolver.getAppDir(), '.env')
-          if (writeLoginDemoAccountsEnv(envPath, { tenantId, organizationId: orgId })) {
-            console.log('🔐 Demo accounts enabled on the login page for this tenant (.env)\n')
-          }
-        } catch (error: unknown) {
-          console.warn('⚠️  Could not enable demo accounts on the login page:', error instanceof Error ? error.message : String(error))
-        }
-      }
-
       const createdUsers: Array<{ label: string; icon: string; email: string; password: string }> = []
       const pushUser = (label: string, icon: string, value: string | null, password: string) => {
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
         if (!value) return
         if (createdUsers.some((entry) => entry.email.toLowerCase() === value.toLowerCase())) return
         createdUsers.push({ label, icon, email: value, password })
@@ -1536,6 +1509,7 @@ export async function run(argv = process.argv) {
       const summaryColor = parseBooleanToken(process.env.OM_INIT_SUMMARY_COLOR)
       const summaryColumns = Number(process.env.OM_INIT_SUMMARY_COLUMNS ?? process.stdout.columns)
       const integrationMode = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
+      const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
@@ -2924,12 +2898,8 @@ export async function run(argv = process.argv) {
 
   if (!quietGeneration) console.log('')
   const started = Date.now()
-<<<<<<< HEAD
-  if (!quietGeneration) {
-=======
   const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
-  if (!quietCommandWrapper) {
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
+  if (!quietGeneration) {
     const commandArgs = modName === 'deploy' && cmdName === 'railway'
       ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
       : rest
@@ -2946,35 +2916,9 @@ export async function run(argv = process.argv) {
       console.log(`⏱️ Done in ${ms}ms`)
     }
     return commandExitCode
-<<<<<<< HEAD
-  } catch (e: any) {
-    console.error(`💥 Failed: ${formatCliFailureMessage(modName, cmdName, e)}`)
-=======
   } catch (error: unknown) {
-    const message = redactCliText(
-      formatCliFailureMessage(modName, cmdName, error),
-      rest,
-      process.env,
-      sensitiveOptions,
-    )
-    if (modName === 'entities' && cmdName === 'rotate-encryption-key' && process.env.OM_ROTATION_PROGRESS === 'json') {
-      process.stderr.write(JSON.stringify({
-        schemaVersion: 1,
-        type: 'phase.changed',
-        runId: 'rotation',
-        phase: 'rotation.failed',
-        entity: message,
-        rowsDone: '0',
-        rowsTotal: '0',
-        rowsTotalExact: false,
-        bytesDone: '0',
-        chunksDone: 0,
-        at: new Date().toISOString(),
-      }) + '\n')
-    } else {
-      console.error(`💥 Failed: ${message}`)
-    }
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
+    const message = redactCliText(formatCliFailureMessage(modName, cmdName, error), rest, process.env, sensitiveOptions)
+    console.error(`💥 Failed: ${message}`)
     return 1
   }
 }

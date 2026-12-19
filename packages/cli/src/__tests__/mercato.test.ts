@@ -835,24 +835,16 @@ describe('module command exit signal propagation', () => {
 })
 
 describe('init command failure output', () => {
-<<<<<<< HEAD
-  const originalDatabaseUrl = process.env.DATABASE_URL
-=======
   const originalInitEnvironment = { ...process.env }
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
 
   beforeEach(() => {
     jest.restoreAllMocks()
     jest.resetModules()
-<<<<<<< HEAD
-    process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
-=======
     process.env = {
       ...originalInitEnvironment,
       DATABASE_URL: 'postgres://postgres:secret@127.0.0.1:5432/open_mercato',
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'init-test-fallback-key',
     }
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
   })
 
   afterEach(() => {
@@ -866,13 +858,6 @@ describe('init command failure output', () => {
     jest.resetModules()
   })
 
-<<<<<<< HEAD
-  afterAll(() => {
-    process.env.DATABASE_URL = originalDatabaseUrl
-  })
-
-=======
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
   it('shows a targeted message when init cannot reach postgres', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
@@ -1140,9 +1125,6 @@ describe('init command failure output', () => {
     )
   }
 
-<<<<<<< HEAD
-  it.each(['--reinstall', '--no-demo-users'])('rejects unsafe production init before side effects with %s', async (flag) => {
-=======
   it.each([
     { environment: 'production', fails: false, locale: 'en_US.UTF-8', completionMessage: 'App initialization complete!' },
     { environment: 'development', fails: true, locale: 'en_US.UTF-8', completionMessage: 'App initialization complete!' },
@@ -1287,134 +1269,7 @@ describe('init command failure output', () => {
     expect(output).toContain('Password:  ****')
   })
 
-  type InitializationScenario = {
-    outcome: string
-    staleMarker?: boolean
-    lockAvailable?: boolean
-    failDefaults?: boolean
-    failAuth?: boolean
-    failEncryption?: boolean
-    exitCodes: [number, number]
-    markerCompleted: [boolean | undefined, boolean | undefined]
-    calls: { restoreDefaults: number; authSetup: number; seedEncryption: number }
-    logs?: string[]
-    errors?: string[]
-  }
-
-  it.each<InitializationScenario>([
-    {
-      outcome: 'completed',
-      exitCodes: [0, 0],
-      markerCompleted: [true, true],
-      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
-      logs: ['Database already initialized'],
-    },
-    {
-      outcome: 'encryption failure',
-      failEncryption: true,
-      exitCodes: [1, 1],
-      markerCompleted: [false, false],
-      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
-      errors: ['Initialization has started but has not completed', '--reinstall'],
-    },
-    {
-      outcome: 'defaults failure',
-      failDefaults: true,
-      exitCodes: [1, 0],
-      markerCompleted: [undefined, true],
-      calls: { restoreDefaults: 2, authSetup: 1, seedEncryption: 1 },
-    },
-    {
-      outcome: 'auth failure before users',
-      failAuth: true,
-      exitCodes: [1, 0],
-      markerCompleted: [undefined, true],
-      calls: { restoreDefaults: 2, authSetup: 2, seedEncryption: 1 },
-    },
-    {
-      outcome: 'a killed attempt that created no users',
-      staleMarker: true,
-      exitCodes: [0, 0],
-      markerCompleted: [true, true],
-      calls: { restoreDefaults: 1, authSetup: 1, seedEncryption: 1 },
-      logs: ['Cleared an interrupted initialization attempt', 'Database already initialized'],
-    },
-    {
-      outcome: 'a live concurrent attempt',
-      staleMarker: true,
-      lockAvailable: false,
-      exitCodes: [1, 1],
-      markerCompleted: [false, false],
-      calls: { restoreDefaults: 0, authSetup: 0, seedEncryption: 0 },
-      errors: ['Another initialization already started'],
-    },
-  ])('handles initialization after $outcome', async (scenario) => {
-    const consoleError = jest.spyOn(console, 'error').mockImplementation()
-    const consoleLog = jest.spyOn(console, 'log').mockImplementation()
-    const previousLocale = process.env.LC_ALL
-    process.env.LC_ALL = 'en'
-    let usersCount = 0
-    let marker: { id: string; completed: boolean } | undefined = scenario.staleMarker
-      ? { id: 'interrupted-attempt', completed: false }
-      : undefined
-    const authSetup = jest.fn(async () => { usersCount = 1 })
-    if (scenario.failAuth) authSetup.mockRejectedValueOnce(new Error('auth setup failed'))
-    const restoreDefaults = jest.fn().mockResolvedValue(undefined)
-    if (scenario.failDefaults) restoreDefaults.mockRejectedValueOnce(new Error('defaults restore failed'))
-    const seedEncryption = scenario.failEncryption
-      ? jest.fn().mockRejectedValue(new Error('encryption seeding failed'))
-      : jest.fn().mockResolvedValue(undefined)
-    const databaseQuery = jest.fn(async (sql: string, params?: string[]) => {
-      if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
-      if (sql.includes('to_regclass')) {
-        expect(sql).toMatch(/to_regclass\('(users|app_initializations)'\)/)
-        return { rows: [{ regclass: 'present' }] }
-      }
-      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: scenario.lockAvailable !== false }] }
-      if (sql.includes('COUNT(*)')) return { rows: [{ count: String(usersCount) }] }
-      if (sql.startsWith('SELECT completed_at')) return { rows: marker ? [{ pending: !marker.completed }] : [] }
-      if (sql.startsWith('INSERT INTO app_initializations')) {
-        if (marker) return { rowCount: 0, rows: [] }
-        marker = { id: params![0], completed: false }
-        return { rowCount: 1, rows: [] }
-      }
-      if (sql.startsWith('DELETE FROM app_initializations')) {
-        expect(sql).toContain('NOT EXISTS (SELECT 1 FROM users)')
-        const matches = sql.includes('WHERE name') ? true : marker?.id === params?.[0]
-        if (!marker || !matches || marker.completed || usersCount > 0) return { rowCount: 0, rows: [] }
-        marker = undefined
-        return { rowCount: 1, rows: [] }
-      }
-      if (sql.startsWith('UPDATE app_initializations')) {
-        if (!marker || marker.id !== params?.[0]) return { rowCount: 0, rows: [] }
-        marker.completed = true
-        return { rowCount: 1, rows: [] }
-      }
-      return { rows: [{ org_id: 'org-1', tenant_id: 'tenant-1' }] }
-    })
-    mockInitDependencies({ authSetup, databaseQuery, restoreDefaults, seedEncryption })
-    try {
-      const mercato = await import('../mercato')
-      expect(await mercato.run(['node', 'mercato', 'init', '--no-examples'])).toBe(scenario.exitCodes[0])
-      expect(marker?.completed).toBe(scenario.markerCompleted[0])
-      expect(await mercato.run(['node', 'mercato', 'init', '--skip-if-initialized'])).toBe(scenario.exitCodes[1])
-      expect(marker?.completed).toBe(scenario.markerCompleted[1])
-      expect(restoreDefaults).toHaveBeenCalledTimes(scenario.calls.restoreDefaults)
-      expect(authSetup).toHaveBeenCalledTimes(scenario.calls.authSetup)
-      expect(seedEncryption).toHaveBeenCalledTimes(scenario.calls.seedEncryption)
-      const logs = consoleLog.mock.calls.flat().join('\n')
-      const errors = consoleError.mock.calls.flat().join('\n')
-      for (const expected of scenario.logs ?? []) expect(logs).toContain(expected)
-      for (const expected of scenario.errors ?? []) expect(errors).toContain(expected)
-      if (scenario.exitCodes[1] !== 0) expect(logs).not.toContain('Database already initialized')
-    } finally {
-      if (previousLocale === undefined) delete process.env.LC_ALL
-      else process.env.LC_ALL = previousLocale
-    }
-  })
-
-  it('rejects unsafe production init before side effects with --reinstall', async () => {
->>>>>>> 885a6e4474 (fix(cli): redact production bootstrap credentials and command diagnostics (#13063))
+  it.each(['--reinstall', '--no-demo-users'])('rejects unsafe production init before side effects with %s', async (flag) => {
     const previousEnv = { ...process.env }
     jest.spyOn(console, 'error').mockImplementation()
     jest.spyOn(console, 'log').mockImplementation()
@@ -1885,33 +1740,19 @@ describe('module command secret output', () => {
     if (fails) expect(output).toContain('Rejected **** **** **** ****')
   })
 
-  it('redacts secrets from rotation failure progress without changing the JSON event contract', async () => {
+  it('redacts rotation failure diagnostics while retaining the release text-output contract', async () => {
     process.env.OM_ROTATION_PROGRESS = 'json'
     process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'fixture-rotation-env-key'
     const args = ['--old-key', 'fixture-rotation-arg-key']
-    const handler = jest.fn().mockRejectedValue(
-      new Error('Cannot rotate fixture-rotation-env-key or fixture-rotation-arg-key'),
-    )
-    const stderr = jest.spyOn(process.stderr, 'write').mockReturnValue(true)
+    const handler = jest.fn().mockRejectedValue(new Error('Cannot rotate fixture-rotation-env-key or fixture-rotation-arg-key'))
     const mercato = await import('../mercato')
-    mercato.registerCliModules([
-      { id: 'entities', cli: [{ command: 'rotate-encryption-key', run: handler }] } as Module,
-    ])
-
+    mercato.registerCliModules([{ id: 'entities', cli: [{ command: 'rotate-encryption-key', run: handler }] } as Module])
     expect(await mercato.run(['node', 'mercato', 'entities', 'rotate-encryption-key', ...args])).toBe(1)
     expect(handler).toHaveBeenCalledWith(args)
-    expect(stderr).toHaveBeenCalledTimes(1)
-    const eventLine = String(stderr.mock.calls[0][0])
-    expect(eventLine.endsWith('\n')).toBe(true)
-    expect(eventLine).not.toContain('fixture-rotation-env-key')
-    expect(eventLine).not.toContain('fixture-rotation-arg-key')
-    expect(JSON.parse(eventLine)).toMatchObject({
-      schemaVersion: 1,
-      type: 'phase.changed',
-      runId: 'rotation',
-      phase: 'rotation.failed',
-      entity: 'Cannot rotate **** or ****',
-    })
+    const output = jest.mocked(console.error).mock.calls.flat().join('\n')
+    expect(output).toContain('Cannot rotate **** or ****')
+    expect(output).not.toContain('fixture-rotation-env-key')
+    expect(output).not.toContain('fixture-rotation-arg-key')
   })
 
   it('preserves ordinary module banner and failure values with token-related environment settings', async () => {
