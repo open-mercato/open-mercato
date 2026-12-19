@@ -1296,6 +1296,7 @@
   "wms.validation.catalogProduct.deleteHasStock": "Una variante de este producto todavía tiene stock o reservas abiertas en un almacén. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de eliminar el producto.",
   "wms.validation.catalogVariant.deleteHasStock": "Esta variante todavía tiene stock o reservas abiertas en un almacén. Libera sus reservas y asignaciones y luego ajusta su stock a cero antes de eliminarla.",
   "wms.validation.inventoryProfile.productNotFound": "Selecciona un producto disponible en esta organización.",
+  "wms.validation.inventoryProfile.trackedStockRemains": "Este producto todavía tiene stock con seguimiento por lote o número de serie. Libera sus reservas y asignaciones y luego mueve o ajusta ese stock a cero antes de desactivar el seguimiento por lote o número de serie o eliminar este perfil de inventario.",
   "wms.validation.inventoryProfile.variantProductMismatch": "La variante seleccionada no pertenece al producto seleccionado.",
   "wms.validation.location.deleteHasChildren": "Esta ubicación aún tiene ubicaciones hijas. Muévelas o elimínalas antes de archivarla.",
   "wms.validation.location.deleteHasStock": "Esta ubicación todavía tiene inventario. Libera sus reservas y asignaciones y luego mueve o ajusta su stock a cero antes de archivarla.",

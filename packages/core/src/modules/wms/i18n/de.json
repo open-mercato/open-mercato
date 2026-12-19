@@ -1296,6 +1296,7 @@
   "wms.validation.catalogProduct.deleteHasStock": "Eine Variante dieses Produkts hat noch Bestand oder offene Reservierungen in einem Lager. Geben Sie Reservierungen und Zuweisungen frei und korrigieren Sie den Bestand dann auf null, bevor Sie das Produkt löschen.",
   "wms.validation.catalogVariant.deleteHasStock": "Diese Variante hat noch Bestand oder offene Reservierungen in einem Lager. Geben Sie Reservierungen und Zuweisungen frei und korrigieren Sie den Bestand dann auf null, bevor Sie sie löschen.",
   "wms.validation.inventoryProfile.productNotFound": "Wählen Sie ein Produkt aus, das in dieser Organisation verfügbar ist.",
+  "wms.validation.inventoryProfile.trackedStockRemains": "Dieses Produkt hat noch chargen- oder seriennummerngeführten Bestand. Geben Sie Reservierungen und Zuweisungen frei und lagern Sie diesen Bestand dann um oder korrigieren Sie ihn auf null, bevor Sie die Chargen- oder Seriennummernverfolgung deaktivieren oder dieses Bestandsprofil löschen.",
   "wms.validation.inventoryProfile.variantProductMismatch": "Die ausgewählte Variante gehört nicht zum ausgewählten Produkt.",
   "wms.validation.location.deleteHasChildren": "Dieser Lagerort hat noch untergeordnete Lagerorte. Verschieben oder löschen Sie diese, bevor Sie ihn archivieren.",
   "wms.validation.location.deleteHasStock": "Dieser Lagerort enthält noch Bestand. Geben Sie Reservierungen und Zuweisungen frei und lagern Sie den Bestand dann um oder korrigieren Sie ihn auf null, bevor Sie ihn archivieren.",
