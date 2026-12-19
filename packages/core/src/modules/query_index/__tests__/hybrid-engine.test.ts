@@ -1,3 +1,5 @@
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import staffSearchConfig from '../../staff/search'
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { HybridQueryEngine, coerceSortDirection, clearBaseTableExistsCache } from '../../query_index/lib/engine'
@@ -2209,6 +2211,27 @@ describe('HybridQueryEngine like/ilike routing by column encryption (applyColumn
     expect(result.builder.compile().sql).toContain('where exists')
     expect(result.builder.compile().sql).toContain('search_tokens')
     expect(result.builder.compile().parameters).toEqual(expect.arrayContaining(['tenant-a', 'org-a', 'synthetic-hash']))
+  })
+
+  test.each(['%ap%', '%nfix%', '%time entry%', '%note-42%'])('literalSearchFields keeps staff notes pattern %s only on known plaintext', (value) => {
+    const previous = getSearchModuleConfigs()
+    try {
+      registerSearchModuleConfigs([staffSearchConfig])
+      const { engine, tokensSpy } = makeEngine()
+      const { q, wheres } = makeBuilder()
+      const filter = { field: 'notes', op: 'ilike' as const, value }
+      const staffRuntime = { ...defaultRuntime(new Set<string>()), entity: 'staff:staff_time_entry', field: 'notes' }
+      engine['applyColumnFilter'](q, 'b.notes', filter, staffRuntime)
+      expect(tokensSpy).not.toHaveBeenCalled()
+      expect(wheres).toEqual([{ args: ['b.notes', 'ilike', value] }])
+      for (const knownEncryptedFields of [null, new Set(['notes'])]) {
+        tokensSpy.mockClear()
+        engine['applyColumnFilter'](q, 'b.notes', { ...filter, value: '%private%' }, { ...staffRuntime, knownEncryptedFields })
+        expect(tokensSpy).toHaveBeenCalled()
+      }
+    } finally {
+      registerSearchModuleConfigs(previous)
+    }
   })
 
   test('a plaintext column keeps exact ILIKE when the gate has resolved a set', () => {

@@ -261,6 +261,7 @@
   "entities.userEntities.records.confirm.delete": "¿Eliminar este registro?",
   "entities.userEntities.records.errors.deleteFailed": "No se pudo eliminar el registro",
   "entities.userEntities.records.errors.entityIdRequired": "Se requiere el identificador de la entidad",
+  "entities.userEntities.records.errors.load": "No se pudieron cargar los registros",
   "entities.userEntities.records.errors.notFound": "Registro no encontrado",
   "entities.userEntities.records.errors.recordIdRequired": "Se requiere el identificador del registro",
   "entities.userEntities.records.errors.reloadFailed": "No se pudieron recargar los registros",

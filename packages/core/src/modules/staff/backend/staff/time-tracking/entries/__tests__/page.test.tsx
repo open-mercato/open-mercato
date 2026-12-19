@@ -127,6 +127,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     rowActions,
     actions,
     filters = [],
+    onFiltersApply,
     activeFilterChips,
     showActiveFilterChips,
     injectionContext,
@@ -136,6 +137,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     rowActions?: (row: Record<string, unknown>) => React.ReactNode
     actions?: React.ReactNode
     filters?: Array<Record<string, unknown>>
+    onFiltersApply: (values: Record<string, string>) => void
     activeFilterChips?: React.ReactNode
     showActiveFilterChips?: boolean
     injectionContext?: Record<string, unknown>
@@ -145,6 +147,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     return (
       <div data-testid="data-table">
         <div data-testid="table-actions">{actions}</div>
+        <button data-testid="filter-description" onClick={() => onFiltersApply({ q: 'ap' })}>Apply</button>
         <div data-testid="table-filters">
           {filters.map((filter) => (
             <span key={String(filter.id)} data-testid={`filter-${String(filter.id)}`}>
@@ -675,4 +678,16 @@ describe('time entries list — deep links from the drawer and the dialog', () =
     expect(chips.textContent).toContain('Entry')
     expect(screen.getByTestId('entry-filter-chip-remove-ids')).toBeTruthy()
   })
+})
+
+it('keeps short description matches when the unfiltered list finishes last', async () => {
+  let finishInitial!: (value: { items: ApiRow[] }) => void
+  const initial = new Promise<{ items: ApiRow[] }>((resolve) => { finishInitial = resolve })
+  mockReadApiResult.mockReturnValueOnce(initial)
+  await renderPage()
+  fireEvent.click(screen.getByTestId('filter-description'))
+  await screen.findByTestId(`cell-durationMinutes-${OPEN_ID}`)
+  expect(lastEntryListQuery().get('q')).toBe('ap')
+  await act(async () => { finishInitial({ items: [] }) })
+  expect(screen.getByTestId(`cell-durationMinutes-${OPEN_ID}`)).toBeTruthy()
 })

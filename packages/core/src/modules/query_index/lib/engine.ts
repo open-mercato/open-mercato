@@ -46,7 +46,7 @@ import {
   type ResolvedJoin,
 } from '@open-mercato/shared/lib/query/join-utils'
 import { resolveSearchConfig, type SearchConfig } from '@open-mercato/shared/lib/search/config'
-import { isEncryptedLikeField, resolveEncryptedLikeFieldSet } from '@open-mercato/shared/lib/query/engine'
+import { isEncryptedLikeField, resolveEncryptedLikeFieldSet, usesLiteralSearch } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
   createSearchTokenAvailability,
@@ -2280,6 +2280,10 @@ export class HybridQueryEngine implements QueryEngine {
       // Doc-based filter via `ei` alias — returned as EXISTS where possible
       return this.buildIndexDocFilterExpression(eb, 'ei', entity, fieldName, filter.op, filter.value, 'b.id', searchRuntime)
     }
+    if ((filter.op === 'like' || filter.op === 'ilike') && searchRuntime?.enabled
+      && usesLiteralSearch(String(entity), fieldName, searchRuntime.knownEncryptedFields)) {
+      return this.buildColumnFilterExpression(eb, qualify(baseField), filter.op, filter.value)
+    }
     // For like/ilike with active search-tokens, route through hashed-token EXISTS subquery
     // so encrypted-at-rest columns can still be searched. Plaintext base columns keep exact
     // SQL ILIKE -- see SearchRuntime.encryptedFields.
@@ -3220,6 +3224,10 @@ export class HybridQueryEngine implements QueryEngine {
     filter: NormalizedFilter,
     search?: SearchRuntime & { entity: string; field: string; recordIdColumn?: string },
   ): AnyBuilder {
+    if ((filter.op === 'like' || filter.op === 'ilike') && search?.enabled && typeof filter.value === 'string'
+      && usesLiteralSearch(search.entity, search.field, search.knownEncryptedFields)) {
+      return q.where(column, filter.op, filter.value)
+    }
     if (
       (filter.op === 'like' || filter.op === 'ilike') &&
       search?.enabled &&

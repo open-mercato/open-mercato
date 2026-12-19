@@ -15,12 +15,15 @@ jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: ({ fields }: { fields: Array<{ id: string; options?: Array<{ value: string }> }> }) => (
-    <form aria-label="Process">
-      {fields.find((field) => field.id === 'workflowId')?.options?.map((option) => (
-        <span key={option.value}>{option.value}</span>
-      ))}
-    </form>
+  CrudForm: ({ fields, extraActions }: { extraActions?: React.ReactNode; fields: Array<{ id: string; options?: Array<{ value: string }> }> }) => (
+    <>
+      <form aria-label="Process">
+        {fields.find((field) => field.id === 'workflowId')?.options?.map((option) => (
+          <span key={option.value}>{option.value}</span>
+        ))}
+      </form>
+      {extraActions}
+    </>
   ),
 }))
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({ RowActions: () => null }))
@@ -74,6 +77,15 @@ describe.each([['en', en], ['pl', pl]] as const)('ProcessDefinitionsPage load (%
   })
 
   afterEach(() => { jest.useRealTimers() })
+
+  it('returns to the existing list on Cancel', async () => {
+    renderWithProviders(<ProcessDefinitionsPage />, { locale, dict })
+    await act(async () => {})
+    act(() => screen.getByRole('button', { name: dict['agent_orchestrator.processDefinitions.actions.new'] }).click())
+    expect(screen.queryByRole('table')).toBeNull()
+    act(() => screen.getByRole('button', { name: 'ui.forms.actions.cancel' }).click())
+    expect(screen.getByRole('row').textContent).toBe(stored.name)
+  })
 
   it('reloads on the first organization switch after navigating from an initialized scope', async () => {
     const initial = { organizationId: 'original', tenantId: 'tenant' }

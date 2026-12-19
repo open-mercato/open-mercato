@@ -344,6 +344,8 @@ export type SearchIndexSource = {
  * Policy defining how fields should be handled for search indexing.
  */
 export type SearchFieldPolicy = {
+  /** Keep literal LIKE patterns intact only for columns known to be stored in plaintext. */
+  literalSearchFields?: string[]
   /** Fields safe to send to external providers (fuzzy searchable) */
   searchable?: string[]
   /** Fields for hash-based search only (encrypted/sensitive) */

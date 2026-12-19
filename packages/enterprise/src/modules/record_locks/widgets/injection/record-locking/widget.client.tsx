@@ -1,5 +1,6 @@
 "use client"
 
+import { conflictFieldLabel } from '../../../lib/conflictPresentation'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { apiCall, apiCallOrThrow, type ApiCallResult } from '@open-mercato/ui/backend/utils/apiCall'
@@ -1421,11 +1422,11 @@ export default function RecordLockingWidget({
   const noneLabel = t('audit_logs.common.none')
   const conflictChangeRows = React.useMemo<ChangeRow[]>(
     () => (state?.conflict?.changes ?? []).map((change) => ({
-      field: change.field,
+      field: conflictFieldLabel(state?.resourceKind ?? resourceKind, change.field, t),
       from: change.incomingValue,
       to: change.mineValue,
     })),
-    [state?.conflict?.changes],
+    [state?.conflict?.changes, state?.resourceKind, resourceKind, t],
   )
   const canKeepMyChanges = Boolean(
     state?.conflict?.allowIncomingOverride

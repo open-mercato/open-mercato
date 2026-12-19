@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import { Cart, CartLine } from '../../data/entities'
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import {
   buildCartLineRepricePhases,
   buildRecomputeCartTotalsPhase,
@@ -381,5 +382,139 @@ describe('buildRecomputeCartTotalsPhase', () => {
       { lineId: 'line-1', productId: 'product-1', oldUnitPriceNet: '10', newUnitPriceNet: '8', oldUnitPriceGross: '12', newUnitPriceGross: '9.6', reason: 'stale_snapshot' },
     ])()
     expect(changedCart.lastPriceChangeAt).toBe(now)
+  })
+
+  it('matches backoffice order totals for 2 x $20.00 gross (23% VAT) without 0.0001 rounding drift (#7710)', async () => {
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const cart = makeCart({ taxMode: 'gross', currencyCode: 'USD' })
+    const line = makeLine({
+      quantity: '2',
+      unitPriceNet: '16.2602',
+      unitPriceGross: '20',
+      taxRate: '23',
+    })
+    const container = {
+      resolve: <T = unknown>(token: string): T => {
+        if (token === 'salesCalculationService') return realSalesCalc as T
+        throw new Error(`Unexpected DI token: ${token}`)
+      },
+    }
+
+    await buildRecomputeCartTotalsPhase(container, cart, [line], new Date('2026-02-01T00:00:00.000Z'), [])()
+
+    expect(cart.totals).toMatchObject({
+      subtotalGrossAmount: 40,
+      grandTotalGrossAmount: 40,
+      subtotalNetAmount: 32.5203,
+      grandTotalNetAmount: 32.5203,
+      taxTotalAmount: 7.4797,
+    })
+
+    // 5 x $20.00 gross with 10% cart discount -> 90.00 gross (not 90.0002)
+    const fiveLine = makeLine({
+      quantity: '5',
+      unitPriceNet: '16.2602',
+      unitPriceGross: '20',
+      taxRate: '23',
+    })
+    await buildRecomputeCartTotalsPhase(
+      container,
+      cart,
+      [fiveLine],
+      new Date('2026-02-01T00:00:00.000Z'),
+      [],
+      [{ scope: 'order', kind: 'discount', amountNet: -8.1301, amountGross: -10, currencyCode: 'USD' }],
+    )()
+    expect(cart.totals).toMatchObject({
+      subtotalGrossAmount: 90,
+      grandTotalGrossAmount: 90,
+      discountTotalAmount: 8.1301,
+    })
+
+    // Net-mode control preserves unitPriceNet as authoritative
+    const netCart = makeCart({ taxMode: 'net', currencyCode: 'USD' })
+    const netSnap = toCartTotalsLineSnapshot(line, 'USD', netCart.taxMode)
+    expect(netSnap.unitPriceNetExact).toBe('16.2602')
+    const grossSnap = toCartTotalsLineSnapshot(line, 'USD', 'gross')
+    expect(grossSnap.unitPriceNet).toBeNull()
+    expect(grossSnap.unitPriceNetExact).toBeNull()
+    expect(grossSnap.unitPriceGrossExact).toBe('20')
+
+    // Fallback when unitPriceGross is null on a gross-mode cart: preserves unitPriceNet
+    const netOnlyLine = makeLine({ unitPriceNet: '16.2602', unitPriceGross: null, taxRate: '23' })
+    const fallbackSnap = toCartTotalsLineSnapshot(netOnlyLine, 'USD', 'gross')
+    expect(fallbackSnap.unitPriceNet).toBe(16.2602)
+    expect(fallbackSnap.unitPriceNetExact).toBe('16.2602')
+    expect(fallbackSnap.unitPriceGross).toBeNull()
+  })
+
+  it('preserves net-authored catalog price basis on a gross-mode cart without rounding drift (TC-ECOM-020)', async () => {
+    const realSalesCalc = new DefaultSalesCalculationService()
+    const cart = makeCart({ taxMode: 'gross', currencyCode: 'USD' })
+    const line = makeLine({
+      quantity: '2',
+      unitPriceNet: '1.031',
+      unitPriceGross: '1.0826',
+      taxRate: '5',
+      lineTotals: {},
+    })
+    const resolveLinePrice = jest.fn(async () => ({
+      priceRow: {
+        id: 'price-net-only',
+        unitPriceNet: '1.031',
+        unitPriceGross: null,
+        taxRate: null,
+        priceKind: { id: 'pk-gross', displayMode: 'including-tax' },
+      },
+      amountNet: 1.031,
+      amountNetExact: '1.031',
+      amountGross: 1.0826,
+      amountGrossExact: '1.0826',
+      taxRatePercent: 5,
+      priceBasis: 'net' as const,
+      priceIsPromotional: false,
+      currentTier: null,
+      nextTier: null,
+      tiers: [],
+    }))
+    const container = {
+      resolve: <T = unknown>(token: string): T => {
+        if (token === 'salesCalculationService') return realSalesCalc as T
+        if (token === 'catalogBuyerPricingService') return { resolveLinePrice } as T
+        throw new Error(`Unexpected DI token: ${token}`)
+      },
+    }
+
+    const phases = buildCartLineRepricePhases(
+      em,
+      container,
+      cart,
+      [line],
+      'stale_snapshot',
+      new Date('2026-02-01T00:00:00.000Z'),
+      [],
+      [],
+      2,
+    )
+    for (const phase of phases) await phase()
+
+    expect(line.unitPriceNet).toBe('1.031')
+    expect(line.unitPriceGross).toBe('1.0826')
+    expect(line.lineTotals).toMatchObject({
+      netAmountExact: '2.062',
+      taxAmountExact: '0.1031',
+      grossAmountExact: '2.1651',
+    })
+
+    await buildRecomputeCartTotalsPhase(container, cart, [line], new Date('2026-02-01T00:00:00.000Z'), [], [], 2)()
+    expect(cart.totals).toMatchObject({
+      subtotalNetAmountExact: '2.062',
+      taxTotalAmountExact: '0.1031',
+      subtotalGrossAmountExact: '2.1651',
+      grandTotalGrossAmountExact: '2.1651',
+    })
+
+    const snap = toCartTotalsLineSnapshot(line, 'USD', 'gross')
+    expect(snap.unitPriceNetExact).toBe('1.031')
   })
 })

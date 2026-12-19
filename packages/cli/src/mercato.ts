@@ -1,6 +1,8 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
+import { buildNextStartArgs } from './lib/next-start-args'
+import { assertTenantEncryptionKeyConfigured, DEV_SERVER_CHILD_ENV } from '@open-mercato/shared/lib/encryption/keyRequirement'
 import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
@@ -2436,6 +2438,7 @@ export async function run(argv = process.argv) {
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -2642,6 +2645,8 @@ export async function run(argv = process.argv) {
           applyEventsSingleDeliveryGuard({ processEnv: process.env, runtimeEnv, autoSpawnWorkersMode })
           // Throws on single-instance strategies under a multi-instance topology,
           // aborting before the start lock is acquired or any process is spawned.
+          delete runtimeEnv[DEV_SERVER_CHILD_ENV]
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           assertSingleInstanceStrategies(runtimeEnv)
           const schedulerCommand = lookupModuleCommand(getCliModules(), 'scheduler', 'start')
           const serverStartLock = acquireServerStartLock(appDir, {
@@ -2712,7 +2717,7 @@ export async function run(argv = process.argv) {
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const nextProcess = spawn('node', buildNextStartArgs(nextBin, runtimeEnv), {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
@@ -2858,6 +2863,9 @@ export async function run(argv = process.argv) {
     return 0
   }
 
+  if (!helpRequested && ['queue:worker', 'scheduler:start', 'search:worker', 'ai_assistant:mcp:serve', 'ai_assistant:mcp:serve-http', 'workflows:start-worker', 'channel_discord:start-gateway'].includes(`${modName}:${cmdName}`)) {
+    assertTenantEncryptionKeyConfigured()
+  }
   const mod = all.find((m) => m.id === modName)
   if (!mod) {
     console.error(`❌ Module not found: "${modName}"`)

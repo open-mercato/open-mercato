@@ -115,6 +115,7 @@ import {
   resolveOrderPaymentTotals,
   enforceSalesDocumentOptimisticLock,
   lockSalesDocumentRow,
+  SALES_RESOURCE_KIND_CREDIT_MEMO,
   SALES_RESOURCE_KIND_INVOICE,
   SALES_RESOURCE_KIND_ORDER,
   SALES_RESOURCE_KIND_QUOTE,
@@ -186,7 +187,7 @@ import {
   refuseOnExternalOrder,
   requireOrderTotalsForExternalWrite,
 } from "../lib/externalAmounts";
-import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
+import { deriveGrossUnitPriceForDiscountedLine, EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
@@ -3242,7 +3243,10 @@ async function emitTotalsCalculated(
   },
 ): Promise<void> {
   if (!eventBus) return;
-  await eventBus.emitEvent("sales.document.totals.calculated", payload);
+  await eventBus.emitEvent("sales.document.totals.calculated", payload, {
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId,
+  });
 }
 
 function isStoredRowSourcedLine(line: DocumentLineCreateInput): boolean {
@@ -3407,9 +3411,12 @@ function convertLineCalculationToEntityInput(
   index: number,
 ) {
   const line = lineResult.line;
+  const unitPriceNet = exactAmountString(line.unitPriceNetExact, line.unitPriceNet);
+  const unitPriceGross = exactAmountString(line.unitPriceGrossExact, line.unitPriceGross);
+  const amountsAreExternal = isExternalAmountsMode(line.amountsMode);
   // The gross-derived net repair heals core-owned rows; on an external line a
   // zero net is the caller's figure, not a defect to correct.
-  const persistTotals = isExternalAmountsMode(line.amountsMode)
+  const persistTotals = amountsAreExternal
     ? <T,>(payload: T): T => payload
     : reconcileLinePersistedTotals;
   return persistTotals({
@@ -3435,17 +3442,18 @@ function convertLineCalculationToEntityInput(
         : null,
     currencyCode: line.currencyCode,
     unitPriceNet:
-      exactAmountString(line.unitPriceNetExact, line.unitPriceNet) ??
+      unitPriceNet ??
       (line.unitPriceGross !== null && line.unitPriceGross !== undefined
         ? deriveExactLineNetFromGross(
             null,
-            exactAmountString(line.unitPriceGrossExact, line.unitPriceGross),
+            unitPriceGross,
             line.taxRate,
             lineResult.amountDecimalPlaces,
           )
         : deriveUnitAmount(lineResult.netAmountExact, lineResult.netAmount, line.quantity, lineResult.amountDecimalPlaces)),
     unitPriceGross:
-      exactAmountString(line.unitPriceGrossExact, line.unitPriceGross) ??
+      unitPriceGross ??
+      (unitPriceNet !== null && !amountsAreExternal ? deriveGrossUnitPriceForDiscountedLine(unitPriceNet, lineResult) : null) ??
       deriveUnitAmount(lineResult.grossAmountExact, lineResult.grossAmount, line.quantity, lineResult.amountDecimalPlaces),
     discountAmount: exactAmountString(lineResult.discountAmountExact, lineResult.discountAmount) ?? "0",
     discountPercent: toNumericString(line.discountPercent) ?? "0",
@@ -7397,6 +7405,16 @@ const convertQuoteToOrderCommand: CommandHandler<
           ));
       ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
       await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
+      if (isCancelledOrderStatus(quote.status)) {
+        logger.warn(
+          "[deprecated] sales.quotes.convert_to_order is converting a canceled quote; this will be refused with 409 in the next minor release",
+          {
+            quoteId: quote.id,
+            tenantId: quote.tenantId,
+            organizationId: quote.organizationId,
+          },
+        );
+      }
       const snapshot = await loadQuoteSnapshot(em, payload.quoteId);
       if (!snapshot)
         throw notFound(translate(
@@ -11293,10 +11311,12 @@ const updateCreditMemoCommand: CommandHandler<
             refresh: true,
           });
           if (!locked) {
-            throw em.config.get("findOneOrFailHandler")(SalesCreditMemo.name, { id, ...scope, deletedAt: null });
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
           ensureOrganizationScope(ctx, locked.organizationId);
           ensureTenantScope(ctx, locked.tenantId);
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
           const resolvedStatus = parsed.statusEntryId === undefined
             ? undefined
             : await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, {
@@ -11445,15 +11465,28 @@ const deleteCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, rawInput.organizationId);
     ensureTenantScope(ctx, rawInput.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: rawInput.organizationId,
-      tenantId: rawInput.tenantId,
-      deletedAt: null,
-    });
-    creditMemo.deletedAt = new Date();
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: rawInput.organizationId, tenantId: rawInput.tenantId };
+    let creditMemo!: SalesCreditMemo;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
+          locked.deletedAt = new Date();
+          locked.updatedAt = new Date();
+          creditMemo = locked;
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({

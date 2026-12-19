@@ -549,11 +549,32 @@ describe('loadOperationalDashboard helpers', () => {
 
     jest.useRealTimers()
   })
-  it('scopes the warehouse-filtered Expiring Soon sparkline balance join to the lot organization and tenant', async () => {
-    const now = new Date('2026-05-28T12:00:00.000Z')
-    jest.useFakeTimers()
-    jest.setSystemTime(now)
 
+  it('loadExpiringSoonDailyCounts requires available stock like the expiring-soon KPI', async () => {
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
+
+    const expiringSoonSparklineSql = execute.mock.calls
+      .map((call) => String(call[0]))
+      .find((sql) => sql.includes('expires_at >= bucket.day') && sql.includes('generate_series'))
+
+    expect(expiringSoonSparklineSql).toBeDefined()
+    expect(expiringSoonSparklineSql).toContain('join wms_inventory_balances b')
+    expect(expiringSoonSparklineSql).toContain('quantity_allocated')
+    expect(expiringSoonSparklineSql).toContain('b.organization_id = l.organization_id')
+    expect(expiringSoonSparklineSql).toContain('b.tenant_id = l.tenant_id')
+    expect(expiringSoonSparklineSql).not.toContain('b.warehouse_id = ?')
+  })
+
+  it('loadExpiringSoonDailyCounts requires available stock in the selected warehouse', async () => {
     const warehouseId = '11111111-1111-4111-8111-111111111111'
     findOneWithDecryptionMock.mockResolvedValue({ id: warehouseId } as Warehouse)
     findWithDecryptionMock.mockResolvedValue([])
@@ -568,17 +589,20 @@ describe('loadOperationalDashboard helpers', () => {
       warehouseId,
     })
 
-    const sparklineCall = execute.mock.calls.find((call) => {
-      const sql = String(call[0])
-      return sql.includes('generate_series') && sql.includes('l.expires_at >= bucket.day')
-    })
-    const sql = String(sparklineCall?.[0])
-    expect(sql).toContain('join wms_inventory_balances b')
-    expect(sql).toContain('b.organization_id = l.organization_id')
-    expect(sql).toContain('b.tenant_id = l.tenant_id')
-    expect(sql).toContain('b.warehouse_id = ?')
-    expect(sparklineCall?.[1]).toEqual(expect.arrayContaining([warehouseId]))
+    const expiringSoonSparklineCall = execute.mock.calls.find(
+      (call) => String(call[0]).includes('expires_at >= bucket.day') && String(call[0]).includes('generate_series'),
+    )
 
-    jest.useRealTimers()
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('quantity_allocated')
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('b.organization_id = l.organization_id')
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('b.tenant_id = l.tenant_id')
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('b.warehouse_id = ?')
+    expect(expiringSoonSparklineCall?.[1]).toEqual([
+      expect.any(Date),
+      expect.any(Date),
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      warehouseId,
+    ])
   })
 })

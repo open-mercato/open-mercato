@@ -61,3 +61,9 @@ Merged current main and updated the upstream credential-display fixture to stub 
 
 - 2026-11-12: CI stabilization preserves supplied primary/Vault configuration when creating a missing app environment, without generating a higher-priority fallback; fallback values also use the shared dotenv serializer and have special-character round-trip regressions.
 - 2026-12-07: Replaced the fixed 10/15/60 second limits with one configurable budget (default five minutes) so large databases can finish the unchanged proof (#11815).
+
+## Migration & Backward Compatibility
+
+### 2026-12-19 production startup guard (#10176)
+
+The v0.10 backport of #13016 checks for an encryption key source during production web and service startup. The default KMS factory refuses to silently substitute a no-op provider. Development, tests and Next.js builds retain their previous behavior. The keyRequirement tests cover missing keys, Vault configuration, explicit opt-out and development children. Verify that a production server with encryption enabled refuses startup without a source and starts with its existing key. See the [operator instructions](../../UPGRADE_NOTES.md#production-tenant-encryption-10176).

@@ -1,3 +1,4 @@
+import { refuseNoopKmsInProduction } from './keyRequirement'
 import crypto from 'node:crypto'
 import { generateDek, hashForLookup } from './aes'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
@@ -538,6 +539,7 @@ export function createKmsService(): KmsService {
       notifyFallback?.()
       return fallback
     }
+    refuseNoopKmsInProduction()
     logger.warn('Vault not healthy or misconfigured (missing VAULT_ADDR/VAULT_TOKEN) and no fallback secret provided; falling back to noop KMS')
     return new NoopKmsService()
   }

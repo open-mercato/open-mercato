@@ -768,3 +768,7 @@ STABLE API (§7). Scoped writes validate explicit organization targets. CRM retu
 ## #12234 (2026-12-10)
 
 STABLE: AO tool ACL `intersect`, MCP mutation `approval` (on v0.10 this also replaces the previous `direct` default for unset `OM_MCP_MUTATION_MODE`). Waived by @kmrosiek. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
+
+## #10176 (2026-12-19)
+
+STABLE KMS startup. Named approval pending. [Record](upgrade-notes/security-exceptions/2026-12-17-production-refuses-missing-tenant-encryption-key.md)

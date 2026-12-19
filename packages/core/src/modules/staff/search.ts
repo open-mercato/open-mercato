@@ -414,6 +414,7 @@ export const searchConfig: SearchModuleConfig = {
         `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(String(ctx.record.id))}`,
       fieldPolicy: {
         searchable: ['notes'],
+        literalSearchFields: ['notes'],
         excluded: ['rate_override_amount', 'rate_currency_code'],
       },
     },

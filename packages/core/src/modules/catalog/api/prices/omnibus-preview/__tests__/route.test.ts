@@ -197,6 +197,7 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
         priceKindId,
         currencyCode: 'PLN',
         isStorefront: false,
+        previewPriceKind: true,
       },
       presentedEntry,
       true,

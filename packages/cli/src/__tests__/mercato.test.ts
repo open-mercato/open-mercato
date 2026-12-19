@@ -2935,6 +2935,7 @@ describe('server dev managed process exits', () => {
 })
 
 describe('server start managed process exits', () => {
+  const originalFallbackKey = process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
   const originalAutoSpawnScheduler = process.env.AUTO_SPAWN_SCHEDULER
   const originalAutoSpawnWorkers = process.env.AUTO_SPAWN_WORKERS
   const originalLazy = process.env.OM_AUTO_SPAWN_WORKERS_LAZY
@@ -2945,6 +2946,7 @@ describe('server start managed process exits', () => {
   beforeEach(() => {
     jest.restoreAllMocks()
     jest.resetModules()
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'server-start-test-fallback-key'
     process.env.AUTO_SPAWN_SCHEDULER = 'false'
     process.env.AUTO_SPAWN_WORKERS = 'true'
     delete process.env.OM_AUTO_SPAWN_WORKERS_LAZY
@@ -2957,6 +2959,8 @@ describe('server start managed process exits', () => {
   })
 
   afterEach(() => {
+    if (originalFallbackKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    else process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = originalFallbackKey
     jest.dontMock('child_process')
     jest.dontMock('node:fs')
     jest.dontMock('../lib/resolver')

@@ -9,6 +9,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { usePersistedBooleanFlag } from '@open-mercato/ui/backend/crud/usePersistedBooleanFlag'
 import { ActivityTypeSelector, type ActivityType } from './ActivityTypeSelector'
+import { resolveTaskTitle } from './taskTitle'
 import { MiniWeekCalendar } from './MiniWeekCalendar'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -126,6 +127,7 @@ export function InlineActivityComposer({
         dealId,
         interactionType: selectedType,
         body: description.trim(),
+        ...(selectedType === 'task' ? { title: resolveTaskTitle(null, description) } : {}),
         status: scheduledAt ? 'planned' : 'done',
         occurredAt: scheduledAt ? null : new Date(occurredAt).toISOString(),
         scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,

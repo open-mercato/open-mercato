@@ -276,6 +276,24 @@ describe('attachments API', () => {
     expect(payload.error).toMatch(/active content/i)
   })
 
+  it('rechecks all owners after storage and before persistence', async () => {
+    const { POST: upload } = await loadHandlers()
+    const access = await import('../../lib/access-runner')
+    const authorize = jest.spyOn(access, 'evaluateAttachmentAccess')
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, status: 403, reason: 'revoked' })
+    try {
+      const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+      const response = await upload(new Request('http://x/api/attachments', { method: 'POST', body: fdWith(file) }))
+      expect(response.status).toBe(403)
+      expect(authorize).toHaveBeenCalledTimes(2)
+      expect(authorize.mock.calls[0][0].context).not.toBe(authorize.mock.calls[1][0].context)
+      expect(mockEm.persist).not.toHaveBeenCalled()
+    } finally {
+      authorize.mockRestore()
+    }
+  })
+
   it('accepts allowed small pdf', async () => {
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1,2,3])], 'doc.pdf', { type: 'application/pdf' })
@@ -548,9 +566,10 @@ describe('attachments API', () => {
   })
 
   it('applies normalized tags and assignments from form payload', async () => {
-    mockRbacService.getEffectiveFeatures.mockResolvedValueOnce([
-      'attachments.manage', 'example.todos.manage', 'catalog.products.manage',
-    ])
+    const grantedFeatures = ['attachments.manage', 'example.todos.manage', 'catalog.products.manage']
+    mockRbacService.getEffectiveFeatures
+      .mockResolvedValueOnce(grantedFeatures)
+      .mockResolvedValueOnce(grantedFeatures)
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
     const fd = fdWith(file)

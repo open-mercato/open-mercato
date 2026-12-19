@@ -1,3 +1,4 @@
+import { getSearchModuleConfigs } from '../../modules/search'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -84,6 +85,17 @@ type EncryptionResolver = () => {
  */
 export function isEncryptedLikeField(encrypted: ReadonlySet<string>, field: string): boolean {
   return fieldNameCandidates(field).some((candidate) => encrypted.has(candidate))
+}
+
+export function usesLiteralSearch(
+  entity: string,
+  field: string,
+  encryptedFields: ReadonlySet<string> | null | undefined,
+): boolean {
+  if (!encryptedFields || isEncryptedLikeField(encryptedFields, field)) return false
+  return getSearchModuleConfigs().some((config) => config.entities.some((entry) =>
+    entry.entityId === entity && entry.fieldPolicy?.literalSearchFields?.includes(field),
+  ))
 }
 
 // The all-orgs union behind `getEncryptedFieldNames(..., organizationId: null)` reads
@@ -599,6 +611,10 @@ export class BasicQueryEngine implements QueryEngine {
     const recordIdColumn = qualify('id')
 
     const applyFilterOp = (builder: AnyBuilder, column: string | RawBuilder<unknown>, op: string, value: unknown, fieldName?: string): AnyBuilder => {
+      if ((op === 'like' || op === 'ilike') && searchActive && fieldName && typeof column === 'string'
+        && usesLiteralSearch(String(entity), fieldName, knownEncryptedLikeFields)) {
+        return this.applyColumnOp(builder, column, op, value)
+      }
       if (
         (op === 'like' || op === 'ilike') &&
         searchActive &&

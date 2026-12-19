@@ -8,6 +8,8 @@ export async function register(): Promise<void> {
     process.env.NEXT_RUNTIME === 'nodejs'
     && process.env.NEXT_PHASE !== 'phase-production-build'
   ) {
+    const { assertTenantEncryptionKeyConfigured } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+    assertTenantEncryptionKeyConfigured()
     const { assertJwtSecretPolicy } = await import('@open-mercato/shared/lib/auth/jwt')
     try {
       assertJwtSecretPolicy()

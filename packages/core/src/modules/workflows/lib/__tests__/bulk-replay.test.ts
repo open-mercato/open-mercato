@@ -69,9 +69,19 @@ function makeHarness(instances: FakeInstance[]) {
 describe('canApplyBulkReplay', () => {
   test('retry targets the failed and the parked, mirroring the single-instance route', () => {
     expect(canApplyBulkReplay('retry', 'FAILED')).toBe(true)
-    expect(canApplyBulkReplay('retry', 'PAUSED')).toBe(true)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: { reason: 'ERROR_DIRECTIVE', at: 'x' } })).toBe(true)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: { reason: 'DISPOSITION_SLA_BREACH', at: 'x' } })).toBe(true)
     expect(canApplyBulkReplay('retry', 'COMPLETED')).toBe(false)
     expect(canApplyBulkReplay('retry', 'CANCELLED')).toBe(false)
+  })
+
+  test('retry refuses a PAUSED run without an attention marker — it is waiting, not parked', () => {
+    expect(canApplyBulkReplay('retry', 'PAUSED')).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, null)).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, {})).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: null })).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: { reason: '', at: 'x' } })).toBe(false)
+    expect(canApplyBulkReplay('retry', 'PAUSED', null, { attention: { reason: '   ', at: 'x' } })).toBe(false)
   })
 
   test('cancel targets only what is still in flight', () => {

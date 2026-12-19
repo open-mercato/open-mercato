@@ -1,5 +1,13 @@
 # Upgrade Notes
 
+## Production tenant encryption (#10176)
+
+The proposed security exception changes the STABLE default KMS startup behavior. A warning period would let production deployments continue writing sensitive fields in plaintext when no key is available. Named maintainer acknowledgment is pending and required before merge.
+
+Production services with tenant encryption enabled now refuse startup without a key source. Before upgrading, supply the existing `TENANT_DATA_ENCRYPTION_KEY` or `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, or configure `VAULT_ADDR` and `VAULT_TOKEN`. Restart each service. Keep the keys that protect existing ciphertext. Explicitly disabling encryption with `TENANT_DATA_ENCRYPTION=no` permits plaintext storage.
+
+Clients using the default KMS factory must treat missing key configuration as a startup error. No API payload or database migration is required. Review older records for possible plaintext writes if the deployment previously allowed plaintext fallback. Adding a key does not re-encrypt existing records.
+
 ## CRM deal types (#7700)
 
 Deals gain an optional `dealType` classification. The settings route uses `deal_types`, stored as `deal_type`. Existing hyphenated `deal-types` dictionaries and their tag assignments remain independent.

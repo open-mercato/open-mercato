@@ -158,6 +158,7 @@ export async function GET(req: Request) {
         priceKindId: query.priceKindId,
         currencyCode: query.currencyCode,
         isStorefront: false,
+        previewPriceKind: true,
       },
       presentedPrice ? presentedEntries.get(presentedPrice.id) ?? null : null,
       priceKind.isPromotion === true,

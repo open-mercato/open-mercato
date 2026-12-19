@@ -1,7 +1,7 @@
 import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { executeCallApi } from '../activity-executor'
+import { executeActivity, executeCallApi } from '../activity-executor'
 import type { WorkflowInstance } from '../../data/entities'
 import { createTransactionalEntityManagerDouble } from '../../../../test-utils/transactionalEntityManagerDouble'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
@@ -720,6 +720,43 @@ describe('executeCallApi', () => {
       ).rejects.toThrow(/refused to follow redirect 302/)
 
       expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+    })
+
+    const executeWithRetries = (endpoint: string) => executeActivity(mockEm, mockContainer, {
+      activityId: 'call-api-refusal-retry',
+      activityType: 'CALL_API',
+      config: { endpoint },
+      retryPolicy: {
+        maxAttempts: 3,
+        initialIntervalMs: 1,
+        backoffCoefficient: 1,
+        maxIntervalMs: 1,
+      },
+    }, mockContext)
+
+    it('does not retry when no traceable user roles can be resolved', async () => {
+      ;(mockEm.find as unknown as jest.Mock).mockImplementation(() => Promise.resolve([]))
+
+      const result = await executeWithRetries('/api/sales/orders')
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/no traceable user roles/)
+      expect(result.retryCount).toBe(1)
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it('does not resend a request whose response belongs to another tenant', async () => {
+      mockFetch.mockResolvedValue(okJson({ tenantId: 'tenant-other' }))
+
+      const result = await executeWithRetries('/api/sales/orders')
+
+      expect(result.success).toBe(false)
+      expect(result.error).toMatch(/Tenant ID mismatch/)
+      expect(result.retryCount).toBe(1)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(createdApiKeys).toHaveLength(1)
       expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
     })
 

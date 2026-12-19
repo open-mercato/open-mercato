@@ -1,8 +1,10 @@
+import { resolvePublicPageAccount } from '../../lib/publicPageAccount'
 import { ContentLayout } from '../components/ContentLayout'
 
-export default function PrivacyPage() {
+export default async function PrivacyPage() {
   return (
     <ContentLayout
+      isAuthenticated={await resolvePublicPageAccount()}
       title="Privacy Policy"
       intro="Last Updated: January 1, 2026"
       breadcrumb={[

@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 // =============================================================================
 // WMS Configuration Commands — Undo Policy
 // =============================================================================
@@ -771,6 +772,32 @@ async function ensureProfileUniqueness(
   if (existing && existing.id !== excludeId) {
     throw new CrudHttpError(409, { error: 'Inventory profile already exists for this product scope.' })
   }
+}
+
+async function ensureVariantBelongsToProduct(
+  em: EntityManager,
+  input: {
+    tenantId: string
+    organizationId: string
+    catalogProductId: string
+    catalogVariantId?: string | null
+  },
+) {
+  if (!input.catalogVariantId) return
+  const rows = await em.getConnection().execute<Array<{ product_id: string | null }>>(
+    `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`,
+    [input.catalogVariantId, input.organizationId, input.tenantId],
+  )
+  const variantProductId = rows[0]?.product_id
+  if (variantProductId && variantProductId.toLowerCase() === input.catalogProductId.toLowerCase()) return
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'wms.validation.inventoryProfile.variantProductMismatch',
+    'The selected variant does not belong to the selected product.',
+  )
+  throw new CrudHttpError(422, { error: message, fieldErrors: { catalogVariantId: message } })
 }
 
 async function ensureLotUniqueness(
@@ -1624,6 +1651,7 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = resolveEm(ctx)
     if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
+    await ensureVariantBelongsToProduct(em, parsed)
     await ensureProfileUniqueness(em, parsed)
     const profile = em.create(ProductInventoryProfile, {
       organizationId: parsed.organizationId,
@@ -1701,6 +1729,12 @@ const updateProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
       parsed.catalogProductId !== undefined ||
       parsed.catalogVariantId !== undefined
     ) {
+      if (
+        next.catalogProductId.toLowerCase() !== profile.catalogProductId.toLowerCase() ||
+        (next.catalogVariantId?.toLowerCase() ?? null) !== (profile.catalogVariantId?.toLowerCase() ?? null)
+      ) {
+        await ensureVariantBelongsToProduct(em, next)
+      }
       await ensureProfileUniqueness(em, next, profile.id)
     }
     if (parsed.catalogProductId !== undefined) profile.catalogProductId = parsed.catalogProductId
@@ -1848,6 +1882,26 @@ function restoreInventoryLotFromSnapshot(_em: EntityManager, before: InventoryLo
   record.deletedAt = null
 }
 
+type InventoryLotEventSource = {
+  id: string
+  tenantId: string
+  organizationId: string
+}
+
+function emitInventoryLotEvent(
+  eventId: 'wms.inventory_lot.created' | 'wms.inventory_lot.updated' | 'wms.inventory_lot.deleted',
+  lot: InventoryLotEventSource,
+): void {
+  void emitWmsEvent(eventId, {
+    id: lot.id,
+    lotId: lot.id,
+    tenantId: lot.tenantId,
+    organizationId: lot.organizationId,
+  }).catch((error) => {
+    reportTelemetryError(error, { module: 'wms', code: 'wms.inventory_lot_event_failed' })
+  })
+}
+
 const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId: string }> = {
   id: 'wms.lots.create',
   async execute(rawInput, ctx) {
@@ -1870,6 +1924,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
       metadata: toJsonValue(parsed.metadata),
     })
     await em.persist(lot).flush()
+    emitInventoryLotEvent('wms.inventory_lot.created', lot)
     return { lotId: lot.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1898,6 +1953,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.deleted', record)
   },
 }
 
@@ -1950,6 +2006,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       lot.metadata = toJsonValue(existing)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.updated', lot)
     return { lotId: lot.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -1998,6 +2055,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.updated', before)
   },
 }
 
@@ -2012,6 +2070,7 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
   async execute(input, ctx) {
     const lotId = requireId(input?.id, 'Inventory lot')
     const em = resolveEm(ctx)
+    let lot!: InventoryLot
     await withAtomicFlush(
       em,
       [
@@ -2027,10 +2086,12 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
           if (!locked) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
           await assertLotHasNoStock(em, locked)
           locked.deletedAt = new Date()
+          lot = locked
         },
       ],
       { transaction: true, label: 'wms.lots.delete' },
     )
+    emitInventoryLotEvent('wms.inventory_lot.deleted', lot)
     return { lotId }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
@@ -2074,6 +2135,7 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
       restoreInventoryLotFromSnapshot(em, before, record)
     }
     await em.flush()
+    emitInventoryLotEvent('wms.inventory_lot.created', before)
   },
 }
 

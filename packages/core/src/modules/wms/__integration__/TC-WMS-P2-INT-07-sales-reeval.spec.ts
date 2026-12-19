@@ -120,7 +120,7 @@ test.describe('WMS-P2-INT-07: Sales reservation re-evaluation after putaway', ()
       })
 
       orderId = await createSalesOrderFixture(request, adminToken)
-      await createOrderLineFixture(request, adminToken, orderId, {
+      const orderLineId = await createOrderLineFixture(request, adminToken, orderId, {
         productId,
         productVariantId: variantId,
         quantity: 4,
@@ -258,6 +258,50 @@ test.describe('WMS-P2-INT-07: Sales reservation re-evaluation after putaway', ()
           { timeout: 15_000, intervals: [250, 500, 1_000] },
         )
         .toBe(4)
+
+      const reservationScope = { organizationId: scope.organizationId, tenantId: scope.tenantId }
+      const demand = { sourceType: 'order', sourceId: orderId, catalogVariantId: variantId }
+      const activeReservations = () => fetchReservations(request, adminToken, { ...demand, status: 'active' })
+      const quantities = async () => (await activeReservations()).map((reservation) => toNumber(reservation.quantity))
+      const [original] = await activeReservations()
+      expect(original.id).toBeTruthy()
+      const changeDemand = async (quantity: number) => {
+        const response = await apiRequest(request, 'PUT', '/api/sales/order-lines', {
+          token: adminToken,
+          data: { id: orderLineId, orderId, quantity, currencyCode: 'USD' },
+        })
+        expect(response.status()).toBe(200)
+      }
+
+      await changeDemand(2)
+      await expect.poll(quantities).toEqual([2])
+      expect((await activeReservations())[0].id).toBe(original.id)
+
+      await changeDemand(4)
+      const topUp = {
+        ...reservationScope, ...demand, warehouseId, quantity: 4, requiredQuantity: 4, priorReservationCount: 1,
+      }
+      const reserve = () => postAction<{ reservationId: string }>(request, adminToken, '/api/wms/inventory/reserve', topUp)
+      const [first, retry] = await Promise.all([reserve(), reserve()])
+      expect(first.reservationId).toBeTruthy()
+      expect(retry.reservationId).toBe(first.reservationId)
+      expect(first.reservationId).not.toBe(original.id)
+      expect(await quantities()).toEqual([2, 2])
+
+      const excess = await apiRequest(request, 'POST', '/api/wms/inventory/reserve', {
+        token: adminToken, data: { ...topUp, priorReservationCount: 2 },
+      })
+      expect(excess.status()).toBe(409)
+      expect(await readJsonSafe(excess)).toMatchObject({ error: 'reservation_demand_already_covered' })
+
+      const allocation = { ...reservationScope, reservationId: first.reservationId }
+      await postAction(request, adminToken, '/api/wms/inventory/allocate', allocation)
+      const trim = await apiRequest(request, 'POST', '/api/wms/inventory/release', {
+        token: adminToken, data: { ...allocation, quantity: 1, rejectIfAllocated: true, reason: 'Reduce order demand' },
+      })
+      expect(trim.status()).toBe(409)
+      expect(await readJsonSafe(trim)).toMatchObject({ error: 'invalid_reservation_state' })
+      expect(await quantities()).toEqual([2, 2])
     } finally {
       if (orderId) {
         const reservations = await fetchReservations(request, adminToken, {

@@ -1422,6 +1422,7 @@
   "customers.deals.kanban.filter.close": "Close",
   "customers.deals.kanban.filter.close.title": "Filter · Expected close",
   "customers.deals.kanban.filter.companies": "Companies",
+  "customers.deals.kanban.filter.dateRange.applied": "Rango establecido",
   "customers.deals.kanban.filter.dealTypes.organizationRequired": "Selecciona una organización para ver los tipos de oportunidad que tiene configurados.",
   "customers.deals.kanban.filter.from": "From {date}",
   "customers.deals.kanban.filter.label": "Filter",

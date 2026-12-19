@@ -19,3 +19,8 @@ export function buildInventoryMutationReferenceId(): string {
   }
   return `00000000-0000-4000-8000-${Date.now().toString(16).padStart(12, '0').slice(-12)}`
 }
+
+export function resolveCycleCountDelta(raw: string | null | undefined, variance: number): number {
+  const delta = raw?.trim() ? Number(raw) : Number.NaN
+  return Number.isFinite(delta) ? delta : variance
+}

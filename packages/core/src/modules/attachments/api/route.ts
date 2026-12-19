@@ -1,3 +1,4 @@
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { attachmentPartitionVisibility, canUseAttachmentPartition, resolveAttachmentPartition } from '../lib/partitionScope'
 import { attachmentErrorSchema } from './openapi'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
@@ -513,8 +514,8 @@ async function uploadAttachment(req: Request) {
   assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
   // Creating an attachment adds owner links. Apply the same manage policy as reassignment
   // to the proposed row and every destination before reserving quota or storing bytes.
-  const ownerAccess = await evaluateAttachmentAccess({
-    auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), em, partition,
+  const authorizeOwner = (manager: EntityManager) => evaluateAttachmentAccess({
+    auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), em: manager, partition,
     attachment: {
       id: attachmentId, entityId, recordId, partitionCode: partition.code,
       tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
@@ -523,6 +524,7 @@ async function uploadAttachment(req: Request) {
     action: 'reassign', requireAuthForPublic: true, requireParentEntityAccess: true,
     requireAllParentEntities: true,
   })
+  const ownerAccess = await authorizeOwner(em)
   if (!ownerAccess.ok) {
     return NextResponse.json(await attachmentAccessErrorBody(ownerAccess.status), { status: ownerAccess.status })
   }
@@ -658,6 +660,8 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      const authorization = await authorizeOwner(tx)
+      if (!authorization.ok) await throwAttachmentAccessError(authorization.status)
       await tx.persist(att).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({
@@ -684,6 +688,7 @@ async function uploadAttachment(req: Request) {
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
     }
+    if (isCrudHttpError(error)) throw error
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 

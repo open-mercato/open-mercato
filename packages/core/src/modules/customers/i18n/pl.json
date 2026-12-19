@@ -1422,6 +1422,7 @@
   "customers.deals.kanban.filter.close": "Zamknięcie",
   "customers.deals.kanban.filter.close.title": "Filtr · Planowane zamknięcie",
   "customers.deals.kanban.filter.companies": "Firmy",
+  "customers.deals.kanban.filter.dateRange.applied": "Zakres ustawiony",
   "customers.deals.kanban.filter.dealTypes.organizationRequired": "Wybierz organizację, aby zobaczyć skonfigurowane w niej typy szans sprzedaży.",
   "customers.deals.kanban.filter.from": "Od {date}",
   "customers.deals.kanban.filter.label": "FILTR:",

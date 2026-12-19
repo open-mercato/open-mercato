@@ -1,5 +1,6 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import { LockMode } from '@mikro-orm/core'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { buildChanges, requireId, emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
@@ -17,7 +18,7 @@ import {
 } from '../data/validators'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
+import { buildCurrencyCommandWhere, ensureCurrencyCommandScope, lockCurrencyWriteScope } from './scope'
 import { isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
 
 const exchangeRateCrudEvents: CrudEventsConfig = {
@@ -77,6 +78,23 @@ async function loadExchangeRateSnapshot(
   }
 }
 
+function isInCurrencyCommandScope(
+  ctx: CommandRuntimeContext,
+  scope: { tenantId: string; organizationId: string },
+): boolean {
+  const expectedTenantId = ctx.auth?.tenantId ?? undefined
+  if (expectedTenantId !== undefined && scope.tenantId !== expectedTenantId) return false
+  if (ctx.organizationIds != null) {
+    const allowedIds = ctx.organizationIds
+      .map((id) => (typeof id === 'string' ? id.trim() : id))
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return allowedIds.includes(scope.organizationId)
+  }
+  const expectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined
+  if (expectedOrgId !== undefined && scope.organizationId !== expectedOrgId) return false
+  return true
+}
+
 async function validateCurrenciesExist(
   em: EntityManager,
   fromCode: string,
@@ -111,49 +129,52 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
     const parsed = exchangeRateCreateSchema.parse(input)
     ensureCurrencyCommandScope(ctx, parsed)
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const manager = (ctx.container.resolve('em') as EntityManager).fork()
+    const record = await manager.transactional(async (em) => {
+      await lockCurrencyWriteScope(em, parsed)
+      // Validate currencies exist
+      await validateCurrenciesExist(em, parsed.fromCurrencyCode, parsed.toCurrencyCode, parsed.organizationId, parsed.tenantId)
 
-    // Validate currencies exist
-    await validateCurrenciesExist(em, parsed.fromCurrencyCode, parsed.toCurrencyCode, parsed.organizationId, parsed.tenantId)
-
-    // Check for duplicate rate (same pair + date + source)
-    const existing = await em.findOne(ExchangeRate, {
-      fromCurrencyCode: parsed.fromCurrencyCode,
-      toCurrencyCode: parsed.toCurrencyCode,
-      date: parsed.date,
-      source: parsed.source,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    })
-    if (existing) {
-      throw conflict('Exchange rate for this currency pair, date, and source already exists')
-    }
-
-    const now = new Date()
-    const record = em.create(ExchangeRate, {
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      fromCurrencyCode: parsed.fromCurrencyCode,
-      toCurrencyCode: parsed.toCurrencyCode,
-      rate: parsed.rate,
-      date: parsed.date,
-      source: parsed.source,
-      type: parsed.type ?? null,
-      metadata: parsed.metadata ?? null,
-      isActive: parsed.isActive !== false,
-      createdAt: now,
-      updatedAt: now,
-    })
-    em.persist(record)
-    try {
-      await em.flush()
-    } catch (err) {
-      if (isUniqueViolation(err, 'exchange_rates_pair_datetime_source_unique')) {
+      // Check for duplicate rate (same pair + date + source)
+      const existing = await em.findOne(ExchangeRate, {
+        fromCurrencyCode: parsed.fromCurrencyCode,
+        toCurrencyCode: parsed.toCurrencyCode,
+        date: parsed.date,
+        source: parsed.source,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        deletedAt: null,
+      })
+      if (existing) {
         throw conflict('Exchange rate for this currency pair, date, and source already exists')
       }
-      throw err
-    }
+
+      const now = new Date()
+      const record = em.create(ExchangeRate, {
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        fromCurrencyCode: parsed.fromCurrencyCode,
+        toCurrencyCode: parsed.toCurrencyCode,
+        rate: parsed.rate,
+        date: parsed.date,
+        source: parsed.source,
+        type: parsed.type ?? null,
+        metadata: parsed.metadata ?? null,
+        isActive: parsed.isActive !== false,
+        createdAt: now,
+        updatedAt: now,
+      })
+      em.persist(record)
+      try {
+        await em.flush()
+      } catch (err) {
+        if (isUniqueViolation(err, 'exchange_rates_pair_datetime_source_unique')) {
+          throw conflict('Exchange rate for this currency pair, date, and source already exists')
+        }
+        throw err
+      }
+      return record
+    })
 
     const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -201,6 +222,15 @@ const createExchangeRateCommand: CommandHandler<ExchangeRateCreateInput, { excha
   },
   redo: makeCreateRedo<ExchangeRate, ExchangeRateSnapshot, ExchangeRateCreateInput, { exchangeRateId: string }>({
     entityClass: ExchangeRate,
+    transaction: true,
+    findRow: async ({ em, ctx, id, snapshot }) => {
+      if (!isInCurrencyCommandScope(ctx, snapshot)) throw new CrudHttpError(403, { error: 'Forbidden' })
+      await lockCurrencyWriteScope(em, snapshot)
+      if (snapshot.isActive) {
+        await validateCurrenciesExist(em, snapshot.fromCurrencyCode, snapshot.toCurrencyCode, snapshot.organizationId, snapshot.tenantId)
+      }
+      return em.findOne(ExchangeRate, { id, organizationId: snapshot.organizationId, tenantId: snapshot.tenantId }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    },
     dateFields: ['createdAt', 'updatedAt', 'deletedAt', 'date'],
     buildResult: (entity) => ({ exchangeRateId: entity.id }),
     events: exchangeRateCrudEvents,
@@ -219,75 +249,83 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, { excha
     const parsed = exchangeRateUpdateSchema.parse(input)
     requireId(parsed.id, 'Exchange rate ID is required')
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(
-      ExchangeRate,
-      buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: parsed.id }),
-    )
-    if (!record) {
-      throw new CrudHttpError(404, { error: 'Exchange rate not found' })
-    }
-    ensureCurrencyCommandScope(ctx, record)
-
-    // Validate currencies if changed
-    const fromCode = parsed.fromCurrencyCode ?? record.fromCurrencyCode
-    const toCode = parsed.toCurrencyCode ?? record.toCurrencyCode
-    if (parsed.fromCurrencyCode || parsed.toCurrencyCode) {
-      await validateCurrenciesExist(em, fromCode, toCode, record.organizationId, record.tenantId)
-    }
-
-    // Check for duplicate if changing pair, date, or source
-    if (parsed.fromCurrencyCode || parsed.toCurrencyCode || parsed.date || parsed.source) {
-      const date = parsed.date ?? record.date
-      const source = parsed.source ?? record.source
-      const existing = await em.findOne(ExchangeRate, {
-        fromCurrencyCode: fromCode,
-        toCurrencyCode: toCode,
-        date,
-        source,
-        organizationId: record.organizationId,
-        tenantId: record.tenantId,
-        id: { $ne: record.id },
-        deletedAt: null,
-      })
-      if (existing) {
-        throw conflict('Exchange rate for this currency pair, date, and source already exists')
+    const manager = (ctx.container.resolve('em') as EntityManager).fork()
+    const scope = await manager.findOne(ExchangeRate, buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: parsed.id }))
+    if (!scope) throw new CrudHttpError(404, { error: 'Exchange rate not found' })
+    const record = await manager.transactional(async (em) => {
+      await lockCurrencyWriteScope(em, scope)
+      const record = await em.findOne(
+        ExchangeRate,
+        buildCurrencyCommandWhere<ExchangeRate>(ctx, { id: parsed.id }),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (!record) {
+        throw new CrudHttpError(404, { error: 'Exchange rate not found' })
       }
-    }
+      ensureCurrencyCommandScope(ctx, record)
 
-    const allChanges = buildChanges(record as unknown as Record<string, unknown>, parsed, [
-      'fromCurrencyCode',
-      'toCurrencyCode',
-      'rate',
-      'date',
-      'source',
-      'type',
-      'metadata',
-      'isActive',
-    ])
-    const changes = Object.fromEntries(
-      Object.entries(allChanges).filter(([, c]) => c.to !== undefined),
-    ) as Record<string, { from: unknown; to: unknown }>
+      // Validate currencies if changed
+      const fromCode = parsed.fromCurrencyCode ?? record.fromCurrencyCode
+      const toCode = parsed.toCurrencyCode ?? record.toCurrencyCode
+      if (parsed.fromCurrencyCode || parsed.toCurrencyCode || parsed.isActive === true) {
+        await validateCurrenciesExist(em, fromCode, toCode, record.organizationId, record.tenantId)
+      }
 
-    if (Object.keys(changes).length === 0) {
-      return { exchangeRateId: record.id }
-    }
+      // Check for duplicate if changing pair, date, or source
+      if (parsed.fromCurrencyCode || parsed.toCurrencyCode || parsed.date || parsed.source) {
+        const date = parsed.date ?? record.date
+        const source = parsed.source ?? record.source
+        const existing = await em.findOne(ExchangeRate, {
+          fromCurrencyCode: fromCode,
+          toCurrencyCode: toCode,
+          date,
+          source,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+          id: { $ne: record.id },
+          deletedAt: null,
+        })
+        if (existing) {
+          throw conflict('Exchange rate for this currency pair, date, and source already exists')
+        }
+      }
 
-    for (const [key, change] of Object.entries(changes)) {
-      ;(record as any)[key] = change.to
-    }
-    record.updatedAt = new Date()
-    
-    // Validate final state after merging changes
-    if (record.fromCurrencyCode === record.toCurrencyCode) {
-      throw new CrudHttpError(400, { error: 'From and To currencies must be different' })
-    }
-    
-    if (!isDecimalInput(record.rate) || !toDecimal(record.rate).gt(0)) {
-      throw new CrudHttpError(400, { error: 'Rate must be greater than zero' })
-    }
-    
-    await em.flush()
+      const allChanges = buildChanges(record as unknown as Record<string, unknown>, parsed, [
+        'fromCurrencyCode',
+        'toCurrencyCode',
+        'rate',
+        'date',
+        'source',
+        'type',
+        'metadata',
+        'isActive',
+      ])
+      const changes = Object.fromEntries(
+        Object.entries(allChanges).filter(([, c]) => c.to !== undefined),
+      ) as Record<string, { from: unknown; to: unknown }>
+
+      if (Object.keys(changes).length === 0) {
+        return null
+      }
+
+      for (const [key, change] of Object.entries(changes)) {
+        ;(record as any)[key] = change.to
+      }
+      record.updatedAt = new Date()
+
+      // Validate final state after merging changes
+      if (record.fromCurrencyCode === record.toCurrencyCode) {
+        throw new CrudHttpError(400, { error: 'From and To currencies must be different' })
+      }
+
+      if (!isDecimalInput(record.rate) || !toDecimal(record.rate).gt(0)) {
+        throw new CrudHttpError(400, { error: 'Rate must be greater than zero' })
+      }
+
+      await em.flush()
+      return record
+    })
+    if (!record) return { exchangeRateId: parsed.id }
 
     const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -329,20 +367,27 @@ const updateExchangeRateCommand: CommandHandler<ExchangeRateUpdateInput, { excha
     const before = payload?.before ?? null
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(ExchangeRate, { id: before.id })
-    if (!record) return
-    Object.assign(record, {
-      fromCurrencyCode: before.fromCurrencyCode,
-      toCurrencyCode: before.toCurrencyCode,
-      rate: before.rate,
-      date: new Date(before.date),
-      source: before.source,
-      type: before.type,
-      metadata: before.metadata ?? null,
-      isActive: before.isActive,
-      updatedAt: new Date(),
+    if (!isInCurrencyCommandScope(ctx, before)) return
+    await em.transactional(async (tx) => {
+      await lockCurrencyWriteScope(tx, before)
+      const record = await tx.findOne(ExchangeRate, { id: before.id, organizationId: before.organizationId, tenantId: before.tenantId }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      if (!record) return
+      if (before.isActive) {
+        await validateCurrenciesExist(tx, before.fromCurrencyCode, before.toCurrencyCode, before.organizationId, before.tenantId)
+      }
+      Object.assign(record, {
+        fromCurrencyCode: before.fromCurrencyCode,
+        toCurrencyCode: before.toCurrencyCode,
+        rate: before.rate,
+        date: new Date(before.date),
+        source: before.source,
+        type: before.type,
+        metadata: before.metadata ?? null,
+        isActive: before.isActive,
+        updatedAt: new Date(),
+      })
+      await tx.flush()
     })
-    await em.flush()
   },
 }
 
@@ -406,12 +451,19 @@ const deleteExchangeRateCommand: CommandHandler<ExchangeRateDeleteInput, { excha
     const before = payload?.before ?? null
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(ExchangeRate, { id: before.id })
-    if (!record) return
-    record.deletedAt = null
-    record.isActive = before.isActive
-    record.updatedAt = new Date()
-    await em.flush()
+    if (!isInCurrencyCommandScope(ctx, before)) return
+    await em.transactional(async (tx) => {
+      await lockCurrencyWriteScope(tx, before)
+      const record = await tx.findOne(ExchangeRate, { id: before.id, organizationId: before.organizationId, tenantId: before.tenantId }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      if (!record) return
+      if (before.isActive) {
+        await validateCurrenciesExist(tx, before.fromCurrencyCode, before.toCurrencyCode, before.organizationId, before.tenantId)
+      }
+      record.deletedAt = null
+      record.isActive = before.isActive
+      record.updatedAt = new Date()
+      await tx.flush()
+    })
   },
 }
 
