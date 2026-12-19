@@ -18,7 +18,7 @@ Eliminate per-row decryption wrapper overhead, full in-memory sorting, and conti
 - `packages/shared/src/lib/query/bounded-decrypt.ts`:
   - Add `decryptSortCandidatesLean` with per-(tenant, org) decryptor caching, synchronous per-row loop, `setImmediate` yield every 2,000 rows, and `finish()` / `slowDecrypt` fallback.
 - `packages/shared/src/lib/query/encrypted-sort.ts`:
-  - Add `selectSortedPage` and `shouldUseTopK` (`TOP_K_MAX_ROWS = 10_000`, `limit * 4 <= total`) using a bounded max-heap that breaks full ties (including collator-equal distinct UUIDs) by input position to match stable `Array.prototype.sort` identically, plus `page <= 0 || pageSize <= 0` guard.
+  - Add `selectSortedPage` and `shouldUseTopK` (`limit * 4 <= total`) using a bounded max-heap that breaks full ties (including collator-equal distinct UUIDs) by input position to match stable `Array.prototype.sort` identically, plus `page <= 0 || pageSize <= 0` guard.
 - `packages/shared/src/lib/query/engine.ts` and `packages/core/src/modules/query_index/lib/engine.ts`:
   - Use `decryptSortCandidatesLean` (with optional `createFieldDecryptor` fallback to `decryptRow`) and `selectSortedPage` in phase-1 encrypted sort, preserving `#12554` cap-warning behavior and request `em` forwarding.
 - `packages/core/src/modules/query_index/lib/request-encryption.ts`, `packages/core/src/modules/query_index/lib/search-entity-policy.ts`, `packages/shared/src/lib/query/engine.ts`:
@@ -48,7 +48,7 @@ Eliminate per-row decryption wrapper overhead, full in-memory sorting, and conti
 
 ## Risks
 
-- `decryptEntityPayload` is on every encrypted read path across the platform (ORM subscriber, `find*WithDecryption`, direct callers); mitigated by row-by-row parity tests against the pre-change implementation and the full encryption test suite.
+- `decryptEntityPayload` is on every encrypted read path across the platform (ORM subscriber, `find*WithDecryption`, direct callers); mitigated by row-by-row parity tests between `decryptEntityPayload` and `createFieldDecryptor` and by the existing encryption test suite, which pins the pre-change behavior.
 - Performance gains (p95 < 1 s and zero regression on ordinary reads) must be verified on the open PR head via alternating A/B runs against `main` in the perf harness.
 
 ## Progress
