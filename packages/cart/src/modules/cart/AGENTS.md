@@ -16,7 +16,7 @@ Use `cart` for channel-agnostic basket state (storefront/POS/pay-link/agent/API)
 
 ## Ask First
 
-- Ask before building any Phase 4 surface (B2B approvals, bulk lines, admin cart list at `/api/cart/carts*`, the proposal seam) — `acl.ts`'s `cart.carts.manage`/`cart.proposals.*` features already anticipate it, but nothing calls them yet; building ahead of the gate risks shipping a surface the spec hasn't finished specifying.
+- Ask before building any Phase 4 surface (B2B approvals, bulk lines, admin cart list at `/api/cart/carts*`, the rest of the proposal seam) — building ahead of the gate risks shipping a surface the spec hasn't finished specifying. The proposal authoring core (`cart.proposal.create`/`.reject`, the proposal expiry and purge branches) ships with slice CA8; acceptance and preview are CA9a, the `/api/cart/proposals*` routes CA9b.
 - Ask before fixing the currency/locale-digest-coupling gap (`Cart.currencyCode`/`.locale` never sync on a real currency/locale drift) as a side effect of unrelated work — it's an open item with a documented root cause (see Gotchas below); fix it as its own change with its own regression test, not folded into something else.
 - Ask before adding a public HTTP route for `cart.lock`/`.unlock`/`.markConverted` — they are deliberately DI/command-only in this release, reserved for a future `checkout` module.
 - Ask before changing the re-pricing trigger precedence (buyer identity > currency > locale > staleness) in `lib/triggers.ts` — downstream disclosure (`priceChanges`, `cart.price.changed`) and the Step 5.5 currency/locale findings below depend on this exact order.
@@ -49,6 +49,7 @@ yarn jest src/modules/cart
 | `cart.lines.add/.update/.remove/.bulkAdd` | `commands/lines.ts` | Line CRUD. `.update`'s tier-crossing re-price is trigger 1 — it lives here, not in `cart.reprice`, because it's a per-line event. `.bulkAdd` caps at 100 lines. |
 | `cart.merge`, `cart.mergeUndo` | `commands/merge.ts` | Five login-time merge situations (adopt/keep_target/union/sum/conflict); 15-minute undo window (`409 merge_undo_window_expired` past it) via the single `restoreCartMerge` function. |
 | `cart.promotions.apply/.remove` | `commands/promotions.ts` | Code application/reservation lifecycle. Resolves which promotion a code unlocks via a direct `Rule`/`Promotion` read — `Code.promotionId` does not exist as a column; the link is `Rule.config.codeId` on a `ruleType: 'code'` rule. |
+| `cart.proposal.create`, `cart.proposal.reject` | `commands/proposal.ts` | In-process only (no route until CA9b; AS3 dispatches by id). `.create` needs `cart.proposals.author` on the principal (a trusted `user` context is re-checked through `rbacService`) and a server-owned `buyerContext` from `storeContextService.resolveForBuyer` — never a body field; the author is the principal, never an input. `.reject` runs under the cart lock helper; the author side needs the feature or a `systemActor` context. `resolveProposalAuthor` reads the author from the live customer lines. |
 | `cart.lock/.unlock/.markConverted` | `commands/lock.ts` | DI-only via `cartService` (`di.ts`'s one registered service, a thin facade mirroring `promotionsService`'s shape) — no public route exists for any of the three in this release. |
 
 ## Key Entities (`data/entities.ts`)

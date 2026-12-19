@@ -23,8 +23,8 @@
 | 3 | 3.1 | Sweepers: `sweepExpiredProposals`, kind-less purge with the proposal FK exclusion and scoped payload | inline | done | 3c0808b63e |
 | 3 | 3.2 | Expire worker: basket and proposal sweeps fail independently | inline | done | 0ddfaa60ed |
 | 4 | 4.1 | Real PostgreSQL: harness additions and the proposal authoring suite | inline | done | 5cc9b06e91 |
-| 4 | 4.2 | Real PostgreSQL: SWP-03, SWP-04, the FK case and the SWP-05 proposal half | inline | done | pending |
-| 4 | 4.3 | Module AGENTS.md and the upgrade note | inline | todo | — |
+| 4 | 4.2 | Real PostgreSQL: SWP-03, SWP-04, the FK case and the SWP-05 proposal half | inline | done | 6dce138bb8 |
+| 4 | 4.3 | Module AGENTS.md and the upgrade note | inline | done | pending |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session and the Steps share `commands/proposal.ts`, `lib/sweepers.ts` and the race harness.
 
