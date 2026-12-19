@@ -9,6 +9,8 @@ import { render } from '@testing-library/react'
 import PrivacyPage from '../modules/content/frontend/privacy/page'
 import TermsPage from '../modules/content/frontend/terms/page'
 
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromCookies: async () => null }))
+
 jest.mock('next/link', () => {
   const React = require('react')
   return React.forwardRef(({ children, href, ...rest }: any, ref: React.ForwardedRef<HTMLAnchorElement>) => (
@@ -39,14 +41,14 @@ function renderedText(page: React.ReactElement): string {
   return (article ?? document.body).textContent ?? ''
 }
 
-describe.each([
-  ['Terms of Service', <TermsPage key="terms" />],
-  ['Privacy Policy', <PrivacyPage key="privacy" />],
+describe.each<[string, typeof TermsPage]>([
+  ['Terms of Service', TermsPage],
+  ['Privacy Policy', PrivacyPage],
 ])('%s operator identity', (_name, page) => {
   let text = ''
 
-  beforeEach(() => {
-    text = renderedText(page)
+  beforeEach(async () => {
+    text = renderedText(await page())
   })
 
   it('names Open Mercato sp. z o.o. as the operating entity', () => {
