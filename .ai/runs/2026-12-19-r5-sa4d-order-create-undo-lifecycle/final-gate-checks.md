@@ -34,7 +34,7 @@
 | `yarn test:integration:ephemeral TC-SALES-R5-SA4d` (one-shot) | pass, 1/1 |
 | Enterprise Contribution Guard: `git diff --name-status origin/main...HEAD` | no added runtime file under `packages/core/src/modules/` outside `__tests__` / `__integration__` |
 
-Full `OM_PG_INTEGRATION=1 yarn workspace @open-mercato/core test:pg-integration` was not run across all modules. The sales real-PG suites above cover every file this PR touches.
+| `OM_PG_INTEGRATION=1 yarn workspace @open-mercato/core test:pg-integration` | 140/141 suites, 1026 tests pass. One failure: `customers/migrations/.../Migration20261205120000_customers.integration`, where the `afterAll` container teardown hit its 30 s timeout under load. It passes when re-run alone (1/1). |
 
 ## Integration suite
 Only the new spec was run, one-shot. The full Playwright suite is left to CI ephemeral integration: the change is API-only and the machine is shared with parallel wave runs.
