@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec rev 6.7: scope cross-check, erased close, scheduling bullets, AS6 tests, changelog | inline | todo | — |
+| 1 | 1.1 | Spec rev 6.7: scope cross-check, erased close, scheduling bullets, AS6 tests, changelog | inline | done | e37a33bd6b |
 | 2 | 2.1 | Erase routine and staff anonymisation in lib/retention.ts | inline | todo | — |
 | 2 | 2.2 | Three persistent erasure subscribers under the trusted scope rule | inline | todo | — |
 | 2 | 2.3 | Idle-close and retention sweepers with their workers | inline | todo | — |
