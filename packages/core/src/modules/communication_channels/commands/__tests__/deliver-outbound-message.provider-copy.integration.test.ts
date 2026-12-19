@@ -635,6 +635,7 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
       tenantId,
       organizationId,
     } as never)
+    await em.flush()
     em.create(ChannelThreadMapping, {
       externalConversationId: conversation.id,
       messageThreadId: threadId,

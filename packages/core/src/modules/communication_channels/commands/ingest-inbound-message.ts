@@ -1176,7 +1176,7 @@ function normalizeEmailAddressList(value: unknown): string[] {
       if (normalized) out.add(normalized)
     }
   }
-  return Array.from(out).sort()
+  return Array.from(out).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
 }
 
 function normalizeEchoSubject(subject: string | null | undefined): string {

@@ -52,7 +52,7 @@ import {
   type ChannelThreadMapping,
 } from '../data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
 import { isChannelEmailDeliveryDisabled } from '../lib/email-delivery-policy'
 
@@ -1192,6 +1192,10 @@ async function persistAcceptedDelivery(
     try {
       await em.rollback()
     } catch (rollbackErr) {
+      reportTelemetryError(rollbackErr, {
+        module: 'communication_channels',
+        code: 'communication_channels.accepted_delivery_rollback_failed',
+      })
       moduleLogger.warn('could not roll back accepted delivery persistence transaction', {
         messageId: message.id,
         channelLinkId: link.id,
