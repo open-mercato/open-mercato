@@ -46,6 +46,7 @@
   "messages.composer.attachmentPicker.maxWarning": "첨부 파일 한도에 도달했습니다.",
   "messages.composer.attachmentPicker.title": "파일 첨부",
   "messages.composer.attachmentPicker.upload": "파일 업로드",
+  "messages.composer.attachmentsNoPermission": "파일을 첨부할 권한이 없습니다.",
   "messages.composer.confirm.incompatibleObjects": "메시지 유형을 변경하면 호환되지 않는 첨부 객체 {count}개가 제거됩니다. 계속하시겠습니까?",
   "messages.composer.dialogDescription": "메시지를 작성하고 전송합니다.",
   "messages.composer.hints.actionExpiry": "이 유형의 작업은 {hours}시간 후 만료됩니다.",

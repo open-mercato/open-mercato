@@ -111,6 +111,8 @@ describe('module-facts extension host extraction', () => {
     const catalog = extractModuleFacts({ moduleId: 'catalog', coreSrcRoot })
     expect(catalog.hostTokens.tableIds).toEqual([
       'catalog.categories.list',
+      'catalog.category-suggestions.list',
+      'catalog.price-kinds.list',
       'catalog.prices.list',
       'catalog.products.list',
       'catalog.services.list',

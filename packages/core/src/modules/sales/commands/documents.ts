@@ -71,7 +71,7 @@ import type {
   CatalogUnitConversion,
 } from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
 import { moneyFromColumns, moneyToColumns } from "@open-mercato/shared/lib/db/moneyColumns";
-import { createMoney, resolveCurrency, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
+import { createMoney, resolveCurrency, resolveMoney, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
 import {
   applyOmnibusSnapshotsToLines,
   type OmnibusSnapshotTarget,
@@ -108,6 +108,8 @@ import {
   customerSnapshotSchema,
   recurrenceInputSchema,
   type QuoteCreateInput,
+  type QuoteCreateCommandInput,
+  type QuoteApprovalClaim,
   type QuoteLineCreateInput,
   type QuoteAdjustmentCreateInput,
   type OrderCreateInput,
@@ -189,6 +191,7 @@ import {
   decimalToString,
   decimalsEqual,
   divideDecimals,
+  isZeroDecimal,
   maxDecimal,
   multiplyDecimals,
   parseDecimal,
@@ -245,11 +248,17 @@ import {
   refuseOnExternalOrder,
   requireOrderTotalsForExternalWrite,
 } from "../lib/externalAmounts";
-import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
+import { deriveGrossUnitPriceForDiscountedLine, EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
-import { emitOrderDeletedEvent, emitOrderLifecycleEventsForTransition } from "../lib/orderLifecycleEvents";
+import {
+  applyOrderStatusTransitionState,
+  emitOrderCancelledReplay,
+  emitOrderDeletedEvent,
+  emitOrderLifecycleEventsForTransition,
+  notifyStaffOfCreatedOrder,
+} from "../lib/orderLifecycleEvents";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
 import {
@@ -277,6 +286,11 @@ import {
 import type { AuthContext } from "@open-mercato/shared/lib/auth/server";
 import type { TranslateWithFallbackFn } from "@open-mercato/shared/lib/i18n/translate";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  buildQuoteApprovalRequirement,
+  createQuoteApprovalLookup,
+  readTrustedQuoteApprovalClaim,
+} from "../lib/publicQuoteTenantScope";
 
 const logger = createLogger('sales')
 const documentCreateReplay = Symbol('sales.documentCreateReplay');
@@ -287,6 +301,7 @@ type DocumentCreateReplay = {
   tenantId: string;
   organizationId: string;
   lines: Array<{ id: string; snapshot: OmnibusSnapshotTarget }>;
+  approvalRequirement?: Record<string, unknown> | null;
 };
 type DocumentCreateReplayContext = CommandRuntimeContext & {
   [documentCreateReplay]?: DocumentCreateReplay;
@@ -638,6 +653,7 @@ type QuoteGraphSnapshot = {
     deliveryWindowSnapshot: Record<string, unknown> | null;
     paymentMethodSnapshot: Record<string, unknown> | null;
     metadata: Record<string, unknown> | null;
+    approvalRequirement?: Record<string, unknown> | null;
     customFieldSetId: string | null;
     customFields: Record<string, unknown> | null;
     subtotalNetAmount: string;
@@ -775,6 +791,8 @@ type OrderGraphSnapshot = {
     totalsSnapshot: Record<string, unknown> | null;
     lineItemCount: number;
     totalsMode: SalesAmountsMode;
+    cancellationTransitionId?: string | null;
+    staffNotificationDeferred?: boolean;
   };
   lines: OrderLineSnapshot[];
   adjustments: OrderAdjustmentSnapshot[];
@@ -1034,6 +1052,11 @@ const documentUpdateFieldsSchema = z
     fulfillmentStatusEntryId: z.string().uuid().nullable().optional(),
     channelId: z.string().uuid().nullable().optional(),
     statusEntryId: z.string().uuid().nullable().optional(),
+    expectedStatusEntryId: z
+      .string()
+      .uuid()
+      .optional()
+      .describe('Orders only. The status entry the caller expects the order to be in; checked under the order row lock and answered 409 order_status_conflict when the order has moved. Not an edit on its own.'),
     placedAt: z.union([dateOnlySchema, z.null()]).optional(),
     expectedDeliveryAt: z.union([dateOnlySchema, z.null()]).optional(),
     shippingAddressId: z.string().uuid().nullable().optional(),
@@ -1699,6 +1722,14 @@ async function applyDocumentUpdate({
   }
   // Orders only — SalesQuote has neither the entry-id nor the derived text
   // column for payment and fulfillment status, so both are rejected on a quote.
+  if (kind === "quote" && input.expectedStatusEntryId !== undefined) {
+    throw new CrudHttpError(400, {
+      error: translate(
+        "sales.quotes.expected_status_unsupported",
+        "A status check is not available on quotes.",
+      ),
+    });
+  }
   if (kind === "quote" && input.paymentStatusEntryId !== undefined) {
     throw new CrudHttpError(400, {
       error: translate(
@@ -2173,6 +2204,9 @@ async function loadQuoteSnapshot(
         ? cloneJson(quote.paymentMethodSnapshot)
         : null,
       metadata: quote.metadata ? cloneJson(quote.metadata) : null,
+      approvalRequirement: quote.approvalRequirement
+        ? cloneJson(quote.approvalRequirement)
+        : null,
       customFieldSetId: quote.customFieldSetId ?? null,
       customFields: quoteCustomFields[quote.id]
         ? cloneJson(quoteCustomFields[quote.id])
@@ -2506,6 +2540,8 @@ async function loadOrderSnapshot(
         : null,
       lineItemCount: order.lineItemCount,
       totalsMode: order.totalsMode ?? "computed",
+      cancellationTransitionId: order.cancellationTransitionId ?? null,
+      staffNotificationDeferred: order.staffNotificationDeferred === true,
     },
     lines: lines.map((line) => ({
       id: line.id,
@@ -3761,9 +3797,12 @@ function convertLineCalculationToEntityInput(
   index: number,
 ) {
   const line = lineResult.line;
+  const unitPriceNet = exactAmountString(line.unitPriceNetExact, line.unitPriceNet);
+  const unitPriceGross = exactAmountString(line.unitPriceGrossExact, line.unitPriceGross);
+  const amountsAreExternal = isExternalAmountsMode(line.amountsMode);
   // The gross-derived net repair heals core-owned rows; on an external line a
   // zero net is the caller's figure, not a defect to correct.
-  const persistTotals = isExternalAmountsMode(line.amountsMode)
+  const persistTotals = amountsAreExternal
     ? <T,>(payload: T): T => payload
     : reconcileLinePersistedTotals;
   return persistTotals({
@@ -3790,17 +3829,18 @@ function convertLineCalculationToEntityInput(
         : null,
     currencyCode: line.currencyCode,
     unitPriceNet:
-      exactAmountString(line.unitPriceNetExact, line.unitPriceNet) ??
+      unitPriceNet ??
       (line.unitPriceGross !== null && line.unitPriceGross !== undefined
         ? deriveExactLineNetFromGross(
             null,
-            exactAmountString(line.unitPriceGrossExact, line.unitPriceGross),
+            unitPriceGross,
             line.taxRate,
             lineResult.amountDecimalPlaces,
           )
         : deriveUnitAmount(lineResult.netAmountExact, lineResult.netAmount, line.quantity, lineResult.amountDecimalPlaces)),
     unitPriceGross:
-      exactAmountString(line.unitPriceGrossExact, line.unitPriceGross) ??
+      unitPriceGross ??
+      (unitPriceNet !== null && !amountsAreExternal ? deriveGrossUnitPriceForDiscountedLine(unitPriceNet, lineResult) : null) ??
       deriveUnitAmount(lineResult.grossAmountExact, lineResult.grossAmount, line.quantity, lineResult.amountDecimalPlaces),
     discountAmount: exactAmountString(lineResult.discountAmountExact, lineResult.discountAmount) ?? "0",
     discountPercent: toNumericString(line.discountPercent) ?? "0",
@@ -4771,6 +4811,11 @@ function applyQuoteSnapshot(
     ? cloneJson(snapshot.paymentMethodSnapshot)
     : null;
   quote.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
+  if (snapshot.approvalRequirement !== undefined) {
+    quote.approvalRequirement = snapshot.approvalRequirement
+      ? cloneJson(snapshot.approvalRequirement)
+      : null;
+  }
   quote.channelId = snapshot.channelId ?? null;
   quote.customFieldSetId = snapshot.customFieldSetId ?? null;
   quote.subtotalNetAmount = snapshot.subtotalNetAmount;
@@ -5578,6 +5623,7 @@ async function undoOrderGraph(
   let restored: SalesOrder | undefined;
   let previousStatus: string | null = null;
   let restoredFromDeletion = false;
+  let notifyCreated = false;
   await withVerifiedOrderGraph(
     ctx,
     after,
@@ -5602,6 +5648,7 @@ async function undoOrderGraph(
       restored = result.order;
       previousStatus = result.previousStatus;
       restoredFromDeletion = !result.existedBeforeRestore;
+      notifyCreated = result.notifyCreated;
       await tx.flush();
       if (restoredFromDeletion) {
         await restoreDocumentCreationKey(tx, {
@@ -5616,6 +5663,7 @@ async function undoOrderGraph(
   );
   if (!restored) return;
   await emitOrderLifecycleEventsForTransition({ order: restored, previousStatus, restoredFromDeletion });
+  if (notifyCreated) await notifyStaffOfCreatedOrder(ctx, restored);
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -5635,7 +5683,7 @@ async function restoreOrderGraph(
   snapshot: OrderGraphSnapshot,
   ctx: CommandRuntimeContext,
   verified: OrderGraphSnapshot | null = null,
-): Promise<{ order: SalesOrder; previousStatus: string | null; existedBeforeRestore: boolean }> {
+): Promise<{ order: SalesOrder; previousStatus: string | null; existedBeforeRestore: boolean; notifyCreated: boolean }> {
   const shipmentSnapshots = Array.isArray(snapshot.shipments) ? snapshot.shipments : [];
   const paymentSnapshots = Array.isArray(snapshot.payments) ? snapshot.payments : [];
   let order = await findOneWithDecryption(
@@ -5745,6 +5793,8 @@ async function restoreOrderGraph(
         : null,
       lineItemCount: snapshot.order.lineItemCount,
       totalsMode: snapshot.order.totalsMode ?? "computed",
+      cancellationTransitionId: snapshot.order.cancellationTransitionId ?? null,
+      staffNotificationDeferred: snapshot.order.staffNotificationDeferred ?? false,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
@@ -5752,6 +5802,11 @@ async function restoreOrderGraph(
   }
   const previousStatus = existedBeforeRestore ? normalizeStatusValue(order.status) : null;
   applyOrderSnapshot(order, snapshot.order);
+  const { notifyCreated } = applyOrderStatusTransitionState(order, {
+    previousStatus,
+    nextStatus: order.status,
+    restoredFromDeletion: !existedBeforeRestore,
+  });
   order.addressCustomValues = await sealPrimaryAddressValues(
     em, ctx, "order", snapshot.order, snapshot.order.addressCustomValues ?? null,
   );
@@ -6026,20 +6081,48 @@ async function restoreOrderGraph(
     await restoreOrderRecurrence(em, order, snapshot.recurrence);
   }
 
-  return { order, previousStatus, existedBeforeRestore };
+  return { order, previousStatus, existedBeforeRestore, notifyCreated };
 }
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
 
+/**
+ * The approval verdict is honoured only from a trusted system caller's `approvalClaim`; a redo
+ * replays the recorded verdict verbatim. Anyone else's claim is ignored.
+ */
+async function resolveCreatedQuoteApprovalRequirement(
+  ctx: CommandRuntimeContext,
+  parsed: QuoteCreateInput,
+  claim: QuoteApprovalClaim | null,
+  replay: DocumentCreateReplay | undefined,
+  totals: SalesDocumentCalculationResult["totals"],
+): Promise<Record<string, unknown> | null> {
+  if (replay) return replay.approvalRequirement ? cloneJson(replay.approvalRequirement) : null;
+  if (!claim) return null;
+  const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId };
+  const shippingGross = resolveExactDecimal(totals.shippingGrossAmountExact, totals.shippingGrossAmount);
+  const quotedShippingGross = shippingGross && !isZeroDecimal(shippingGross)
+    ? snapshotMoney(await resolveMoney(ctx.container, scope, { amount: shippingGross, currencyCode: parsed.currencyCode }))
+    : null;
+  const requirement = await buildQuoteApprovalRequirement({
+    claim,
+    buyerCustomerEntityId: parsed.customerEntityId ?? null,
+    quotedShippingGross,
+    lookupApproval: createQuoteApprovalLookup(ctx.container, scope),
+  });
+  return requirement;
+}
+
 const createQuoteCommand = {
   id: "sales.quotes.create",
   async execute(
-    rawInput: QuoteCreateInput,
+    rawInput: QuoteCreateCommandInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
     redoLogEntry?: CommandUndoLogEntry,
   ): Promise<CreateQuoteResult> {
     const initial = quoteCreateSchema.parse(rawInput ?? {});
+    const approvalClaim = readTrustedQuoteApprovalClaim(rawInput, ctx);
     if (initial.recurrence) {
       ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
       await ensureRecurrenceWritePermission(ctx, "quote", {
@@ -6289,6 +6372,7 @@ const createQuoteCommand = {
       adjustments: adjustmentDrafts,
       context: calculationContext,
     });
+    quote.approvalRequirement = await resolveCreatedQuoteApprovalRequirement(ctx, parsed, approvalClaim, replay, calculation.totals);
 
     let eventBus: EventBus | null = null;
     try {
@@ -6508,11 +6592,14 @@ const createQuoteCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: {
+        ...buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+        approvalRequirement: after.quote.approvalRequirement ?? null,
+      },
     };
     return createQuoteCommand.execute(input, replayCtx, true, logEntry);
   },
-} satisfies CommandHandler<QuoteCreateInput, CreateQuoteResult>;
+} satisfies CommandHandler<QuoteCreateCommandInput, CreateQuoteResult>;
 
 const deleteQuoteCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
@@ -7232,6 +7319,54 @@ type UpdateOrderResult = {
   recurrenceLocked: boolean;
 };
 
+function orderEventNotEnqueuedError(translate: TranslateWithFallbackFn): CrudHttpError {
+  return new CrudHttpError(503, {
+    error: translate(
+      "sales.documents.errors.order_event_not_enqueued",
+      "The order was cancelled, but its cancellation could not be queued for processing. Retry the cancellation.",
+    ),
+    code: "order_event_not_enqueued",
+  });
+}
+
+/**
+ * The transition fence of `sales.orders.update` (checkout spec §7.3), decided on the status read
+ * under the order row lock and before any guard or write. A mismatch writes and emits nothing; a
+ * cancel that finds the order already cancelled first enqueues `sales.order.cancelled` again.
+ */
+async function assertOrderStatusFence(
+  em: EntityManager,
+  order: SalesOrder,
+  input: { expectedStatusEntryId: string; statusEntryId?: string | null },
+): Promise<void> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId };
+  const lockedStatus = normalizeStatusValue(order.status);
+  const expectedStatus = normalizeStatusValue(
+    await resolveSalesStatusValue(em, input.expectedStatusEntryId, scope),
+  );
+  if (expectedStatus === lockedStatus) return;
+  const requestedStatus = input.statusEntryId === undefined
+    ? lockedStatus
+    : normalizeStatusValue(await resolveSalesStatusValue(em, input.statusEntryId, scope));
+  const { translate } = await resolveTranslations();
+  if (isCancelledOrderStatus(requestedStatus) && isCancelledOrderStatus(lockedStatus)) {
+    try {
+      await emitOrderCancelledReplay(order, { previousStatus: expectedStatus });
+    } catch {
+      throw orderEventNotEnqueuedError(translate);
+    }
+  }
+  throw new CrudHttpError(409, {
+    error: translate(
+      "sales.documents.errors.order_status_conflict",
+      "The order status changed before this update. Reload the order and try again.",
+    ),
+    code: "order_status_conflict",
+    currentStatus: lockedStatus,
+    currentStatusEntryId: order.statusEntryId ?? null,
+  });
+}
+
 const updateOrderCommand = {
   id: "sales.orders.update",
   outputSchema: orderUpdateOutputSchema,
@@ -7272,6 +7407,7 @@ const updateOrderCommand = {
     let suppliedTotals: Partial<SalesDocumentAmounts> | null = null;
     let statusChangeNote: SalesNote | null = null;
     let totalsEvent: TotalsCalculatedPayload | null = null;
+    let notifyCreated = false;
     const shouldRecalculateTotals =
       parsed.shippingMethodId !== undefined ||
       parsed.shippingMethodSnapshot !== undefined ||
@@ -7289,6 +7425,12 @@ const updateOrderCommand = {
       [
         async () => {
           order = await lockOrderForTotalsWrite(em, ctx, parsed.id, "Sales order not found");
+          if (parsed.expectedStatusEntryId !== undefined) {
+            await assertOrderStatusFence(em, order, {
+              expectedStatusEntryId: parsed.expectedStatusEntryId,
+              statusEntryId: parsed.statusEntryId,
+            });
+          }
           if (parsed.recurrence !== undefined) {
             await ensureRecurrenceWritePermission(ctx, "order", {
               tenantId: order.tenantId,
@@ -7353,6 +7495,10 @@ const updateOrderCommand = {
             ignoreMissingTags,
             container: ctx.container,
           });
+          ({ notifyCreated } = applyOrderStatusTransitionState(order, {
+            previousStatus,
+            nextStatus: order.status,
+          }));
         },
         async () => {
           const writtenRecurrence = await writeOrderRecurrence(em, order, parsed.recurrence);
@@ -7483,7 +7629,21 @@ const updateOrderCommand = {
       ],
       { transaction: true },
     );
-    await emitOrderLifecycleEventsForTransition({ order, previousStatus });
+    const fencedCancel =
+      parsed.expectedStatusEntryId !== undefined &&
+      !isCancelledOrderStatus(previousStatus) &&
+      isCancelledOrderStatus(order.status);
+    let cancellationNotEnqueued = false;
+    if (fencedCancel) {
+      try {
+        await emitOrderLifecycleEventsForTransition({ order, previousStatus }, { requireCancelledEnqueue: true });
+      } catch {
+        cancellationNotEnqueued = true;
+      }
+    } else {
+      await emitOrderLifecycleEventsForTransition({ order, previousStatus });
+    }
+    if (notifyCreated) await notifyStaffOfCreatedOrder(ctx, order);
     await emitCommittedTotalsCalculated(ctx, totalsEvent);
     // Refresh the query-index projection (including customValues). Create already
     // did this; update used to only invalidate the HTTP CRUD cache, so a PUT that
@@ -7528,6 +7688,11 @@ const updateOrderCommand = {
       ctx.auth?.tenantId ?? null,
       "updated",
     );
+    if (cancellationNotEnqueued) {
+      if (ctx.transactionLifetime === undefined) await flushCrudSideEffects(dataEngine, ctx.bulkImport);
+      const { translate } = await resolveTranslations();
+      throw orderEventNotEnqueuedError(translate);
+    }
     const result: UpdateOrderResult = { order, recurrence, recurrenceLocked };
     if (after) lockedOrderGraphSnapshots.set(result, { before: null, after });
     return result;
@@ -7817,6 +7982,10 @@ const createOrderCommand = {
       createdAt: new Date(),
       updatedAt: new Date(),
     });
+    if (parsed.suppressStaffNotification === true && normalizeStatusValue(status) !== "confirmed") {
+      order.staffNotificationDeferred = true;
+    }
+    applyOrderStatusTransitionState(order, { previousStatus: null, nextStatus: status });
     const lineInputs = (parsed.lines ?? []).map((line, index) =>
       withExactAmounts(
         orderLineCreateSchema.parse({
@@ -7997,43 +8166,7 @@ const createOrderCommand = {
     ));
     if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
 
-    // Create notification for users with sales.orders.manage feature
-    try {
-      const notificationService = resolveNotificationService(ctx.container);
-      const typeDef = notificationTypes.find(
-        (type) => type.type === "sales.order.created",
-      );
-      if (typeDef) {
-        const totalAmount =
-          order.grandTotalGrossAmount && order.currencyCode
-            ? `${order.grandTotalGrossAmount} ${order.currencyCode}`
-            : "";
-        const totalDisplay = totalAmount ? ` (${totalAmount})` : "";
-        const notificationInput = buildFeatureNotificationFromType(typeDef, {
-          requiredFeature: "sales.orders.manage",
-          bodyVariables: {
-            orderNumber: order.orderNumber,
-            total: totalDisplay,
-            totalAmount,
-          },
-          sourceEntityType: "sales:order",
-          sourceEntityId: order.id,
-          linkHref: `/backend/sales/orders/${order.id}`,
-        });
-
-        // Bulk-import backfills opt out of the per-record notification fan-out (and its inline
-        // e-mail delivery); interactive creates are unaffected.
-        if (!ctx.bulkImport?.skipNotifications) {
-          await notificationService.createForFeature(notificationInput, {
-            tenantId: order.tenantId,
-            organizationId: order.organizationId ?? null,
-          });
-        }
-      }
-    } catch (err) {
-      // Notification creation is non-critical, don't fail the command
-      logger.error("sales.orders.create failed to create notification", { err });
-    }
+    if (!order.staffNotificationDeferred) await notifyStaffOfCreatedOrder(ctx, order);
 
     // Emit CRUD side effects to trigger workflow event listeners
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;

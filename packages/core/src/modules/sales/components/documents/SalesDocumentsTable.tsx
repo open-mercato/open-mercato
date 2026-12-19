@@ -12,7 +12,7 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { formatDisplayDate, formatDisplayDateTime, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -98,6 +98,14 @@ type SalesDocumentRow = {
   date?: string | null
   dateIsPlacedAt: boolean
   updatedAt?: string | null
+}
+
+function formatDocumentRowDate(row: Pick<SalesDocumentRow, 'date' | 'dateIsPlacedAt'>, locale: string): string {
+  const { date, dateIsPlacedAt } = row
+  if (!date) return ''
+  return (dateIsPlacedAt
+    ? formatDisplayDate(toUtcDateInputValue(date), locale)
+    : formatDisplayDate(date, locale)) ?? ''
 }
 
 const PAGE_SIZE = 20
@@ -762,11 +770,11 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       id: 'createdAt',
       accessorKey: 'date',
       header: t('sales.documents.list.table.date', 'Date'),
+      meta: {
+        tooltipContent: (row: SalesDocumentRow) => formatDocumentRowDate(row, locale) || undefined,
+      },
       cell: ({ row }) => {
-        const { date, dateIsPlacedAt } = row.original
-        const displayDate = dateIsPlacedAt
-          ? formatDisplayDate(toUtcDateInputValue(date), locale)
-          : date && formatDisplayDateTime(date, locale)
+        const displayDate = formatDocumentRowDate(row.original, locale)
         return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
       },
     },

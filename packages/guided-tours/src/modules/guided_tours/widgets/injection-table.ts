@@ -13,7 +13,7 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 0,
     },
   ],
-  'menu:topbar:profile-dropdown': [
+  'backend:topbar:profile-menu': [
     {
       widgetId: 'guided_tours.injection.profile-menu',
       priority: 80,
