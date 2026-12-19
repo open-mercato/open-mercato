@@ -20,7 +20,7 @@ async function readProducts(request: APIRequestContext, token: string, query: Re
   return (await readJsonSafe<{ items: CatalogProduct[] }>(response))?.items ?? []
 }
 
-test('TC-WMS-CATALOG-PROFILE-004: a malformed WMS profile header is refused with 400 before the catalog write', async ({ request }) => {
+test('TC-WMS-CATALOG-PROFILE-004: an invalid WMS profile header is refused with 400 before the catalog write', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
   const suffix = randomUUID()
   const title = `QA malformed profile header ${suffix}`
