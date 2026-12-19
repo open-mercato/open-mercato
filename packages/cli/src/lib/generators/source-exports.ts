@@ -1,13 +1,53 @@
 import ts from 'typescript-js'
 
-export function sourceHasDefaultExport(sourceFile: string, source: string): boolean {
-  const parsed = ts.createSourceFile(
+function parseModuleSource(sourceFile: string, source: string): ts.SourceFile {
+  return ts.createSourceFile(
     sourceFile,
     source,
     ts.ScriptTarget.Latest,
     true,
     sourceFile.endsWith('.tsx') ? ts.ScriptKind.TSX : sourceFile.endsWith('.jsx') ? ts.ScriptKind.JSX : sourceFile.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS,
   )
+}
+
+export function sourceHasNamedExport(sourceFile: string, source: string, exportName: string): boolean {
+  const parsed = parseModuleSource(sourceFile, source)
+
+  for (const statement of parsed.statements) {
+    if (
+      ts.isExportDeclaration(statement)
+      && !statement.isTypeOnly
+      && statement.exportClause
+      && ts.isNamedExports(statement.exportClause)
+      && statement.exportClause.elements.some((element) => !element.isTypeOnly && element.name.text === exportName)
+    ) {
+      return true
+    }
+
+    const modifiers = ts.canHaveModifiers(statement) ? ts.getModifiers(statement) : undefined
+    const isExported = modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false
+    const isDefault = modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword) ?? false
+    if (!isExported || isDefault) continue
+
+    if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name?.text === exportName) {
+      return true
+    }
+
+    if (
+      ts.isVariableStatement(statement)
+      && statement.declarationList.declarations.some(
+        (declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === exportName,
+      )
+    ) {
+      return true
+    }
+  }
+
+  return false
+}
+
+export function sourceHasDefaultExport(sourceFile: string, source: string): boolean {
+  const parsed = parseModuleSource(sourceFile, source)
 
   for (const statement of parsed.statements) {
     if (ts.isExportAssignment(statement) && !statement.isExportEquals) {

@@ -1,6 +1,6 @@
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
 import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
-import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
+import { sourceHasDefaultExport, sourceHasNamedExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -1424,6 +1424,14 @@ function hasDefaultExport(sourceFile: string): boolean {
   }
 }
 
+function sourceFileHasNamedExport(sourceFile: string, exportName: string): boolean {
+  try {
+    return sourceHasNamedExport(sourceFile, fs.readFileSync(sourceFile, 'utf8'), exportName)
+  } catch {
+    return false
+  }
+}
+
 function requiresRuntimePageMetadataFromSourceFile(sourceFile: string): boolean {
   const literal = extractNamedObjectLiteralSource(sourceFile, 'metadata')
   if (!literal) return false
@@ -2146,6 +2154,37 @@ function buildManifestRouteLoader(importPath: string): WriterFunction {
   })
 }
 
+function buildManifestRouteMetadataLoader(importPath: string): WriterFunction {
+  return arrowFunction({
+    async: true,
+    body: block((writer) => {
+      writeStatements(writer, [
+        variableStatement({
+          name: 'mod',
+          initializer: awaitExpression(importExpression(sanitizeGeneratedModuleSpecifier(importPath))),
+        }),
+        returnStatement(
+          propertyAccess(asExpression(identifier('mod'), 'any'), 'generateMetadata'),
+        ),
+      ])
+    }),
+  })
+}
+
+function buildPageRouteManifestLoaders(options: {
+  type: 'frontend' | 'backend'
+  importPath: string
+  sourceFile: string
+}): GeneratedObjectEntry[] {
+  const entries: GeneratedObjectEntry[] = [
+    { name: 'load', value: buildManifestRouteLoader(options.importPath) },
+  ]
+  if (options.type === 'frontend' && sourceFileHasNamedExport(options.sourceFile, 'generateMetadata')) {
+    entries.push({ name: 'loadMetadata', value: buildManifestRouteMetadataLoader(options.importPath) })
+  }
+  return entries
+}
+
 function buildManifestApiLoader(importPath: string): WriterFunction {
   return arrowFunction({
     async: true,
@@ -2601,7 +2640,7 @@ async function processPageFiles(options: {
     ]
     const manifestEntry = objectLiteral([
       ...metadataEntries,
-      { name: 'load', value: buildManifestRouteLoader(importPath) },
+      ...buildPageRouteManifestLoaders({ type, importPath, sourceFile }),
     ])
     const shardImports = manifestImportStatement ? [manifestImportStatement] : []
     manifestRoutes.push(manifestEntry)
@@ -2700,7 +2739,7 @@ async function processPageFiles(options: {
     ]
     const manifestEntry = objectLiteral([
       ...metadataEntries,
-      { name: 'load', value: buildManifestRouteLoader(importPath) },
+      ...buildPageRouteManifestLoaders({ type, importPath, sourceFile }),
     ])
     const shardImports = manifestImportStatement ? [manifestImportStatement] : []
     manifestRoutes.push(manifestEntry)
