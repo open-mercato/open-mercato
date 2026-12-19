@@ -24,7 +24,6 @@ import {
   mapInteractionRecordToActivitySummary,
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
   LEGACY_ACTIVITY_WRITE,
-  CUSTOMER_INTERACTION_ENTITY_ID,
 } from '../../lib/interactionCompatibility'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'

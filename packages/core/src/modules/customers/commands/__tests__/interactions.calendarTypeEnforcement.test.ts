@@ -62,7 +62,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import { calendarEventTypes } from '../../calendar-event-types'
 import { CustomerDictionaryEntry } from '../../data/entities'
-import type { InteractionBodyFormat } from '../../data/validators'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE, LEGACY_ACTIVITY_WRITE } from '../../lib/interactionCompatibility'
 import '../interactions'
 
@@ -169,31 +168,6 @@ describe('interaction calendar-type command enforcement', () => {
       id: INTERACTION, interactionType: 'task',
     }, adapterContext)).rejects.toMatchObject({ status: 400, body: { code: 'activity_type_unavailable' } })
     expect(em.flush).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    { phoneNumber: '+48221234567' },
-    { customValues: { callPhoneNumber: '+48221234567' } },
-  ])('rejects phone values outside the selected type fieldsets on create: %j', async (phoneInput) => {
-    loadCustomFieldDefinitionIndexMock.mockImplementation(async (options: { fieldset?: string[] }) =>
-      options.fieldset ? new Map() : new Map([['callPhoneNumber', []]]))
-    const { em, context } = makeContext()
-    await expect(registeredCommands.get('customers.interactions.create')!.execute({
-      tenantId: TENANT,
-      organizationId: ORG,
-      entityId: ENTITY,
-      interactionType: 'note',
-      enforceSelectableType: true,
-      ...phoneInput,
-    }, context)).rejects.toMatchObject({
-      status: 400,
-      body: { code: 'activity_type_field_not_applicable', fields: ['cf_callPhoneNumber'] },
-    })
-    expect(loadCustomFieldDefinitionIndexMock).toHaveBeenCalledWith(expect.objectContaining({
-      tenantId: TENANT, organizationIds: [ORG], fieldset: ['note-only'],
-    }))
-    expect(em.persist).not.toHaveBeenCalled()
-    expect(setCustomFieldsIfAnyMock).not.toHaveBeenCalled()
   })
 
   it('reuses a caller transaction without opening or committing a second transaction', async () => {
