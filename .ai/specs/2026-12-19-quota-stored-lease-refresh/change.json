@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-19-quota-stored-lease-refresh",
+  "title": "Quota recovery can claim a just-stored reservation and delete the uploaded object",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/quota-stored-lease-refresh",
+  "stages": {
+    "diagnose": {
+      "status": "pending"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "yarn workspace @open-mercato/core jest src/modules/attachments/lib/__tests__/quota-service.stored-lease.test.ts",
+    "red": {
+      "state": "e74d74bbfbb1",
+      "code": 1,
+      "at": "2026-12-19T00:24:32.700Z"
+    }
+  }
+}
