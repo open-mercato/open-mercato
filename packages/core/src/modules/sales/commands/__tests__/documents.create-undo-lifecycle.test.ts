@@ -3,6 +3,7 @@
 import { asValue, createContainer } from 'awilix'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import {
   SalesDocumentAddress,
   SalesDocumentTagAssignment,
@@ -12,6 +13,7 @@ import {
   SalesOrderLine,
   SalesPayment,
   SalesPaymentAllocation,
+  SalesQuote,
 } from '../../data/entities'
 
 jest.mock('#generated/entities.ids.generated', () => ({
@@ -337,5 +339,150 @@ describe('sales.quotes.convert_to_order undo — order lifecycle', () => {
 
     expect(em.remove).not.toHaveBeenCalled()
     expect(emitSalesEventMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('sales.quotes.convert_to_order — the lifecycle event of the initial status (#13306)', () => {
+  const QUOTE_ID = '88888888-8888-4888-8888-888888888888'
+
+  function conversionHarness(status: string, transaction?: object) {
+    const quote = {
+      id: QUOTE_ID,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      createdAt: new Date('2026-12-01T10:00:00.000Z'),
+      quoteNumber: 'QUOTE-2',
+      statusEntryId: null,
+      status,
+      currencyCode: 'USD',
+      subtotalNetAmount: '10',
+      subtotalGrossAmount: '10',
+      discountTotalAmount: '0',
+      taxTotalAmount: '0',
+      grandTotalNetAmount: '10',
+      grandTotalGrossAmount: '10',
+      totalsSnapshot: null,
+      lineItemCount: 0,
+      validFrom: null,
+      validUntil: null,
+      deletedAt: null,
+    }
+    const created: Array<Record<string, unknown>> = []
+    const committed = jest.fn()
+    const em: Record<string, unknown> = {}
+    Object.assign(em, {
+      fork: () => em,
+      findOne: jest.fn(async (entity: unknown) => (entity === SalesQuote ? quote : null)),
+      find: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
+      create: jest.fn((entity: unknown, data: Record<string, unknown>) => {
+        const record = { ...data }
+        if (entity === SalesOrder) created.push(record)
+        return record
+      }),
+      persist: jest.fn(),
+      nativeDelete: jest.fn(async () => 0),
+      nativeUpdate: jest.fn(async () => 0),
+      remove: jest.fn(),
+      flush: jest.fn(async () => undefined),
+      getContext: () => ({
+        getTransactionContext: () => transaction,
+        getEventManager: () => ({ getSubscribers: () => new Set([transactionCommitSubscriber]), registerSubscriber: jest.fn() }),
+      }),
+      transactional: async <T>(cb: (tx: unknown) => Promise<T>) => {
+        const result = await cb(em)
+        committed()
+        return result
+      },
+    })
+    const dataEngine = {
+      markOrmEntityChange: jest.fn(),
+      flushOrmEntityChanges: jest.fn(async () => undefined),
+    }
+    const container = createContainer()
+    container.register({
+      em: asValue(em),
+      dataEngine: asValue(dataEngine),
+      salesDocumentNumberGenerator: asValue({ generate: jest.fn(async () => ({ number: 'SO-CONVERTED-1' })) }),
+    })
+    const ctx = {
+      container,
+      auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
+      selectedOrganizationId: ORG_ID,
+      organizationScope: null,
+      organizationIds: [ORG_ID],
+      ...(transaction ? { transactionalEm: em } : {}),
+    } as unknown as CommandRuntimeContext
+    const execute = () => commandRegistry.get<{ quoteId: string }, { orderId: string }>('sales.quotes.convert_to_order')!.execute({ quoteId: QUOTE_ID }, ctx)
+    const failIndexFlush = () => dataEngine.flushOrmEntityChanges.mockRejectedValueOnce(new Error('[internal] index down'))
+    return { execute, committed, failIndexFlush, order: () => created[0] }
+  }
+
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    emitSalesEventMock.mockImplementation(async () => undefined)
+  })
+
+  it('a confirmed conversion emits one persistent sales.order.confirmed after the commit and the index side effect', async () => {
+    const { execute, committed } = conversionHarness('confirmed')
+
+    await execute()
+
+    expect(emitted()).toEqual([
+      {
+        id: 'sales.order.confirmed',
+        payload: { id: QUOTE_ID, orderId: QUOTE_ID, orderNumber: 'SO-CONVERTED-1', previousStatus: null, status: 'confirmed', tenantId: TENANT_ID, organizationId: ORG_ID },
+        options: TRUSTED_OPTIONS,
+      },
+    ])
+    expect(committed.mock.invocationCallOrder[0]).toBeLessThan(emitSalesEventMock.mock.invocationCallOrder[0])
+    expect(crudSideEffects().mock.invocationCallOrder[0]).toBeLessThan(emitSalesEventMock.mock.invocationCallOrder[0])
+  })
+
+  it('a draft conversion emits nothing new', async () => {
+    const { execute } = conversionHarness('draft')
+
+    await execute()
+
+    expect(emitSalesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('a cancelled conversion mints a transition id and carries it on sales.order.cancelled', async () => {
+    const { execute, order } = conversionHarness('canceled')
+
+    await execute()
+
+    const transitionId = order()?.cancellationTransitionId
+    expect(transitionId).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/))
+    expect(emitted()).toEqual([
+      expect.objectContaining({ id: 'sales.order.cancelled', payload: expect.objectContaining({ previousStatus: null, status: 'canceled', transitionId }) }),
+    ])
+  })
+
+  it('inside a caller transaction emits only when that transaction commits', async () => {
+    const transaction = {}
+    const { execute } = conversionHarness('confirmed', transaction)
+
+    await execute()
+    expect(emitSalesEventMock).not.toHaveBeenCalled()
+
+    await transactionCommitSubscriber.afterTransactionCommit!({ transaction } as never)
+
+    expect(emitted().map((event) => event.id)).toEqual(['sales.order.confirmed'])
+  })
+
+  it('inside a caller transaction still emits when the deferred index flush fails', async () => {
+    const transaction = {}
+    const { execute, failIndexFlush } = conversionHarness('confirmed', transaction)
+    failIndexFlush()
+
+    await execute()
+    await transactionCommitSubscriber.afterTransactionCommit!({ transaction } as never)
+
+    expect(emitted().map((event) => event.id)).toEqual(['sales.order.confirmed'])
   })
 })

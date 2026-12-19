@@ -8726,6 +8726,7 @@ const convertQuoteToOrderCommand: CommandHandler<
         createdAt: new Date(),
         updatedAt: new Date(),
       });
+      applyOrderStatusTransitionState(order, { previousStatus: null, nextStatus: order.status });
       em.persist(order);
 
       const orderLineMap = new Map<string, SalesOrderLine>();
@@ -8935,12 +8936,14 @@ const convertQuoteToOrderCommand: CommandHandler<
         const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
+      await deferAfterTransactionCommit(callerEm, () => emitOrderLifecycleEventsForTransition({ order, previousStatus: null }));
       return result;
     }
     const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
     await queueConvertedOrderIndex(ctx, "created", order);
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus: null });
     return result;
   },
   captureAfter: async (_input, result, ctx) => {
