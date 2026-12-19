@@ -22,8 +22,8 @@
 | 1 | 1.4 | checkout plumbing: @open-mercato/cache dependency, constants, rate-limit config, delivery_unavailable, i18n | inline | done | 0fe1b4208d |
 | 1 | 1.5 | checkout lib/deliveryAddress.ts: §5.3 address mapping and cache hashes | inline | done | 1c9863513a |
 | 2 | 2.1 | checkout lib/deliveryRateQuote.ts: computeDeliveryOptions; store context on resolveCurrentSession | inline | done | 42f77f309c |
-| 2 | 2.2 | checkout lib/deliveryRateCache.ts: best-effort 5-minute cache | inline | done | (next commit) |
-| 2 | 2.3 | Route GET /api/checkout/sessions/current/delivery-options with openapi and tests | inline | todo | — |
+| 2 | 2.2 | checkout lib/deliveryRateCache.ts: best-effort 5-minute cache | inline | done | f54abd38fc |
+| 2 | 2.3 | Route GET /api/checkout/sessions/current/delivery-options with openapi and tests | inline | done | (next commit) |
 | 2 | 2.4 | Integration spec TC-CHKT-057, upgrade-notes fragment, spec changelog v2.4.18 | inline | todo | — |
 
 ## Goal
