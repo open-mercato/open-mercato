@@ -11,6 +11,7 @@ import {
   createCatalogSearcher,
   ENTERPRISE_ENABLE_STEP,
   entryWarnings,
+  INSTALLABLE_META_KEY,
   installFields,
   installVersion,
   latestLine,
@@ -112,6 +113,21 @@ const isRecordOf = (value: unknown, item: (value: unknown) => boolean): boolean 
   isRecord(value) && Object.values(value).every(item)
 const isAbsentOr = (value: unknown, check: (value: unknown) => boolean): boolean => value === undefined || check(value)
 
+// Fields the CLI splices into, or prints as, a command the user copies into a shell: one word each, without shell
+// metacharacters, quotes, whitespace or a leading dash.
+const SHELL_WORD = /^[A-Za-z0-9@][A-Za-z0-9@._/:+^~-]*$/
+const COMMAND_FLAGS = new Set(['--allow-third-party', '--module', '--ref'])
+const ENV_FLAG_STEP = /^echo OM_ENABLE_[A-Z0-9_]+=true >> \.env$/
+const isShellWord = (value: unknown): value is string => isString(value) && SHELL_WORD.test(value)
+const isNullableShellWord = (value: unknown): boolean => value === null || isShellWord(value)
+const isShellCommand = (value: unknown): value is string =>
+  isString(value) &&
+  value.split(' && ').every(
+    (step) =>
+      ENV_FLAG_STEP.test(step) ||
+      step.split(' ').every((word) => COMMAND_FLAGS.has(word) || SHELL_WORD.test(word)),
+  )
+
 const ANATOMY_LISTS = ['aclFeatures', 'eventsEmitted', 'eventsConsumed', 'env', 'hosts', 'tables', 'publicRoutes'] as const
 
 // The anatomy lists search indexes and `module info` prints; a module without anatomy has null.
@@ -162,9 +178,9 @@ function isCompat(value: unknown): boolean {
     isAbsentOr(value.builtFor, isBuiltFor) &&
     isAbsentOr(value.inPresets, isStringArray) &&
     isAbsentOr(value.inEmptyPreset, isStringArray) &&
-    isAbsentOr(value.ships, (ships) => isRecordOf(ships, isString)) &&
+    isAbsentOr(value.ships, (ships) => isRecordOf(ships, isShellWord)) &&
     isAbsentOr(value.isolation, (isolation) =>
-      isRecordOf(isolation, (cell) => isRecord(cell) && isString(cell.status) && isNullableString(cell.moduleVersion)),
+      isRecordOf(isolation, (cell) => isRecord(cell) && isString(cell.status) && isNullableShellWord(cell.moduleVersion)),
     )
   )
 }
@@ -188,9 +204,9 @@ function isCatalogEntry(value: unknown): value is CatalogEntry {
   const links = value.links
   const license = value.license
   return (
-    isString(value.locator) &&
+    isShellWord(value.locator) &&
     isString(value.path) &&
-    (value.npm === null || isString(value.npm)) &&
+    isNullableShellWord(value.npm) &&
     isString(value.title) &&
     isString(value.summary) &&
     isString(value.whenToUse) &&
@@ -199,7 +215,7 @@ function isCatalogEntry(value: unknown): value is CatalogEntry {
     isString(value.category) &&
     isStringArray(value.tags) &&
     isArrayOf(value.providers, (provider) => isRecord(provider) && isString(provider.name) && isString(provider.label)) &&
-    isStringArray(value.moduleIds) &&
+    isArrayOf(value.moduleIds, isShellWord) &&
     isAbsentOr(value.requires, (requires) =>
       isArrayOf(
         requires,
@@ -215,18 +231,21 @@ function isCatalogEntry(value: unknown): value is CatalogEntry {
     isNullableString(license.spdx) &&
     isString(license.kind) &&
     isRecord(version) &&
-    isNullableString(version.latest) &&
-    isNullableString(version.preview) &&
+    isNullableShellWord(version.latest) &&
+    isNullableShellWord(version.preview) &&
     isNullableString(version.installableFrom) &&
-    isNullableString(version.gitRef) &&
-    isRecordOf(version.recommended, isNullableString) &&
+    isNullableShellWord(version.gitRef) &&
+    isRecordOf(version.recommended, isNullableShellWord) &&
+    isAbsentOr(value._meta, (meta) =>
+      isRecord(meta) && isAbsentOr(meta[INSTALLABLE_META_KEY], (installable) => isRecordOf(installable, isNullableShellWord)),
+    ) &&
     isCompat(value.compat) &&
     isAnatomy(value.anatomy) &&
     isSignals(value.signals) &&
     isRecordOf(value.agentPolicy, isAgentPolicy) &&
     isRecord(install) &&
-    isString(install.cli) &&
-    isAbsentOr(install.moduleFlag, isNullableString) &&
+    isShellCommand(install.cli) &&
+    isAbsentOr(install.moduleFlag, isNullableShellWord) &&
     isRecord(links) &&
     isString(links.page) &&
     isString(links.md)
@@ -256,11 +275,11 @@ export function parseBuiltInIndex(value: unknown): BuiltInIndex | null {
   const valid = value.modules.every(
     (coreModule) =>
       isRecord(coreModule) &&
-      isString(coreModule.id) &&
+      isShellWord(coreModule.id) &&
       isString(coreModule.title) &&
       isString(coreModule.description) &&
       isString(coreModule.category) &&
-      isString(coreModule.install) &&
+      (coreModule.install === '' || isShellCommand(coreModule.install)) &&
       isString(coreModule.page) &&
       isAbsentOr(coreModule.requires, isStringArray) &&
       isAbsentOr(coreModule.inPresets, isStringArray) &&
