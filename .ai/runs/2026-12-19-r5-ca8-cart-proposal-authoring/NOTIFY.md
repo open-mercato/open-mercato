@@ -6,3 +6,7 @@
 - Brief: CA8 of the eComm Release 5 re-landing — cart.proposal.create/.reject, proposal sweep branches, purge FK fix, expire worker independence, real-PG suites (wave-7 part CA8.md).
 - External skill URLs: none
 - Owner answers: D-CA8-1…4 = A (plan §7.3 RL-57…RL-60).
+
+## 2026-12-19T15:33:40Z — checkpoint 1
+- Steps 1.1, 2.1, 2.2, 2.3, 3.1, 3.2 done (042fe50e17 … 0ddfaa60ed). Cart unit suites + cart typecheck pass. UI pass skipped: no UI in this card.
+- Decision: author-side reject without a principal is allowed only from a systemActor context of the proposal tenant; resolveProposalAuthor reads live customer-origin lines ordered by lineNumber.
