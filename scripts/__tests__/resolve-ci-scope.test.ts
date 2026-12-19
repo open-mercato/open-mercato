@@ -1579,10 +1579,10 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
   const integrationRunStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Run ephemeral integration tests with code coverage')
   assert.equal(integrationRunStep?.env?.OM_INTEGRATION_SPECS, '${{ needs.prepare.outputs.integration_specs }}')
 
-  const authRateLimitStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify staff and portal auth rate limits')
+  const authRateLimitStep = workflow.jobs['integration-profile-checks'].steps.find((step) => step.name === 'Verify staff and portal auth rate limits')
   assert.ok(authRateLimitStep?.if?.includes("needs.prepare.outputs.run_auth_rate_limit != 'false'"))
 
-  const configsOmittedStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
+  const configsOmittedStep = workflow.jobs['integration-profile-checks'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
   assert.ok(configsOmittedStep?.if?.includes("needs.prepare.outputs.run_configs_omitted != 'false'"))
 
   assert.ok(workflow.jobs['docker-build'].if?.includes("needs.prepare.outputs.run_docker_build != 'false'"))
