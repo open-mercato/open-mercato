@@ -1740,13 +1740,9 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       const summary = formatInitSummary({
         users: createdUsers.map((entry) => ({
           ...entry,
-<<<<<<< HEAD
-          password: createdPasswords.get(entry.email.toLowerCase()) ?? password,
-=======
           password: parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
             ? '[redacted]'
-            : createdPasswords.get(entry.email.toLowerCase()) ?? superadminDisplayPassword,
->>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))
+            : createdPasswords.get(entry.email.toLowerCase()) ?? password,
         })),
         autoStart: parseBooleanToken(process.env.OM_INIT_DEV_AUTOSTART) === true,
         columns: summaryColumns,
