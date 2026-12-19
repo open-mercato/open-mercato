@@ -4,6 +4,12 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
+import type { UpgradeActionContext } from '@open-mercato/shared/modules/upgrade-actions'
+import de from '../../i18n/de.json'
+import en from '../../i18n/en.json'
+import es from '../../i18n/es.json'
+import ko from '../../i18n/ko.json'
+import pl from '../../i18n/pl.json'
 import { CUSTOMER_GROUPS_EXPIRE_APPROVALS_QUEUE } from '../queues'
 import {
   EXPIRE_APPROVALS_SCHEDULE_VALUE,
@@ -12,17 +18,20 @@ import {
   stableScheduleUuid,
 } from '../scheduling'
 import setup from '../../setup'
+import { upgradeActions } from '../../upgrades'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT_ID = '11111111-1111-4111-8111-999999999999'
+const locales: Record<string, Record<string, string>> = { de, en, es, ko, pl }
 
 function containerWithScheduler() {
   const register = jest.fn(async (_registration: Record<string, unknown>, _options?: unknown) => {})
+  const exists = jest.fn(async (_scheduleId: string) => false)
   const container = {
     hasRegistration: (name: string) => name === 'schedulerService',
-    resolve: jest.fn(() => ({ register })),
+    resolve: jest.fn(() => ({ register, exists })),
   }
-  return { container, register }
+  return { container, register, exists }
 }
 
 describe('registerCustomerGroupsSchedules', () => {
@@ -92,5 +101,51 @@ describe('setup.seedDefaults', () => {
 
     await expect(setup.seedDefaults!({ container, tenantId: TENANT_ID, organizationId: 'org' } as unknown as SeedInput)).resolves.toBeUndefined()
     expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'customer_groups.schedules.register_failed' }))
+  })
+})
+
+describe('customer_groups.register-approval-expiry-schedule', () => {
+  const [action] = upgradeActions
+
+  it('registers the same tenant-scoped sweep through the upgrade transaction', async () => {
+    expect(action).toMatchObject({
+      id: 'customer_groups.register-approval-expiry-schedule',
+      requiredModules: ['scheduler'],
+      scope: 'tenant',
+    })
+    const { container, register } = containerWithScheduler()
+    const em = {}
+    const deferAfterCommit = jest.fn()
+
+    await action.run({
+      container,
+      em,
+      tenantId: TENANT_ID,
+      organizationId: 'org',
+      deferAfterCommit,
+    } as unknown as UpgradeActionContext)
+
+    expect(register).toHaveBeenCalledTimes(1)
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({
+      id: expireApprovalsScheduleId(TENANT_ID),
+      scopeType: 'tenant',
+      targetQueue: CUSTOMER_GROUPS_EXPIRE_APPROVALS_QUEUE,
+    }), { em, afterCommit: deferAfterCommit })
+  })
+
+  it('preserves an existing schedule', async () => {
+    const { container, exists, register } = containerWithScheduler()
+    exists.mockResolvedValueOnce(true)
+
+    await action.run({ container, tenantId: TENANT_ID } as unknown as UpgradeActionContext)
+
+    expect(exists).toHaveBeenCalledWith(expireApprovalsScheduleId(TENANT_ID))
+    expect(register).not.toHaveBeenCalled()
+  })
+
+  it.each(Object.keys(locales))('translates its operator labels in %s', (locale) => {
+    for (const key of [action.messageKey, action.ctaKey, action.successKey, action.loadingKey]) {
+      expect(locales[locale][key ?? '']).toEqual(expect.any(String))
+    }
   })
 })
