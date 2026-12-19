@@ -1,0 +1,29 @@
+{
+  "id": "2026-12-19-module-search-shell-safe-index",
+  "title": "module search prints catalog install commands with unvalidated shell metacharacters",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/module-search-shell-safe-index",
+  "stages": {
+    "diagnose": {
+      "status": "pending"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/cli && npx jest --config jest.config.cjs src/lib/__tests__/module-search.test.ts -t 'AC-'",
+    "red": {
+      "state": "2e9fd144d93c",
+      "code": 1,
+      "at": "2026-12-19T00:52:04.977Z"
+    }
+  }
+}
