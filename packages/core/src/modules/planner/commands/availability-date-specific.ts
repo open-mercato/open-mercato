@@ -15,6 +15,8 @@ import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/opti
 import type { PlannerAvailabilityKind, PlannerAvailabilitySubjectType } from '../data/entities'
 
 const AVAILABILITY_RULE_RESOURCE_KIND = 'planner.availability.rule'
+const MAX_REPLACEMENT_DATES = 366
+const MAX_REPLACEMENT_RULES = 1024
 
 /**
  * The date-specific aggregate (the one-off rules for a subject/date) has no
@@ -167,7 +169,7 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
     const parsed = plannerAvailabilityDateSpecificReplaceSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
-    const dates = resolveDateSet(parsed)
+    const { dates } = await resolveBoundedReplacement(parsed)
     const em = (ctx.container.resolve('em') as EntityManager)
     const before = await loadDateSpecificSnapshots(em, {
       tenantId: parsed.tenantId,
@@ -183,9 +185,8 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
     warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability.date-specific.replace')
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
-    const dates = resolveDateSet(parsed)
-    const windows = parsed.windows ?? []
-    const kind = parsed.kind ?? (parsed.isAvailable === false ? 'unavailability' : 'availability')
+    const { dates, kind } = await resolveBoundedReplacement(parsed)
+    const windows = parsed.windows
     const isAvailable = kind !== 'unavailability'
     const note = typeof parsed.note === 'string' && parsed.note.trim().length ? parsed.note.trim() : null
     const unavailabilityReasonEntryId = isAvailable ? null : parsed.unavailabilityReasonEntryId ?? null
@@ -335,6 +336,21 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
       await trx.flush()
     })
   },
+}
+
+async function resolveBoundedReplacement(input: PlannerAvailabilityDateSpecificReplaceInput) {
+  const dates = resolveDateSet(input)
+  const kind = input.kind ?? (input.isAvailable === false ? 'unavailability' : 'availability')
+  const ruleCount = dates.size * (kind === 'unavailability' ? 1 : input.windows.length)
+  if (dates.size > MAX_REPLACEMENT_DATES || ruleCount > MAX_REPLACEMENT_RULES) {
+    const { translate } = await resolveTranslations()
+    throw badRequest(translate(
+      'planner.availability.errors.dateSpecificReplacementLimit',
+      'Replace availability in smaller batches of up to {{dates}} dates and {{rules}} rules.',
+      { dates: MAX_REPLACEMENT_DATES, rules: MAX_REPLACEMENT_RULES },
+    ))
+  }
+  return { dates, kind }
 }
 
 function resolveDateSet(input: PlannerAvailabilityDateSpecificReplaceInput): Set<string> {

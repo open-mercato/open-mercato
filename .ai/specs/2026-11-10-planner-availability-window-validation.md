@@ -11,6 +11,7 @@ Both commands `parse` the input, open a transaction, delete the matching rules, 
 - No warn-first bridge: an invalid window never produced a rule; its only effect was deleting the hours it was meant to replace while reporting success, so a bridge release would keep losing data. Requests mixing valid and invalid windows, which saved the valid ones, are now refused as a whole; requests whose invalid window met no existing rules, a no-op before, also get `400`, and so does an availability request with windows that lists an impossible date such as `2026-02-30`, which was skipped before.
 - Callers: split an overnight window into two windows on consecutive days and send `23:59` instead of `24:00` (the last minute of the day can't be expressed, as in the editor). The availability editor already refuses inverted and out-of-range windows and sends `windows: []` for unavailability, so those cases only reach direct API callers. The editor does not know DST transitions, so a date-specific window inside a DST gap can still come from it; it now gets this `400` instead of deleting that day's hours. Redo of an action log recorded before this change with such a window now fails instead of deleting hours.
 - Existing data is not repaired. Hours already lost through this path are not restored.
+- Date-specific replacements accept up to 366 distinct dates and 1,024 new rules per command. Availability creates one rule per date and window. Unavailability creates one rule per date. A replacement over either limit returns the existing `400` error shape before snapshot reads or writes. Divide large replacements into batches of distinct dates and include all windows for each date in the same batch. Previously logged replacements above the limit also fail if redone. Existing rules remain readable and undoable.
 
 ## Risks and architecture
 - An integrator relying on `24:00` as end of day now gets `400` instead of losing hours silently; the upgrade note tells them to send `23:59`.
@@ -30,3 +31,5 @@ Tenant and organization scoping, optimistic locking, undo snapshots and command 
 - 2026-11-10: shared resource/staff callers without module-specific dialog titles now fall back to the existing translated planner title keys. Explicit English/Polish QA verifies create/edit actions for planner, resources and staff; defined module overrides remain preferred.
 
 - 2026-11-10: address inherited review findings by reporting permission-check fallback errors through the shared telemetry runtime and using the standard badRequest helper in both commands; fail-closed permission handling and translated HTTP error shape are preserved.
+
+- 2026-12-19: bound the dates and resulting rules in a date-specific replacement before snapshot loading or window expansion (#13227).

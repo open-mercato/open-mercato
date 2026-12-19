@@ -68,8 +68,9 @@ const badWindows = [
 ]
 
 const invalidWindowError = { status: 400, body: { error: 'planner.availability.errors.invalidWindow' } }
+const replacementLimitError = { status: 400, body: { error: 'planner.availability.errors.dateSpecificReplacementLimit' } }
 
-describe('availability replace commands with a window whose end is not after its start', () => {
+describe('availability replacement validation', () => {
   beforeAll(async () => {
     commandRegistry.clear?.()
     await import('../availability-weekly')
@@ -115,6 +116,31 @@ describe('availability replace commands with a window whose end is not after its
     await handler!.execute({ ...scope, dates: ['2026-06-15'], kind: 'unavailability', windows: [{ start: '17:00', end: '09:00' }] }, ctx)
 
     expect(em.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses replacements across more than 366 dates before reading snapshots', async () => {
+    const { em, ctx } = setup(ONCE_RULE)
+    const handler = commandRegistry.get('planner.availability.date-specific.replace')
+    const dates = Array.from({ length: 366 }, (_date, index) => new Date(Date.UTC(2028, 0, index + 1)).toISOString().slice(0, 10))
+    const input = { ...scope, dates, kind: 'unavailability' }
+
+    await expect(handler!.prepare!(input, ctx)).resolves.toHaveProperty('before')
+    expect(em.find).toHaveBeenCalledTimes(1)
+    em.find.mockClear()
+
+    await expect(handler!.prepare!({ ...input, dates: [...dates, '2029-01-01'] }, ctx)).rejects.toMatchObject(replacementLimitError)
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it('refuses a replacement that would create more than 1024 rules before modifying existing hours', async () => {
+    const { rule, em, ctx } = setup(ONCE_RULE)
+    const handler = commandRegistry.get('planner.availability.date-specific.replace')
+    const dates = Array.from({ length: 342 }, (_date, index) => new Date(Date.UTC(2026, 0, index + 1)).toISOString().slice(0, 10))
+    const windows = [{ start: '08:00', end: '10:00' }, { start: '11:00', end: '13:00' }, { start: '14:00', end: '16:00' }]
+
+    await expect(handler!.execute({ ...scope, dates, windows }, ctx)).rejects.toMatchObject(replacementLimitError)
+    expect(rule.deletedAt).toBeNull()
+    expect(em.transactional).not.toHaveBeenCalled()
   })
 
   it('weekly replace still swaps the existing rule for a valid window', async () => {
