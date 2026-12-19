@@ -292,10 +292,10 @@ describe('reserveInventoryForConfirmedOrder', () => {
 describe('cancelled sales orders (issue #4521)', () => {
   const execute = jest.fn(async () => ({ result: {} }))
 
-  function buildCtx(status: string | null) {
+  function buildCtx(status: string | null, fulfillmentStatus: string | null = null) {
     const queryEngine = {
       query: jest.fn().mockResolvedValue({
-        items: [{ id: 'order-1', order_number: 'SO-9', status }],
+        items: [{ id: 'order-1', order_number: 'SO-9', status, fulfillment_status: fulfillmentStatus }],
       }),
     }
     const featureTogglesService = {
@@ -332,7 +332,15 @@ describe('cancelled sales orders (issue #4521)', () => {
     await expect(isSalesOrderCancelled(payload, ctx)).resolves.toBe(false)
   })
 
-  it('reads the order status through the query engine', async () => {
+  it.each(['canceled', 'cancelled', ' cancelled '])(
+    'reports a confirmed order with fulfillment status %p as cancelled',
+    async (fulfillmentStatus) => {
+      const { ctx } = buildCtx('confirmed', fulfillmentStatus)
+      await expect(isSalesOrderCancelled(payload, ctx)).resolves.toBe(true)
+    },
+  )
+
+  it('reads both order statuses through the query engine', async () => {
     const { ctx, queryEngine } = buildCtx('canceled')
     await isSalesOrderCancelled(payload, ctx)
     expect(queryEngine.query).toHaveBeenCalledWith(
@@ -340,7 +348,7 @@ describe('cancelled sales orders (issue #4521)', () => {
       expect.objectContaining({
         tenantId: 'tenant-1',
         organizationId: 'org-1',
-        fields: expect.arrayContaining(['status']),
+        fields: expect.arrayContaining(['status', 'fulfillment_status']),
       }),
     )
   })
