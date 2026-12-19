@@ -10,6 +10,7 @@ import {
   CATALOG_SERVICE_WORK_TARGET_TYPES,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
+import { CATALOG_SKU_FORMAT_MESSAGE, CATALOG_SKU_MAX_LENGTH, CATALOG_SKU_PATTERN } from '../lib/sku'
 import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
 import {
   getCatalogPriceAmountValidationMessage,
@@ -62,8 +63,9 @@ const handleSchema = z
 const skuSchema = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9\-_\.]+$/, 'SKU may include letters, numbers, hyphen, underscore, or period')
-  .max(191)
+  .min(1)
+  .regex(CATALOG_SKU_PATTERN, CATALOG_SKU_FORMAT_MESSAGE)
+  .max(CATALOG_SKU_MAX_LENGTH)
 
 const variantOptionValuesSchema = z
   .record(
@@ -467,12 +469,7 @@ export const serviceUpdateSchema = z
 const variantBaseSchema = scoped.extend({
   productId: uuid(),
   name: z.string().trim().max(255).optional(),
-  sku: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9\-_\.]+$/)
-    .max(191)
-    .optional(),
+  sku: skuSchema.optional(),
   barcode: z.string().trim().max(191).optional(),
   gtinType: z.enum(CATALOG_GTIN_TYPES).nullable().optional(),
   hsCode: z.string().trim().min(1).max(32).nullable().optional(),

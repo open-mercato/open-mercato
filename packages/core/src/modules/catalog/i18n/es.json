@@ -891,7 +891,7 @@
   "catalog.products.validation.lifecycleDateRange": "El fin de vida no puede ser anterior a la fecha de lanzamiento.",
   "catalog.products.validation.orderQtyRange": "La cantidad máxima de pedido no puede ser menor que la mínima.",
   "catalog.products.validation.referenceUnitRequired": "La unidad de referencia es obligatoria cuando la visualización del precio unitario está activada.",
-  "catalog.products.validation.skuFormat": "El SKU puede incluir letras, números, guión, guión bajo o punto.",
+  "catalog.products.validation.skuFormat": "El SKU no puede contener caracteres de control, tabulaciones ni saltos de línea.",
   "catalog.products.validation.titleRequired": "El título es obligatorio.",
   "catalog.products.validation.unNumberInvalid": "El número UN debe tener cuatro dígitos (p. ej., UN1234).",
   "catalog.products.variantMedia.defaultFallbackApplied": "Miniatura del producto establecida desde la variante \"{name}\".",

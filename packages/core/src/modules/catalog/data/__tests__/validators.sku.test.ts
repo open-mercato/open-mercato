@@ -1,0 +1,60 @@
+import { productCreateSchema, productUpdateSchema, variantCreateSchema, variantUpdateSchema } from '../validators'
+import { productFormSchema } from '../../components/products/productForm'
+
+const scope = {
+  organizationId: '22222222-2222-4222-8222-222222222222',
+  tenantId: '33333333-3333-4333-8333-333333333333',
+}
+
+const productId = '11111111-1111-4111-8111-111111111111'
+const variantId = '44444444-4444-4444-8444-444444444444'
+
+const externalSkus = ['AB-150/5', '1A2B3C#ABB', 'KIT-2+BASE', 'AB 150 5', 'ÄÖ-ü.1_2']
+const legacySkus = ['AB-150-5', 'sku_1.2', 'ABC']
+const controlCharacterSkus = ['AB\n150', 'AB\t150', 'AB\r150', 'AB\u0000150', 'AB\u007f150']
+
+describe('catalog SKU validation (issue #11343)', () => {
+  it.each([...externalSkus, ...legacySkus])('accepts %p on product create and update', (sku) => {
+    expect(productCreateSchema.safeParse({ ...scope, title: 'Product', sku }).success).toBe(true)
+    expect(productUpdateSchema.safeParse({ ...scope, id: productId, sku }).success).toBe(true)
+  })
+
+  it.each([...externalSkus, ...legacySkus])('accepts %p on variant create and update', (sku) => {
+    expect(variantCreateSchema.safeParse({ ...scope, productId, name: 'Variant', sku }).success).toBe(true)
+    expect(variantUpdateSchema.safeParse({ ...scope, id: variantId, sku }).success).toBe(true)
+  })
+
+  it.each(controlCharacterSkus)('rejects control characters in %p with a readable message', (sku) => {
+    const product = productCreateSchema.safeParse({ ...scope, title: 'Product', sku })
+    const variant = variantCreateSchema.safeParse({ ...scope, productId, name: 'Variant', sku })
+    expect(product.success).toBe(false)
+    expect(variant.success).toBe(false)
+    if (!product.success) {
+      expect(product.error.issues[0]?.message).toBe('SKU must not contain control characters, tabs, or line breaks')
+    }
+    if (!variant.success) {
+      expect(variant.error.issues[0]?.message).toBe('SKU must not contain control characters, tabs, or line breaks')
+    }
+  })
+
+  it('trims surrounding whitespace and keeps the length limit and non-empty rule', () => {
+    const trimmed = productCreateSchema.safeParse({ ...scope, title: 'Product', sku: '  AB-150/5\n' })
+    expect(trimmed.success && trimmed.data.sku).toBe('AB-150/5')
+    expect(productCreateSchema.safeParse({ ...scope, title: 'Product', sku: 'A'.repeat(191) }).success).toBe(true)
+    expect(productCreateSchema.safeParse({ ...scope, title: 'Product', sku: 'A'.repeat(192) }).success).toBe(false)
+    expect(variantCreateSchema.safeParse({ ...scope, productId, sku: '   ' }).success).toBe(false)
+  })
+
+  it('applies the same rule in the backend product form', () => {
+    for (const sku of [...externalSkus, ...legacySkus, '']) {
+      expect(productFormSchema.safeParse({ title: 'Product', sku }).success).toBe(true)
+    }
+    const invalid = productFormSchema.safeParse({ title: 'Product', sku: 'AB\t150' })
+    expect(invalid.success).toBe(false)
+    if (!invalid.success) {
+      expect(invalid.error.issues.find((issue) => issue.path[0] === 'sku')?.message).toBe(
+        'catalog.products.validation.skuFormat',
+      )
+    }
+  })
+})

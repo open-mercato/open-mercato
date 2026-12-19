@@ -891,7 +891,7 @@
   "catalog.products.validation.lifecycleDateRange": "판매 종료일은 출시일보다 이전일 수 없습니다.",
   "catalog.products.validation.orderQtyRange": "최대 주문 수량은 최소 주문 수량보다 작을 수 없습니다.",
   "catalog.products.validation.referenceUnitRequired": "단위 가격 표시가 활성화된 경우 기준 단위가 필요합니다.",
-  "catalog.products.validation.skuFormat": "SKU는 문자, 숫자, 하이픈, 밑줄, 마침표를 포함할 수 있습니다.",
+  "catalog.products.validation.skuFormat": "SKU에는 제어 문자, 탭 또는 줄 바꿈을 포함할 수 없습니다.",
   "catalog.products.validation.titleRequired": "제목은 필수입니다.",
   "catalog.products.validation.unNumberInvalid": "UN 번호는 4자리 숫자여야 합니다 (예: UN1234).",
   "catalog.products.variantMedia.defaultFallbackApplied": "변형 \"{name}\"에서 상품 썸네일이 설정되었습니다.",

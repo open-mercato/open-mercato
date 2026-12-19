@@ -9,6 +9,7 @@ import {
   type CatalogProductType,
 } from "../../data/types";
 import type { ProductMediaItem } from "./ProductMediaManager";
+import { CATALOG_SKU_MAX_LENGTH, CATALOG_SKU_PATTERN } from "../../lib/sku";
 
 export { slugify };
 
@@ -220,11 +221,8 @@ export const productFormSchema = z
     sku: z
       .string()
       .trim()
-      .regex(
-        /^[A-Za-z0-9\-_\.]*$/,
-        "catalog.products.validation.skuFormat",
-      )
-      .max(191)
+      .regex(CATALOG_SKU_PATTERN, "catalog.products.validation.skuFormat")
+      .max(CATALOG_SKU_MAX_LENGTH)
       .optional(),
     productType: z.string().optional(),
     description: z.string().optional(),

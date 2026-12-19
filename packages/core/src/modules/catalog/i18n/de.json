@@ -891,7 +891,7 @@
   "catalog.products.validation.lifecycleDateRange": "Das Auslaufdatum darf nicht vor dem Einführungsdatum liegen.",
   "catalog.products.validation.orderQtyRange": "Die maximale Bestellmenge darf nicht kleiner als die minimale sein.",
   "catalog.products.validation.referenceUnitRequired": "Referenzeinheit ist erforderlich, wenn die Grundpreisanzeige aktiviert ist.",
-  "catalog.products.validation.skuFormat": "SKU darf Buchstaben, Zahlen, Bindestriche, Unterstriche oder Punkte enthalten.",
+  "catalog.products.validation.skuFormat": "SKU darf keine Steuerzeichen, Tabulatoren oder Zeilenumbrüche enthalten.",
   "catalog.products.validation.titleRequired": "Titel ist erforderlich.",
   "catalog.products.validation.unNumberInvalid": "Die UN-Nummer muss aus vier Ziffern bestehen (z. B. UN1234).",
   "catalog.products.variantMedia.defaultFallbackApplied": "Produktvorschaubild von Variante \"{name}\" übernommen.",
