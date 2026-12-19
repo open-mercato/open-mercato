@@ -1,3 +1,4 @@
+import { sanitizeHeaderValue } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import {
   setImapClient,
   type ImapClient,
@@ -8,6 +9,7 @@ import {
 } from '../smtp-client'
 import { getImapChannelAdapter } from '../adapter'
 import { imapCapabilities } from '../capabilities'
+import * as outbound from '../convert-outbound'
 
 const credentials = {
   imapHost: 'imap.example.com',
@@ -41,8 +43,19 @@ function buildSimpleMime(messageId: string, body: string): Buffer {
 }
 
 afterEach(() => {
+  jest.restoreAllMocks()
   setImapClient(null)
   setSmtpClient(null)
+})
+
+describe('sanitizeHeaderValue', () => {
+  it('normalizes surrounding whitespace and internal whitespace runs', () => {
+    expect(sanitizeHeaderValue('  Quarterly\r\n\tupdate  ')).toBe('Quarterly update')
+  })
+
+  it('preserves ordinary header text', () => {
+    expect(sanitizeHeaderValue('Réunion — status  update')).toBe('Réunion — status  update')
+  })
 })
 
 describe('ImapChannelAdapter wiring', () => {
@@ -70,6 +83,46 @@ describe('ImapChannelAdapter wiring', () => {
 })
 
 describe('ImapChannelAdapter.sendMessage', () => {
+  it('normalizes converted headers at the SMTP boundary', async () => {
+    jest.spyOn(outbound, 'convertOutboundForEmail').mockResolvedValueOnce({
+      content: { text: 'First line\nSecond line', bodyFormat: 'text' },
+      metadata: {
+        to: ['  Bob\tExample <bob@example.com>  '],
+        cc: [' Carol\tExample <carol@example.com> ', 'dina@example.com'],
+        bcc: [' Erin\tExample <erin@example.com> '],
+        subject: '  Quarterly\tupdate  ',
+        inReplyTo: ' <parent@example.com> ',
+        references: [' <root@example.com> ', '<parent@example.com>'],
+        messageId: ' <outbound@example.com> ',
+      },
+    })
+    const send: jest.MockedFunction<SmtpClient['send']> = jest.fn().mockResolvedValue({
+      messageId: '<outbound@example.com>',
+      raw: Buffer.alloc(0),
+    })
+    setSmtpClient({ verify: async () => undefined, send })
+
+    const result = await getImapChannelAdapter().sendMessage({
+      content: { text: 'First line\nSecond line', bodyFormat: 'text' },
+      credentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(result.status).toBe('sent')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][1]).toMatchObject({
+      from: 'alice@example.com',
+      to: ['Bob Example <bob@example.com>'],
+      cc: ['Carol Example <carol@example.com>', 'dina@example.com'],
+      bcc: ['Erin Example <erin@example.com>'],
+      subject: 'Quarterly update',
+      text: 'First line\nSecond line',
+      inReplyTo: '<parent@example.com>',
+      references: ['<root@example.com>', '<parent@example.com>'],
+      messageId: '<outbound@example.com>',
+    })
+  })
+
   it('sends via SMTP and best-effort appends to Sent', async () => {
     const sendCalls: Array<Record<string, unknown>> = []
     const appendCalls: Array<{ raw: Buffer }> = []
