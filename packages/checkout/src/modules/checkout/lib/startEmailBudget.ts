@@ -24,7 +24,7 @@ export async function consumeStartEmailBudget(
   let requireShared = rateLimiter.sharedEnabled === true
   if (!requireShared) {
     const globalConfig = readRateLimitConfig()
-    requireShared = !globalConfig.providerId && globalConfig.enabled && globalConfig.strategy === 'redis'
+    requireShared = globalConfig.enabled && globalConfig.strategy === 'redis'
   }
   for (const [key, config] of [
     [`${scopeKey}:${recipientHash}`, recipientBudget],

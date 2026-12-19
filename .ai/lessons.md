@@ -1,10 +1,6 @@
 # Lessons
 
-<<<<<<< HEAD
-This catalog indexes 193 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
-=======
-This catalog indexes 215 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
+This catalog indexes 195 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -27,15 +23,11 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 - [Inspect all test reporters before classifying a truncated run](lessons/inspect-all-test-reporters-before-classifying-truncation.md) — area:testing,debugging; module:create_app; topic:validation-evidence,test-reporters,timeouts,test-prerequisites
 
 
-<<<<<<< HEAD
-- [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,triage,completion,baseline-freshness,approval,dependent-tests
-=======
 - [Shared send budgets must disable per-process insurance fallback](lessons/shared-rate-limits-must-disable-insurance-fallback.md) — area:architecture,testing; module:checkout,shared; topic:rate-limiting,network-security,failure-states
 
 - [Semantic validators must not coerce structured JSON](lessons/semantic-validators-must-not-coerce-structured-json.md) — area:module-data,testing; module:checkout; topic:validation-errors,api-contracts,untrusted-input
 
-- [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,completion,baseline-freshness,approval,dependent-tests,feature-routing
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
+- [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,triage,completion,baseline-freshness,approval,dependent-tests
 
 
 - [Replay covers SDK preprocessing and trial state](lessons/replay-covers-sdk-preprocessing-and-trial-state.md) — area:ai-workflow,testing; module:agent_orchestrator,ai_assistant; topic:offline-replay,fixtures,sdk-preprocessing,file-io

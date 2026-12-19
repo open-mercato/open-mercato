@@ -1963,10 +1963,6 @@ Preferred doc locations:
 
 ## Migration & Backward Compatibility
 
-<<<<<<< HEAD
-=======
-The response-schema repair for #9851 documents existing payment-status and administrative checkout-link responses, including exact-decimal companion fields. It changes only OpenAPI metadata: routes, guards, serialized payloads and mutation behavior stay compatible.
-
 ### Checkout email and customer-data hardening (#9159, 2026-11-15)
 
 The public submit schema and email-template interpretation are stable surfaces with intentional security narrowing. Undeclared payer fields, malformed nonempty email addresses, names over 100 characters and Markdown or multiline interpretation of variable values enabled merchant-branded email injection. Preserving those branches during a bridge release would retain the vulnerability. Route URLs, response shapes, events, database schema and exported signatures remain unchanged.
@@ -1975,7 +1971,6 @@ The endpoint filters undeclared fields before validating collected values, retai
 
 Clients must submit only declared customer fields, use valid email addresses, and limit first/last names to 100 characters. Template authors must put formatting in the template and variables in text, rather than URL attributes. Operators rebuild/deploy checkout and worker processes together, configure the new budgets for their expected volume, and use the shared Redis limiter in multi-process deployments. Existing stored customer data is not rewritten; rendering protects queued historical records too. No database migration is required. The emergency waiver of deprecation steps 1–3 and the client/operator migration were approved by `@pkarw` on 2026-12-18 ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/13058#issuecomment-7845984038)). See UPGRADE_NOTES.md.
 
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
 Phase A keeps core changes minimal, but it does introduce one **additive** contract surface in `payment_gateways`: a generic provider-descriptor registry/service/API for session settings, supported currencies, payment types, and presentation capabilities.
 
 - **Auto-discovery conventions**: additive only; new package/module files follow existing conventions
@@ -2133,18 +2128,9 @@ None identified.
 ### 2026-10-29
 - Recorded @haxiorz’s human approval of the security exception for all 18 administrative fields and acknowledgment of the client/operator migration; independent review and QA remain required.
 
-<<<<<<< HEAD
-=======
 ### 2026-11-15
 - Hardened email variable rendering, public customer-data validation and declared-field filtering; added recipient/link start-email budgets with regression coverage and recorded `@pkarw`'s security exception waiver on 2026-12-18 (#9159, [acknowledgment](https://github.com/open-mercato/open-mercato/pull/13058#issuecomment-7845984038)).
 
-### 2026-11-19
-- Reserved public checkout slugs for the original tenant and organization after soft-deletion or renaming and added PostgreSQL coverage for migration, restore, and competing writes (#9115).
-
-### 2026-11-25
-- Declared the existing GET/POST success response schemas for payment status and checkout links, with generated-document and serializer parity regressions (#9851).
-
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
 ### 2026-12-10
 - Documented transaction PII search gating and ID-only relation labels, client/operator migration, regression coverage, and `@pkarw`'s Emergency Security Exception acknowledgement (`#12179#issuecomment-7592754149`).
 
@@ -2155,3 +2141,6 @@ None identified.
 - Resolved transaction-route conflicts using the release line's existing tenant/organization-scoped token lookup signature; the keyed-token subsystem is not introduced by this backport. The non-PII early return, exact-UUID masking, relation selector restrictions, and source regression cases are retained.
 - Compatibility documentation retains the target's existing CRUD-enrichment note and adds only #12179's named exception. Manual release adaptation requires fresh protected QA/compatibility assessment before merge.
 - Included the merged #12126 prerequisite (`1d405d7bfa85cfcc114b01934a8dd7ffe02c70dc`): transaction global search requires both `checkout.view` and `checkout.viewPii`. The release had only the first gate, so TC-CHKT-049 correctly failed. The prerequisite retains link/template visibility and includes four behavioral shared-ACL cases, including PII-only denial and wildcard access. No integration assertion is relaxed. The separately claimed #12137 backport is not modified or closed.
+
+### 2026-12-19
+- Adapted the #13058 backport to v0.10: retained the public submit schema hardening and email rendering tests, excluded unrelated newer session schemas, and exercised shared Redis/local memory budgets through the release service API. Manual release resolution still requires fresh human compatibility and QA assessment.

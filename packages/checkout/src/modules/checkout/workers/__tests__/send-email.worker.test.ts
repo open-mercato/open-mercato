@@ -71,9 +71,6 @@ describe('checkout send-email worker', () => {
     })
   })
 
-<<<<<<< HEAD
-  it('uses notification delivery sender settings for checkout emails', async () => {
-=======
   async function runEmail(type: 'start' | 'success' | 'error', options: {
     firstName?: string
     body?: string | null
@@ -174,7 +171,6 @@ describe('checkout send-email worker', () => {
   })
 
   it.each(['start', 'success', 'error'] as const)('uses tenant notification sender settings for %s emails', async (type) => {
->>>>>>> c1109978c1 (fix(checkout): render payer email variables as plain text (#13058))
     findOneWithDecryption
       .mockResolvedValueOnce({
         id: 'txn-1',
@@ -188,8 +184,8 @@ describe('checkout send-email worker', () => {
         id: 'link-1',
         title: 'Spring Gala 2026',
         name: 'Spring Gala 2026',
-        successEmailSubject: 'Your Spring Gala ticket is confirmed',
-        successEmailBody: null,
+        [`${type}EmailSubject`]: 'Your Spring Gala ticket is confirmed',
+        [`${type}EmailBody`]: null,
         sendSuccessEmail: true,
       })
 
@@ -198,7 +194,7 @@ describe('checkout send-email worker', () => {
     await handle(
       {
         payload: {
-          type: 'success',
+          type,
           transactionId: 'txn-1',
           tenantId: 'tenant-1',
           organizationId: 'org-1',
