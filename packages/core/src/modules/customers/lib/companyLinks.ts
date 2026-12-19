@@ -457,15 +457,17 @@ export type CompanyLinksViewQuery = {
  * the complete set in memory, because `display_name` is encrypted at rest. Relationships to
  * companies that `filterReadableCompanies` drops are left out before counting and paging.
  */
+type RelatedCompanyRef = Pick<CustomerEntity, 'id' | 'displayName'>
+
 export async function loadCompanyLinksView(
   em: EntityManager,
   scope: CompanyLinkScope,
   companyId: string,
   query: CompanyLinksViewQuery,
-  filterReadableCompanies?: (companies: CustomerEntity[]) => Promise<CustomerEntity[]>,
+  filterReadableCompanies?: (companies: RelatedCompanyRef[]) => Promise<RelatedCompanyRef[]>,
 ): Promise<CompanyLinksView> {
   const links: CustomerCompanyLink[] = []
-  const relatedById = new Map<string, CustomerEntity>()
+  const relatedById = new Map<string, RelatedCompanyRef>()
   let lastId: string | null = null
   for (;;) {
     const batch: CustomerCompanyLink[] = await findWithDecryption(
@@ -486,7 +488,7 @@ export async function loadCompanyLinksView(
       const relatedIds = batch.map((link) =>
         link.sourceCompanyEntityId === companyId ? link.targetCompanyEntityId : link.sourceCompanyEntityId,
       )
-      const related = await findWithDecryption(
+      const related: RelatedCompanyRef[] = await findWithDecryption(
         em,
         CustomerEntity,
         {
@@ -496,7 +498,7 @@ export async function loadCompanyLinksView(
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
         },
-        undefined,
+        { fields: ['id', 'displayName', 'tenantId', 'organizationId'] },
         scope,
       )
       const readable = filterReadableCompanies ? await filterReadableCompanies(related) : related

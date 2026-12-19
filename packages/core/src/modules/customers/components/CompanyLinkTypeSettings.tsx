@@ -49,9 +49,16 @@ const PAGE_SIZE = 50
 const DEFAULT_SORTING: SortingState = [{ id: 'name', desc: false }]
 const DUPLICATE_NAME_CODE = 'company_link_type_duplicate_name'
 
-function compareTypes(left: CompanyLinkTypeOption, right: CompanyLinkTypeOption, columnId: string): number {
+function compareTypes(
+  left: CompanyLinkTypeOption,
+  right: CompanyLinkTypeOption,
+  columnId: string,
+  dependencyLabels: Record<CompanyLinkDependencyType, string>,
+): number {
   if (columnId === 'usageCount') return left.usageCount - right.usageCount
-  if (columnId === 'dependencyType') return left.dependencyType.localeCompare(right.dependencyType)
+  if (columnId === 'dependencyType') {
+    return dependencyLabels[left.dependencyType].localeCompare(dependencyLabels[right.dependencyType], undefined, { sensitivity: 'base' })
+  }
   return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' })
 }
 
@@ -264,6 +271,14 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     }
   }
 
+  const dependencyLabels = React.useMemo<Record<CompanyLinkDependencyType, string>>(
+    () => ({
+      parent_child: t('customers.companyLinkTypes.dependency.parentChild', 'Parent → child'),
+      equal: t('customers.companyLinkTypes.dependency.equal', 'Equal'),
+    }),
+    [t],
+  )
+
   const visibleTypes = React.useMemo(() => {
     const term = search.trim().toLowerCase()
     const matching = term
@@ -275,9 +290,9 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     if (!sort) return matching
     const direction = sort.desc ? -1 : 1
     return [...matching].sort(
-      (left, right) => direction * compareTypes(left, right, sort.id) || left.name.localeCompare(right.name),
+      (left, right) => direction * compareTypes(left, right, sort.id, dependencyLabels) || left.name.localeCompare(right.name),
     )
-  }, [search, sorting, types])
+  }, [dependencyLabels, search, sorting, types])
 
   const totalPages = Math.max(1, Math.ceil(visibleTypes.length / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
@@ -287,13 +302,6 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
   )
 
   const title = t('customers.companyLinkTypes.title', 'Company relationship types')
-  const dependencyLabels = React.useMemo<Record<CompanyLinkDependencyType, string>>(
-    () => ({
-      parent_child: t('customers.companyLinkTypes.dependency.parentChild', 'Parent → child'),
-      equal: t('customers.companyLinkTypes.dependency.equal', 'Equal'),
-    }),
-    [t],
-  )
 
   const columns = React.useMemo<ColumnDef<CompanyLinkTypeOption>[]>(
     () => [

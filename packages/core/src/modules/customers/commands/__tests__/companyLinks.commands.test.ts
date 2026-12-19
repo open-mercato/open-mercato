@@ -635,6 +635,31 @@ describe('customers.company_links.delete', () => {
     expect(error).toMatchObject({ status: 409, body: { code: 'company_link_replay_conflict' } })
   })
 
+  it('locks the companies before the relationship row when restoring, as a company delete does', async () => {
+    const store = makeStore()
+    const link = addLink(store, addType(store, 'equal'), COMPANY_A, COMPANY_B)
+    const ctx = makeCtx(store)
+    const lockedEntities = () => {
+      const em = ctx.container.resolve('em') as { findOne: jest.Mock }
+      return em.findOne.mock.calls
+        .filter((call) => (call[2] as { lockMode?: unknown } | undefined)?.lockMode !== undefined)
+        .map((call) => call[0])
+        .filter((ctor) => ctor === CustomerEntity || ctor === CustomerCompanyLink)
+    }
+    const removed = await runWithLog(deleteLink, { id: link.id }, ctx)
+    ;(ctx.container.resolve('em') as { findOne: jest.Mock }).findOne.mockClear()
+    await deleteLink.undo!({ logEntry: removed.logEntry, ctx } as never)
+    expect(link.deletedAt).toBeNull()
+    expect(lockedEntities().slice(0, 3)).toEqual([CustomerEntity, CustomerEntity, CustomerCompanyLink])
+
+    const created = await runWithLog(createLink, { ...scope, linkTypeId: link.linkTypeId as string, sourceCompanyId: COMPANY_A, targetCompanyId: COMPANY_C }, ctx)
+    await createLink.undo!({ logEntry: created.logEntry, ctx } as never)
+    ;(ctx.container.resolve('em') as { findOne: jest.Mock }).findOne.mockClear()
+    await createLink.redo!({ logEntry: created.logEntry, ctx } as never)
+    expect(store.links.get(created.result.linkId)!.deletedAt).toBeNull()
+    expect(lockedEntities().slice(0, 3)).toEqual([CustomerEntity, CustomerEntity, CustomerCompanyLink])
+  })
+
   it('answers relationship-not-found when the deleted row was purged before the undo', async () => {
     const store = makeStore()
     const link = addLink(store, addType(store, 'equal'), COMPANY_A, COMPANY_B)

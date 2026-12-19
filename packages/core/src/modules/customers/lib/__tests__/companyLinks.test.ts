@@ -434,6 +434,9 @@ describe('loadCompanyLinksView', () => {
       types: [partner],
     })
     const view = await loadCompanyLinksView(em, SCOPE, VIEWED_ID, defaultQuery)
+    const companyCalls = mockFindWithDecryption.mock.calls.filter((call) => call[1] === CustomerEntity)
+    expect(companyCalls).toHaveLength(1)
+    expect(companyCalls[0][3]).toEqual({ fields: ['id', 'displayName', 'tenantId', 'organizationId'] })
     expect(view).toEqual({
       items: [
         {

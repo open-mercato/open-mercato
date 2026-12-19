@@ -191,7 +191,7 @@ Feature `customers.companies.view`. This is a read-only route modelled on `api/c
   total, page, pageSize, totalPages }
 ```
 
-Related company names are loaded with `findWithDecryption`. `display_name` is encrypted (`encryption.ts`), so `search` and the name sort can't run in SQL. Unlike the People tab's single unbounded read, this route reads the **complete** candidate set in bounded keyset batches, so no saved relationship is silently dropped from search, the type filter, `total` or pagination:
+Related company names are loaded with `findWithDecryption`, selecting only the id and `display_name` so no other encrypted column is decrypted. `display_name` is encrypted (`encryption.ts`), so `search` and the name sort can't run in SQL. Unlike the People tab's single unbounded read, this route reads the **complete** candidate set in bounded keyset batches, so no saved relationship is silently dropped from search, the type filter, `total` or pagination:
 
 - `linkTypeId` and the tenant/organization scope are applied in the SQL `WHERE` clause.
 - Record access applies as on the sibling company routes: the viewed company must pass `resolveRouteRecordReadGuard(...).canRead(customers:customer_entity, id)` (else 404), and each batch's related companies go through `filterRows`, so relationships to unreadable companies are dropped before search, `total` and pagination.
@@ -206,7 +206,7 @@ Completeness is bounded rather than assumed: writes cap each company at `MAX_COM
 These run inside `withAtomicFlush(em, …, { transaction: true })` in the create, update, undo-of-update and undo-of-delete commands:
 
 1. Lock the involved type rows with `PESSIMISTIC_WRITE` (`SELECT … FOR UPDATE`): the one type on create/undo-of-delete; the old and the new type on update/undo-of-update, always in ascending id order to avoid deadlocks. This serializes all writes for one type, so two concurrent inserts can't together form a cycle. The type's `dependency_type` is read **after** the lock is taken.
-2. Lock both company `customer_entities` rows with `PESSIMISTIC_WRITE`, in ascending id order. `deleteCompanyCommand` takes the same lock (issue #7613), so a relationship insert and a company delete serialize instead of racing into an FK violation.
+2. Lock both company `customer_entities` rows with `PESSIMISTIC_WRITE`, in ascending id order. `deleteCompanyCommand` takes the same lock (issue #7613), so a relationship insert and a company delete serialize instead of racing into an FK violation. The paths that restore a removed row (undo of a delete, redo of a create) take the company locks before the relationship row, in the order a company delete uses when it purges that company's removed rows.
 3. Check both companies (`kind = 'company'`, not deleted, same tenant and organization) and the type (not deleted).
 4. Check self-relation, duplicate and single parent (these mirror the DB indexes and produce friendly errors).
 5. **Cycle check** (`parent_child` only): use a recursive CTE to walk *up* from the proposed parent over active rows of the same type. If the proposed child appears among the ancestors, reject. The single-parent rule means the walk is a simple chain, bounded by the depth of the hierarchy. Add a guard limit (e.g. 1000 hops) that fails closed.
@@ -333,7 +333,7 @@ Both surfaces live inside **existing client roots**: the settings page at `/back
 
 ### Phase 2 — Relationships backend
 1. Add `CustomerCompanyLink` with the check constraint and partial unique indexes, migration and snapshot.
-2. Add `lib/companyLinks.ts`: canonical ordering, orientation (`role`/`label`), the `MAX_COMPANY_LINKS` constant and the invariant checks, including the recursive-CTE cycle check and the cardinality cap, all under the type-row and company-row locks. **Test:** unit tests for each invariant, for the cap (including a concurrent-insert race) and for orientation.
+2. Add `lib/companyLinks.ts`: canonical ordering, orientation (`role`/`label`), the `MAX_COMPANY_LINKS` constant and the invariant checks, including the recursive-CTE cycle check and the cardinality cap, all under the type-row and company-row locks. **Test:** unit tests for each invariant, for the cap (including a concurrent-insert race) and for orientation; `lib/__tests__/companyLinks.pg.test.ts` runs the cycle query, the unique indexes, the check constraints and the migration against PostgreSQL as part of `test:pg-integration`.
 3. Add `commands/companyLinks.ts` (create/update/delete with undo; update and both undos re-validate; type change recomputes `dependency_type` and the pair order; DB unique violations map to translated 409s) and events with `clientBroadcast` and both company ids in the payload. Wire the real usage count into the type commands and `afterList`. **Test:** command unit tests, including a type change from `equal` to `parent_child` and back, and a cap-rejecting create and undo.
 4. Add `api/company-links/route.ts` (writes plus generic GET) and `api/companies/[id]/links/route.ts` (oriented read with the keyset-batched complete-set fetch). **Test:** route unit tests, including a candidate set larger than one read batch.
 5. Extend `deleteCompanyCommand` with the relationships blocker and the cleanup of soft-deleted rows. **Test:** extend the existing company-delete tests.
@@ -393,8 +393,7 @@ Known gaps (deliberately not done in this iteration):
 - `CompanyLinksSection` and `CompanyLinkTypeSettings` are about 500 LOC each, above the 300-LOC guidance; neither aborts in-flight loads on unmount (late answers are ignored);
 - the settings table searches, sorts and paginates the loaded types in the browser (types are few per organization);
 - while a search or type filter is active, the tab count follows only this tab's own add and remove; other changes show once the filter is cleared;
-- existing organizations get the "Partner" type only after an administrator runs the upgrade action `customers.seed-company-link-types` there (it needs the optional `upgrade_actions` module); until then the tab points to the settings;
-- undo of a relationship delete and redo of a relationship create lock the relationship row before the company rows, so a concurrent company delete can deadlock (`40P01` → 500, no data damage).
+- existing organizations get the "Partner" type only after an administrator runs the upgrade action `customers.seed-company-link-types` there (it needs the optional `upgrade_actions` module); until then the tab points to the settings.
 
 Repo surfaces touched outside the module: the shared table inventory (`packages/shared/src/lib/db/tableInventory.generated.ts`) lists both new tables as `deferred`, and the CLI module-facts fixture counts 30 customers entities and 60 events. Inside the module, `privacy.ts` exempts both tables and `data-exit.ts` declares them for GDPR return.
 

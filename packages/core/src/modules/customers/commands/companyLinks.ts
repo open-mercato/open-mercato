@@ -340,6 +340,7 @@ const createCompanyLinkCommand: CommandHandler<CompanyLinkCreateInput, CompanyLi
     let restored: CustomerCompanyLink | null = null
     await runLinkWrite(em, 'customers.company_links.create.redo', async () => {
       const types = await lockCompanyLinkTypes(em, scope, [snapshot.linkTypeId])
+      await lockCompanyRows(em, scope, [snapshot.sourceCompanyEntityId, snapshot.targetCompanyEntityId])
       const existing = await lockLinkRow(em, scope, snapshot.id)
       if (existing && !existing.deletedAt) {
         restored = existing
@@ -495,9 +496,9 @@ const deleteCompanyLinkCommand: CommandHandler<CompanyLinkDeleteInput, CompanyLi
     let restored: CustomerCompanyLink | null = null
     await runLinkWrite(em, 'customers.company_links.delete.undo', async () => {
       const types = await lockCompanyLinkTypes(em, scope, [before.linkTypeId])
+      const companies = await lockCompanyRows(em, scope, [before.sourceCompanyEntityId, before.targetCompanyEntityId])
       const row = await lockLinkRow(em, scope, before.id)
       if (!row) {
-        const companies = await lockCompanyRows(em, scope, [before.sourceCompanyEntityId, before.targetCompanyEntityId])
         const companyGone = !companies.has(before.sourceCompanyEntityId) || !companies.has(before.targetCompanyEntityId)
         throw await companyLinkError(companyGone ? 'company_link_company_not_found' : 'company_link_not_found')
       }

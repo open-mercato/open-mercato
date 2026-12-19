@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import type { Migration } from '@mikro-orm/migrations'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Pool } from 'pg'
+import type { StartedTestContainer } from 'testcontainers'
 import {
   countActiveLinksByType,
   mapCompanyLinkWriteError,
@@ -16,8 +17,8 @@ import {
 import type { CustomerCompanyLinkDependencyType } from '../../data/entities'
 import { Migration20261202190419_customers } from '../../migrations/Migration20261202190419_customers'
 
-const databaseUrl = process.env.OM_CUSTOMERS_LINKS_PG_URL ?? process.env.OM_CUSTOMERS_HIERARCHY_PG_URL
-const postgres = databaseUrl ? describe : describe.skip
+const externalDatabaseUrl = process.env.OM_CUSTOMERS_LINKS_PG_URL
+const postgres = externalDatabaseUrl || process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 function toPositionalSql(sql: string): string {
   let index = 0
@@ -41,6 +42,19 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
   const scope = { tenantId, organizationId }
   let pool: Pool
   let em: EntityManager
+  let container: StartedTestContainer | undefined
+
+  async function resolveDatabaseUrl(): Promise<string> {
+    if (externalDatabaseUrl) return externalDatabaseUrl
+    const { GenericContainer, Wait } = await import('testcontainers')
+    container = await new GenericContainer('postgres:16-alpine')
+      .withTmpFs({ '/var/lib/postgresql/data': 'rw' })
+      .withEnvironment({ POSTGRES_DB: 'company_links', POSTGRES_USER: 'company_links', POSTGRES_PASSWORD: 'fixture' })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+      .start()
+    return `postgres://company_links:fixture@${container.getHost()}:${container.getMappedPort(5432)}/company_links`
+  }
 
   async function runMigration(direction: 'up' | 'down') {
     const statements: string[] = []
@@ -86,6 +100,7 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
   }
 
   beforeAll(async () => {
+    const databaseUrl = await resolveDatabaseUrl()
     const admin = new Pool({ connectionString: databaseUrl })
     await admin.query(`create schema ${schema}`)
     await admin.end()
@@ -97,12 +112,13 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
     em = {
       execute: async (sql: string, params: unknown[]) => (await pool.query(toPositionalSql(sql), params)).rows,
     } as unknown as EntityManager
-  })
+  }, 120_000)
 
   afterAll(async () => {
     await pool?.query(`drop schema if exists ${schema} cascade`)
     await pool?.end()
-  })
+    await container?.stop()
+  }, 30_000)
 
   describe('wouldCreateCompanyLinkCycle', () => {
     it('detects a link that would close a chain of the same type', async () => {
