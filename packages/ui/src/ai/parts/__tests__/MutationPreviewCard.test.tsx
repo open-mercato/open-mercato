@@ -38,6 +38,8 @@ const dict = {
   'ai_assistant.chat.mutation_cards.confirmation.toolFeaturesDeniedTitle': 'Permission required',
   'ai_assistant.chat.mutation_cards.confirmation.staleVersionTitle': 'Re-propose required',
   'ai_assistant.chat.mutation_cards.confirmation.staleVersionBody': 'One or more records changed since this preview was generated.',
+  'ai_assistant.chat.mutation_cards.confirmation.invalidStatusTitle': 'Action already resolved',
+  'ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody': 'This action has already been confirmed, cancelled, or executed.',
   'ai_assistant.chat.mutation_cards.confirmation.errorTitle': 'Confirm failed',
 }
 
@@ -534,5 +536,73 @@ describe('MutationPreviewCard', () => {
       retry.resolve({ ok: true, data: { ok: true, pendingAction: makeAction({ status: 'confirmed' }) } })
     })
     expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+  })
+
+  it('preserves and displays the localized lost-claim message from confirm across follow-up expired polling', async () => {
+    const localizedMessage = 'Ta akcja została już potwierdzona, anulowana lub wykonana.'
+    const pendingAction = makeAction({ status: 'pending' })
+    const expiredWithoutResult = makeAction({ status: 'expired', executionResult: null })
+    const refresh = jest.fn().mockImplementation(async () => {
+      jest.mocked(useAiPendingActionPolling).mockReturnValue({
+        action: expiredWithoutResult,
+        status: 'expired',
+        isPolling: false,
+        error: null,
+        unavailable: false,
+        refresh,
+      })
+      return expiredWithoutResult
+    })
+    jest.mocked(useAiPendingActionPolling).mockReturnValue({
+      action: pendingAction,
+      status: 'pending',
+      isPolling: true,
+      error: null,
+      unavailable: false,
+      refresh,
+    })
+    jest.mocked(confirmPendingAction).mockResolvedValueOnce({
+      ok: true,
+      data: {
+        ok: false,
+        pendingAction: expiredWithoutResult,
+        mutationResult: { error: { code: 'invalid_status', message: localizedMessage } },
+      },
+    })
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-ai-mutation-result="already-resolved"]')).not.toBeNull()
+    })
+    expect(screen.getByText('Action already resolved')).toBeInTheDocument()
+    expect(screen.getByText(localizedMessage)).toBeInTheDocument()
+    expect(document.querySelector('[data-ai-mutation-result-fix]')).toBeNull()
+  })
+
+  it('flips immediately to the winning pendingAction when preview cancel loses with 409 invalid_status', async () => {
+    installPollingMock(makeAction({ status: 'pending' }))
+    jest.mocked(cancelPendingAction).mockResolvedValueOnce({
+      ok: false,
+      error: {
+        status: 409,
+        code: 'invalid_status',
+        message: 'Pending action is in status "confirmed"; expected "pending".',
+        extra: { pendingAction: makeAction({ status: 'confirmed' }) },
+      },
+    })
+
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-1" />,
+      { dict },
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-ai-mutation-result="success"]')).not.toBeNull()
+    })
+    expect(screen.queryByText(/Illegal AiPendingAction/)).toBeNull()
   })
 })

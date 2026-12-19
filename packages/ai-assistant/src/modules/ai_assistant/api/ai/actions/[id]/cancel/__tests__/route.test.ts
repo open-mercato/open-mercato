@@ -33,6 +33,7 @@ jest.mock('../../../../../../data/repositories/AiPendingActionRepository', () =>
 })
 
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
+import { AiPendingActionStateError } from '../../../../../../lib/pending-action-types'
 import { POST } from '../route'
 
 const PENDING_ACTION_ID = '3b7e1f2a-6c4d-4a9e-8f1b-2c3d4e5f6a7b'
@@ -362,5 +363,74 @@ describe('POST /api/ai/actions/:id/cancel route (Step 5.9)', () => {
     expect(response.status).toBe(500)
     const body = await response.json()
     expect(body.code).toBe('cancel_internal_error')
+  })
+
+  it.each(['confirmed', 'executing', 'failed'] as const)(
+    '409 invalid_status without leaking state-machine text when cancel loses race to %s',
+    async (winningStatus) => {
+      repoGetByIdMock
+        .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+        .mockResolvedValueOnce(makeRow({ status: winningStatus }))
+        .mockResolvedValueOnce(makeRow({ status: winningStatus }))
+      repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError(winningStatus, 'cancelled'))
+
+      const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+      expect(response.status).toBe(409)
+      const body = await response.json()
+      expect(body.code).toBe('invalid_status')
+      expect(body.error).toBe(`Pending action is in status "${winningStatus}"; expected "pending".`)
+      expect(body.error).not.toContain('Illegal AiPendingAction')
+      expect(body.pendingAction.status).toBe(winningStatus)
+      expect(emitEventMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it('200 cancelled without re-emitting when another cancel wins the race', async () => {
+    const cancelledRow = makeRow({
+      status: 'cancelled',
+      executionResult: { error: { code: 'cancelled_by_user', message: '' } },
+    })
+    repoGetByIdMock
+      .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+      .mockResolvedValueOnce(cancelledRow)
+    repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('cancelled', 'cancelled'))
+
+    const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.ok).toBe(true)
+    expect(body.pendingAction.status).toBe('cancelled')
+    expect(emitEventMock).not.toHaveBeenCalled()
+  })
+
+  it('409 expired without re-emitting when expiry wins the race', async () => {
+    const expiredRow = makeRow({ status: 'expired' })
+    repoGetByIdMock
+      .mockResolvedValueOnce(makeRow({ status: 'pending' }))
+      .mockResolvedValueOnce(expiredRow)
+    repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('expired', 'cancelled'))
+
+    const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(409)
+    const body = await response.json()
+    expect(body.code).toBe('expired')
+    expect(body.pendingAction.status).toBe('expired')
+    expect(emitEventMock).not.toHaveBeenCalled()
+  })
+
+  it('200 cancelled when an expired-row cancel loses to a concurrent cancel', async () => {
+    const expiredSnapshot = makeRow({ expiresAt: new Date('2020-01-01T00:00:00.000Z') })
+    const cancelledRow = makeRow({ status: 'cancelled' })
+    repoGetByIdMock
+      .mockResolvedValueOnce(expiredSnapshot)
+      .mockResolvedValueOnce(cancelledRow)
+    repoSetStatusMock.mockRejectedValueOnce(new AiPendingActionStateError('cancelled', 'expired'))
+
+    const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.ok).toBe(true)
+    expect(body.pendingAction.status).toBe('cancelled')
+    expect(emitEventMock).not.toHaveBeenCalled()
   })
 })
