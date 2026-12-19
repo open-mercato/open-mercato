@@ -1,0 +1,30 @@
+{
+  "id": "2026-12-19-staff-activity-author-reassignment",
+  "title": "Staff activity/comment update lets non-privileged callers rewrite authorUserId",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/staff-activity-author-reassignment",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T00:38:39.845Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/core && npx jest src/modules/staff/commands/__tests__/activities-comments.author-attribution.test.ts",
+    "red": {
+      "state": "2fbdc9d23329",
+      "code": 1,
+      "at": "2026-12-19T00:38:19.314Z"
+    }
+  }
+}
