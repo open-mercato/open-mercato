@@ -24,20 +24,29 @@ it('subtracts recorded refunds exactly', async () => {
   })
 })
 
-it('leaves the refundable balance unknown after a newer provider refund or unresolved refund', async () => {
+it.each([
+  ['before', '2026-12-19T05:00:00Z'],
+  ['after', '2026-12-19T06:00:00Z'],
+])('keeps the balance unknown when a provider refund arrives %s a local refund', async (_order, receivedAt) => {
   const afterProviderRefund = {
     ...transaction,
     webhookLog: [{
       eventType: 'charge.refunded',
-      receivedAt: '2026-12-19T06:00:00Z',
+      receivedAt,
       idempotencyKey: 'refund-event',
       unifiedStatus: 'partially_refunded',
       processed: true,
     }],
   }
-  for (const [record, readOptions] of [[afterProviderRefund, options], [transaction, { ...options, hasOutstandingRefund: true }]] as const) {
-    expect(await readTransactionMoney(container, record, [completedRefund], readOptions)).toMatchObject({ refundable: null })
-  }
+  expect(await readTransactionMoney(container, afterProviderRefund, [completedRefund], options)).toMatchObject({
+    captured: { amount: '40.64', currencyCode: 'USD' },
+    refundable: null,
+  })
+})
+
+it('leaves the balance unknown while a refund is outstanding', async () => {
+  const pending = { ...options, hasOutstandingRefund: true }
+  expect(await readTransactionMoney(container, transaction, [completedRefund], pending)).toMatchObject({ refundable: null })
 })
 
 it('does not present an unknown partial capture or an outstanding capture as settled money', async () => {

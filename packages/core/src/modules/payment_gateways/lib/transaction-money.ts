@@ -43,11 +43,9 @@ export async function readTransactionMoney(
 
   const refunds = completedOperations.filter((operation) => operation.operationType === 'refund')
   const latestRefundAt = refunds[0]?.updatedAt
-  const providerRefundNotReconciled = readWebhookLog(transaction.webhookLog).some((entry) => {
-    if (entry.unifiedStatus !== 'refunded' && entry.unifiedStatus !== 'partially_refunded') return false
-    const receivedAt = Date.parse(entry.receivedAt)
-    return !latestRefundAt || !Number.isFinite(receivedAt) || receivedAt >= latestRefundAt.getTime()
-  })
+  const providerRefundNotReconciled = readWebhookLog(transaction.webhookLog).some(
+    (entry) => entry.unifiedStatus === 'refunded' || entry.unifiedStatus === 'partially_refunded',
+  )
   const missingRefundHistory = transaction.unifiedStatus === 'partially_refunded'
     && (!latestRefundAt || (transaction.lastPolledAt != null && transaction.lastPolledAt >= latestRefundAt))
   if (
