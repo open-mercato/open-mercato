@@ -76,7 +76,7 @@ test.describe('TC-CAL-8878: Calendar week-view compact blocks, overflow names, n
         await block.scrollIntoViewIfNeeded();
         const metrics = await block.evaluate((button, text) => {
           const spans = Array.from(button.querySelectorAll('span'));
-          const titleSpan = spans.find((span) => span.textContent?.trim() === text);
+          const titleSpan = spans.find((span) => span.children.length === 0 && span.textContent?.trim() === text);
           if (!titleSpan) return null;
           const style = window.getComputedStyle(titleSpan);
           return {
@@ -188,25 +188,26 @@ test.describe('TC-CAL-8878: Calendar week-view compact blocks, overflow names, n
       // At 900 px the EN overflow header never truncates mid-word.
       await page.setViewportSize({ width: 900, height: 800 });
       await expect(thuOverflow).toBeVisible();
-      const enHeader = await thuOverflow.evaluate((button) => {
-        const span = button.querySelector('span');
-        if (!span) return null;
-        return {
-          text: span.textContent?.trim() ?? '',
-          scrollWidth: span.scrollWidth,
-          clientWidth: span.clientWidth,
-        };
-      });
-      expect(enHeader).not.toBeNull();
-      expect(enHeader!.text).toMatch(/^(\+4 more|\+4)$/);
-      expect(enHeader!.scrollWidth).toBeLessThanOrEqual(enHeader!.clientWidth + 1);
+      await expect.poll(async () => {
+        const info = await thuOverflow.evaluate((button) => {
+          const span = button.querySelector('span');
+          if (!span) return null;
+          return {
+            text: span.textContent?.trim() ?? '',
+            scrollWidth: span.scrollWidth,
+            clientWidth: span.clientWidth,
+          };
+        });
+        return Boolean(info && /^(\+4 more|\+4)$/.test(info.text) && info.scrollWidth <= info.clientWidth + 1);
+      }, { message: 'EN overflow header should fit without mid-word truncation at 900 px' }).toBe(true);
 
       // Switch to Polish locale and verify F4, F6 at 900 px, and F7 plural badge ("3 konflikty").
       const origin = new URL(page.url()).origin;
       await page.context().addCookies([{ name: 'locale', value: 'pl', url: origin }]);
       await page.goto('/backend/calendar');
-      await waitForCalendarLoaded(page);
       const plSearch = page.locator('[data-calendar-search]');
+      await expect(plSearch).toBeVisible();
+      await expect(page.getByText('Wczytywanie kalendarza…')).toBeHidden();
       await plSearch.fill(String(stamp));
       await plSearch.blur();
 
@@ -215,18 +216,18 @@ test.describe('TC-CAL-8878: Calendar week-view compact blocks, overflow names, n
       await expect(thuPl).toHaveCount(1);
       await expect(friPl).toHaveCount(1);
 
-      const plHeader = await thuPl.evaluate((button) => {
-        const span = button.querySelector('span');
-        if (!span) return null;
-        return {
-          text: span.textContent?.trim() ?? '',
-          scrollWidth: span.scrollWidth,
-          clientWidth: span.clientWidth,
-        };
-      });
-      expect(plHeader).not.toBeNull();
-      expect(plHeader!.text).toMatch(/^(\+4 więcej|\+4)$/);
-      expect(plHeader!.scrollWidth).toBeLessThanOrEqual(plHeader!.clientWidth + 1);
+      await expect.poll(async () => {
+        const info = await thuPl.evaluate((button) => {
+          const span = button.querySelector('span');
+          if (!span) return null;
+          return {
+            text: span.textContent?.trim() ?? '',
+            scrollWidth: span.scrollWidth,
+            clientWidth: span.clientWidth,
+          };
+        });
+        return Boolean(info && /^(\+4 więcej|\+4)$/.test(info.text) && info.scrollWidth <= info.clientWidth + 1);
+      }, { message: 'PL overflow header should fit without mid-word truncation at 900 px' }).toBe(true);
 
       await expect(page.getByText('3 konflikty')).toBeVisible();
       await expect(page.getByText('3 konfliktów')).toHaveCount(0);
