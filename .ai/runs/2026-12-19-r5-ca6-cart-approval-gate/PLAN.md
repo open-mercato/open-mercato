@@ -19,7 +19,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec rev 10.18: optional customer_groups peer, gate under the lock (docs prerequisites) | inline | done | 2ef91f3a0b |
-| 1 | 1.2 | `lib/approvalGate.ts`: structural readers, exact-decimal formula, child-scope terms, factory-only approval read | inline | todo | — |
+| 1 | 1.2 | `lib/approvalGate.ts`: structural readers, exact-decimal formula, child-scope terms, factory-only approval read | inline | done | d13a822be7 |
 | 1 | 1.3 | Totals phase recomputes `requiresApproval` on the caller's em (`reprice.ts`, `cart.ts`, `lines.ts`) | inline | todo | — |
 | 1 | 1.4 | `cart.lock` gate in the locked step: refusal after the re-price commits | inline | todo | — |
 | 1 | 1.5 | `customer_groups` in `optionalRequires`, capability label, dependency-guard cases | inline | todo | — |
