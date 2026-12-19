@@ -1,13 +1,7 @@
-import { NextRequest } from 'next/server'
-import * as dispatcher from '@open-mercato/core/api/dispatcher'
-import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
-import { getApiRouteManifests, registerApiRouteManifests } from '@open-mercato/shared/modules/registry'
-import { bootstrap } from '@/bootstrap-api'
-import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
-import * as route from '@/app/api/[...slug]/route'
-
 jest.mock('@/bootstrap-api', () => ({
   bootstrap: jest.fn(() => {
+    const { setGlobalEventBus } = jest.requireActual('@open-mercato/shared/modules/events')
+    const { registerApiRouteManifests } = jest.requireActual('@open-mercato/shared/modules/registry')
     setGlobalEventBus({ emit: async () => {} })
     registerApiRouteManifests([])
   }),
@@ -24,7 +18,14 @@ jest.mock('@/.mercato/generated/api-route-shards.generated', () => ({
       metadata: { GET: { requireAuth: true } },
     })),
   }],
-}))
+}), { virtual: true })
+
+import { NextRequest } from 'next/server'
+import * as dispatcher from '@open-mercato/core/api/dispatcher'
+import { getApiRouteManifests } from '@open-mercato/shared/modules/registry'
+import { bootstrap } from '@/bootstrap-api'
+import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
+import * as route from '@/app/api/[...slug]/route'
 
 it('re-exports the core helpers and the same unreadable-tenant sentinel', () => {
   expect(route.checkAuthorization).toBe(dispatcher.checkAuthorization)
