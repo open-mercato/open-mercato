@@ -16,7 +16,7 @@ import { stackPropsSchema } from '@open-mercato/ui/blocks/contracts/stack'
 import { timelinePropsSchema } from '@open-mercato/ui/blocks/contracts/timeline'
 import { wizardPropsSchema } from '@open-mercato/ui/blocks/contracts/wizard'
 import { EditableKeyValueExample, KanbanBoardExample, KanbanFixtureExample, WizardFixtureExample, WizardNavigationExample } from '../demos/block-interactions'
-import { localizeBlockPreview, useLocalizeBlockExample } from '../demos/localize-block-example'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 import type { GalleryEntry } from '../types'
 import { listToolbarEntry } from './blocks-list-toolbar'
 import { bulkActionBarEntry } from './blocks-bulk-action-bar'
@@ -1156,7 +1156,4 @@ const wizardEntry: GalleryEntry = {
   ],
 }
 
-export const entries: GalleryEntry[] = [stackEntry, entityHeaderEntry, keyValueEntry, timelineEntry, kanbanEntry, wizardEntry, bulkActionBarEntry, formSaveBarEntry, decisionPanelEntry, listToolbarEntry, statStripEntry, sectionEntry, recordListEntry, commentThreadEntry, stagePathEntry].map(entry => ({
-  ...entry,
-  variants: entry.variants.map(variant => ({ ...variant, render: localizeBlockPreview(variant.render) })),
-}))
+export const entries: GalleryEntry[] = [stackEntry, entityHeaderEntry, keyValueEntry, timelineEntry, kanbanEntry, wizardEntry, bulkActionBarEntry, formSaveBarEntry, decisionPanelEntry, listToolbarEntry, statStripEntry, sectionEntry, recordListEntry, commentThreadEntry, stagePathEntry]
