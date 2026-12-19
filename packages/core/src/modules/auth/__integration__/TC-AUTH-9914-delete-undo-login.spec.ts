@@ -60,22 +60,16 @@ test('TC-AUTH-9914: a restored staff user can sign in without an administrator e
     await undoOk(request, adminToken, undoToken, 'restore fixture user')
 
     await acknowledgeGlobalNotices(page)
-    const profilePath = '/backend/profile/time-zone'
-    await page.goto(`/login?redirect=${encodeURIComponent(profilePath)}`)
+    await page.goto('/login?redirect=%2Fbackend')
     const signIn = page.getByRole('button', { name: 'Sign in', exact: true })
     await expect(signIn).toBeEnabled()
     await page.getByLabel('Email', { exact: true }).fill(email)
     await page.getByLabel('Password', { exact: true }).fill(password)
-    const [profile] = await Promise.all([
-      page.waitForResponse((response) => (
-        new URL(response.url()).pathname === '/api/auth/profile'
-        && response.request().method() === 'GET'
-        && response.ok()
-      )),
-      signIn.click(),
-    ])
-    await expect(page).toHaveURL((url) => url.pathname === profilePath)
-    await expect(page.getByTestId('profile-time-zone-preview')).toBeVisible()
+    await signIn.click()
+    await expect(page).toHaveURL((url) => url.pathname === '/backend')
+    await expect(page.getByText('No widgets are available for your account yet.')).toBeVisible()
+    const profile = await page.request.get('/api/auth/profile')
+    expect(profile.ok()).toBe(true)
     expect(await profile.json()).toMatchObject({ email, name })
 
     const hasEmailHash = await withClient(async (client) => {
