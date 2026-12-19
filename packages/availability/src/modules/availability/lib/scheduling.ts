@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import { AVAILABILITY_EXPIRE_RESERVATIONS_QUEUE, AVAILABILITY_RECONCILE_RESERVATIONS_QUEUE } from './queues'
 
 /**
@@ -48,10 +48,7 @@ export const AVAILABILITY_SWEEP_SCHEDULES: readonly AvailabilitySweepSchedule[] 
   },
 ]
 
-export function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
+export { stableScheduleUuid }
 
 export function availabilityScheduleId(key: AvailabilitySweepScheduleKey, tenantId: string): string {
   return stableScheduleUuid(`availability:${key}:${tenantId}`)

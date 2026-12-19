@@ -1,5 +1,6 @@
 import { asValue, createContainer } from 'awilix'
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
+import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { zodToJsonSchema } from '@open-mercato/shared/lib/openapi'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
@@ -89,6 +90,32 @@ describe('company relationship types on lists and exports', () => {
       expect(body.items).toMatchObject([
         { id: companyId, parent_company_id: null, relationship_type: ['partner', 'supplier'] },
       ])
+    }
+  })
+
+  it('combines relationship type and health rewrites inside the same group', async () => {
+    const environment = jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'no' })
+    try {
+      const tree = makeRuleTree(filter)
+      tree.root.combinator = 'or'
+      tree.root.children.push(...makeRuleTree({ field: 'relationship_health', operator: 'is', value: 'healthy' }).root.children)
+      rewrite.mockImplementationOnce(async (input) => {
+        const result = makeRuleTree({ field: 'id', operator: 'is_any_of', value: [companyId] })
+        result.root.combinator = input.root.combinator
+        result.root.children.push(input.root.children[1])
+        return result
+      })
+      mockQuery.mockResolvedValueOnce({ items: [], total: 0 })
+      const response = await getCompanies(serializeTree(tree))
+      expect(response.status).toBe(200)
+      expect(mockQuery.mock.calls[0][1].filters).toEqual({
+        $and: [
+          { kind: { $eq: 'company' } },
+          { $or: [{ id: { $in: [companyId] } }, { relationship_health_hash: { $in: lookupHashCandidates('healthy') } }] },
+        ],
+      })
+    } finally {
+      environment.restore()
     }
   })
 
