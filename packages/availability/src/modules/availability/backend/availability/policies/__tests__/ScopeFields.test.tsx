@@ -8,9 +8,14 @@ import enDict from '../../../../i18n/en.json'
 import { ScopeFields, type PolicyScope } from '../ScopeFields'
 
 const apiCallMock = jest.fn()
+const useModuleEnabledMock = jest.fn<boolean | null, [string]>(() => true)
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
+}))
+
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: (moduleId: string) => useModuleEnabledMock(moduleId),
 }))
 
 const PRODUCT_ID = '11111111-1111-4111-8111-111111111111'
@@ -29,6 +34,8 @@ function ControlledScopeFields({ initial = { productId: '', variantId: '', store
 describe('ScopeFields (#12079)', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
+    useModuleEnabledMock.mockReset()
+    useModuleEnabledMock.mockReturnValue(true)
   })
 
   it('searches products by name/SKU, selects the product UUID, and clears stale variantId', async () => {
@@ -123,5 +130,36 @@ describe('ScopeFields (#12079)', () => {
       const stateAfter = JSON.parse(screen.getByTestId('scope-state').textContent || '{}') as PolicyScope
       expect(stateAfter.productId).toBe(PRODUCT_ID)
     })
+  })
+
+  it('degrades to plain UUID inputs without /api/catalog/* requests when catalog module is disabled', () => {
+    useModuleEnabledMock.mockImplementation((moduleId) => (moduleId === 'catalog' ? false : true))
+
+    renderWithProviders(
+      <ControlledScopeFields initial={{ productId: PRODUCT_ID, variantId: '', storeId: '' }} />,
+      { dict: enDict as Record<string, string> },
+    )
+
+    const productInput = screen.getByLabelText(enDict['availability.policies.form.field.productId'])
+    const variantInput = screen.getByLabelText(enDict['availability.policies.form.field.variantId'])
+
+    expect(productInput).not.toHaveAttribute('role', 'combobox')
+    expect(productInput).toHaveAttribute('placeholder', enDict['availability.policies.form.field.productId.uuidPlaceholder'])
+    expect(variantInput).not.toHaveAttribute('role', 'combobox')
+    expect(variantInput).toHaveAttribute('placeholder', enDict['availability.policies.form.field.variantId.placeholder'])
+
+    fireEvent.focus(productInput)
+    fireEvent.click(productInput)
+    fireEvent.keyDown(productInput, { key: 'ArrowDown' })
+    fireEvent.change(variantInput, { target: { value: VARIANT_ID } })
+    fireEvent.focus(variantInput)
+    fireEvent.click(variantInput)
+    fireEvent.keyDown(variantInput, { key: 'ArrowDown' })
+
+    expect(apiCallMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('listbox')).toBeNull()
+    const state = JSON.parse(screen.getByTestId('scope-state').textContent || '{}') as PolicyScope
+    expect(state.productId).toBe(PRODUCT_ID)
+    expect(state.variantId).toBe(VARIANT_ID)
   })
 })

@@ -72,6 +72,7 @@
   "availability.policies.form.field.productId": "상품 ID",
   "availability.policies.form.field.productId.invalidUuid": "목록에서 상품을 선택하거나 올바른 상품 UUID를 입력하세요.",
   "availability.policies.form.field.productId.placeholder": "상품명, SKU로 검색하거나 UUID 붙여넣기…",
+  "availability.policies.form.field.productId.uuidPlaceholder": "상품 UUID 입력",
   "availability.policies.form.field.quantityIncrement": "수량 증가 단위",
   "availability.policies.form.field.storeId": "스토어 ID",
   "availability.policies.form.field.storeId.help": "선택 사항인 스토어 UUID입니다. 모든 스토어에 적용하려면 비워 두세요.",

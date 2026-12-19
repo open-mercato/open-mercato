@@ -72,6 +72,7 @@
   "availability.policies.form.field.productId": "Product ID",
   "availability.policies.form.field.productId.invalidUuid": "Select a product from the list or enter a valid product UUID.",
   "availability.policies.form.field.productId.placeholder": "Search by product name, SKU, or paste UUID…",
+  "availability.policies.form.field.productId.uuidPlaceholder": "Enter product UUID",
   "availability.policies.form.field.quantityIncrement": "Quantity increment",
   "availability.policies.form.field.storeId": "Store ID",
   "availability.policies.form.field.storeId.help": "Optional store UUID. Leave blank to apply to all stores.",

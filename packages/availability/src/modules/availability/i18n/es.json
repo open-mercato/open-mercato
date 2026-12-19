@@ -72,6 +72,7 @@
   "availability.policies.form.field.productId": "ID de producto",
   "availability.policies.form.field.productId.invalidUuid": "Selecciona un producto de la lista o introduce un UUID de producto válido.",
   "availability.policies.form.field.productId.placeholder": "Buscar por nombre de producto, SKU o pegar UUID…",
+  "availability.policies.form.field.productId.uuidPlaceholder": "Introduce el UUID del producto",
   "availability.policies.form.field.quantityIncrement": "Incremento de cantidad",
   "availability.policies.form.field.storeId": "ID de tienda",
   "availability.policies.form.field.storeId.help": "UUID de tienda opcional. Déjalo vacío para aplicar a todas las tiendas.",

@@ -202,10 +202,10 @@ function SearchableScopeInput({
           <Input
             ref={inputRef}
             id={id}
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={open && lookupEnabled && !disabled}
-            aria-controls={open && lookupEnabled ? listboxId : undefined}
+            role={lookupEnabled ? 'combobox' : undefined}
+            aria-autocomplete={lookupEnabled ? 'list' : undefined}
+            aria-expanded={lookupEnabled ? open && !disabled : undefined}
+            aria-controls={lookupEnabled && open ? listboxId : undefined}
             aria-invalid={ariaInvalid}
             aria-describedby={ariaDescribedBy}
             autoFocus={autoFocus}
@@ -246,7 +246,7 @@ function SearchableScopeInput({
               isEditingRef.current = false
             }}
             onKeyDown={(event) => {
-              if (disabled) return
+              if (disabled || !lookupEnabled) return
               if (event.key === 'ArrowDown') {
                 event.preventDefault()
                 if (!open) {
@@ -282,41 +282,43 @@ function SearchableScopeInput({
           ) : null}
         </div>
       </PopoverAnchor>
-      <PopoverContent
-        align="start"
-        sideOffset={4}
-        className="w-[var(--radix-popover-trigger-width)] p-1"
-        onOpenAutoFocus={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => event.preventDefault()}
-      >
-        <div id={listboxId} role="listbox" className="max-h-60 overflow-y-auto">
-          {loading ? (
-            <div className="px-2 py-1.5 text-xs text-muted-foreground">
-              {t('ui.inputs.comboboxInput.loading', 'Loading suggestions…')}
-            </div>
-          ) : options.length === 0 ? (
-            <div className="px-2 py-1.5 text-xs text-muted-foreground">
-              {t('ui.inputs.comboboxInput.noMatches', 'No matches found')}
-            </div>
-          ) : (
-            options.map((option, index) => (
-              <button
-                key={option.value}
-                type="button"
-                role="option"
-                aria-selected={option.value === value}
-                className={`flex w-full items-center rounded-sm px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground ${
-                  index === activeIndex ? 'bg-accent text-accent-foreground' : ''
-                }`}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => selectOption(option)}
-              >
-                <span className="truncate">{option.label}</span>
-              </button>
-            ))
-          )}
-        </div>
-      </PopoverContent>
+      {lookupEnabled ? (
+        <PopoverContent
+          align="start"
+          sideOffset={4}
+          className="w-[var(--radix-popover-trigger-width)] p-1"
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => event.preventDefault()}
+        >
+          <div id={listboxId} role="listbox" className="max-h-60 overflow-y-auto">
+            {loading ? (
+              <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                {t('ui.inputs.comboboxInput.loading', 'Loading suggestions…')}
+              </div>
+            ) : options.length === 0 ? (
+              <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                {t('ui.inputs.comboboxInput.noMatches', 'No matches found')}
+              </div>
+            ) : (
+              options.map((option, index) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="option"
+                  aria-selected={option.value === value}
+                  className={`flex w-full items-center rounded-sm px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground ${
+                    index === activeIndex ? 'bg-accent text-accent-foreground' : ''
+                  }`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => selectOption(option)}
+                >
+                  <span className="truncate">{option.label}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </PopoverContent>
+      ) : null}
     </Popover>
   )
 }
@@ -370,7 +372,11 @@ export function AvailabilityProductSelect({
       lookupEnabled={catalogEnabled}
       aria-invalid={ariaInvalid}
       aria-describedby={ariaDescribedBy}
-      placeholder={t('availability.policies.form.field.productId.placeholder')}
+      placeholder={
+        catalogEnabled
+          ? t('availability.policies.form.field.productId.placeholder')
+          : t('availability.policies.form.field.productId.uuidPlaceholder')
+      }
       loadSuggestions={loadSuggestions}
       resolveLabel={resolveLabel}
     />
@@ -427,7 +433,7 @@ export function AvailabilityVariantSelect({
       aria-invalid={ariaInvalid}
       aria-describedby={ariaDescribedBy}
       placeholder={
-        hasValidProduct
+        catalogEnabled && hasValidProduct
           ? t('availability.policies.form.field.variantId.searchPlaceholder')
           : t('availability.policies.form.field.variantId.placeholder')
       }
