@@ -93,6 +93,7 @@ describe('CLI server startup Enterprise GDPR notice', () => {
       if (!(key in originalEnv)) delete process.env[key]
     }
     Object.assign(process.env, originalEnv)
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'server-gdpr-unit-test-fixture-key'
     delete process.env.OM_ENABLE_ENTERPRISE_MODULES
     delete process.env.OM_DISABLE_GDPR_WARNING
     delete process.env[ENTERPRISE_GDPR_STARTUP_WARNING_EMITTED_ENV]

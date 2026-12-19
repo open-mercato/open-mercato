@@ -46,6 +46,7 @@
   "messages.composer.attachmentPicker.maxWarning": "Anhangslimit erreicht.",
   "messages.composer.attachmentPicker.title": "Dateien anhängen",
   "messages.composer.attachmentPicker.upload": "Dateien hochladen",
+  "messages.composer.attachmentsNoPermission": "Sie haben keine Berechtigung, Dateien anzuhängen.",
   "messages.composer.confirm.incompatibleObjects": "Beim Ändern des Nachrichtentyps werden {count} inkompatible angehängte Objekte entfernt. Fortfahren?",
   "messages.composer.dialogDescription": "Nachricht verfassen und senden.",
   "messages.composer.hints.actionExpiry": "Aktionen für diesen Typ verfallen nach {hours} Stunden.",

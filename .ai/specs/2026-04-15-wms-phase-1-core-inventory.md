@@ -513,6 +513,7 @@ UI patterns:
 - Existing warehouse-assignment URLs and requests without `organizationId` continue to use the request organization. Explicit organization requests use the order organization for data and permissions. A scoped GET can return the optional `canManageAssignment` capability. Creating an assignment requires a live order that the `wms_sales` lookup can verify.
 - Targeted reservations can replay matching legacy reservations. During rollout or rollback, route targeted reservation writes through a consistent application version until outstanding requests with targeted keys complete. Older instances cannot replay those keys.
 - All foreign-module enrichments remain additive under `_wms`.
+- `GET /api/wms/inventory/reservations` adds optional `allocation_state` values `reserved` and `allocated`. Interpret this field for active reservations. Use the existing `status` field for released and fulfilled reservations and for API sorting. Legacy records without allocation metadata resolve to `reserved`. When the scoped lookup cannot resolve a record, the response omits the field and the UI withholds Allocate. The internal metadata stays outside the response and public filter policy. This change requires no data migration or client upgrade.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
@@ -603,6 +604,7 @@ Apply requests with a repeated row number receive HTTP 400 before any adjustment
 | WMS-P1-INT-02 | API | Create inventory profile for a tracked variant | profile stores FEFO/lot/serial configuration and rejects invalid combinations |
 | WMS-P1-INT-03 | API | Reserve inventory successfully from available balance | reservation row created, balance buckets updated, `_wms.reservationSummary` eligible for enrichment |
 | WMS-P1-INT-04 | API | Release reservation | reservation status becomes `released`, reserved quantity returns to availability |
+| TC-WMS-019 | UI/API | Allocate a fixture from Reservations and confirm its state in Inventory | the row refreshes to Allocated and offers Release; the API retains `status: active`, exposes `allocation_state: allocated`, and omits internal metadata; reserved and allocated balances reconcile |
 | WMS-P1-INT-05 | API | Adjust and cycle-count inventory | movement rows appended, balances updated, no historical movement mutation |
 | WMS-P1-INT-06 | API | Reject reservation when stock is insufficient | route returns `409 insufficient_stock` and balances remain unchanged |
 | WMS-P1-INT-07 | API | Enrich opted-in sales order response with `_wms.*` payload | additive namespace only, no sales-owned field mutation |
@@ -717,6 +719,7 @@ None.
 
 ### 2026-12-18
 - Deactivating a warehouse did not stop new stock from entering it. `wms.inventory.receive` (and ASN line receipts), positive `wms.inventory.adjust` and positive-variance `wms.inventory.cycleCount` now refuse with `422 inactive_warehouse` after the idempotent-replay lookup, and CSV import preview flags such rows. Coverage: `inventory-actions.inactive-location.test.ts`, `inventoryImportService.test.ts`, `TC-WMS-INACTIVE-WH-001`.
+- Show active allocated reservations as Allocated and refresh the WMS lists after allocation. Read the derived state through a scoped batch lookup and preserve the existing public filter and sort contracts. The Status column displays the derived label without offering a sort on the stored value.
 
 ### 2026-12-16
 - The cycle count wizard requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, explicit re-review, and idempotent retry.

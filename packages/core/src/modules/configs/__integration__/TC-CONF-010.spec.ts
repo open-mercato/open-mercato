@@ -8,6 +8,8 @@ import {
   uniqueMarker,
 } from './helpers/queueStatusFixtures'
 
+const pendingJobDelayMs = 600_000
+
 type Snapshot = {
   generatedAt: string
   canInspectPayloads: boolean
@@ -38,7 +40,7 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
     const jobType = uniqueMarker('qs-type')
     const tenantId = '00000000-0000-4000-8000-0000000000a1'
     try {
-      await queue.enqueue({ tenantId, jobType, note: secret })
+      await queue.enqueue({ tenantId, jobType, note: secret }, { delayMs: pendingJobDelayMs })
 
       const anonymous = await request.fetch('/api/configs/queues-status', { method: 'GET' })
       expect([401, 403], 'anonymous callers must be rejected').toContain(anonymous.status())
@@ -75,8 +77,8 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
     const otherType = uniqueMarker('qs-other')
     const tenantId = '00000000-0000-4000-8000-0000000000a2'
     try {
-      const matchingId = await queue.enqueue({ tenantId, jobType: matchingType })
-      await queue.enqueue({ tenantId, jobType: otherType })
+      const matchingId = await queue.enqueue({ tenantId, jobType: matchingType }, { delayMs: pendingJobDelayMs })
+      await queue.enqueue({ tenantId, jobType: otherType }, { delayMs: pendingJobDelayMs })
 
       const adminToken = await getAuthToken(request, 'admin')
       const response = await apiRequest(
@@ -108,7 +110,7 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
     const delayedType = uniqueMarker('qs-delayed')
     const tenantId = '00000000-0000-4000-8000-0000000000a3'
     try {
-      const delayedId = await queue.enqueue({ tenantId, jobType: delayedType }, { delayMs: 600_000 })
+      const delayedId = await queue.enqueue({ tenantId, jobType: delayedType }, { delayMs: pendingJobDelayMs })
 
       const adminToken = await getAuthToken(request, 'admin')
       const response = await apiRequest(

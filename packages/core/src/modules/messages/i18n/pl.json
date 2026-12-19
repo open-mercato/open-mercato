@@ -46,6 +46,7 @@
   "messages.composer.attachmentPicker.maxWarning": "Osiągnięto limit załączników.",
   "messages.composer.attachmentPicker.title": "Dołącz pliki",
   "messages.composer.attachmentPicker.upload": "Prześlij pliki",
+  "messages.composer.attachmentsNoPermission": "Nie masz uprawnień do dodawania załączników.",
   "messages.composer.confirm.incompatibleObjects": "Zmiana typu wiadomości usunie {count} niezgodnych dołączonych obiektów. Kontynuować?",
   "messages.composer.dialogDescription": "Utwórz i wyślij wiadomość.",
   "messages.composer.hints.actionExpiry": "Akcje dla tego typu wygasają po {hours} godzinach.",

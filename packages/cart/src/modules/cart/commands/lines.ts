@@ -53,7 +53,7 @@ import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/
 import { MAX_CART_LINE_QUANTITY } from '../data/validators'
 import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'
 import { Cart, CartLine } from '../data/entities'
-import type { CartChannel, CartLineActorType, CartLineOrigin, CartLineUnitPriceOverrideBasis } from '../data/entities'
+import type { CartChannel, CartLineActorType, CartLineOrigin, CartLineUnitPriceOverrideBasis, CartTaxMode } from '../data/entities'
 import {
   applyUnitPriceOverrideSnapshot,
   parseUnitPriceOverrideInput,
@@ -73,7 +73,12 @@ import { shouldEnforceAssortmentScope } from '../lib/routeContext'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { assertCartTokenHashUnchanged } from '../lib/token'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
-import { buildRecomputeCartTotalsPhase } from '../lib/reprice'
+import {
+  buildRecomputeCartTotalsPhase,
+  readStoredLinePriceBasis,
+  resolveResolvedLinePriceBasis,
+  resolveUnitPriceTotalsInput,
+} from '../lib/reprice'
 import type { CartPriceChange } from '../lib/reprice'
 import { buildPromotionsEffectsPhase } from '../lib/promotionContext'
 import type { CartPromotionWarning } from '../lib/promotionContext'
@@ -408,6 +413,36 @@ async function isWithinStoredPriceTier(
  * line's own totals snapshot is computed the same way `sales` would compute it for a real
  * document, with the tax/discount arithmetic owned entirely by `sales`.
  */
+function isSimpleNonConfigurableProduct(
+  product: Pick<CatalogProduct, 'productType' | 'isConfigurable'>,
+): boolean {
+  return product.productType === 'simple' && product.isConfigurable !== true
+}
+
+function resolveVariantProductId(variant: CatalogProductVariant): string | null {
+  const ref = variant.product as unknown
+  if (typeof ref === 'string') return ref
+  if (!ref || typeof ref !== 'object') return null
+  const unwrapped = Reference.unwrapReference(variant.product) as { id?: string } | null
+  return typeof unwrapped?.id === 'string' ? unwrapped.id : null
+}
+
+async function resolveUniqueActiveVariantForSimpleProduct(
+  em: EntityManager,
+  scope: CartLineScope,
+  product: CatalogProduct,
+): Promise<CatalogProductVariant | null> {
+  if (!isSimpleNonConfigurableProduct(product)) return null
+  const activeVariants = (await findWithDecryption(
+    em,
+    CatalogProductVariant,
+    { product: product.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null, isActive: true },
+    { limit: 2 },
+    scope,
+  )) as CatalogProductVariant[]
+  return activeVariants.length === 1 ? activeVariants[0] : null
+}
+
 async function computeLineTotals(
   container: { resolve: <T = unknown>(name: string) => T },
   cart: Cart,
@@ -421,11 +456,17 @@ async function computeLineTotals(
     unitPriceNetExact?: string | null
     unitPriceGrossExact?: string | null
     taxRate: number | null
+    priceBasis?: CartTaxMode | null
     configuration: Record<string, unknown> | null
     amountDecimalPlaces: number
   },
 ): Promise<Record<string, unknown>> {
   const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
+  const unitPriceInputs = resolveUnitPriceTotalsInput(
+    params,
+    params.priceBasis ?? cart.taxMode,
+    { omitDerivedGross: true },
+  )
   const result = await salesCalculationService.calculateLine({
     documentKind: 'quote',
     line: {
@@ -435,11 +476,7 @@ async function computeLineTotals(
       name: params.name,
       quantity: params.quantity,
       currencyCode: cart.currencyCode,
-      unitPriceNet: params.unitPriceNet,
-      unitPriceGross: params.unitPriceGross,
-      unitPriceNetExact: params.unitPriceNetExact ?? null,
-      unitPriceGrossExact: params.unitPriceGrossExact ?? null,
-      taxRate: params.taxRate,
+      ...unitPriceInputs,
       configuration: params.configuration,
     },
     context: {
@@ -469,6 +506,7 @@ async function priceLineFromUnitPriceOverride(
     name: line.name,
     quantity: params.quantity,
     ...unitPriceOverrideTotalsInput(params.override, params.taxRate),
+    priceBasis: params.override.basis,
     amountDecimalPlaces: resolveAmountDecimalPlaces(params.currencyDecimalPlaces),
     configuration: line.configuration ?? null,
   })
@@ -1039,7 +1077,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
 
     const requestedQuantity = assertCartQuantity(input.quantity)
 
-    const variantId = input.variantId ?? null
+    let variantId = input.variantId ?? null
 
     const product = await findOneWithDecryption(em, CatalogProduct, { id: input.productId, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
     if (!product) return { status: 'rejected', reason: 'product_unavailable' }
@@ -1048,6 +1086,9 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     if (variantId) {
       variant = await findOneWithDecryption(em, CatalogProductVariant, { id: variantId, product: input.productId, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
       if (!variant) return { status: 'rejected', reason: 'product_unavailable' }
+    } else {
+      variant = await resolveUniqueActiveVariantForSimpleProduct(em, scope, product)
+      if (variant) variantId = variant.id
     }
 
     const rules = await resolveQuantityRulesForProduct(em, ctx.container, scope, cart.storeId ?? null, product, variantId)
@@ -1152,6 +1193,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
             unitPriceGross: resolved.amountGross,
             unitPriceNetExact: resolved.amountNetExact,
             unitPriceGrossExact: resolved.amountGrossExact,
+            priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
             amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
             taxRate: resolved.taxRatePercent,
             configuration: existing.configuration ?? null,
@@ -1216,6 +1258,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
             unitPriceGross: resolved.amountGross,
             unitPriceNetExact: resolved.amountNetExact,
             unitPriceGrossExact: resolved.amountGrossExact,
+            priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
             amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
             taxRate: resolved.taxRatePercent,
             configuration: fields.configuration,
@@ -1444,6 +1487,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           unitPriceGross: resolved.amountGross,
           unitPriceNetExact: resolved.amountNetExact,
           unitPriceGrossExact: resolved.amountGrossExact,
+          priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
           amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
           taxRate: resolved.taxRatePercent,
           configuration: line.configuration ?? null,
@@ -1462,6 +1506,21 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           })
           cart.lastPriceChangeAt = now
         }
+      } else {
+        line.lineTotals = await computeLineTotals(ctx.container, cart, {
+          productId: line.productId,
+          variantId: line.variantId ?? null,
+          name: line.name,
+          quantity: finalQuantity,
+          unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
+          unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
+          unitPriceNetExact: line.unitPriceNet ?? null,
+          unitPriceGrossExact: line.unitPriceGross ?? null,
+          priceBasis: readStoredLinePriceBasis(line) ?? cart.taxMode,
+          amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
+          taxRate: line.taxRate != null ? Number(line.taxRate) : null,
+          configuration: line.configuration ?? null,
+        })
       }
     }
     // Step 8.2 (QA F12) — this command previously closed with a single bare `em.flush()`
@@ -1704,34 +1763,85 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     })
 
     // ---- batched reads (§6a.1c: "never one-at-a-time") — nothing mutated yet ----
-    const visibilityRefs: CartVisibilityLineRef[] = input.lines.map((entry) => ({ productId: entry.productId, variantId: entry.variantId ?? null }))
-    const visibility = await evaluateCartVisibility({ lines: visibilityRefs, scope: assortmentScope, tenantScope: scope, em, container: ctx.container })
-
     const productIds = Array.from(new Set(input.lines.map((entry) => entry.productId)))
     const products = await findWithDecryption(em, CatalogProduct, { id: { $in: productIds }, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
     const productsById = new Map((products as CatalogProduct[]).map((product) => [product.id, product]))
 
-    const variantIds = Array.from(new Set(input.lines.map((entry) => entry.variantId).filter((id): id is string => !!id)))
-    const variants = variantIds.length
-      ? await findWithDecryption(em, CatalogProductVariant, { id: { $in: variantIds }, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
+    const explicitVariantIds = Array.from(new Set(input.lines.map((entry) => entry.variantId).filter((id): id is string => !!id)))
+    const variants = explicitVariantIds.length
+      ? await findWithDecryption(em, CatalogProductVariant, { id: { $in: explicitVariantIds }, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
       : []
     const variantsById = new Map((variants as CatalogProductVariant[]).map((variant) => [variant.id, variant]))
+    const variantToProduct = new Map<string, string>()
+    for (const variant of variants as CatalogProductVariant[]) {
+      const parentProductId = resolveVariantProductId(variant)
+      if (parentProductId) variantToProduct.set(variant.id, parentProductId)
+    }
+
+    const simpleProductIdsWithoutVariant = Array.from(
+      new Set(
+        input.lines
+          .filter((entry) => !entry.variantId)
+          .map((entry) => entry.productId)
+          .filter((productId) => {
+            const product = productsById.get(productId)
+            return product != null && isSimpleNonConfigurableProduct(product)
+          }),
+      ),
+    )
+    const soleVariantByProductId = new Map<string, CatalogProductVariant>()
+    if (simpleProductIdsWithoutVariant.length > 0) {
+      const candidateVariants = (await findWithDecryption(
+        em,
+        CatalogProductVariant,
+        { product: { $in: simpleProductIdsWithoutVariant }, tenantId, organizationId, deletedAt: null, isActive: true },
+        {},
+        scope,
+      )) as CatalogProductVariant[]
+      const variantsByProductId = new Map<string, CatalogProductVariant[]>()
+      for (const candidate of candidateVariants) {
+        const parentProductId = resolveVariantProductId(candidate)
+        if (!parentProductId) continue
+        const bucket = variantsByProductId.get(parentProductId) ?? []
+        bucket.push(candidate)
+        variantsByProductId.set(parentProductId, bucket)
+      }
+      for (const [parentProductId, bucket] of variantsByProductId.entries()) {
+        if (bucket.length === 1) {
+          const soleVariant = bucket[0]
+          soleVariantByProductId.set(parentProductId, soleVariant)
+          variantsById.set(soleVariant.id, soleVariant)
+          variantToProduct.set(soleVariant.id, parentProductId)
+        }
+      }
+    }
+
+    const resolvedVariantIds = input.lines.map((entry) => entry.variantId || soleVariantByProductId.get(entry.productId)?.id || null)
+    const variantIds = Array.from(new Set(resolvedVariantIds.filter((id): id is string => !!id)))
+
+    const visibilityRefs: CartVisibilityLineRef[] = input.lines.map((entry, index) => ({
+      productId: entry.productId,
+      variantId: resolvedVariantIds[index],
+    }))
+    const visibility = await evaluateCartVisibility({ lines: visibilityRefs, scope: assortmentScope, tenantScope: scope, em, container: ctx.container })
 
     const lineByKey = new Map<string, CartLine>()
 
     const pricingContext = buildCartPricingRowFilterContext(cart)
     const priceRows = await fetchPriceRowsBatch(em, scope, pricingContext, productIds, variantIds)
-    const variantToProduct = new Map<string, string>()
-    for (const variant of variants as CatalogProductVariant[]) {
-      variantToProduct.set(variant.id, Reference.unwrapReference(variant.product).id)
-    }
     const rowsByProduct = groupRowsByProduct(priceRows, variantToProduct)
 
     const policyResolver = tryResolvePolicyResolutionService(ctx.container)
     const policies = policyResolver
       ? await policyResolver.resolveMany(
           em,
-          input.lines.map((entry) => ({ tenantId, organizationId, storeId: cart.storeId ?? null, productId: entry.productId, variantId: entry.variantId ?? null })),
+          input.lines.map((entry, index) => ({
+            tenantId,
+            organizationId,
+            storeId: cart.storeId ?? null,
+            productId: entry.productId,
+            variantId: resolvedVariantIds[index],
+          })),
         )
       : input.lines.map(() => null)
 
@@ -1750,7 +1860,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     // run — SPEC-018's rule, even though every read here is served from the maps above
     // rather than a fresh DB query.
     const phases = input.lines.map((entry, index) => async () => {
-      const variantId = entry.variantId ?? null
+      const variantId = resolvedVariantIds[index]
       const requestedQuantity = requestedQuantities[index]
       if (requestedQuantity == null) {
         outcomes[index] = { index, status: 'rejected', reason: 'product_unavailable' }
@@ -1836,6 +1946,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
           unitPriceGross: resolved.amountGross,
           unitPriceNetExact: resolved.amountNetExact,
           unitPriceGrossExact: resolved.amountGrossExact,
+          priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
           amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
           taxRate: resolved.taxRatePercent,
           configuration: existingLine.configuration ?? null,
@@ -1886,6 +1997,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         unitPriceGross: resolved.amountGross,
         unitPriceNetExact: resolved.amountNetExact,
         unitPriceGrossExact: resolved.amountGrossExact,
+        priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
         amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
         taxRate: resolved.taxRatePercent,
         configuration: fields.configuration,

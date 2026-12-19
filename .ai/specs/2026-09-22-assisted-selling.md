@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | Specification (rev 6.5 — one visibility event per proposal call 2026-11-23; rev 6.4 — one server-owned buyer context for proposal visibility and pricing 2026-11-21; rev 6.3 — Release 5 spec revision with the 2026-11-19 re-landing audit remediated; spec-only, not built on `main`; reference implementation closed PR #8268) |
+| **Status** | Specification (rev 6.6 — slice AS2a implemented 2026-12-18; rev 6.5 — one visibility event per proposal call 2026-11-23; rev 6.4 — one server-owned buyer context for proposal visibility and pricing 2026-11-21; rev 6.3 — Release 5 spec revision with the 2026-11-19 re-landing audit remediated; spec-only, not built on `main`; reference implementation closed PR #8268) |
 | **Created** | 2026-09-22 |
 | **Suite** | [Ecommerce Suite Roadmap](./2026-08-14-ecommerce-suite-roadmap.md) — spec 13, **suite** Phase 4 |
 | **Release 5 scope** | Phase 1 (`mode` `rep \| off`, no AI entities), Phase 2 items 1, 2 (server side), 3 (full console) and 5, Phase 4 — §11 "Release 5" block (D-R5-11, D-R5-15, D-R5-16). Out: Phase 2 item 4, Phase 3, Phase 5 |
@@ -286,7 +286,7 @@ Standard scoped columns throughout (`id`, `tenant_id`, `organization_id`, `creat
 | `customer_user_id` | uuid, nullable | `customer_accounts.CustomerUser.id`; NULL for a guest |
 | `status` | text | `open \| closed` |
 | `mode_snapshot` | text | The store `mode` in force when the thread opened, so a later settings change does not rewrite history |
-| `assigned_actor_id` | uuid, nullable | The `auth.User` currently owning the conversation in the console. Set on first rep join, reassignable |
+| `assigned_actor_id` | uuid, nullable | The `auth.User` currently owning the conversation in the console. AS2a leaves it NULL; AS2b's `join` sets it on the first rep join (RL-49); reassignable through `assign` |
 | `live_proposal_count` | integer | Incremented by authoring (§6.3). Decremented by the §6.4 commands for author-initiated endings and by the §6.6 subscriber for buyer rejection, acceptance and expiry — one decrement per proposal, ownership split by who ended it (§5.4, D-R5-AS2). Exists so the inbox's "awaiting the buyer" filter is an indexed predicate rather than a join across a second module's table |
 | `last_activity_at` | timestamptz | Drives the console's inbox ordering and the idle sweeper |
 | `closed_at` | timestamptz, nullable | |
@@ -463,7 +463,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
 
 **The entity ids are the generated ones (C1).** The generator derives an entity id from the module id and the **full** class name in snake case (`packages/cli/src/lib/generators/entity-ids.ts`, `toSnake(className)`), and every class here carries the `AssistedSelling` prefix: `AssistedSellingMessage` → `assisted_selling:assisted_selling_message`, `AssistedSellingParticipant` → `assisted_selling:assisted_selling_participant`, `AssistedSellingProposal` → `assisted_selling:assisted_selling_proposal`. A shorter id such as `assisted_selling:message` resolves to no entity, and the field is then written in plaintext with no error. A unit test asserts that every `entityId` in the map is present in the generated entity-id registry.
 
-**A backfill migration ships with the maps (C2).** Tenant encryption maps are seeded only when a tenant is created (`packages/shared/src/lib/encryption/migration-backfill.ts`), so a tenant that exists before this module is installed would keep all three fields in plaintext (`packages/core/AGENTS.md`, Encryption). The module's first migration (Phase 1 item 1, AS2a) therefore calls `buildEncryptionMapBackfillSql(map)` from `@open-mercato/shared/lib/encryption/migration-backfill` for each entry of `defaultEncryptionMaps`, with an empty `down()`: deleting maps by `entity_id` would also remove maps seeded at tenant creation or edited by an admin and silently switch encryption off. The pattern is `ai_assistant/migrations/Migration20261026192929_ai_assistant.ts` and `checkout/migrations/Migration20261109120000.ts`. A later change to the maps adds its own backfill migration. Every other migration of this module has a `down()`.
+**A backfill migration ships with the maps (C2).** Tenant encryption maps are seeded only when a tenant is created (`packages/shared/src/lib/encryption/migration-backfill.ts`), so a tenant that exists before this module is installed would keep all three fields in plaintext (`packages/core/AGENTS.md`, Encryption). A migration that runs right after the conversation-table migration (Phase 1 item 1, AS2a) therefore calls `buildEncryptionMapBackfillSql(map)` from `@open-mercato/shared/lib/encryption/migration-backfill` once per entry of `defaultEncryptionMaps`, with the entity ids and field names written literally and spelled exactly as in `encryption.ts`, and with an empty `down()`: deleting maps by `entity_id` would also remove maps seeded at tenant creation or edited by an admin and silently switch encryption off. The pattern is `ai_assistant/migrations/Migration20261026192929_ai_assistant.ts` and `checkout/migrations/Migration20261109120000.ts`. A later change to the maps adds its own backfill migration. Every other migration of this module has a `down()`.
 
 All reads go through `findWithDecryption` / `findOneWithDecryption`. The thread holds no cart token in any form (§5.1), so there is nothing token-shaped to map. The authoring `note` needs no map entry of its own: it is stored only as the body of the proposal's message (§6.3 step 7, S19), and the proposal cart's own `note` stays empty.
 
@@ -521,6 +521,8 @@ Threads, messages, participant names and rejection reasons are personal data (§
 
 Erasure is a subscriber plus a sweeper in this module, keyed on events other modules already emit; no other module learns that assisted selling exists. Every erasure subscriber follows the subscriber scope rule (§5.1, C3): tenant (and organization, where the event is organization-scoped) come from the trusted subscriber context, the payload scope is only a cross-check, and threads are resolved within that scope before matching `buyer_cart_id`, `customer_user_id` or a participant `actor_id`. The staff-deletion subscriber scopes by tenant only, for the reason in its row. Each is idempotent on redelivery: an already-erased thread is skipped. Erasing one thread is one transaction (messages, participants, proposal reasons and the thread together), so a failure leaves the thread untouched and the redelivery retries it whole. The sweepers run per tenant and organization. Retention is 365 days from `closed_at` and idle-close 30 days, both per-store settings (D-R5-AS7, §11a Q4).
 
+**Privacy declaration (`privacy.ts`).** The four conversation tables form one privacy data class, `assisted_selling.conversations`, served by the DI handler `assistedSellingPrivacyHandler`. Its subjects are a buyer as `customer_accounts:user` (the thread's `customer_user_id`, a buyer participant's `actor_id`) or `customers:person` (the thread's `customer_id`), and a staff user as `auth:user` (a `rep` participant's `actor_id`, `assigned_actor_id`, a proposal's `authored_by_actor_id` or `approved_by_actor_id`). Subject export returns the subject's threads with participants, decrypted messages and proposal metadata, never cart lines or prices, which `cart` exports. Subject erasure uses the routine above: a buyer's threads are erased, a staff user's participant names are cleared. The class ships with export in AS2a and gains erasure in AS6. `assisted_selling_store_settings` stays exempt (configuration, no personal data). The tenant return (`data-exit.ts`) lists every conversation table and omits `tenant_id`, `request_digest`, `response_snapshot` and the Phase 3 `ai_*` message columns.
+
 **Scheduling (I5).** The two sweepers run through `@open-mercato/scheduler`: idle-close every hour (interval), retention once a day (cron). One schedule pair per organization, with stable schedule ids derived from the organization id, so registration is idempotent.
 - **New tenants:** `setup.ts` `seedDefaults` registers them. Registration is best-effort and never throws: a missing scheduler or a registration error is logged and reported through `reportError`, and the tenant setup of every other module continues (the rule `cart/setup.ts` `seedDefaults` follows, #8462).
 - **Organizations created later:** a subscriber on `directory.organization.created` registers the pair for the new organization, with the same best-effort rule and the subscriber scope rule.
@@ -559,7 +561,7 @@ Every read this module makes of another module goes through DI, resolved at call
 | `buildTrustedCommandContext` from `@open-mercato/shared/lib/commands/trusted-context` (also exported by the barrel `@open-mercato/shared/lib/commands`) | `shared` (X10) | Login-merge re-author and supersede (§8.1) | — (hard dependency, §11) |
 | `rbacService.userHasAllFeatures`, `rbacService.loadAcl` | `auth` | §6.1, §8.1 | — |
 
-No module type or entity of `auth`, `cart` or `ecommerce` is imported; the merge subscriber reads users and ACLs through `rbacService` and the DI user read only (`packages/core/src/__tests__/module-decoupling.test.ts`).
+No module type or entity of `auth`, `cart` or `ecommerce` is imported; the merge subscriber reads users and ACLs through `rbacService` and the DI user read only (`packages/core/src/__tests__/module-decoupling.test.ts`). **One exception (rev 6.6, RL-50):** the auth `User` entity may be imported for read-only display-name lookups, because `auth` is a kernel module and no DI user read exists. Writes to it, and imports of any other `auth` entity, stay forbidden.
 
 ### 6.1 Staff — `/api/assisted_selling/*`
 
@@ -589,7 +591,7 @@ Every path with `:id` resolves the record within the caller's tenant and `organi
 
 **Messages and participants (rev 6.3, I12).** A `closed` thread is read-only: posting a message, joining and authoring on it answer `409 thread_closed`. Posting and authoring require the caller to be a joined `rep` participant. When the caller is not one, the command joins them first through the join path — live-mode check, one participant row, `assisted_selling.participant.joined` — so a rep never becomes visible to the buyer without the join event, and never under a mode that refuses reps. A command that loses the participant unique race uses the winning row (§5.2), never `500`.
 
-**The opening message (I16).** `POST /threads` takes an optional `message` (plain text, ≤ 2000 chars). With it, the thread opens with that message; without it, no message row is written.
+**The opening message (I16).** `POST /threads` takes an optional `message` (plain text, ≤ 2000 chars). With it, the thread opens with that message; without it, no message row is written. The `201` body carries the thread, the opening rep's `participantId` and `messageId`, which is `null` without a message; an empty or whitespace-only `message` counts as none.
 
 **Staff can start a conversation, and the feature is close to useless if they cannot.** §1's motivating case — the rep who knows the 100-unit tier is four units away — is by construction one the buyer has not asked about. `POST /threads` takes a cart id the principal can already see under `cart.carts.view` within its own organizations, creates the thread, adds the rep as a participant and posts the opening message when one is given. The buyer's very next read shows them, because §8.3 and R3 make a rep's presence non-suppressible: a staff-opened conversation is visible to the buyer from its first moment, exactly as a buyer-opened one is. There is no silent observation mode, and adding one would need a different spec and a different lawful basis. Release 5 ships this together with the buyer routes of §6.2 (S6): without a buyer-facing read, a staff-opened thread would be exactly the silent observation this paragraph forbids. When the basket already has an open thread, `POST /threads` creates nothing and answers `409 thread_already_open` with that thread's id, so the console navigates to it; only a `kind = 'basket'` cart in `active` status can be opened on (`409 cart_not_active` otherwise).
 
@@ -836,7 +838,8 @@ Admin-facing namespace only. There is deliberately **no** `portal.*` feature: th
 | `429` | — | Buyer route rate limit, with `Retry-After` |
 | `503` | `assortment_scope_unavailable` | `resolveForBuyer` absent or failing for a storefront-channel target (§6.3 step 2) |
 | `503` | `rate_limiter_unavailable` | Any of the four buyer routes when no `rateLimiterService` is registered or the limiter fails (§6.2, D-R5-AS3) |
-| `503` | — | A required `cartService` member absent (§6.0) |
+| `503` | `organization_scope_unavailable` | Any staff route when the caller's organization scope cannot be resolved; it never falls back to the caller's home organization |
+| `503` | `cart_read_unavailable` | A required `cartService` member absent (§6.0) |
 
 Phase 3 adds `ai_proposal_limit` (§6.5).
 
@@ -1208,9 +1211,9 @@ Implementation order inside the release (cross-spec wave plan): Phase 1 with Pha
 | Step | Scope | Gate |
 |---|---|---|
 | **AS1** — scaffold, registration, ACL, settings API | Phase 1 item 1 without the conversation tables: module scaffold (`index.ts` with `requires: ['cart']` and `ejectable: true`), registration (enabled in the app, commented out in the template), `acl.ts`, `setup.ts` with the §6.9 grants including `employee` → `cart.proposals.view` (D-R5-AS1), `events.ts`; `AssistedSellingStoreSettings` and its migration; Phase 1 item 2's `GET/PUT /settings/:storeId` with the §5.6 bounds, store-organization ownership and `withAtomicFlush` | §10.1 settings rows pass; `sync-role-acls` grants the employee features; `yarn generate` is clean |
-| **AS2a** — conversation data model, staff open/list | Thread, participant, message and proposal entities (§5.1–§5.4) and their migration, `encryption.ts` with the generated ids and the `buildEncryptionMapBackfillSql` migration (§5.7, C1, C2); `GET /threads`, `GET /threads/:id`, `POST /threads` with the opening message | §10.1 rows for these three routes; the §10.4 "encryption on upgrade" case; the encryption-id unit test |
-| **AS6** — retention, erasure, idle-close | Phase 2 item 5: both sweepers with their scheduling and upgrade action, the three erasure subscribers (§5.10), all under the subscriber scope rule | §10.4 retention, erasure and scheduling cases, with the real `auth.user.deleted` payload |
-| **AS2b** — staff thread actions | Join, leave, assign, messages (§6.1 rules: closed thread read-only, implicit join, race-safe participants), the live-mode check on opening and joining; the module added to `packages/core`'s `test:pg-integration` selection, checked with `jest --listTests` | §10.1 rows for these routes; the concurrent-join and concurrent-post cases run under Postgres |
+| **AS2a** — conversation data model, staff open/list | Thread, participant, message and proposal entities (§5.1–§5.4) and their migration, `encryption.ts` with the generated ids and the `buildEncryptionMapBackfillSql` migration (§5.7, C1, C2); the `assisted_selling.conversations` privacy class with subject export and the tenant-return allowlists (§5.10); `GET /threads` and `POST /threads` with the opening message and the live-`mode` check; `assigned_actor_id` stays NULL (RL-49) | §10.1 rows for these two routes; the §10.4 "encryption on upgrade" case; the encryption-id unit test |
+| **AS6** — retention, erasure, idle-close | Phase 2 item 5: both sweepers with their scheduling and upgrade action, the three erasure subscribers (§5.10), all under the subscriber scope rule; erasure on the `assisted_selling.conversations` privacy class through the same routine | §10.4 retention, erasure and scheduling cases, with the real `auth.user.deleted` payload |
+| **AS2b** — staff thread actions | `GET /threads/:id`; join (sets `assigned_actor_id` on the first rep join, §5.1, RL-49), leave, assign, messages (§6.1 rules: closed thread read-only, implicit join, race-safe participants), the live-mode check on joining; real-Postgres proofs of the concurrent cases (the package has no `test:pg-integration` script yet; see the AS2b step) | §10.1 rows for these routes; the concurrent-join and concurrent-post cases run under Postgres |
 | **AS3** — proposal authoring | Phase 1 items 4–5: authoring (§6.3 with compensation), withdraw and re-author (§6.4 reject-first and the saga), the counter rule (D-R5-AS2) | §10.2; the §10.1 proposal rows; the reject-first and two-connection counter cases of §10.3 |
 | **AS4** — lifecycle subscribers | Phase 1 items 6–7: the terminal-state subscriber (§6.6), the merge/adopt subscribers with re-author through the command bus, the supersede fallback, the collision policy and the system messages (§5.1, §8.1) | §10.3 terminal states; §10.4 lifecycle, including the audit-entry and trusted-scope cases |
 | **AS5** — buyer routes, `/thread/events` | Phase 2 items 1–2: the four buyer routes with host-derived scope, the identified binding, two rate-limit buckets and the fail-closed `503` (§6.2) | §10.1 buyer rows; the Phase 1 gate below, end to end |
@@ -1328,6 +1331,18 @@ Surfaces it consumes or helps freeze elsewhere:
 ---
 
 ## 13) Changelog
+
+### 2026-12-18 (rev 6.6 — slice AS2a implemented)
+
+Records how slice AS2a (#13130) implements the conversation data model and the staff open/list routes.
+
+- **Schema.** Four tables in one migration, with a `down()`. Participant uniqueness is `NULLS NOT DISTINCT` (D-R5-AS6). `assisted_selling_messages.participant_id` and `assisted_selling_participants.display_name` are nullable (§5.2, §5.3). A separate backfill migration adds the three encryption maps for existing scopes (§5.7, C2).
+- **Routes.** `GET /threads` and `POST /threads`. `GET /threads/:id` moved to AS2b. Feature checks and mutation guards of `POST /threads` run in the cart's organization (S21). No message row without a message (I16). A blank staff name is stored as NULL, never as a label or an e-mail (§5.2).
+- **Errors.** `503 organization_scope_unavailable` when scope resolution fails (§6.10); `503 cart_read_unavailable` when `cartService.getForOrganizations` is missing (§6.0).
+- **Privacy.** `assisted_selling.conversations` class with subject export; erasure follows in AS6 (§5.10).
+- **Assignee (RL-49).** AS2a leaves `assigned_actor_id` NULL; AS2b's `join` sets it on the first rep join (§5.1, §11).
+- **Auth `User` import (RL-50).** §6.0 now allows a read-only import of the auth `User` entity for display names; writes and other auth entities stay forbidden.
+- Proofs: unit suites in the package; TC-ASSIST-002 (routes, including five parallel opens) and TC-ASSIST-003 (backfill). Upgrade note `2026-12-18-assisted-selling-conversations.md`.
 
 ### 2026-12-07 (eCommerce package move)
 

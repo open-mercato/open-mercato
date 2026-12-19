@@ -3,7 +3,7 @@ import { CUSTOMER_GROUPS_EXPIRE_APPROVALS_QUEUE } from './queues'
 
 // The schedules of this module, registered per tenant with `@open-mercato/scheduler` by one
 // helper (spec §11): `setup.ts` `seedDefaults` calls it for a new tenant, and the
-// `customer_groups.register-schedules` upgrade action (step CG5a) for existing tenants.
+// `customer_groups.register-approval-expiry-schedule` upgrade action for existing tenants.
 // `expire-approvals` is tenant-scoped: the job filters every approval by its own tenant.
 // No-op when the scheduler module is not enabled.
 export type ScheduleTransactionOptions = {
