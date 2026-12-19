@@ -331,13 +331,11 @@ describe('wms validator rules', () => {
       for (const rejectionReason of [undefined, '', '   ']) {
         const result = schema.safeParse({ ...payload, qcStatus: 'failed', rejectionReason })
         expect(result.success).toBe(false)
-        if (!result.success) {
-          expect(result.error.issues).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ path: ['rejectionReason'], message: 'rejection_reason_required' }),
-            ]),
-          )
-        }
+        expect(result.error?.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ path: ['rejectionReason'], message: 'rejection_reason_required' }),
+          ]),
+        )
       }
       expect(schema.safeParse({ ...payload, qcStatus: 'passed' }).success).toBe(true)
       expect(

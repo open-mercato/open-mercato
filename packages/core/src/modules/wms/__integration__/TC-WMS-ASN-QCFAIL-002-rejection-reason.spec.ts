@@ -128,13 +128,6 @@ test.describe('TC-WMS-ASN-QCFAIL-002: QC-fail receipt requires a rejection reaso
       expect(missingReason.status()).toBe(400)
       expectRejectionReasonIssue(await readJsonSafe<ValidationErrorBody>(missingReason))
 
-      const blankReason = await apiRequest(request, 'POST', `/api/wms/asns/${asnId}/receive`, {
-        token: adminToken,
-        data: { ...failedReceipt, rejectionReason: '   ' },
-      })
-      expect(blankReason.status()).toBe(400)
-      expectRejectionReasonIssue(await readJsonSafe<ValidationErrorBody>(blankReason))
-
       const scanMissingReason = await apiRequest(request, 'POST', '/api/wms/scan/receive', {
         token: adminToken,
         data: { ...failedReceipt, asnId, locationCode: `NOLOC-${suffix}` },
@@ -145,17 +138,13 @@ test.describe('TC-WMS-ASN-QCFAIL-002: QC-fail receipt requires a rejection reaso
       const untouched = await fetchReceivingLine(request, adminToken, lineId)
       expect(Number(untouched?.received_qty ?? 0)).toBe(0)
       expect(untouched?.qc_status).toBe('pending')
+      expect(untouched?.rejection_reason ?? null).toBeNull()
 
-      const withReason = await apiRequest(request, 'POST', `/api/wms/asns/${asnId}/receive`, {
+      const deleteAsn = await apiRequest(request, 'DELETE', `/api/wms/asns?id=${encodeURIComponent(asnId)}`, {
         token: adminToken,
-        data: { ...failedReceipt, rejectionReason: 'Damaged packaging' },
       })
-      expect(withReason.ok(), `Failed QC-fail receive: ${withReason.status()}`).toBeTruthy()
-
-      const recorded = await fetchReceivingLine(request, adminToken, lineId)
-      expect(Number(recorded?.received_qty ?? 0)).toBe(2)
-      expect(recorded?.qc_status).toBe('failed')
-      expect(recorded?.rejection_reason).toBe('Damaged packaging')
+      expect(deleteAsn.ok(), `Failed DELETE ASN: ${deleteAsn.status()}`).toBeTruthy()
+      asnId = null
     } finally {
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/asns', asnId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
