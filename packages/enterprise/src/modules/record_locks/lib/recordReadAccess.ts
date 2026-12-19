@@ -34,6 +34,7 @@ type ReadPolicy = {
   tenantOnly?: boolean
   inheritedOrganizations?: boolean
   ownerFeatures?: string[]
+  ownerField?: 'member' | 'staffMemberId'
 }
 
 export type RecordLockReadAccessFactory = (em: EntityManager) => RecordAccess
@@ -42,6 +43,13 @@ const leaveRequestPolicy: ReadPolicy = {
   entity: 'StaffLeaveRequest',
   feature: 'staff.leave_requests.manage',
   ownerFeatures: ['staff.leave_requests.send', 'staff.my_leave_requests.send', 'staff.my_leave_requests.view'],
+}
+
+const timeEntryPolicy: ReadPolicy = {
+  entity: 'StaffTimeEntry',
+  feature: 'staff.timesheets.manage_all',
+  ownerFeatures: ['staff.timesheets.view', 'staff.timesheets.manage_own'],
+  ownerField: 'staffMemberId',
 }
 
 const priceKindPolicy = { entity: 'CatalogPriceKind', feature: 'catalog.settings.manage', tenantOnly: true }
@@ -97,6 +105,7 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'staff.teamRole': { entity: 'StaffTeamRole', feature: 'staff.view' },
   'staff.team_role': { entity: 'StaffTeamRole', feature: 'staff.view' },
   'staff.team': { entity: 'StaffTeam', feature: 'staff.view' },
+  'staff.timesheets.time_entry': timeEntryPolicy,
   'webhooks.endpoint': { entity: 'WebhookEntity', feature: 'webhooks.view' },
   'workflows.definition': { entity: 'WorkflowDefinition', feature: 'workflows.definitions.view' },
 }))
@@ -195,7 +204,7 @@ type ReadBatchContext = {
   organizations: Organization[]
   checks: Map<string, Promise<boolean>>
   superAdminUsers?: Promise<Set<string>>
-  leaveTarget?: Promise<Record<string, unknown> | null>
+  ownerTarget?: Promise<Record<string, unknown> | null>
   customTarget?: Promise<{ entityType: string; classification: Awaited<ReturnType<typeof classifyCustomEntity>> } | null>
   conversationInputs?: Promise<Map<string, ConversationVisibilityInputs>>
   interactionTarget?: Promise<Record<string, unknown> | null>
@@ -405,15 +414,16 @@ async function canReadTarget(
         userId, tenantId, organizationId, deletedAt: null,
       }, { fields: ['id'] }, targetScope)
       if (!member?.id) return false
+      const ownerField = policy.ownerField ?? 'member'
       if (batch) {
-        batch.leaveTarget ??= findOneWithDecryption(readEm, entity, where, { fields: ['id', 'member'] }, targetScope)
-        const record = await batch.leaveTarget
-        const owner = record?.member
+        batch.ownerTarget ??= findOneWithDecryption(readEm, entity, where, { fields: ['id', ownerField] }, targetScope)
+        const record = await batch.ownerTarget
+        const owner = record?.[ownerField]
         const memberId = typeof owner === 'string' ? owner
           : owner && typeof owner === 'object' && 'id' in owner ? owner.id : null
         if (memberId !== member.id) return false
       } else {
-        where.member = member.id
+        where[ownerField] = member.id
       }
     }
 
