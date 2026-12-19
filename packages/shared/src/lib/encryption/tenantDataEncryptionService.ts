@@ -59,6 +59,32 @@ export type EncryptedFieldRule = {
  */
 export type DecryptStatus = { readKeyAvailable?: boolean }
 
+/**
+ * @internal One row opened by a {@link TenantFieldDecryptor}. `needsSlowPath: true` means a value
+ * did not open under the scope's current key; `finish()` completes that row with a fresh current
+ * key (if rotated) and/or the other read keys, matching `decryptEntityPayload`.
+ */
+export type TenantFieldDecryptResult =
+  | { payload: Record<string, unknown>; needsSlowPath: false }
+  | { payload: Record<string, unknown>; needsSlowPath: true; finish: () => Promise<Record<string, unknown>> }
+
+/** @internal */
+export type TenantFieldDecryptor = {
+  decrypt: (payload: Record<string, unknown>) => TenantFieldDecryptResult
+}
+
+type DecryptPlanScope = { entityId: string; tenantId: string | null | undefined; fields: EncryptedFieldRule[] }
+type ActiveDecryptPlan =
+  | (DecryptPlanScope & { kind: 'kept'; keyId: string | null })
+  | (DecryptPlanScope & { kind: 'read-keys'; keyId: string; deks: TenantDek[] })
+  | (DecryptPlanScope & { kind: 'no-dek'; keyId: string | null })
+  | (DecryptPlanScope & { kind: 'current'; keyId: string; dek: TenantDek })
+type EntityDecryptPlan = { kind: 'skip' } | ActiveDecryptPlan
+type DecryptTimer = {
+  run: (target: Record<string, unknown>, rules: EncryptedFieldRule[], deks: readonly TenantDek[]) => Record<string, unknown>
+  record: () => void
+}
+
 export type EncryptionMapRecord = {
   entityId: string
   keyScope?: EncryptionKeyScope
@@ -1877,16 +1903,38 @@ export class TenantDataEncryptionService {
     return this.decryptFields(payload, sealedElsewhere, otherDeks)
   }
 
-  async decryptEntityPayload(
+  private createDecryptTimer(metricsActive: boolean = isEncryptionMetricsActive()): DecryptTimer {
+    let shouldTime: boolean | undefined
+    let durationMs = 0
+    let timed = false
+    return {
+      run: (target, rules, deks) => {
+        if (!metricsActive) return this.decryptFields(target, rules, deks)
+        if (shouldTime === undefined) shouldTime = shouldSampleDecryptDuration()
+        if (!shouldTime) return this.decryptFields(target, rules, deks)
+        const startedAt = performance.now()
+        try {
+          return this.decryptFields(target, rules, deks)
+        } finally {
+          durationMs += Math.max(0, performance.now() - startedAt)
+          timed = true
+        }
+      },
+      record: () => {
+        if (metricsActive && timed) recordDecryptDurationMetric(durationMs / 1_000)
+      },
+    }
+  }
+
+  private async prepareEntityDecrypt(
     entityId: string,
-    payload: Record<string, unknown>,
     tenantId: string | null | undefined,
-    organizationId?: string | null,
-    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor; status?: DecryptStatus }
-  ): Promise<Record<string, unknown>> {
+    organizationId: string | null | undefined,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ): Promise<EntityDecryptPlan> {
     if (!isTenantDataEncryptionEnabled()) {
       debug('⚪️ decrypt.skip.disabled', { entityId, tenantId })
-      return payload
+      return { kind: 'skip' }
     }
     const { map, fields } = await this.resolvePolicy(
       { entityId, tenantId: tenantId ?? null, organizationId: organizationId ?? null },
@@ -1895,93 +1943,217 @@ export class TenantDataEncryptionService {
     )
     if (!fields.length) {
       debug('⚪️ decrypt.skip.no-map', { entityId, tenantId })
+      return { kind: 'skip' }
+    }
+    const scope: DecryptPlanScope = { entityId, tenantId, fields }
+    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
+    let dek: TenantDek | null
+    try {
+      dek = keyId ? await this.currentReadDek(keyId) : null
+    } catch (err) {
+      if (isUnavailableKeyLookupKept(err)) return { ...scope, kind: 'kept', keyId }
+      throw err
+    }
+    if (!dek && keyId && this.usesStrictWriteKeys()) {
+      let readDeks: TenantDek[]
+      try {
+        readDeks = await this.getReadDeks(keyId)
+      } catch (err) {
+        if (isUnavailableKeyLookupKept(err)) return { ...scope, kind: 'kept', keyId }
+        throw err
+      }
+      if (readDeks.length) {
+        debug('🔓 decrypt_entity.read_keys', { entityId, tenantId, fields: fields.length })
+        return { ...scope, kind: 'read-keys', keyId, deks: readDeks }
+      }
+    }
+    if (!dek || !keyId) {
+      debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
+      return { ...scope, kind: 'no-dek', keyId }
+    }
+    if (isEncryptionDebugEnabled()) {
+      debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
+    }
+    return { ...scope, kind: 'current', keyId, dek }
+  }
+
+  private openEntityRow(
+    plan: ActiveDecryptPlan,
+    payload: Record<string, unknown>,
+    timer: DecryptTimer,
+    status?: DecryptStatus,
+    refreshCurrentKey = false,
+  ): TenantFieldDecryptResult {
+    const finish = (result: Record<string, unknown>) => {
+      const sealed = plan.fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
+      if (status) status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
+      if (sealed) this.assertSealedReadAllowed(plan.keyId)
+      return result
+    }
+    const keepStored = () => {
+      if (status) status.readKeyAvailable = false
       return payload
     }
+    if (plan.kind === 'kept') return { payload: keepStored(), needsSlowPath: false }
+    if (plan.kind === 'read-keys') return { payload: finish(timer.run(payload, plan.fields, plan.deks)), needsSlowPath: false }
+    if (plan.kind === 'no-dek') {
+      keepStored()
+      if (plan.fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(plan.keyId)
+      return { payload, needsSlowPath: false }
+    }
+    const decrypted = timer.run(payload, plan.fields, [plan.dek])
+    const unopened = plan.fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
+    if (!unopened.length) {
+      if (status) status.readKeyAvailable = status.readKeyAvailable !== false
+      return { payload: decrypted, needsSlowPath: false }
+    }
+    return {
+      payload,
+      needsSlowPath: true,
+      finish: async () => {
+        let activeDek = plan.dek
+        let currentResult = decrypted
+        let remaining = unopened
+        if (refreshCurrentKey) {
+          let freshDek: TenantDek | null
+          try {
+            freshDek = await this.currentReadDek(plan.keyId)
+          } catch (err) {
+            if (isUnavailableKeyLookupKept(err)) return keepStored()
+            throw err
+          }
+          if (freshDek && freshDek.key !== activeDek.key) {
+            currentResult = timer.run(currentResult, remaining, [freshDek])
+            remaining = remaining.filter((rule) => isUnopenedEnvelope(currentResult, payload, rule.field))
+            activeDek = freshDek
+            if (!remaining.length) {
+              if (status) status.readKeyAvailable = status.readKeyAvailable !== false
+              return currentResult
+            }
+          }
+        }
+        let otherDeks: TenantDek[]
+        try {
+          otherDeks = await this.getOtherReadDeks(plan.keyId, activeDek)
+        } catch (err) {
+          if (isUnavailableKeyLookupKept(err)) return keepStored()
+          throw err
+        }
+        if (!otherDeks.length) return finish(currentResult)
+        debug('🔓 decrypt_entity.other_keys', { entityId: plan.entityId, tenantId: plan.tenantId, fields: remaining.length })
+        return finish(timer.run(currentResult, remaining, otherDeks))
+      },
+    }
+  }
+
+  /**
+   * @internal Synchronous per-row decryptor for one entity and scope: policy and read keys are
+   * resolved once, then every row follows {@link decryptEntityPayload} (same try order, errors,
+   * kept-stored reads, and one decrypt-duration sample per row). A row that does not open under
+   * the current key reports `needsSlowPath` and its `finish()` checks for a rotated current key
+   * and tries the other read keys. A service that overrides `decryptEntityPayload` or `getDek`
+   * receives every row through `decryptEntityPayload`. Note: custom `Proxy` wrappers that
+   * intercept `decryptEntityPayload` should also forward `createFieldDecryptor`.
+   */
+  async createFieldDecryptor(
+    entityId: string,
+    tenantId: string | null | undefined,
+    organizationId?: string | null,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ): Promise<TenantFieldDecryptor> {
+    if (
+      this.decryptEntityPayload !== TenantDataEncryptionService.prototype.decryptEntityPayload
+      || this.usesOverriddenGetDek()
+    ) {
+      return {
+        decrypt: (payload) => ({
+          payload,
+          needsSlowPath: true,
+          finish: () => this.decryptEntityPayload(entityId, payload, tenantId, organizationId, options),
+        }),
+      }
+    }
+    const plan = await this.prepareEntityDecrypt(entityId, tenantId, organizationId, options)
+    if (plan.kind === 'skip') return { decrypt: (payload) => ({ payload, needsSlowPath: false }) }
+    const metricsActive = isEncryptionMetricsActive()
+    const untimed = metricsActive ? null : this.createDecryptTimer(false)
+    return {
+      decrypt: (payload) => {
+        const timer = untimed ?? this.createDecryptTimer(true)
+        let outcome: TenantFieldDecryptResult
+        try {
+          outcome = this.openEntityRow(plan, payload, timer, undefined, true)
+        } catch (err) {
+          timer.record()
+          throw err
+        }
+        if (!outcome.needsSlowPath) {
+          timer.record()
+          return outcome
+        }
+        const resume = outcome.finish
+        return {
+          payload,
+          needsSlowPath: true,
+          finish: async () => {
+            try {
+              return await resume()
+            } finally {
+              timer.record()
+            }
+          },
+        }
+      },
+    }
+  }
+
+  async decryptEntityPayload(
+    entityId: string,
+    payload: Record<string, unknown>,
+    tenantId: string | null | undefined,
+    organizationId?: string | null,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor; status?: DecryptStatus }
+  ): Promise<Record<string, unknown>> {
+    const plan = await this.prepareEntityDecrypt(entityId, tenantId, organizationId, options)
+    if (plan.kind === 'skip') return payload
     const status = options?.status
-    const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
     const keepStored = () => {
       if (status) status.readKeyAvailable = false
       return payload
     }
     const finish = (result: Record<string, unknown>) => {
-      const sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
+      const sealed = plan.fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
       if (status) status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
-      if (sealed) this.assertSealedReadAllowed(keyId)
+      if (sealed) this.assertSealedReadAllowed(plan.keyId)
       return result
     }
-    const metricsActive = isEncryptionMetricsActive()
-    let shouldTimeDecrypt: boolean | undefined
-    let decryptDurationMs = 0
-    let decryptedAny = false
-    const runDecryptFields = (
-      target: Record<string, unknown>,
-      rules: EncryptedFieldRule[],
-      deks: readonly TenantDek[],
-    ): Record<string, unknown> => {
-      if (!metricsActive) return this.decryptFields(target, rules, deks)
-      if (shouldTimeDecrypt === undefined) {
-        shouldTimeDecrypt = shouldSampleDecryptDuration()
-      }
-      if (!shouldTimeDecrypt) return this.decryptFields(target, rules, deks)
-      const startedAt = performance.now()
-      try {
-        return this.decryptFields(target, rules, deks)
-      } finally {
-        decryptDurationMs += Math.max(0, performance.now() - startedAt)
-        decryptedAny = true
-      }
-    }
+    const timer = this.createDecryptTimer()
     try {
-      let dek: TenantDek | null
-      try {
-        dek = keyId ? await this.currentReadDek(keyId) : null
-      } catch (err) {
-        if (isUnavailableKeyLookupKept(err)) return keepStored()
-        throw err
-      }
-      if (!dek && keyId && this.usesStrictWriteKeys()) {
-        let readDeks: TenantDek[]
-        try {
-          readDeks = await this.getReadDeks(keyId)
-        } catch (err) {
-          if (isUnavailableKeyLookupKept(err)) return keepStored()
-          throw err
-        }
-        if (readDeks.length) {
-          debug('🔓 decrypt_entity.read_keys', { entityId, tenantId, fields: fields.length })
-          return finish(runDecryptFields(payload, fields, readDeks))
-        }
-      }
-      if (!dek) {
-        debug('⚠️ decrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
+      if (plan.kind === 'kept') return keepStored()
+      if (plan.kind === 'read-keys') return finish(timer.run(payload, plan.fields, plan.deks))
+      if (plan.kind === 'no-dek') {
         keepStored()
-        if (fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(keyId)
+        if (plan.fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(plan.keyId)
         return payload
       }
-      if (isEncryptionDebugEnabled()) {
-        debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
-      }
-      const decrypted = runDecryptFields(payload, fields, [dek])
-      const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
+      const decrypted = timer.run(payload, plan.fields, [plan.dek])
+      const unopened = plan.fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
       if (!unopened.length) {
         if (status) status.readKeyAvailable = status.readKeyAvailable !== false
         return decrypted
       }
-      if (!keyId) return finish(decrypted)
       let otherDeks: TenantDek[]
       try {
-        otherDeks = await this.getOtherReadDeks(keyId, dek)
+        otherDeks = await this.getOtherReadDeks(plan.keyId, plan.dek)
       } catch (err) {
         if (isUnavailableKeyLookupKept(err)) return keepStored()
         throw err
       }
       if (!otherDeks.length) return finish(decrypted)
       debug('🔓 decrypt_entity.other_keys', { entityId, tenantId, fields: unopened.length })
-      return finish(runDecryptFields(decrypted, unopened, otherDeks))
+      return finish(timer.run(decrypted, unopened, otherDeks))
     } finally {
-      if (metricsActive && decryptedAny) {
-        recordDecryptDurationMetric(decryptDurationMs / 1_000)
-      }
+      timer.record()
     }
   }
 }
