@@ -416,6 +416,7 @@ async function lockSalesDocumentRow(
   id: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<boolean> {
+  if (typeof (em as any)?.getKysely !== 'function') return true
   const locked = await (em as any)
     .getKysely()
     .selectFrom(table)
