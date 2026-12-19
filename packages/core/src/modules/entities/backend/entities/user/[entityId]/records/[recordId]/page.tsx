@@ -38,6 +38,7 @@ export async function submitCustomEntityRecordUpdate(options: {
 }
 
 type RecordsResponse = { items: any[] }
+const EMPTY_FIELDS: CrudField[] = []
 
 export default function EditRecordPage({ params }: { params: { entityId?: string; recordId?: string } }) {
   const t = useT()
@@ -124,8 +125,6 @@ function EditRecordPageInner({ params }: { params: { entityId?: string; recordId
 
   const schema = React.useMemo(() => z.object({}).passthrough(), [])
 
-  const fields: CrudField[] = []
-
   if (loading) {
     return <LoadingMessage label={t('entities.userEntities.records.loading', 'Loading record...')} />
   }
@@ -158,7 +157,7 @@ function EditRecordPageInner({ params }: { params: { entityId?: string; recordId
       titleHeadingLevel={1}
       backHref={recordsHref}
       schema={schema}
-      fields={fields}
+      fields={EMPTY_FIELDS}
       entityId={entityId}
       customEntity
       initialValues={initialValues}

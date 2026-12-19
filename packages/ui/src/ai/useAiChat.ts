@@ -943,7 +943,10 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     )
   }, [agent, effectiveConversationId, messages, persistKey, status])
   const persistSnapshot = React.useCallback((snapshot: AiChatMessage[], notify = false) => {
-    if (snapshot.length === 0) return
+    if (snapshot.length === 0) {
+      clearPersistedSession(agentRef.current, persistKeyRef.current)
+      return
+    }
     writePersistedSession(
       agentRef.current,
       {
@@ -1203,12 +1206,13 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
     setLastResponseDebug(null)
     setLastLoopTrace(null)
     clearPersistedSession(agent, persistKey)
-    mintedConversationIdRef.current = makeConversationId()
+    const nextId = makeConversationId()
+    mintedConversationIdRef.current = nextId
     if (!persistKey) {
+      effectiveConversationIdRef.current = nextId
       isOwnerRef.current = true
       isHydratingOwnershipRef.current = false
-      setIsOwner(true)
-      setIsHydratingOwnership(false)
+      setOwnershipState({ conversationId: nextId, isOwner: true, isHydrating: false })
     }
   }, [agent, cancel, persistKey, updateMessages])
 
@@ -1298,12 +1302,15 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
         if (mountedRef.current) {
           setLastResponseDebug({ status: response.status, text: envelope.message })
         }
-        if (isReadOnlyRejection) {
+        if (isReadOnlyRejection && effectiveConversationIdRef.current === effectiveConversationId) {
           isOwnerRef.current = false
           isHydratingOwnershipRef.current = false
           if (mountedRef.current) {
-            setIsOwner(false)
-            setIsHydratingOwnership(false)
+            setOwnershipState((prev) =>
+              prev.conversationId === effectiveConversationId
+                ? { ...prev, isOwner: false, isHydrating: false }
+                : prev,
+            )
           }
         }
         emitError(envelope)
@@ -1481,7 +1488,7 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
         setStatus('idle')
       }
     },
-    [agent, apiPath, attachmentIds, debug, effectiveConversationId, emitError, messages, modelOverride, pageContext, providerOverride],
+    [agent, apiPath, attachmentIds, debug, effectiveConversationId, emitError, messages, modelOverride, pageContext, providerOverride, sessionStorageKey, updateMessages],
   )
 
   React.useEffect(() => {

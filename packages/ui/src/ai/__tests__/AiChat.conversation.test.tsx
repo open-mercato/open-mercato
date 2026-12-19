@@ -541,7 +541,6 @@ describe('<AiChat> read-only ownership guards (issue #7775)', () => {
         <AiChat
           agent="customers.account_assistant"
           conversationId="conv-owned-1"
-          persistKey="in-place-switch-test"
         />,
         { dict },
       )
@@ -555,7 +554,6 @@ describe('<AiChat> read-only ownership guards (issue #7775)', () => {
         <AiChat
           agent="customers.account_assistant"
           conversationId="conv-shared-2"
-          persistKey="in-place-switch-test"
         />,
       )
       expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
@@ -585,6 +583,79 @@ describe('<AiChat> read-only ownership guards (issue #7775)', () => {
       })
       expect(document.querySelector('[data-ai-chat-read-only-notice]')).toBeInTheDocument()
       expect(screen.queryByLabelText('Message composer')).not.toBeInTheDocument()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('ignores a stale 403 conversation_read_only response after switching conversationId in place', async () => {
+    const fetchMock = apiFetch as unknown as jest.Mock
+    const originalFetch = globalThis.fetch
+    let resolveStaleChat!: (res: ResponseLike) => void
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<ResponseLike>((resolve) => {
+          resolveStaleChat = resolve
+        }),
+    )
+
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const convId = url.includes('conv-new-owned') ? 'conv-new-owned' : 'conv-old-shared'
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          conversation: {
+            conversationId: convId,
+            agentId: 'customers.account_assistant',
+            title: convId,
+            status: 'open',
+            visibility: 'private',
+            pageContext: null,
+            createdAt: '2026-05-18T10:00:00.000Z',
+            updatedAt: '2026-05-18T10:00:00.000Z',
+            lastMessageAt: null,
+            importedFromLocalAt: null,
+            isOwner: true,
+          },
+          messages: [],
+          nextCursor: null,
+        }),
+      } as unknown as Response
+    }) as unknown as typeof fetch
+
+    try {
+      const { rerender } = renderWithProviders(
+        <AiChat agent="customers.account_assistant" conversationId="conv-old-shared" />,
+        { dict },
+      )
+
+      const composer = await screen.findByLabelText('Message composer')
+      fireEvent.change(composer, { target: { value: 'In-flight send' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+      // Switch in-place to an owned conversation before the previous request resolves.
+      rerender(<AiChat agent="customers.account_assistant" conversationId="conv-new-owned" />)
+      await waitFor(() => {
+        expect(screen.getByLabelText('Message composer')).toBeInTheDocument()
+      })
+
+      // Late 403 from conv-old-shared must NOT lock conv-new-owned's composer.
+      await act(async () => {
+        resolveStaleChat({
+          ok: false,
+          status: 403,
+          body: null,
+          clone: function () { return this },
+          json: async () => ({ error: 'Read-only conversation', code: 'conversation_read_only' }),
+          text: async () => JSON.stringify({ error: 'Read-only conversation', code: 'conversation_read_only' }),
+        })
+      })
+
+      expect(screen.getByLabelText('Message composer')).toBeInTheDocument()
+      expect(document.querySelector('[data-ai-chat-read-only-notice]')).not.toBeInTheDocument()
     } finally {
       globalThis.fetch = originalFetch
     }
