@@ -37,10 +37,12 @@ Restore the `currencies` module host-contract boundary (`no-cross-module-imports
 
 ## Progress
 
+PR: #13485
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Expose host-contract method and remove direct cross-module import
 
-- [ ] 1.1 Add optional `resolveAuthorizedOrganizationIdForRequest` to `OrganizationScopeService` and `DefaultOrganizationScopeService`
-- [ ] 1.2 Switch `GET /api/currencies/currencies` to resolve `organizationScopeService` via DI
-- [ ] 1.3 Add/update unit tests and verify boundary + scoped validation
+- [x] 1.1 Add optional `resolveAuthorizedOrganizationIdForRequest` to `OrganizationScopeService` and `DefaultOrganizationScopeService` — 1082aecfcef
+- [x] 1.2 Switch `GET /api/currencies/currencies` to resolve `organizationScopeService` via DI — 1082aecfcef
+- [x] 1.3 Add/update unit tests and verify boundary + scoped validation — 1082aecfcef
