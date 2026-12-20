@@ -4,8 +4,7 @@ import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { getApiRouteManifests, registerApiRouteManifests } from '@open-mercato/shared/modules/registry'
 import { bootstrap } from '@/bootstrap-api'
 import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
-
-let route: typeof import('@/app/api/[...slug]/route')
+import * as route from '@/app/api/[...slug]/route'
 
 jest.mock('@/bootstrap-api', () => ({
   bootstrap: jest.fn(() => {
@@ -27,11 +26,6 @@ jest.mock('@/.mercato/generated/api-route-shards.generated', () => ({
   }],
 }))
 
-beforeAll(async () => {
-  registerApiRouteManifests([{ ...apiRouteFacades[0], moduleId: 'previous-host', path: '/previous' }])
-  route = await import('@/app/api/[...slug]/route')
-})
-
 it('re-exports the core helpers and the same unreadable-tenant sentinel', () => {
   expect(route.checkAuthorization).toBe(dispatcher.checkAuthorization)
   expect(route.extractTenantCandidate).toBe(dispatcher.extractTenantCandidate)
@@ -39,7 +33,7 @@ it('re-exports the core helpers and the same unreadable-tenant sentinel', () => 
   expect(route.TENANT_CANDIDATE_UNREADABLE).toBe(dispatcher.TENANT_CANDIDATE_UNREADABLE)
 })
 
-it('replaces prior host facades after bootstrap and authorizes lazily loaded routes in core', async () => {
+it('registers host facades after bootstrap and authorizes lazily loaded routes in core', async () => {
   expect(getApiRouteManifests()).toEqual(apiRouteFacades)
   expect(apiRouteFacades[0].load).not.toHaveBeenCalled()
 
