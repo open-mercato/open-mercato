@@ -3,7 +3,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, skipIfUndoTestsDisabled, undoByToken, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, skipIfUndoTestsDisabled, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
 
 export const integrationMeta = { dependsOnModules: ['catalog', 'audit_logs'] }
 
@@ -52,14 +52,14 @@ async function cleanupFixtures(
 
 /**
  * TC-CAT-8873: price create/update undo must refuse with 409 when the price was
- * removed (for example by undoing its variant's create) or edited afterwards (#8873).
+ * removed along with its variant or edited afterwards (#8873).
  */
 test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => {
   test.beforeAll(() => {
     skipIfUndoTestsDisabled()
   })
 
-  test('refuses create-price undo with 409 after the variant create undo removed the price', async ({ request }) => {
+  test('refuses create-price undo with 409 after the variant deletion removed the price', async ({ request }) => {
     const stamp = randomUUID().replaceAll('-', '').slice(0, 12)
     let token: string | null = null
     let productId: string | null = null
@@ -92,8 +92,6 @@ test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => 
         { productId, name: 'Delta', sku: `QA-8873-V-${stamp}`, isDefault: false, isActive: true },
         'variant',
       )
-      const variantCreateOp = expectOperation(variant.response, 'catalog.variants.create')
-
       const price = await createEntity(
         request,
         token,
@@ -103,7 +101,8 @@ test.describe('TC-CAT-8873: catalog price undo stale and removed guards', () => 
       )
       const priceCreateOp = expectOperation(price.response, 'catalog.prices.create')
 
-      await undoOk(request, token, variantCreateOp.undoToken, 'catalog.variants.create undo')
+      const deleteVariant = await apiRequest(request, 'DELETE', `/api/catalog/variants?id=${encodeURIComponent(variant.id)}`, { token })
+      expect(deleteVariant.status(), 'deleting the variant must return 200').toBe(200)
       expect((await listProductPrices(request, token, productId)).find((row) => row.id === price.id)).toBeUndefined()
 
       const undoRes = await undoByToken(request, token, priceCreateOp.undoToken)
