@@ -125,8 +125,6 @@ const GLOBAL_KEY = Symbol.for('@open-mercato/shared.telemetryRuntime')
 const ENABLED_BACKENDS = new Set(['console', 'signoz', 'newrelic', 'otlp'])
 const OBSERVER_WARN_THROTTLE_MS = 30_000
 
-const logger = createLogger('shared').child({ component: 'telemetry' })
-
 type TelemetryRuntimeStore = {
   active?: TelemetryRuntime
   errorReporters?: Set<TelemetryRuntime['reportError']>
@@ -152,7 +150,11 @@ function logThrottledObserverWarning(
   current.warningLoggedAt.set(key, now)
   try {
     // Do not call reportTelemetryError here: observer failures must never recurse into telemetry sinks.
-    logger.warn(message, fields)
+    const baseLogger = createLogger('shared')
+    const observerLogger = typeof baseLogger?.child === 'function'
+      ? baseLogger.child({ component: 'telemetry' })
+      : baseLogger
+    observerLogger?.warn?.(message, fields)
   } catch {
     // Logging an observer failure must never disrupt hot-path execution.
   }

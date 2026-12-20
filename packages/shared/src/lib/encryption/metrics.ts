@@ -128,7 +128,9 @@ function flushDekCacheSlot(state: EncryptionMetricsState, slot: number): void {
 
 /** @internal */
 export function isEncryptionMetricsActive(): boolean {
-  return hasTelemetryMetricConsumer()
+  return typeof hasTelemetryMetricConsumer === 'function'
+    ? hasTelemetryMetricConsumer()
+    : typeof getTelemetryRuntime?.()?.recordMetric === 'function'
 }
 
 /** @internal */

@@ -195,7 +195,9 @@ export async function runWorker<T = unknown>(
     await initTelemetry()
   }
 
-  await startWorkerTelemetryObservers()
+  if (typeof startWorkerTelemetryObservers === 'function') {
+    await startWorkerTelemetryObservers()
+  }
 
   if (strategyOption === undefined && isExternalQueueSelected(queueName)) {
     notifyWorkerRunnerStarted({ kind: 'worker', queueName })

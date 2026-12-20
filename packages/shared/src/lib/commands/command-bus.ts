@@ -235,7 +235,8 @@ async function runObservedCommand<T>(
   fn: (span: TelemetrySpan) => Promise<T>,
 ): Promise<T> {
   const runtime = getTelemetryRuntime()
-  if (!runtime && !hasTelemetryMetricConsumer()) return fn(NOOP_COMMAND_SPAN)
+  const hasMetricConsumer = typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer()
+  if (!runtime && !hasMetricConsumer) return fn(NOOP_COMMAND_SPAN)
 
   let commandRejected = false
   let commandRejection: unknown

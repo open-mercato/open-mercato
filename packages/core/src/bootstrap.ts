@@ -128,7 +128,9 @@ function ensureCacheFallbackMetricCollector(state: CacheFallbackTelemetryState):
 export function createCacheTelemetryObserver(): CacheOperationObserver {
   return {
     isEnabled() {
-      return hasTelemetryMetricConsumer()
+      return typeof hasTelemetryMetricConsumer === 'function'
+        ? hasTelemetryMetricConsumer()
+        : Boolean(getTelemetryRuntime()?.recordMetric)
     },
     onOperation(event) {
       recordTelemetryMetric({

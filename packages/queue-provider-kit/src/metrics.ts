@@ -38,7 +38,7 @@ export function parseTimestampMs(value: string | undefined): number | undefined 
  */
 export function recordJobExecution(input: RecordJobExecutionInput): void {
   const { queueName, attemptNumber, availableAtMs, startedAtMs, durationMs, outcome, tenantId } = input
-  if (hasTelemetryMetricConsumer()) {
+  if (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer()) {
     try {
       if (
         typeof availableAtMs === 'number' &&
@@ -86,7 +86,7 @@ export function recordJobExecution(input: RecordJobExecutionInput): void {
     }
   }
 
-  if (hasTelemetryJobObserver()) {
+  if (typeof hasTelemetryJobObserver === 'function' && hasTelemetryJobObserver()) {
     const normalizedDurationMs =
       typeof durationMs === 'number' && Number.isFinite(durationMs)
         ? Math.max(0, durationMs)
