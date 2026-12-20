@@ -25,11 +25,13 @@ CLI environment setup order, option normalization, generated import IDs and main
 
 ## Progress
 
+PR: #13436
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: CLI dispatch
 
-- [ ] 1.1 Characterize aliases and extract CLI registration and initialization
+- [x] 1.1 Characterize aliases and extract CLI registration and initialization — a8d12657cb
 
 ### Phase 2: Module registry
 
