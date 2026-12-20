@@ -8,7 +8,8 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { FilterBar } from '@open-mercato/ui/backend/FilterBar'
+import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
+import { FormField } from '@open-mercato/ui/primitives/form-field'
 import type { FilterDef } from '@open-mercato/ui/backend/FilterOverlay'
 import { useInjectionDataWidgets } from '@open-mercato/ui/backend/injection/useInjectionDataWidgets'
 import { DataTableInjectionSpots } from '@open-mercato/ui/backend/injection/spotIds'
@@ -1343,12 +1344,30 @@ export default function CustomersDealsPage() {
           actionsColumnAlign="center"
           title={t('customers.deals.list.title')}
           titleHeadingLevel={1}
-          actions={canManageDeals ? (
-            <Button asChild>
-              <Link href="/backend/customers/deals/create">
-                {t('customers.deals.list.actions.new', 'New deal')}
-              </Link>
-            </Button>
+          actions={injectedFilters.length > 0 || canManageDeals ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {injectedFilters.map((filter) => (
+                <FormField key={filter.id} label={filter.label} orientation="horizontal" className="gap-x-2">
+                  <ComboboxInput
+                    value={typeof injectedFilterValues[filter.id] === 'string' ? injectedFilterValues[filter.id] as string : ''}
+                    suggestions={filter.options}
+                    allowCustomValues={false}
+                    clearable
+                    onChange={(value) => {
+                      setInjectedFilterValues((values) => ({ ...values, [filter.id]: value }))
+                      setPage(1)
+                    }}
+                  />
+                </FormField>
+              ))}
+              {canManageDeals ? (
+                <Button asChild>
+                  <Link href="/backend/customers/deals/create">
+                    {t('customers.deals.list.actions.new', 'New deal')}
+                  </Link>
+                </Button>
+              ) : null}
+            </div>
           ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
@@ -1435,14 +1454,6 @@ export default function CustomersDealsPage() {
           exporter={exportConfig}
           entityId={E.customers.customer_deal}
           perspective={{ tableId: extensionPoints.hosts.dealsTable.tableId }}
-          toolbar={injectedFilters.length > 0 ? (
-            <FilterBar
-              filters={injectedFilters}
-              values={injectedFilterValues}
-              onApply={(values) => { setInjectedFilterValues(values); setPage(1) }}
-              onClear={() => { setInjectedFilterValues({}); setPage(1) }}
-            />
-          ) : undefined}
           advancedFilter={{
             auto: true,
             value: filterPanel.tree,
