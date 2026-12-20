@@ -19,20 +19,19 @@ jest.mock('@/bootstrap-api', () => ({
   }),
 }))
 
-jest.mock('@/.mercato/generated/api-route-shards.generated', () => ({
-  apiRouteFacades: [{
-    moduleId: 'probe',
-    kind: 'route-file',
-    path: '/probe',
-    methods: ['GET'],
-    load: jest.fn(async () => ({
-      GET: () => new Response('protected'),
-      metadata: { GET: { requireAuth: true } },
-    })),
-  }],
-}), { virtual: true })
-
 async function loadHostRoute() {
+  jest.doMock(require.resolve('@/.mercato/generated/api-route-shards.generated'), () => ({
+    apiRouteFacades: [{
+      moduleId: 'probe',
+      kind: 'route-file',
+      path: '/probe',
+      methods: ['GET'],
+      load: jest.fn(async () => ({
+        GET: () => new Response('protected'),
+        metadata: { GET: { requireAuth: true } },
+      })),
+    }],
+  }))
   const dispatcher = await import('@open-mercato/core/api/dispatcher')
   const registry = await import('@open-mercato/shared/modules/registry')
   const { bootstrap } = await import('@/bootstrap-api')
