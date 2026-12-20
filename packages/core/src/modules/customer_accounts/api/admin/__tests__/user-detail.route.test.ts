@@ -165,7 +165,7 @@ describe('admin customer-user detail routes — target organization scope', () =
       tenantId,
       organizationId: orgId,
       deletedBy: adminId,
-    }, { tenantId, organizationId: orgId })
+    }, { tenantId, organizationId: orgId, persistent: true })
   })
 })
 
