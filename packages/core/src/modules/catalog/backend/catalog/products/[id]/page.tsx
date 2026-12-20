@@ -285,6 +285,14 @@ function isDefaultSalesConversionRequiredError(err: unknown): boolean {
   return (err as Error & { error?: unknown }).error === DEFAULT_SALES_CONVERSION_REQUIRED_CODE;
 }
 
+export function resolveVariantDeleteErrorMessage(
+  err: unknown,
+  translate: (key: string, fallback?: string) => string,
+): string {
+  if (err instanceof Error && err.message.trim()) return err.message;
+  return translate("catalog.variants.form.deleteError", "Failed to delete variant.");
+}
+
 async function runConversionSync<T>(
   operation: () => Promise<T>,
   translate: (key: string, fallback: string) => string,
@@ -2485,10 +2493,7 @@ function ProductVariantsSection({
       } catch (err) {
         if (surfaceRecordConflict(err, t)) return;
         logger.error('catalog.products.edit.variants.delete', { err });
-        flash(
-          t("catalog.variants.form.deleteError", "Failed to delete variant."),
-          "error",
-        );
+        flash(resolveVariantDeleteErrorMessage(err, t), "error");
       } finally {
         setDeletingId(null);
       }
