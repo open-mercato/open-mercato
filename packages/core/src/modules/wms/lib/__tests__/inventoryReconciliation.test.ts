@@ -6,7 +6,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { LockMode } from '@mikro-orm/core'
+import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   recomputeBalanceFromMovements,
@@ -123,11 +123,13 @@ describe('inventoryReconciliation', () => {
     const liveBalance = makeBalance('8')
     jest.mocked(findOneWithDecryption).mockResolvedValue(liveBalance)
 
-    const repaired = await repairBalanceDrift(makeEm(), scope, [makeDriftRow()])
+    const em = makeEm()
+    const repaired = await repairBalanceDrift(em, scope, [makeDriftRow()])
 
     expect(liveBalance.quantityOnHand).toBe('10')
     expect(repaired).toBe(1)
     expect(jest.mocked(findOneWithDecryption).mock.calls[0]?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+    expect(jest.mocked(em.transactional).mock.calls[0]?.[1]).toEqual({ clear: true })
   })
 
   it('reports drift for ledger stock whose bucket has no balance row', async () => {
@@ -143,8 +145,13 @@ describe('inventoryReconciliation', () => {
       entity === InventoryMovement ? [movement] : [],
     )
 
-    const rows = await verifyBalances(makeEm(), scope)
+    const em = makeEm()
+    const rows = await verifyBalances(em, scope)
 
+    expect(jest.mocked(em.transactional).mock.calls[0]?.[1]).toEqual({
+      isolationLevel: IsolationLevel.REPEATABLE_READ,
+      readOnly: true,
+    })
     expect(rows).toEqual([
       {
         balanceId: null,

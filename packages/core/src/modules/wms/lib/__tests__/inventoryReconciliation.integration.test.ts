@@ -241,19 +241,19 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
     if (!firstRow || !failingRow?.balanceId) throw new Error('[internal] expected two drifted balance rows')
     const failingBalanceId = failingRow.balanceId
     const admin = activeOrm().em.fork()
-    await admin.execute(
-      `create function wms_test_fail_balance_update() returns trigger language plpgsql as $$ begin if new.id = '${failingBalanceId}' then raise exception 'injected balance update failure'; end if; return new; end $$`,
-    )
-    await admin.execute(
-      'create trigger wms_test_fail_balance_update before update on wms_inventory_balances for each row execute function wms_test_fail_balance_update()',
-    )
     try {
+      await admin.execute(
+        `create function wms_test_fail_balance_update() returns trigger language plpgsql as $$ begin if new.id = '${failingBalanceId}' then raise exception 'injected balance update failure'; end if; return new; end $$`,
+      )
+      await admin.execute(
+        'create trigger wms_test_fail_balance_update before update on wms_inventory_balances for each row execute function wms_test_fail_balance_update()',
+      )
       await expect(repairBalanceDrift(activeOrm().em.fork(), fixture.scope, [firstRow, failingRow])).rejects.toThrow(
         'injected balance update failure',
       )
     } finally {
-      await admin.execute('drop trigger wms_test_fail_balance_update on wms_inventory_balances')
-      await admin.execute('drop function wms_test_fail_balance_update()')
+      await admin.execute('drop trigger if exists wms_test_fail_balance_update on wms_inventory_balances')
+      await admin.execute('drop function if exists wms_test_fail_balance_update()')
     }
 
     expect(await readOnHand(fixture)).toEqual([10])

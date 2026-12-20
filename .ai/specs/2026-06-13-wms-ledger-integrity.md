@@ -111,6 +111,7 @@ New query parameter:
 | WMS-LI-INT-05 | Multi-line order partial auto-reserve emits shortfall | `TC-WMS-027` — shortfall notification |
 | WMS-LI-INT-06 | Movements filtered by locationId server-side | `TC-WMS-027` — locationId filter |
 | WMS-LI-INT-07 | Catalog deletion and stock writes serialize on the same variant row in PostgreSQL | `wmsReservationService.integration.test.ts` — catalog stock lock in both transaction orders |
+| WMS-LI-INT-08 | `verify-balances` repair keeps concurrent stock writes, scans one snapshot, survives a failed row, and reports ledger stock without a balance row in PostgreSQL | `inventoryReconciliation.integration.test.ts` |
 
 ## Migration & Backward Compatibility
 
