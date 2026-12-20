@@ -19,6 +19,7 @@ type VariantRow = { id: string; name: string; updatedAt: string }
 
 let latestCrudFormProps: Record<string, unknown> | null = null
 let latestOnDeleteVariant: ((variant: VariantRow) => Promise<void>) | null = null
+let latestAllowVariantActions = false
 
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 
@@ -34,8 +35,9 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/catalog/components/products/ProductVariantsDataTable', () => ({
-  ProductVariantsDataTable: (props: { onDeleteVariant: (variant: VariantRow) => Promise<void> }) => {
+  ProductVariantsDataTable: (props: { onDeleteVariant: (variant: VariantRow) => Promise<void>; allowVariantActions: boolean }) => {
     latestOnDeleteVariant = props.onDeleteVariant
+    latestAllowVariantActions = props.allowVariantActions
     return null
   },
 }))
@@ -102,7 +104,7 @@ async function renderVariantsSectionAndGetDelete() {
     expect.anything(),
     expect.anything(),
   ))
-  await act(async () => {})
+  await waitFor(() => expect(latestAllowVariantActions).toBe(true))
   expect(latestOnDeleteVariant).not.toBeNull()
   return latestOnDeleteVariant!
 }
@@ -112,6 +114,7 @@ describe('EditCatalogProductPage — variant list delete error (#12071)', () => 
     jest.clearAllMocks()
     latestCrudFormProps = null
     latestOnDeleteVariant = null
+    latestAllowVariantActions = false
     surfaceRecordConflictMock.mockReturnValue(false)
     apiCallMock.mockImplementation((url: string) => {
       if (url.includes('/api/catalog/products?id=')) {
