@@ -57,19 +57,22 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
     expect(await provision(email) === original).toBe(true)
     const current = await provision(email, true)
     expect(current !== original).toBe(true)
+    const bindings = await withClient(client => client.query<{ session_user_id: string }>(
+      'select session_user_id from api_keys where tenant_id = $1 and name = $2 and deleted_at is null',
+      [tenantId, name],
+    ))
+    expect(bindings.rows).toEqual([{ session_user_id: userId }])
+
+    const deals = '/api/customers/deals?pageSize=1'
     const headers = { 'x-api-key': current }
     await withCredentialIsolatedRequest(async isolated => {
-      const profile = await isolated.get('/api/auth/profile', { headers })
-      expect(profile.status()).toBe(200)
-      expect((await readJsonSafe<{ email: string }>(profile))?.email).toBe(email)
-      const revoked = await isolated.get('/api/auth/profile', { headers: { 'x-api-key': original } })
+      expect((await isolated.get(deals, { headers })).status()).toBe(200)
+      const revoked = await isolated.get(deals, { headers: { 'x-api-key': original } })
       expect(revoked.status()).toBe(401)
       const foreign = await isolated.get(path, { headers: { ...headers, Cookie: `om_selected_org=${otherOrg}` } })
       expect(foreign.status()).toBe(422)
       expect((await readJsonSafe<{ code: string }>(foreign))?.code).toBe('organization_selection_invalid')
       expect((await foreign.text()).includes(foreignId)).toBe(false)
-      const deals = '/api/customers/deals?pageSize=1'
-      expect((await isolated.get(deals, { headers })).status()).toBe(200)
       const removed = await apiRequest(request, 'PUT', '/api/auth/users', {
         token: admin, data: { id: userId, roles: [] },
       })
