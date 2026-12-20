@@ -9,6 +9,7 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { formatTimeRange, readableTypeColor, resolveEventTone } from './EventBlock'
 import { EventPeekPopover, resolveEventTypeIcon } from './EventPeekPopover'
+import { composeAccessibleName } from '../../lib/calendar/labels'
 import type { CalendarItem } from './types'
 
 const HEADER_HEIGHT_PX = 24
@@ -23,6 +24,10 @@ export type OverflowBlockProps = {
   height: number
   insetInlineStart: string
   width: string
+  /** Narrow slot: switch the visible header to `+{count}` so it never truncates mid-word. */
+  compact?: boolean
+  /** Localized weekday and date so overflow tiles on different days have distinct accessible names. */
+  dayLabel?: string
   open: boolean
   conflictIds: Set<string>
   showConflicts: boolean
@@ -66,6 +71,8 @@ export function OverflowBlock({
   height,
   insetInlineStart,
   width,
+  compact = false,
+  dayLabel,
   open,
   conflictIds,
   showConflicts,
@@ -85,6 +92,18 @@ export function OverflowBlock({
   const locale = useLocale()
   const count = items.length
   const rangeLabel = formatTimeRange(locale, start, end)
+  const resolvedDayLabel =
+    dayLabel
+    ?? new Intl.DateTimeFormat(locale, { weekday: 'long', month: 'long', day: 'numeric' }).format(start)
+  const moreLabel = t('customers.calendar.grid.more', '+{count} more', { count })
+  const headerLabel = compact ? `+${count}` : moreLabel
+  const overflowAriaLabel = composeAccessibleName([
+    t('customers.calendar.grid.overflowAria', '{count} more events, {range}', {
+      count,
+      range: rangeLabel,
+    }),
+    resolvedDayLabel,
+  ])
   const conflicted = showConflicts && items.some((item) => conflictIds.has(item.id))
   const highlighted = Boolean(highlightItemId) && items.some((item) => item.id === highlightItemId)
   const untitled = t('customers.calendar.grid.untitled', 'Untitled')
@@ -103,22 +122,20 @@ export function OverflowBlock({
         <Button
           type="button"
           variant="ghost"
-          aria-label={t('customers.calendar.grid.overflowAria', '{count} more events, {range}', {
-            count,
-            range: rangeLabel,
-          })}
+          aria-label={overflowAriaLabel}
+          title={overflowAriaLabel}
           className={cn(
-            'pointer-events-auto absolute h-auto flex-col items-start justify-start gap-0.5 overflow-hidden rounded-md border border-border bg-muted px-2 pt-1 pb-2 text-start outline-none hover:border-foreground/30',
+            'pointer-events-auto absolute h-auto flex-col items-start justify-start gap-0.5 overflow-hidden rounded-md border border-border bg-muted px-1 pt-1 pb-2 text-start outline-none hover:border-foreground/30',
             conflicted && 'ring-1 ring-status-warning-icon',
             open && 'z-30 shadow-md ring-2 ring-primary/40',
             highlighted && 'motion-safe:animate-pulse',
             conflicted || highlighted || open ? 'z-30' : 'z-10',
-            'focus-visible:z-30',
+            'focus-visible:z-30 focus-visible:shadow-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-0',
           )}
           style={{ top, height, insetInlineStart, width }}
         >
           <span className="w-full truncate text-xs font-semibold leading-4 text-foreground">
-            {t('customers.calendar.grid.more', '+{count} more', { count })}
+            {headerLabel}
           </span>
           {previewItems.map((item) => (
             <span key={item.id} className="flex w-full min-w-0 items-center gap-1.5">
@@ -136,7 +153,9 @@ export function OverflowBlock({
         <p id={listTitleId} className="px-2 text-sm font-semibold leading-5 text-foreground">
           {t('customers.calendar.grid.overflowTitle', '{count} overlapping events', { count })}
         </p>
-        <p className="px-2 pb-2 text-xs leading-4 text-muted-foreground">{rangeLabel}</p>
+        <p className="px-2 pb-2 text-xs leading-4 text-muted-foreground">
+          {composeAccessibleName([resolvedDayLabel, rangeLabel])}
+        </p>
         <ul className="flex max-h-80 flex-col gap-0.5 overflow-y-auto">
           {items.map((item) => {
             const rowTone = resolveEventTone(item, nowMs)
