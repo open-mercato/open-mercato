@@ -16,14 +16,10 @@ test('the fallback root and the agentic root template differ only in their H1 ti
   assert.equal(fallbackLines.slice(1).join('\n'), sharedLines.slice(1).join('\n'))
 })
 
-test('both roots preserve the complete module privacy and data-exit duty', () => {
+test('both roots retain the complete module privacy and data-exit obligation', () => {
   for (const file of [sharedRootTemplate, fallbackRoot]) {
-    const root = fs.readFileSync(file, 'utf8')
-    assert.match(root, /New modules \(even tableless\): module-root/)
-    assert.match(root, /`privacy\.ts` classifies new tables/)
-    assert.match(root, /`data-exit\.ts` declares data-exit posture/)
-    assert.match(root, /Update both on extensions/)
-    assert.match(root, /follow `\.ai\/guides\/privacy\.md`/)
-    assert.match(root, /run `yarn test`/)
+    const instructions = fs.readFileSync(file, 'utf8')
+    assert.match(instructions, /Add module-root `privacy\.ts` \(classify new tables\) \+ `data-exit\.ts` \(declare posture\) for every new module, even tableless/)
+    assert.match(instructions, /update both on extensions via `\.ai\/guides\/privacy\.md`; run `yarn test`/)
   }
 })

@@ -8,7 +8,7 @@
 - Derive trusted `tenantId` + `organizationId` and fail closed. Only an installed contract may use system scope (`organizationId: null`).
 - Use commands/`makeCrudRoute`/`CrudForm`/`DataTable`, DI/events/UMES; effects stay post-commit.
 - Put entities in `src/modules/<id>/data/entities.ts`; API routes need per-method `metadata` + `openApi`.
-- New modules (even tableless): module-root `privacy.ts` classifies new tables; `data-exit.ts` declares data-exit posture. Update both on extensions; follow `.ai/guides/privacy.md`; run `yarn test`.
+- Add module-root `privacy.ts` (classify new tables) + `data-exit.ts` (declare posture) for every new module, even tableless; update both on extensions via `.ai/guides/privacy.md`; run `yarn test`.
 - Editable records expose `updated_at`/`updatedAt`; custom update/delete clients send the version and surface 409s.
 - Run `yarn db:generate`, review scoped SQL/snapshot, and ask before applying it.
 - Run `yarn generate` after discovery files/`src/modules.ts`/routes/pages/events/widgets/agents/tools/workflows change.
@@ -29,13 +29,13 @@
 
 ## Validation
 
-`yarn ci` (generate, typecheck, lint, ds:check, test, build — stops at the first failure); integration: `yarn test:integration:ephemeral`. Never migrate to validate.
+`yarn ci`: generate/typecheck/lint/ds:check/test/build; stop on failure. integration: `yarn test:integration:ephemeral`. Never migrate to validate.
 
 ## Production Deployment
 
 Route production readiness/maintenance pages to `architecture` + `.ai/guides/production-deployment.md`. During routing, do not open `.env*`; use tracked `.env.example` names/comments. Never read or report live `.env` values. Ask before credentials/billable infrastructure/live deployment.
 
-## Three-Axis Context Assembler
+## Three-Axis Routing
 
 CrudForm section policy: `umes` → `extension-branches` → `form-sections.ts`. Hide/default/mask only: `umes`.
 
@@ -51,45 +51,45 @@ Installed form/table fields/filters/row/bulk actions without app persistence = `
 
 `backend-ui`: UI skill `references/quality-states.md`; public/portal/responsive/a11y adds `frontend-and-design-system.md`.
 
-### Axis 1 — Area/Ownership
+### Axis 1 — Areas
 
-| Route | Match | Context |
+|Route|Match|Context|
 |---|---|---|
-| `architecture` | Capability/ownership/field-vs-history choice/boundary/upgrade/override/registry failure; routine discovery stays in-area | `.ai/guides/architecture.md` + named facts |
-| `module-data` | App-owned domain/data/API | `src/modules/<id>/` + `.ai/guides/contracts.md`; add architecture only when ownership is unresolved |
-| `umes` | Extend/replace installed behavior | `.ai/guides/extensions.md` + named facts |
-| `backend-ui` | Authored/restyled rendered surface or browser UI state/session bootstrap | `.ai/guides/backend-ui.md` + host facts; host-provided integration credentials/health UI alone does not match |
-| `integration` | Provider/spreadsheet/CSV/file I/O/sync/webhook/storage | `.ai/guides/integrations.md`; imports = `integration`; AI file consumption = `ai-workflow`, NEVER `integration` unless transport/storage changes |
-| `ai-workflow` | Agent/tool/MCP/orchestrator/durable workflow | `.ai/guides/ai-workflows.md` + facts; schedules/queues/workers/retries/progress alone are `module-data` |
-| `debugging` | Bug/security/drift/runtime inconsistency | `.ai/guides/testing-debugging.md` + affected areas |
+| `architecture` | Capability/ownership/field-vs-history choice, boundary, upgrade, override, or registry failure; routine discovery stays in its area | `.ai/guides/architecture.md` + named facts |
+|`module-data`|App-owned domain/data/API|`src/modules/<id>/` + `.ai/guides/contracts.md`; add architecture only when ownership is unresolved|
+|`umes`|Extend/replace installed behavior|`.ai/guides/extensions.md` + named facts|
+|`backend-ui`|Authored/restyled rendered surface or browser UI state/session bootstrap|`.ai/guides/backend-ui.md` + host facts; host-provided integration credentials/health UI alone does not match|
+|`integration`|Provider, spreadsheet/CSV/file I/O, sync/webhook/storage|`.ai/guides/integrations.md`; imports = `integration`; AI consuming files = `ai-workflow`, NEVER `integration` unless transport/storage changes|
+|`ai-workflow`|Agent/tool/MCP/orchestrator/durable workflow|`.ai/guides/ai-workflows.md` + facts; schedules/queues/workers/retries/progress alone are `module-data`|
+|`debugging`|Bug/security/drift/runtime inconsistency|`.ai/guides/testing-debugging.md` + affected areas|
 
 API/command/record/status/event/UI changes/guards = `umes`; app persistence = `module-data`; installed guard without app persistence = `umes` only, no contracts; read-only behavior/auth/dependents/customization = `framework-context` (alone: no extensions guide; report `installed-version`). Providers are published, never `packages/*`.
 
 ### Axis 2 — Work Units
 
-| Route | Work unit | Skill/context |
+|Route|Work unit|Skill/context|
 |---|---|---|
 | `architecture` | Find, scaffold a module starter, publish, or link an app module | `.ai/guides/module-tool.md`; find: `om-find-module`; new code loads `om-module-scaffold` |
-| `architecture` | Save this app as an app template, or create an app from one | `.ai/guides/template-tool.md` |
-| `architecture` | Choose/explain module/UMES/package/eject | architecture + `om-help` for comparisons/unresolved choices |
-| `module-data` | Business slice or multi-seam domain/API/command fix | MUST load `om-module-scaffold` + exact `.ai/skills/om-module-scaffold/references/business-one-shot-blueprints.md` key for slice units, not ownership; ownership/capability outlines add `architecture` |
-| `spec-pr` | Spec/plan | Axis 3; phases+integration coverage (`integration-coverage`); no domain routes |
-| `architecture` | Upgrade audit or disable built-in | troubleshooter + framework context, or trim skill + exact `src/modules.ts`/`package.json` |
-| `architecture` + `integration` + `framework-context` | Provider superseded by installed capability | integration builder + exact framework context |
+|`architecture`|Save this app as an app template, or create an app from one|`.ai/guides/template-tool.md`|
+|`architecture`|Choose/explain module, UMES, package or eject|architecture + `om-help` for comparisons or unresolved choices|
+|`module-data`|Business slice or multi-seam domain/API/command fix|MUST load `om-module-scaffold` + its exact `.ai/skills/om-module-scaffold/references/business-one-shot-blueprints.md` key for slice units, not ownership; an ownership/capability outline adds `architecture`|
+|`spec-pr`|Spec/plan|Axis 3; phases+integration coverage (`integration-coverage`); no domain routes|
+|`architecture`|Upgrade audit or disable built-in|troubleshooter + framework context, or trim skill + exact `src/modules.ts`/`package.json`|
+|`architecture` + `integration` + `framework-context`|Provider superseded by installed capability|integration builder + exact framework context|
 | `module-data` | Entity/link/validator/migration/encryption/lock/transaction | `om-data-model-design` + contracts |
-| `module-data` | CRUD/API/command/OpenAPI/ACL/setup/mutation | `om-module-scaffold` + contracts |
-| `backend-ui` | Form/table/page/renderer/middleware/nav/i18n/UI states | `om-backend-ui-design` + backend UI |
-| `module-data` | Search/analytics/event/notification/message/worker/progress/cache/CLI | scaffold + contracts |
-| `umes` | Fields/entity extensions/links/enrichers/injection/interceptors/guards/subscribers/DOM/widgets/toggles/overrides | `om-system-extension` + extensions. Choices: `mechanism-selector` + [`extension-branches`](.ai/skills/om-system-extension/references/extension-branches.md) |
-| `integration` | Provider/credentials/health/webhook/files/client/reconciliation/package | `om-integration-builder` + integrations |
-| `ai-workflow` | Agent/tool/MCP/OpenCode/Code Mode/orchestrator/AI file or content drafting/attachment/override | `om-create-ai-agent` + AI/workflows; MCP/OpenCode loads `surface-selector` + `ai_assistant` facts |
-| `ai-workflow` | Workflow/activity/user task/idempotency/output/progress | `om-build-workflow` + AI/workflows |
-| `testing` | Explicit test/coverage/prove or API/browser/screen-size/keyboard/screen-reader exercise; excludes implicit fix regression and review/audit/config checks | MUST read `.ai/guides/testing-debugging.md` + external `om-integration-tests` for integration/E2E/app tests |
-| `debugging` | Reproduce/root-cause/minimal fix/regression oracle | `om-troubleshooter` + testing/debugging |
-| `framework-context` | Exact installed contract still unknown | `.ai/guides/framework-contracts.md`, then bounded `om-framework-context`, last |
-| `debugging` + `testing` | Add/fix recurring harness case/test | `om-evolve-harness` |
+|`module-data`|CRUD/API/command/OpenAPI/ACL/setup/mutation|`om-module-scaffold` + contracts|
+|`backend-ui`|Form/table/page/renderer/middleware/nav/i18n/UI states|`om-backend-ui-design` + backend UI|
+|`module-data`|Search/analytics/event/notification/message/worker/progress/cache/CLI|scaffold + contracts|
+|`umes`|Fields/entity extensions/links/enrichers/injection/interceptors/guards/subscribers/DOM/widgets/toggles/overrides|`om-system-extension` + extensions. Choices: `mechanism-selector` + [`extension-branches`](.ai/skills/om-system-extension/references/extension-branches.md)|
+|`integration`|Provider/credentials/health/webhook/files/client/reconciliation/package|`om-integration-builder` + integrations|
+|`ai-workflow`|Agent/tool/MCP/OpenCode/Code Mode/orchestrator/AI file or content drafting/attachment/override|`om-create-ai-agent` + AI/workflows; MCP/OpenCode loads `surface-selector` + `ai_assistant` facts|
+|`ai-workflow`|Workflow/activity/user task/idempotency/output/progress|`om-build-workflow` + AI/workflows|
+|`testing`|REQUEST says test/coverage/prove, or verify by exercising API/browser/screen sizes/keyboard/screen-reader—not a fix's implicit regression duty or review/audit/config check|MUST read `.ai/guides/testing-debugging.md` + external `om-integration-tests` for integration/E2E/app tests|
+|`debugging`|Reproduce/root-cause/minimal fix/regression oracle|`om-troubleshooter` + testing/debugging|
+|`framework-context`|Exact installed contract still unknown|`.ai/guides/framework-contracts.md`, then bounded `om-framework-context`, last|
+|`debugging` + `testing`|Add/fix recurring harness case/test|`om-evolve-harness`|
 
-`framework-context`: named fact first; bounded source only for guide gaps in current behavior/authorization/dependents/safest customization seam, never “installed contracts” alone.
+`framework-context`: named fact first; bounded source only for current behavior, authorization, dependents, or safest customization seam gaps left by the guide, never “installed contracts” alone.
 
 ### Axis 3 — SDLC and Delivery
 
@@ -97,13 +97,13 @@ Spec gate before code: new capability/architecture/schema/API contract/cross-mod
 
 Read `.agents/skills/<id>/SKILL.md` + any `.ai/skills/<id>/SKILL.md` override; missing: `yarn install-skills`. Commit+ready PR MUST add `spec-pr` + `.ai/skills/om-auto-create-pr/SKILL.md`; keep task routes (`delivery-route-preserves-task-routes`).
 
-| Route ID | Delivery need | Skill |
+|Route ID|Delivery need|Skill|
 |---|---|---|
 | `spec-pr` | Write/revise spec | MUST invoke `om-spec-writing` (OMH-005) + `.ai/guides/spec-delivery.md` |
-| `spec-pr` | Local phases / whole-spec / PR / issue / review | `om-implement-spec` (OMH-006) / `om-auto-implement-spec` / `om-auto-create-pr` / `om-auto-fix-issue` / `om-auto-review-pr` |
-| — | No PR/spec workflow | Do not load delivery skills |
+|`spec-pr`|Local phases / whole-spec / PR / issue / review|`om-implement-spec` (OMH-006) / `om-auto-implement-spec` / `om-auto-create-pr` / `om-auto-fix-issue` / `om-auto-review-pr`|
+|—|No PR/spec workflow|Do not load delivery skills|
 
-### Assembly Policy
+### Context Assembly
 
 - Read matched guides once, then required skills/references/facts.
 - `spec-pr` reads template via spec-delivery.
@@ -117,6 +117,9 @@ Mechanisms: events/subscribers→events; long operation/progress→progress; pro
 <!-- om:module-guides:start -->
 <!-- om:module-guides:end -->
 
-Implement a minimal complete slice via real call sites; after discovery generation, run focused gates/integration paths.
+## Workflow
+
+1. Route; implement a minimal complete slice via real call sites.
+2. Discovery: `yarn generate`; then focused gates/integration paths.
 
 Precedence: root→BC→installed `AGENTS.md`→facts; stop on skew/conflict; never guess.

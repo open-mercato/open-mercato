@@ -614,7 +614,7 @@ test('router distinguishes durable multi-stage state from one-step schedules', (
   const root = readAgentic('shared/AGENTS.md.template')
   assert.match(root, /Multi-stage waits\/cancel\/restart are durable/)
   assert.match(root, /Reminders\/renewals\/batch schedules = `module-data`/)
-  assert.match(root, /spreadsheet\/CSV\/file I\/O\/sync\/webhook\/storage/)
+  assert.match(root, /spreadsheet\/CSV\/file I\/O, sync\/webhook\/storage/)
   assert.match(root, /imports = `integration`/)
 })
 
@@ -623,7 +623,7 @@ test('installed behavior discovery and field-versus-history design bind their ex
   const extensionSkill = readAgentic('shared/ai/skills/om-system-extension/SKILL.md')
   const uiSkill = readAgentic('shared/ai/skills/om-backend-ui-design/SKILL.md')
   assert.match(root, /`architecture` \| Capability\/ownership\/field-vs-history choice/)
-  assert.match(root, /current behavior\/authorization\/dependents/)
+  assert.match(root, /current behavior, authorization, dependents/)
   assert.match(root, /safest customization seam/)
   assert.match(uiSkill, /field, filter, row action, or bulk action added to an existing installed form\/table/)
   assert.match(uiSkill, /also requires `om-system-extension`/)
@@ -730,7 +730,7 @@ test('integration routing binds installed-record imports and optional carriers a
   assert.match(providerFamilies, /encrypted metadata \(`encrypted-storage`\)/)
   assert.match(providerFamilies, /lifecycle cleanup \(`cleanup`\)/)
   assert.match(root, /`testing`.*`\.ai\/guides\/testing-debugging\.md`/)
-  assert.match(root, /AI file consumption = `ai-workflow`, NEVER `integration` unless transport\/storage changes/)
+  assert.match(root, /AI consuming files = `ai-workflow`, NEVER `integration` unless transport\/storage changes/)
 })
 
 test('debugging stays additive to cross-module domain and extension work', () => {
