@@ -38,6 +38,14 @@ jest.mock('@open-mercato/core/modules/query_index/lib/coverage', () => ({
   writeCoverageCounts: (...args: unknown[]) => mockWriteCoverageCounts(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
+  filterQueryIndexSearchRecords: async (_database: unknown, _scope: unknown, records: unknown[]) => records,
+  resolveQueryIndexSearchScope: async () => ({
+    blockedEntityTypes: [],
+    tenantGlobalEntityTypes: ['feature_toggles:feature_toggle'],
+  }),
+}))
+
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { SearchService } from '../../../../service'
 import type { SearchResult, SearchStrategy } from '../../../../types'
@@ -340,7 +348,7 @@ describe('Search API during a tenant key outage', () => {
   })
 })
 
-describe('Search API with a real SearchService during a tenant key outage (D48)', () => {
+describe('Search API with a real SearchService', () => {
   const routes = [
     ['/api/search/search', hybridSearchGet, 'http://localhost/api/search/search?q=test'],
     ['/api/search/search/global', globalSearchGet, 'http://localhost/api/search/search/global?q=test'],
@@ -384,6 +392,27 @@ describe('Search API with a real SearchService during a tenant key outage (D48)'
     const res = await handler(new Request(url))
     return { status: res.status, body: await res.json() as Record<string, unknown>, headers: res.headers }
   }
+
+  test.each(routes)('%s keeps verified global results in a finite organization scope', async (_route, handler, url) => {
+    const catalogueHit = hit({ entityId: 'feature_toggles:feature_toggle', recordId: 'catalogue', organizationId: null })
+    const service = new SearchService({
+      strategies: [strategy('tokens', jest.fn().mockResolvedValue([
+        catalogueHit,
+        hit({ recordId: 'unscoped', organizationId: null }),
+        hit({ recordId: 'other-organization', organizationId: 'org-B' }),
+      ]))],
+      defaultStrategies: ['tokens'],
+    })
+
+    const { status, body } = await call(handler, url, service)
+
+    expect(status).toBe(200)
+    expect(body.results).toEqual([expect.objectContaining({
+      entityId: catalogueHit.entityId,
+      recordId: catalogueHit.recordId,
+      organizationId: null,
+    })])
+  })
 
   test.each(routes)('%s answers 503 with no results when only one strategy throws', async (_route, handler, url) => {
     const service = new SearchService({

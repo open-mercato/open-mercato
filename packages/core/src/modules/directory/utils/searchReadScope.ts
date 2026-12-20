@@ -7,7 +7,6 @@ import {
 } from '@open-mercato/shared/lib/search/entityAccess'
 import type { SearchResult, SearchViewer } from '@open-mercato/shared/modules/search'
 import type { RbacService } from '../../auth/services/rbacService'
-import { isTenantGlobalEntityType } from '../../query_index/lib/tenant-global'
 import { resolveOrganizationScopeForRequest } from './organizationScope'
 
 type ScopedAcl = Awaited<ReturnType<RbacService['loadAcl']>>
@@ -83,12 +82,16 @@ export function planScopedSearch(
   return {
     organizationIds: includeTenantWide ? undefined : organizationIds,
     entityTypes: hasUnrestrictedEntityTypes ? undefined : [...entityTypes],
+    /**
+     * Apply per-organization ACLs to SearchService results. With this plan's finite organization
+     * filter, the service only returns results without an organization for verified global types.
+     */
     filterResults(results: SearchResult[]): SearchResult[] {
       return results.filter((result) => {
         if (requested && !requested.has(result.entityId)) return false
         const organizationId = result.organizationId ?? null
         const subject = scope.subjects.get(organizationId)
-          ?? (organizationId === null && isTenantGlobalEntityType(result.entityId)
+          ?? (result.organizationId === null && !includeTenantWide
             ? scope.subjects.get(scope.selectedId)
             : undefined)
         return subject !== undefined
