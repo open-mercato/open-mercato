@@ -265,7 +265,7 @@ export function BillingComparisonDialog({ orderId }: { orderId: string }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild><Button variant="outline" type="button">{t('sales.billingComparison.title')}</Button></DialogTrigger>
-      <DialogContent ref={dialog} className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
+      <DialogContent ref={dialog} className="sm:max-w-3xl"
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()
