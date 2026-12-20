@@ -22,8 +22,12 @@ test.describe('TC-CAT-001: Create New Product', () => {
 
       await expect(page.getByRole('button', { name: 'Create product' }).last()).toBeVisible();
       await page.getByRole('button', { name: 'Variants' }).click();
-      await page.getByRole('textbox', { name: 'e.g., SKU-001' }).fill(sku);
+      await page.getByRole('textbox', { name: 'e.g., SKU-001' }).fill(`QA-CAT-001-VAR-${Date.now()}`);
       await page.getByRole('button', { name: 'General data' }).click();
+
+      const productSkuInput = page.getByRole('textbox', { name: 'e.g., PROD-001' });
+      await productSkuInput.fill(sku);
+      await expect(productSkuInput).toHaveValue(sku);
 
       const titleInput = page.getByRole('textbox', { name: 'e.g., Summer sneaker' });
       await titleInput.fill(productName);
