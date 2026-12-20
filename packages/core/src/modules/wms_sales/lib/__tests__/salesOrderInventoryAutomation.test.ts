@@ -19,6 +19,9 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 
+import { asFunction, asValue, createContainer, type AwilixContainer } from 'awilix'
+import { CommandBus, commandRegistry, registerCommand, clearMemoryCommandOperationStore, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { SafeCommandPreconditionError } from '@open-mercato/shared/lib/commands/safe-recovery-contract'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InventoryBalance, InventoryReservation } from '@open-mercato/core/modules/wms/data/entities'
@@ -44,6 +47,19 @@ import { forkWithLockTransaction, type OrderHoldLockJournal } from './support/or
 const findWithDecryptionMock = jest.mocked(findWithDecryption)
 const loadExplicitWarehouseIdForOrderMock = jest.mocked(loadExplicitWarehouseIdForOrder)
 const emitWmsEventMock = jest.mocked(emitWmsEvent)
+
+const ownedEventContainers: AwilixContainer[] = []
+
+function eventContext(factories: Record<string, () => unknown>) {
+  const container = createContainer()
+  ownedEventContainers.push(container)
+  container.register(Object.fromEntries(Object.entries(factories).map(([name, factory]) => [name, asFunction(factory)])))
+  return { container, resolve: container.resolve.bind(container) }
+}
+
+afterEach(async () => {
+  for (const container of ownedEventContainers.splice(0)) await container.dispose()
+})
 
 describe('reserveInventoryForConfirmedOrder', () => {
   const execute = jest.fn(async () => ({ result: {} }))
@@ -119,13 +135,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -189,13 +204,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -284,13 +298,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -366,13 +379,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -422,13 +434,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
     await reserveInventoryForConfirmedOrder(
       { orderId: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
@@ -465,13 +476,12 @@ describe('cancelled sales orders (issue #4521)', () => {
     return {
       queryEngine,
       ctx: {
-        resolve: (name: string) => {
-          if (name === 'em') return { fork: () => forkWithLockTransaction() }
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => ({ fork: () => forkWithLockTransaction() }),
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     }
   }
@@ -541,13 +551,12 @@ describe('cancelled sales orders (issue #4521)', () => {
         invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
       }
       await reserveInventoryForConfirmedOrder(payload, {
-        resolve: (name: string) => {
-          if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => ({ fork: () => forkWithLockTransaction(journal) }),
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       })
       expect(queryEngine.query).toHaveBeenCalledTimes(1)
       expect(execute).not.toHaveBeenCalled()
@@ -567,13 +576,12 @@ describe('releaseInventoryForCancelledOrder', () => {
   function buildCtx(orderRows: Array<{ id: string; status: string | null; fulfillment_status?: string | null }>) {
     const queryEngine = { query: jest.fn().mockResolvedValue({ items: orderRows }) }
     const ctx = {
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction() }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return queryEngine
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction() }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => queryEngine,
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     return { ctx, queryEngine }
   }
@@ -685,13 +693,12 @@ describe('order hold lifecycle lock', () => {
       return { result: {} }
     })
     const ctx = {
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return { query }
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction(journal) }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => ({ query }),
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     return { ctx, execute }
   }
@@ -880,13 +887,12 @@ describe('releaseInventoryForDeletedOrder', () => {
     }
     const ctx = {
       ...(options.trusted ?? {}),
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction(options.journal) }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return queryEngine
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction(options.journal) }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => queryEngine,
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     return { ctx, queryEngine }
   }
@@ -1152,13 +1158,12 @@ describe('reholdInventoryForRevivedOrder', () => {
     }
     const ctx = {
       ...(options.trusted ?? {}),
-      resolve: (name: string) => {
-        if (name === 'em') return { fork: () => forkWithLockTransaction(options.journal) }
-        if (name === 'commandBus') return { execute }
-        if (name === 'queryEngine') return { query }
-        if (name === 'featureTogglesService') return featureTogglesService
-        throw new Error(`Unexpected resolve: ${name}`)
-      },
+      ...eventContext({
+        em: () => ({ fork: () => forkWithLockTransaction(options.journal) }),
+        commandBus: () => ({ execute }),
+        queryEngine: () => ({ query }),
+        featureTogglesService: () => featureTogglesService,
+      }),
     }
     const activeQuantity = () =>
       reservations
@@ -1478,13 +1483,12 @@ describe('reconcileInventoryForUpdatedOrder', () => {
       queryEngine,
       journal,
       ctx: {
-        resolve: (name: string) => {
-          if (name === 'em') return { fork: () => forkWithLockTransaction(journal) }
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => ({ fork: () => forkWithLockTransaction(journal) }),
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     }
   }
@@ -1710,5 +1714,107 @@ describe('reconcileInventoryForUpdatedOrder', () => {
 
     expect(queryEngine.query).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('real reservation command admission', () => {
+  const commandId = 'wms.inventory.reserve'
+  const payload = { orderId: 'order-admission', tenantId: '22222222-2222-4222-8222-222222222222', organizationId: '33333333-3333-4333-8333-333333333333' }
+  let previousHandler: ReturnType<typeof commandRegistry.get>
+
+  beforeEach(() => {
+    previousHandler = commandRegistry.get(commandId)
+    commandRegistry.unregister(commandId)
+    clearMemoryCommandOperationStore()
+    loadExplicitWarehouseIdForOrderMock.mockReset()
+    loadExplicitWarehouseIdForOrderMock.mockResolvedValue(null)
+    emitWmsEventMock.mockReset()
+    findWithDecryptionMock.mockReset()
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => entity === InventoryBalance ? [{
+      catalogVariantId: 'variant-admission', quantityOnHand: '10', quantityReserved: '0', quantityAllocated: '0', warehouse: { id: 'warehouse-admission' },
+    }] : [])
+  })
+
+  afterEach(() => {
+    commandRegistry.unregister(commandId)
+    if (previousHandler) registerCommand(previousHandler)
+    clearMemoryCommandOperationStore()
+  })
+
+  function fixture(kind: 'absent' | 'unprotected' | 'protected' = 'absent') {
+    const bus = new CommandBus()
+    const em = { fork: () => forkWithLockTransaction() }
+    const queryEngine = { query: jest.fn()
+      .mockResolvedValueOnce({ items: [{ id: payload.orderId, status: 'confirmed', order_number: 'SO-ADMISSION' }] })
+      .mockResolvedValueOnce({ items: [{ id: 'line-admission', kind: 'product', product_variant_id: 'variant-admission', quantity: '2', line_number: 1 }] }) }
+    const featureTogglesService = { getBoolConfig: jest.fn(async () => ({ ok: true, value: true })), invalidateIsEnabledCacheByKey: jest.fn() }
+    const ctx = eventContext({ em: () => em, commandBus: () => bus, queryEngine: () => queryEngine, featureTogglesService: () => featureTogglesService,
+      dataEngine: () => ({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }),
+    })
+    const admission = jest.fn(async () => {
+      if (kind === 'protected') throw new SafeCommandPreconditionError('migration_required')
+    })
+    if (kind !== 'absent') ctx.container.register({ commandOperationLedger: asValue({ protocol: 'command-recovery/v1', assertLegacyWriteAllowed: admission }) })
+    const seen: CommandRuntimeContext[] = []
+    const effect = jest.fn(async () => undefined)
+    registerCommand({
+      id: commandId,
+      async execute(input: unknown, commandCtx: CommandRuntimeContext) {
+        expect(input).toMatchObject({ tenantId: payload.tenantId, organizationId: payload.organizationId, warehouseId: 'warehouse-admission', quantity: 2, sourceType: 'order', sourceId: payload.orderId })
+        seen.push(commandCtx)
+        await effect()
+        return {}
+      },
+    })
+    return { ctx, bus, em, admission, seen, effect }
+  }
+
+  it.each(['absent', 'unprotected'] as const)('preserves actual subscriber container and scoped reservation through %s ledger admission', async (kind) => {
+    const context = fixture(kind)
+    await reserveInventoryForConfirmedOrder(payload, context.ctx)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(context.seen[0].container).toBe(context.ctx.container)
+    expect(context.seen[0].container.resolve('em')).toBe(context.em)
+    expect(context.seen[0]).toMatchObject({ tenantId: payload.tenantId, selectedOrganizationId: payload.organizationId, organizationIds: [payload.organizationId] })
+    if (kind === 'unprotected') expect(context.admission).toHaveBeenCalledWith({ tenantId: payload.tenantId, organizationId: payload.organizationId }, commandId, 'execute')
+    else expect(context.admission).not.toHaveBeenCalled()
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses protected legacy reservations before a stock effect', async () => {
+    const context = fixture('protected')
+    const execution = reserveInventoryForConfirmedOrder(payload, context.ctx)
+    await expect(execution).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(execution).rejects.toMatchObject({ reason: 'migration_required', mutationStarted: false })
+    expect(context.admission).toHaveBeenCalledTimes(1)
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, 'registered'])('refuses malformed ledger registration %s before stock effects', async (membership) => {
+    const context = fixture()
+    const hasRegistration = context.ctx.container.hasRegistration.bind(context.ctx.container)
+    jest.spyOn(context.ctx.container, 'hasRegistration').mockImplementation((name) => name === 'commandOperationLedger' ? membership as never : hasRegistration(name))
+    const execution = reserveInventoryForConfirmedOrder(payload, context.ctx)
+    await expect(execution).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(execution).rejects.toMatchObject({ reason: 'unsupported_host', mutationStarted: false })
+    expect(context.admission).not.toHaveBeenCalled()
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps a resolver-only subscriber context fail-closed', async () => {
+    const context = fixture()
+    const execution = reserveInventoryForConfirmedOrder(payload, { resolve: context.ctx.resolve })
+    await expect(execution).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(execution).rejects.toMatchObject({ reason: 'unsupported_host', mutationStarted: false })
+    expect(context.admission).not.toHaveBeenCalled()
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+    expect(emitWmsEventMock).not.toHaveBeenCalled()
   })
 })
