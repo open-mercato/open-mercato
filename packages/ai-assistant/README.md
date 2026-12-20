@@ -86,6 +86,10 @@ yarn infra:up
 yarn dev
 ```
 
+On POSIX hosts, hybrid startup creates a private directory (`0700`) and key file (`0600`). It replaces previously exposed keys and checks the configured owner's current roles before reuse. OpenCode reads the key through a read-only mount. On native Linux the hybrid starter maps OpenCode to the non-root host UID and GID and provides a private writable home when needed. For direct Compose launches, set `OM_HYBRID_OPENCODE_USER="$(id -u):$(id -g)"` as a non-root user.
+
+If startup rejects the path, stop the development services, inspect ownership and links, and move unsafe entries aside. Create a private directory owned by the development user, then restart to provision a fresh key. For custom paths, set directory permissions yourself. Never copy a key into logs or issue reports.
+
 To run the pieces individually instead:
 
 ```bash
