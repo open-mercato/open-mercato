@@ -8,6 +8,8 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_SERVICE_WORK_ALLOCATION_MODES,
   CATALOG_SERVICE_WORK_TARGET_TYPES,
+  CATALOG_SKU_MAX_LENGTH,
+  CATALOG_SKU_PATTERN,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
 import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
@@ -59,11 +61,17 @@ const handleSchema = z
   .regex(/^[a-z0-9\-_]+$/, 'handle must contain lowercase letters, digits, hyphen, or underscore')
   .max(150)
 
+const SKU_FORMAT_FALLBACK = 'SKU must not contain control characters, tabs, or line breaks.'
+
 const skuSchema = z
   .string()
   .trim()
-  .regex(/^[A-Za-z0-9\-_\.]+$/, 'SKU may include letters, numbers, hyphen, underscore, or period')
-  .max(191)
+  .min(1)
+  .max(CATALOG_SKU_MAX_LENGTH)
+  .refine((value) => CATALOG_SKU_PATTERN.test(value), {
+    message: SKU_FORMAT_FALLBACK,
+    params: { i18nKey: 'catalog.products.validation.skuFormat', i18nFallback: SKU_FORMAT_FALLBACK },
+  })
 
 const variantOptionValuesSchema = z
   .record(
@@ -467,12 +475,7 @@ export const serviceUpdateSchema = z
 const variantBaseSchema = scoped.extend({
   productId: uuid(),
   name: z.string().trim().max(255).optional(),
-  sku: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9\-_\.]+$/)
-    .max(191)
-    .optional(),
+  sku: skuSchema.optional(),
   barcode: z.string().trim().max(191).optional(),
   gtinType: z.enum(CATALOG_GTIN_TYPES).nullable().optional(),
   hsCode: z.string().trim().min(1).max(32).nullable().optional(),
