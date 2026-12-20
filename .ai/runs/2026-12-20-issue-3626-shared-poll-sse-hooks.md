@@ -48,3 +48,9 @@ The shared hooks power both top-bar badges. Test rapid delivery and refresh orde
 ### Phase 3: Verification and handoff
 
 - [ ] 3.1 Record exact-head CI and independent review status and request human QA
+
+#### CI against the published Search fix
+
+The [first validation run](https://github.com/open-mercato/open-mercato/actions/runs/50588943538) on `6e5a10786c` passed both notification scenarios. Its sole failed integration case, `TC-SEARCH-10441`, also failed on [the previous main baseline](https://github.com/open-mercato/open-mercato/actions/runs/50594753732/job/156117390534).
+
+[#13418](https://github.com/open-mercato/open-mercato/pull/13418) corrected that Search test on `main` at `06f9aa76d7638c0bc361e43b5dab4f0b216586b0`. Verify that the next PR run uses a merge ref containing the correction and passes all three cases before requesting re-review.
