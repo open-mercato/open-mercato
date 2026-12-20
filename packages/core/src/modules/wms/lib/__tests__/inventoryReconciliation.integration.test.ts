@@ -219,6 +219,62 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
     await expect(verifyBalances(activeOrm().em.fork(), fixture.scope)).resolves.toEqual([])
   })
 
+  it('keeps rows repaired before a failed row, releases its lock, and finishes on the next run', async () => {
+    const fixture = await seedFixture('8', '10')
+    const second = { ...fixture, catalogVariantId: randomUUID() }
+    const seedEm = activeOrm().em.fork()
+    seedEm.create(InventoryBalance, {
+      ...second.scope,
+      warehouse: seedEm.getReference(Warehouse, second.warehouseId),
+      location: seedEm.getReference(WarehouseLocation, second.locationId),
+      catalogVariantId: second.catalogVariantId,
+      quantityOnHand: '3',
+      quantityReserved: '0',
+      quantityAllocated: '0',
+    })
+    recordMovement(seedEm, second, '4')
+    await seedEm.flush()
+
+    const scanned = await verifyBalances(activeOrm().em.fork(), fixture.scope)
+    const firstRow = scanned.find((row) => row.bucket.catalogVariantId === fixture.catalogVariantId)
+    const failingRow = scanned.find((row) => row.bucket.catalogVariantId === second.catalogVariantId)
+    if (!firstRow || !failingRow?.balanceId) throw new Error('[internal] expected two drifted balance rows')
+    const failingBalanceId = failingRow.balanceId
+    const admin = activeOrm().em.fork()
+    await admin.execute(
+      `create function wms_test_fail_balance_update() returns trigger language plpgsql as $$ begin if new.id = '${failingBalanceId}' then raise exception 'injected balance update failure'; end if; return new; end $$`,
+    )
+    await admin.execute(
+      'create trigger wms_test_fail_balance_update before update on wms_inventory_balances for each row execute function wms_test_fail_balance_update()',
+    )
+    try {
+      await expect(repairBalanceDrift(activeOrm().em.fork(), fixture.scope, [firstRow, failingRow])).rejects.toThrow(
+        'injected balance update failure',
+      )
+    } finally {
+      await admin.execute('drop trigger wms_test_fail_balance_update on wms_inventory_balances')
+      await admin.execute('drop function wms_test_fail_balance_update()')
+    }
+
+    expect(await readOnHand(fixture)).toEqual([10])
+    expect(await readOnHand(second)).toEqual([3])
+    const probe = activeOrm().em.fork()
+    await probe.begin()
+    try {
+      await expect(
+        probe.execute('select id from wms_inventory_balances where id = ? for update nowait', [failingBalanceId]),
+      ).resolves.toHaveLength(1)
+    } finally {
+      await probe.rollback()
+    }
+
+    const rescanned = await verifyBalances(activeOrm().em.fork(), fixture.scope)
+    expect(rescanned).toMatchObject([{ balanceId: failingBalanceId, storedOnHand: 3, expectedOnHand: 4 }])
+    await expect(repairBalanceDrift(activeOrm().em.fork(), fixture.scope, rescanned)).resolves.toBe(1)
+    expect(await readOnHand(second)).toEqual([4])
+    await expect(verifyBalances(activeOrm().em.fork(), fixture.scope)).resolves.toEqual([])
+  })
+
   it('reports ledger stock whose bucket has no balance row and leaves it for manual review', async () => {
     const fixture = await seedFixture(null, '7')
 
