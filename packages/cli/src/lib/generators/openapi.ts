@@ -513,7 +513,7 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
           '  construct() { return p; },',
           '});',
           'export default p;',
-          'export const NextRequest = p, NextResponse = p, headers = p, cookies = p;',
+          'export const NextRequest = p, NextResponse = p, headers = p, cookies = p, after = p;',
           'export const redirect = p, notFound = p, useRouter = p, usePathname = p;',
           'export const useSearchParams = p, permanentRedirect = p, revalidatePath = p;',
         ].join('\n'),

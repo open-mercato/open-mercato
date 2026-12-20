@@ -187,8 +187,10 @@ export function buildOpenApiDocument(modules: any[], options: any) {
   it('documents plain api files and legacy per-method files served by the route manifest', async () => {
     const pkgApi = path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api')
     touchFile(path.join(pkgApi, 'records.ts'), [
+      "import { after } from 'next/server'",
+      "const deferredResponse = after(() => undefined)",
       "export const metadata = { GET: { requireAuth: true }, POST: { requireAuth: true } }",
-      'export async function GET() { return new Response("records") }',
+      'export async function GET() { return new Response(String(deferredResponse)) }',
       'export async function POST() { return new Response("created") }',
       "export const openApi = { GET: { summary: 'list records' }, POST: { summary: 'create record' } }",
       '',
