@@ -146,18 +146,40 @@ describe('sales document address indexing', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('refuses with 409 when custom values changed after a scalar-only update', async () => {
+  it('restores a postal-only edit and preserves later custom values', async () => {
     const { input, address, em, ctx } = fixture()
     const handler = commandRegistry.get('sales.document-addresses.update')!
+    address.city = 'Gdansk'
     const updateInput = { ...input, city: 'Warsaw' }
     const result = await handler.execute(updateInput, ctx)
     const log = await handler.buildLog?.({ ctx, input: updateInput, result, snapshots: {} })
     em.flush.mockClear()
 
     address.customValues = { note: 'Later custom edit' }
-    await expect(handler.undo?.({ ctx, input: updateInput, logEntry: { commandPayload: log?.payload } }))
-      .rejects.toMatchObject({ status: 409 })
-    expect(em.flush).not.toHaveBeenCalled()
+    await handler.undo?.({ ctx, input: updateInput, logEntry: { commandPayload: log?.payload } })
+    expect(address.city).toBe('Gdansk')
+    expect(address.customValues).toEqual({ note: 'Later custom edit' })
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores a custom-values-only edit and preserves later postal fields', async () => {
+    const { input, address, em, ctx } = fixture()
+    const handler = commandRegistry.get('sales.document-addresses.update')!
+    address.city = 'Gdansk'
+    address.customValues = null
+    const unchangedAddress = { ...input, city: address.city }
+    const result = await handler.execute(unchangedAddress, ctx)
+    const log = await handler.buildLog?.({ ctx, input: unchangedAddress, result, snapshots: {} })
+    const before = log?.snapshotBefore as Record<string, unknown>
+    const after = { ...before, addressCustomValues: { note: 'Edited value' } }
+    em.flush.mockClear()
+
+    address.city = 'Krakow'
+    address.customValues = after.addressCustomValues
+    await handler.undo?.({ ctx, input, logEntry: { commandPayload: { undo: { before, after } } } })
+    expect(address.city).toBe('Krakow')
+    expect(address.customValues).toBeNull()
+    expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
   it('restores before when the address still matches the after snapshot', async () => {

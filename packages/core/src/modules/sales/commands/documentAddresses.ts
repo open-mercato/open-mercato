@@ -402,14 +402,25 @@ const updateDocumentAddress = {
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
     const after = payload?.after
-    const changed = after != null && !isDeepStrictEqual(before.addressCustomValues ?? null, after.addressCustomValues ?? null)
+    const { addressCustomValues: beforeValues, ...beforeAddress } = before
+    const { addressCustomValues: afterValues, ...afterAddress } = after ?? {}
+    const restoreAddress = !after || !isDeepStrictEqual(beforeAddress, afterAddress)
+    const restoreValues = after != null && !isDeepStrictEqual(beforeValues ?? null, afterValues ?? null)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
     await rootEm.transactional(async (em) => {
       const entity = await lockAddressForUndo(em, before)
-      if (!entity || (after != null && !isDeepStrictEqual(snapshotDocumentAddress(entity), after))) {
+      if (!entity) return throwAddressUndoStale(before.documentKind)
+
+      const { addressCustomValues: currentValues, ...currentAddress } = snapshotDocumentAddress(entity)
+      if (after && (
+        (restoreAddress && !isDeepStrictEqual(currentAddress, afterAddress)) ||
+        (restoreValues && !isDeepStrictEqual(currentValues ?? null, afterValues ?? null))
+      )) {
         return throwAddressUndoStale(before.documentKind)
       }
-      await applyDocumentAddressSnapshot(em, ctx, entity, before, changed)
+
+      const snapshot = restoreAddress ? before : { ...currentAddress, addressCustomValues: beforeValues }
+      await applyDocumentAddressSnapshot(em, ctx, entity, snapshot, restoreValues)
       await em.persist(entity).flush()
     })
     await emitDocumentAddressIndexSideEffects(ctx, 'updated', before)
