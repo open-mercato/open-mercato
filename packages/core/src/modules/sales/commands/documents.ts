@@ -6718,11 +6718,6 @@ const deleteQuoteCommand: CommandHandler<
       tenantId: before.quote.tenantId,
       organizationId: before.quote.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: {
-          before,
-        } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -7245,12 +7240,6 @@ const updateQuoteCommand = {
       snapshotBefore: before ?? null,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: {
-          before,
-          after,
-        } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -7725,12 +7714,6 @@ const updateOrderCommand = {
       snapshotBefore: before ?? null,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: {
-          before,
-          after,
-        } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -8448,11 +8431,6 @@ const deleteOrderCommand: CommandHandler<
       tenantId: before.order.tenantId,
       organizationId: before.order.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: {
-          before,
-        } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -9977,9 +9955,6 @@ const orderLineUpsertCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -10139,9 +10114,6 @@ const orderLineDeleteCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -10817,9 +10789,6 @@ const quoteLineUpsertCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -10939,9 +10908,6 @@ const quoteLineDeleteCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11216,9 +11182,6 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11334,9 +11297,6 @@ const orderAdjustmentDeleteCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11607,9 +11567,6 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11722,9 +11679,6 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11947,9 +11901,6 @@ const createInvoiceCommand: CommandHandler<
       tenantId: after.invoice.tenantId,
       organizationId: after.invoice.organizationId,
       snapshotAfter: after,
-      payload: {
-        undo: { after } satisfies InvoiceUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12153,9 +12104,6 @@ const updateInvoiceCommand: CommandHandler<
       snapshotBefore: before,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: { before, after } satisfies InvoiceUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12273,9 +12221,6 @@ const deleteInvoiceCommand: CommandHandler<
       tenantId: before.invoice.tenantId,
       organizationId: before.invoice.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: { before } satisfies InvoiceUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12529,9 +12474,6 @@ const createCreditMemoCommand: CommandHandler<
       tenantId: after.creditMemo.tenantId,
       organizationId: after.creditMemo.organizationId,
       snapshotAfter: after,
-      payload: {
-        undo: { after } satisfies CreditMemoUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12764,9 +12706,6 @@ const updateCreditMemoCommand: CommandHandler<
       snapshotBefore: before,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: { before, after } satisfies CreditMemoUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12900,9 +12839,6 @@ const deleteCreditMemoCommand: CommandHandler<
       tenantId: before.creditMemo.tenantId,
       organizationId: before.creditMemo.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: { before } satisfies CreditMemoUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
