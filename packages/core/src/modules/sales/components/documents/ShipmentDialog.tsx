@@ -1120,6 +1120,28 @@ export function ShipmentDialog({
           throw createCrudFormError(message, { shippingChargeNet: message, shippingChargeGross: message })
         }
       }
+      if (mode === 'create' && values.addShippingAdjustment) {
+        const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
+          `/api/sales/orders?id=${encodeURIComponent(orderId)}&pageSize=1`,
+        )
+        const order = response.ok ? response.result?.items?.find((entry) => entry.id === orderId) : null
+        if (!order || order.tenantId !== tenantId || order.organizationId !== organizationId ||
+          typeof order.currencyCode !== 'string' || order.currencyCode.trim().toUpperCase() !== currencyCode?.trim().toUpperCase()) {
+          throw createCrudFormError(t('sales.documents.shipments.errorSave', 'Failed to save shipment.'))
+        }
+        const snapshot = order.shippingMethodSnapshot
+        const activeProvider = typeof snapshot === 'object' && snapshot !== null && 'providerKey' in snapshot &&
+          typeof snapshot.providerKey === 'string' ? snapshot.providerKey.trim() : ''
+        const nativeCurrency = typeof snapshot === 'object' && snapshot !== null && 'currencyCode' in snapshot &&
+          typeof snapshot.currencyCode === 'string' ? snapshot.currencyCode.trim().toUpperCase() : ''
+        const foreignNativeQuote = Boolean(nativeCurrency && nativeCurrency !== currencyCode?.trim().toUpperCase())
+        if (activeProvider && (manualCharge
+          ? activeProvider !== selectedMethod?.providerKey?.trim()
+          : foreignNativeQuote)) {
+          const message = t('sales.documents.shipments.providerMismatch', "Select a shipping method from the order's active provider, or turn off the shipping charge.")
+          throw createCrudFormError(message, { shippingMethodId: message })
+        }
+      }
       const items = validateItems(values.items)
       const shipmentAddressId =
         typeof values.shipmentAddressId === 'string' ? values.shipmentAddressId : ''

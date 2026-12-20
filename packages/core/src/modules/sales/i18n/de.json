@@ -1257,6 +1257,7 @@
   "sales.documents.shipments.notes": "Notizen",
   "sales.documents.shipments.number": "Sendungsnummer",
   "sales.documents.shipments.numberLabel": "Sendung {{number}}",
+  "sales.documents.shipments.providerMismatch": "Wählen Sie eine Versandart des aktiven Versandanbieters der Bestellung oder deaktivieren Sie die Versandkosten.",
   "sales.documents.shipments.save": "Änderungen speichern",
   "sales.documents.shipments.saveShortcut": "Speichern (⌘/Ctrl+Enter)",
   "sales.documents.shipments.shipmentAddressLabel": "Sendungsadresse",

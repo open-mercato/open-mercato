@@ -1257,6 +1257,7 @@
   "sales.documents.shipments.notes": "Notatki",
   "sales.documents.shipments.number": "Numer wysyłki",
   "sales.documents.shipments.numberLabel": "Wysyłka {{number}}",
+  "sales.documents.shipments.providerMismatch": "Wybierz metodę wysyłki aktywnego dostawcy zamówienia lub wyłącz opłatę za wysyłkę.",
   "sales.documents.shipments.save": "Zapisz zmiany",
   "sales.documents.shipments.saveShortcut": "Zapisz (⌘/Ctrl+Enter)",
   "sales.documents.shipments.shipmentAddressLabel": "Adres wysyłki",

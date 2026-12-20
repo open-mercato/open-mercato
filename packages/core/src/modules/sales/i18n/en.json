@@ -1257,6 +1257,7 @@
   "sales.documents.shipments.notes": "Notes",
   "sales.documents.shipments.number": "Shipment number",
   "sales.documents.shipments.numberLabel": "Shipment {{number}}",
+  "sales.documents.shipments.providerMismatch": "Select a shipping method from the order's active provider, or turn off the shipping charge.",
   "sales.documents.shipments.save": "Save changes",
   "sales.documents.shipments.saveShortcut": "Save (⌘/Ctrl+Enter)",
   "sales.documents.shipments.shipmentAddressLabel": "Shipment address",
