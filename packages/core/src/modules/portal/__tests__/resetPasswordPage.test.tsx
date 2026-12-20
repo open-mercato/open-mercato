@@ -88,22 +88,37 @@ describe('PortalResetPasswordPage', () => {
   })
 
   it('submits the password chosen on the verification page along with the token', async () => {
-    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
-    const { getByLabelText, getByRole, findByRole } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true, passwordSet: true } })
+    const { getByLabelText, getByRole, findByRole, findByText } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
     expect(apiCallMock).not.toHaveBeenCalled()
     fillForm(getByLabelText, 'pw12345678', 'pw12345678')
     fireEvent.click(getByRole('button', { name: 'Verify email and set password' }))
 
     await findByRole('heading', { name: 'Email verified' })
+    await findByText('You can now sign in with your new password.')
     expect(apiCallMock).toHaveBeenCalledWith(
       '/api/customer_accounts/email/verify',
       expect.objectContaining({ body: JSON.stringify({ token: 'reset-token-123', password: 'pw12345678' }) }),
     )
   })
 
+  it.each([
+    { result: { ok: true, passwordSet: false }, hasPasswordOutcome: true },
+    { result: { ok: true }, hasPasswordOutcome: false },
+  ])('only confirms a new password with an affirmative server outcome ($result)', async ({ result, hasPasswordOutcome }) => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result })
+    const { getByLabelText, getByRole, findByRole, queryByText } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText, 'pw12345678', 'pw12345678')
+    fireEvent.click(getByRole('button', { name: 'Verify email and set password' }))
+
+    await findByRole('heading', { name: 'Email verified' })
+    expect(queryByText('You can now sign in with your new password.')).toBeNull()
+    expect(Boolean(queryByText(/no new password was set/i))).toBe(hasPasswordOutcome)
+  })
+
   it('verifies an admin email-change token without rendering or requiring password fields when mode=email-change', async () => {
     searchParamsState.mode = 'email-change'
-    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true, passwordSet: false } })
     const { queryByLabelText, getByRole, findByRole, findByText } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
     expect(apiCallMock).not.toHaveBeenCalled()
     expect(queryByLabelText('New Password')).toBeNull()
@@ -114,7 +129,7 @@ describe('PortalResetPasswordPage', () => {
     })
 
     await findByRole('heading', { name: 'Email verified' })
-    await findByText(/existing password has not changed/i)
+    await findByText(/no new password was set/i)
     expect(apiCallMock).toHaveBeenCalledWith(
       '/api/customer_accounts/email/verify',
       expect.objectContaining({ body: JSON.stringify({ token: 'reset-token-123' }) }),
