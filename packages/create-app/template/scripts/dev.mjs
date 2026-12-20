@@ -2396,6 +2396,7 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
     env: {
       ...(isMonorepo ? { PATH: buildWorkspaceBinPath() } : {}),
       MCP_SERVER_API_KEY_FILE: mcpKeyFilePath,
+      OM_DEV_HYBRID_MCP: '1',
     },
     label,
     logFile: getDevRunnerLog(),
@@ -2409,10 +2410,10 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
 async function provisionMcpApiKey() {
   await guardDatabaseMutation(['mcp:ensure-api-key'])
   try {
-    fs.mkdirSync(path.dirname(mcpKeyFilePath), { recursive: true })
+    fs.mkdirSync(path.dirname(mcpKeyFilePath), { recursive: true, mode: 0o700 })
   } catch (error) {
     console.warn(`❗ Could not create ${path.dirname(mcpKeyFilePath)}: ${error instanceof Error ? error.message : String(error)}`)
-    console.warn('   ↳ if Docker created the directory as root, fix it with: sudo chown -R "$(id -u)" .mercato/mcp-shared')
+    console.warn('   ↳ check the owner and permissions of the MCP key directory before restarting')
   }
 
   for (let attempt = 0; !shuttingDown; attempt++) {
@@ -2440,9 +2441,13 @@ async function provisionMcpApiKey() {
       return false
     }
 
+    if (capturedLines.some((line) => line.includes('Unsafe hybrid MCP key path'))) {
+      console.warn('❗ MCP disabled. Move unsafe entries aside, use a private user-owned directory (0700) and restart development to rotate the key.')
+      return false
+    }
     if (looksLikePermissionError(capturedLines)) {
       console.warn(`❗ MCP key provisioning hit a permission error writing ${mcpKeyFilePath}.`)
-      console.warn('   ↳ if Docker created .mercato/mcp-shared as root, fix it with: sudo chown -R "$(id -u)" .mercato/mcp-shared')
+      console.warn('   ↳ use a private directory owned by the development user (0700)')
     } else if (looksLikeMissingKeyOwner(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — the key owner (superadmin) could not be resolved.')
       console.warn('   ↳ set OM_INIT_SUPERADMIN_EMAIL in apps/mercato/.env to the email you sign into /backend with, then restart.')
