@@ -70,6 +70,8 @@
   "promotions.codes.detail.notFound.description": "This code may have been deleted.",
   "promotions.codes.detail.notFound.title": "Promotional code not found",
   "promotions.codes.detail.title": "Promotional code details",
+  "promotions.codes.errors.undoHasUsage": "This promotion code has already been redeemed and creating it cannot be undone.",
+  "promotions.codes.errors.undoStale": "This promotion code changed since the action you are undoing. Undo was refused.",
   "promotions.codes.form.errors.amountRequired": "Pool size is required for a dynamic code",
   "promotions.codes.form.errors.codeRequired": "Code is required for a static code",
   "promotions.codes.form.errors.nameRequired": "Name is required",
@@ -311,7 +313,5 @@
   "promotions.tree.saveError": "Could not save the rule tree",
   "promotions.tree.saved": "Rule tree saved",
   "promotions.tree.title": "Rules & Benefits",
-  "promotions.tree.unsavedHint": "Unsaved changes",
-  "promotions.codes.errors.undoHasUsage": "This promotion code has already been redeemed and creating it cannot be undone.",
-  "promotions.codes.errors.undoStale": "This promotion code changed since the action you are undoing. Undo was refused."
+  "promotions.tree.unsavedHint": "Unsaved changes"
 }
