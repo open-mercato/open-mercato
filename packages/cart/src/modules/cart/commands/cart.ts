@@ -1016,7 +1016,7 @@ export function prepareCartReprice(args: {
   // totals phase closes over the SAME array reference and filters/maps it at its own
   // execution time (after `promotionsPhase` has already run), so it always sees the
   // current set without a second DB round trip.
-  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces)
+  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces, em)
 
 
   const emitSideEffects = async (): Promise<void> => {
