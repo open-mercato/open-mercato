@@ -25,6 +25,7 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
   let roleId: string | null = null
   let otherOrg: string | null = null
   let companyId: string | null = null
+  let ownCompanyId: string | null = null
 
   async function provision(email: string, rotate = false) {
     await promisify(execFile)('yarn', [
@@ -52,6 +53,13 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
     const visible = await apiRequestWithSelectedOrg(request, 'GET', path, { token: admin, selectedOrgId: otherOrg })
     expect(visible.status()).toBe(200)
     expect((await visible.text()).includes(foreignId)).toBe(true)
+    const ownCreated = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+      token: admin, selectedOrgId: organizationId, data: { displayName: `${name}-owner` },
+    })
+    expect(ownCreated.status()).toBe(201)
+    const ownCompany = await readJsonSafe<{ entityId?: string; id?: string }>(ownCreated)
+    ownCompanyId = expectId(ownCompany?.entityId ?? ownCompany?.id, 'owner company')
+    const ownId = ownCompanyId
     const original = await provision(email)
     if (process.platform !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o600)
     expect(await provision(email) === original).toBe(true)
@@ -69,9 +77,18 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
       expect((await isolated.get(deals, { headers })).status()).toBe(200)
       const revoked = await isolated.get(deals, { headers: { 'x-api-key': original } })
       expect(revoked.status()).toBe(401)
-      const foreign = await isolated.get(path, { headers: { ...headers, Cookie: `om_selected_org=${otherOrg}` } })
-      expect(foreign.status()).toBe(422)
-      expect((await readJsonSafe<{ code: string }>(foreign))?.code).toBe('organization_selection_invalid')
+      const foreignSelection = { ...headers, Cookie: `om_selected_org=${otherOrg}` }
+      const own = await isolated.get(`/api/customers/companies?id=${ownId}`, { headers: foreignSelection })
+      expect(own.status()).toBe(200)
+      const ownResult = await readJsonSafe<{ items: Array<{ id: string; organization_id: string; tenant_id: string }> }>(own)
+      expect(ownResult?.items).toEqual([
+        expect.objectContaining({ id: ownId, organization_id: organizationId, tenant_id: tenantId }),
+      ])
+      const foreign = await isolated.get(path, { headers: foreignSelection })
+      expect(foreign.status()).toBe(200)
+      const foreignResult = await readJsonSafe<{ items: Array<{ id: string }>; total: number }>(foreign)
+      expect(foreignResult?.items).toEqual([])
+      expect(foreignResult?.total).toBe(0)
       expect((await foreign.text()).includes(foreignId)).toBe(false)
       const removed = await apiRequest(request, 'PUT', '/api/auth/users', {
         token: admin, data: { id: userId, roles: [] },
@@ -89,6 +106,11 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
     if (companyId && otherOrg) {
       await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${companyId}`, {
         token: admin, selectedOrgId: otherOrg,
+      })
+    }
+    if (ownCompanyId) {
+      await apiRequestWithSelectedOrg(request, 'DELETE', `/api/customers/companies?id=${ownCompanyId}`, {
+        token: admin, selectedOrgId: organizationId,
       })
     }
     await deleteOrganizationIfExists(request, admin, otherOrg)
