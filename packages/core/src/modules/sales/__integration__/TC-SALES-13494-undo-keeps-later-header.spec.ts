@@ -46,6 +46,7 @@ test('TC-SALES-13494: Audit logs keeps a later order comment when it refuses lin
   const comment = 'QA later editor comment'
   const edit = await putWithLock(request, admin, ordersPath, { id: orderId, comment }, String(current.updatedAt))
   expect(edit.status()).toBe(200)
+  expect((await readOrder(request, admin, orderId)).comment).toBe(comment)
   const linesBeforeUndo = await readSalesRecords(request, admin, linesPath + '?orderId=' + orderId)
   expect(linesBeforeUndo.some((line) => line.id === lineId)).toBe(false)
 
@@ -59,7 +60,7 @@ test('TC-SALES-13494: Audit logs keeps a later order comment when it refuses lin
 
   const alert = page.getByText(staleUndo, { exact: true })
   await expect(alert).toBeVisible()
-  expect((await readOrder(request, admin, orderId)).comments).toBe(comment)
+  expect((await readOrder(request, admin, orderId)).comment).toBe(comment)
   expect(await readSalesRecords(request, admin, linesPath + '?orderId=' + orderId)).toEqual(linesBeforeUndo)
   await alert.screenshot({ path: testInfo.outputPath('undo-preserves-later-comment.png') })
 })
