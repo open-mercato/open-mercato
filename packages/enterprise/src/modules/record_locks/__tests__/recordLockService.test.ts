@@ -49,12 +49,7 @@ function createService(
   const service = new RecordLockService({
     em,
     moduleConfigService,
-    resolveAuditHistory: () => auditHistory ? {
-      findLatestResourceHistory: async () => null,
-      findLatestActorHistory: async () => null,
-      findResourceHistoryById: async () => null,
-      ...auditHistory,
-    } : undefined,
+    actionLogService: (actionLogService as any) ?? null,
     rbacService,
   })
   const canReadTarget = jest.spyOn(service, 'canReadTarget').mockResolvedValue(true)
