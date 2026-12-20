@@ -14,13 +14,15 @@ const orgId = '22222222-2222-4222-8222-222222222222'
 const id = '33333333-3333-4333-8333-333333333333'
 const roleId = '44444444-4444-4444-8444-444444444444'
 const mockAuth = { sub: 'staff', tenantId, orgId }
-const mockEmit = jest.fn(async () => undefined)
+const mockEmit = jest.fn().mockResolvedValue(undefined)
 const mockLog = jest.fn(async (_entry: unknown) => null)
 const mockInvalidate = jest.fn()
 const mockUserService = {
   findByEmail: jest.fn(),
   createUser: jest.fn(async (email: string, _password: string, displayName: string) => ({ id, email, displayName })),
+  softDelete: jest.fn(),
 }
+const mockRevokeAllUserSessions = jest.fn()
 const mockEm = {
   transactional: jest.fn(),
   findOne: jest.fn(),
@@ -37,6 +39,7 @@ const services: Record<string, unknown> = {
   rbacService: { userHasAllFeatures: async () => true, getGrantedFeatures: async () => ['customer_accounts.*'] },
   customerRbacService: { invalidateUserCache: mockInvalidate },
   customerUserService: mockUserService,
+  customerSessionService: { revokeAllUserSessions: mockRevokeAllUserSessions },
   em: mockEm,
 }
 const mockContainer = { resolve: (name: string) => services[name] }
@@ -48,7 +51,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: async () => ({ selectedId: mockAuth.orgId, tenantId: mockAuth.tenantId }),
 }))
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
-  emitCustomerAccountsEvent: () => mockEmit(),
+  emitCustomerAccountsEvent: (...args: unknown[]) => mockEmit(...args),
 }))
 
 const password = `Aa1!${randomUUID()}`
@@ -149,6 +152,35 @@ it('prevents an interceptor redirecting a guarded record mutation', async () => 
   beforeExecute.mockResolvedValue({ modifiedInput: { id: roleId } })
   expect((await deleteUser(request('DELETE'), { params: { id } })).status).toBe(403)
   expect(mockEm.findOne).not.toHaveBeenCalled()
+  expect(afterSuccess).not.toHaveBeenCalled()
+})
+
+it('surfaces a persistent deletion enqueue failure after the user deletion commits', async () => {
+  const scope = { tenantId, organizationId: orgId }
+  const email = 'deleted@example.test'
+  const enqueueError = new Error('test enqueue failure')
+  mockEm.findOne.mockResolvedValueOnce({ id, email, ...scope })
+  const deletion = Promise.withResolvers<void>()
+  const deletionStarted = Promise.withResolvers<void>()
+  mockUserService.softDelete.mockImplementationOnce(() => {
+    deletionStarted.resolve()
+    return deletion.promise
+  })
+  mockEmit.mockRejectedValueOnce(enqueueError)
+
+  const response = deleteUser(request('DELETE'), { params: { id } })
+  await Promise.race([deletionStarted.promise, response])
+  expect(mockEmit).not.toHaveBeenCalled()
+  deletion.resolve()
+
+  await expect(response).rejects.toBe(enqueueError)
+  expect(mockUserService.softDelete).toHaveBeenCalledWith(id, scope)
+  expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(id)
+  expect(mockEmit).toHaveBeenCalledWith(
+    'customer_accounts.user.deleted',
+    { id, email, ...scope, deletedBy: mockAuth.sub },
+    { ...scope, persistent: true },
+  )
   expect(afterSuccess).not.toHaveBeenCalled()
 })
 

@@ -87,12 +87,12 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   await customerSessionService.revokeAllUserSessions(targetUser.id)
   await customerRbacService.invalidateUserCache(targetUser.id)
 
-  void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
+  await emitCustomerAccountsEvent('customer_accounts.user.deleted', {
     id: targetUser.id,
     email: targetUser.email,
     tenantId: auth.tenantId,
     organizationId: auth.orgId,
-  }, organizationEventScope(targetUser)).catch(() => undefined)
+  }, { ...organizationEventScope(targetUser), persistent: true })
 
   return NextResponse.json({ ok: true })
 }

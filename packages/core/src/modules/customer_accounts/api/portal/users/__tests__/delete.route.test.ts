@@ -143,9 +143,28 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.user.deleted',
-      expect.objectContaining({ id: targetUserId, tenantId, organizationId }),
-      { tenantId, organizationId },
+      { id: targetUserId, email: 'target@example.com', tenantId, organizationId },
+      { tenantId, organizationId, persistent: true },
     )
+  })
+
+  it('surfaces a deletion enqueue failure after the user deletion commits', async () => {
+    const enqueueError = new Error('test enqueue failure')
+    const deletion = Promise.withResolvers<undefined>()
+    const deletionStarted = Promise.withResolvers<void>()
+    mockSoftDelete.mockImplementationOnce(() => {
+      deletionStarted.resolve()
+      return deletion.promise
+    })
+    mockEmitCustomerAccountsEvent.mockRejectedValueOnce(enqueueError)
+
+    const response = DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+    await Promise.race([deletionStarted.promise, response])
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    deletion.resolve(undefined)
+
+    await expect(response).rejects.toBe(enqueueError)
+    expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
   })
 
   it('allows a Portal Admin to delete a target holding portal_admin or non-assignable roles', async () => {

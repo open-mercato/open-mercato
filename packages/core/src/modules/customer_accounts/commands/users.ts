@@ -145,9 +145,9 @@ const deleteUser: CommandHandler<unknown, AdminMutationResult> = {
     await ctx.container.resolve<CustomerSessionService>('customerSessionService').revokeAllUserSessions(id)
     await ctx.container.resolve<CustomerRbacService>('customerRbacService')?.invalidateUserCache(id)
 
-    void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
+    await emitCustomerAccountsEvent('customer_accounts.user.deleted', {
       id, email: user.email, ...scope, deletedBy: actorId,
-    }, organizationEventScope(scope)).catch(() => undefined)
+    }, { ...organizationEventScope(scope), persistent: true })
     return { id }
   },
   buildLog: adminLog('customer_accounts.user', 'customer_accounts.actions.deleteUser'),
