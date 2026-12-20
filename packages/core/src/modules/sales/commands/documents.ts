@@ -7741,19 +7741,19 @@ const orderLineUpsertCommand: CommandHandler<
             existingLines,
           });
           applyOrderTotals(order, calculation.totals, calculation.lines.length);
-          await emitTotalsCalculated(eventBus, {
-            documentKind: "order",
-            documentId: order.id,
-            organizationId: order.organizationId,
-            tenantId: order.tenantId,
-            customerId: order.customerEntityId ?? null,
-            totals: calculation.totals,
-            lineCount: calculation.lines.length,
-          });
         },
       ],
       { transaction: true },
     );
+    await emitTotalsCalculated(eventBus, {
+      documentKind: "order",
+      documentId: order.id,
+      organizationId: order.organizationId,
+      tenantId: order.tenantId,
+      customerId: order.customerEntityId ?? null,
+      totals: calculation.totals,
+      lineCount: calculation.lines.length,
+    });
     return { orderId: order.id, lineId };
   },
   captureAfter: async (_input, result, ctx) => {
@@ -7920,19 +7920,19 @@ const orderLineDeleteCommand: CommandHandler<
             existingLines,
           });
           applyOrderTotals(order, calculation.totals, calculation.lines.length);
-          await emitTotalsCalculated(eventBus, {
-            documentKind: "order",
-            documentId: order.id,
-            organizationId: order.organizationId,
-            tenantId: order.tenantId,
-            customerId: order.customerEntityId ?? null,
-            totals: calculation.totals,
-            lineCount: calculation.lines.length,
-          });
         },
       ],
       { transaction: true },
     );
+    await emitTotalsCalculated(eventBus, {
+      documentKind: "order",
+      documentId: order.id,
+      organizationId: order.organizationId,
+      tenantId: order.tenantId,
+      customerId: order.customerEntityId ?? null,
+      totals: calculation.totals,
+      lineCount: calculation.lines.length,
+    });
     return { orderId: order.id, lineId: parsed.id };
   },
   captureAfter: async (_input, result, ctx) => {
