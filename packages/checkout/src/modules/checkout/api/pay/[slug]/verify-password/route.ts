@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -43,7 +44,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       },
     })
     if (rateLimitResponse) return rateLimitResponse
-    const body = publicPasswordVerifySchema.parse(await req.json().catch(() => ({})))
+    const body = publicPasswordVerifySchema.parse(await readPublicRequestJson(req).catch((error: unknown) => {
+      if (error instanceof PublicRequestBodyTooLargeError) throw error
+      return {}
+    }))
     const link = await loadLink()
     if (!link || !isCheckoutLinkPublic(link.status) || !link.passwordHash) {
       return NextResponse.json({ error: 'checkout.payPage.errors.password' }, { status: 401 })
@@ -65,6 +69,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     })
     return response
   } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     return handleCheckoutRouteError(error)
   }
 }
@@ -74,6 +79,7 @@ export const openApi = {
   methods: {
     POST: {
       errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB' },
         { status: 429, description: 'Too many password attempts', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiting could not be enforced, so the attempt was rejected', schema: rateLimitErrorSchema },
       ],

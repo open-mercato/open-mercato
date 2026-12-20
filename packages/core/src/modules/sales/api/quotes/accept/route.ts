@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -73,7 +74,10 @@ export async function POST(req: Request) {
       if (rateLimitResponse) return rateLimitResponse
     }
 
-    const { token } = quoteAcceptSchema.parse(await req.json().catch(() => ({})))
+    const { token } = quoteAcceptSchema.parse(await readPublicRequestJson(req).catch((error: unknown) => {
+      if (error instanceof PublicRequestBodyTooLargeError) throw error
+      return {}
+    }))
     const auth = await getAuthFromRequest(req)
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
@@ -226,6 +230,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ orderId, orderNumber })
   } catch (err) {
+    if (err instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
@@ -268,6 +273,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Recurring quote has no lines or its start date has passed',
           schema: recurringQuoteConversionErrorSchema,
         },
+        { status: 413, description: 'Request body exceeds 1 MiB' },
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiter unavailable', schema: rateLimitErrorSchema },
       ],

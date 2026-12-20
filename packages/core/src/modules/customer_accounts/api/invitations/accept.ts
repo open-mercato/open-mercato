@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -29,8 +30,9 @@ export async function POST(req: Request) {
   }
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -156,6 +158,7 @@ const methodDoc: OpenApiMethodDoc = {
     description: 'Invitation acceptance with token, password, and display name.',
   },
   responses: [
+    { status: 413, description: 'Request body exceeds 1 MiB' },
     { status: 201, description: 'Invitation accepted and user created', schema: acceptSuccessSchema },
     { status: 200, description: 'Invitation accepted, second factor required before the session is issued (enterprise security module enabled and user enrolled/enforced)', schema: mfaRequiredResponseSchema },
   ],

@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestText } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -348,7 +349,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       return NextResponse.json({ error: 'Idempotency-Key must be between 16 and 128 characters' }, { status: 400 })
     }
 
-    const rawBody = await readJsonSafe<unknown>(req, {})
+    const rawBody = await readJsonSafe<unknown>(await readPublicRequestText(req), {})
     const body = withExactAmounts(publicSubmitEnvelopeSchema.parse(rawBody), rawBody, ['amount'] as const)
     const em = container.resolve('em')
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -640,6 +641,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
 
     return NextResponse.json(await buildSubmitResponse(req, em, link, transaction, link.gatewayProviderKey), { status: 201 })
   } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     return handleCheckoutRouteError(error)
   }
 }
@@ -649,6 +651,7 @@ export const openApi = {
   methods: {
     POST: {
       errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB' },
         { status: 429, description: 'Too many payment attempts', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiting could not be enforced, so the payment was rejected', schema: rateLimitErrorSchema },
       ],

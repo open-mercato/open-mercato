@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -52,8 +53,9 @@ export async function POST(req: Request) {
   }
   let payload: unknown
   try {
-    payload = await req.json()
-  } catch {
+    payload = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid payload' }, { status: 400 })
   }
 
@@ -336,6 +338,7 @@ const onboardingPostDoc: OpenApiMethodDoc = {
     description: 'Onboarding form payload with contact and organization information. When opting into marketing, optional marketingLabelText must match the server-rendered wording for the locale and controller.',
   },
   responses: [
+    { status: 413, description: 'Request body exceeds 1 MiB' },
     { status: 200, description: 'Onboarding request accepted. Returned for a new address, for an address that already has an account, and for a submission inside the pending-verification window.', schema: onboardingSuccessSchema },
   ],
   errors: [

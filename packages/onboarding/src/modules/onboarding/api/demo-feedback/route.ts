@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
@@ -47,8 +48,9 @@ export async function POST(req: Request) {
 
   let payload: unknown
   try {
-    payload = await req.json()
-  } catch {
+    payload = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid payload' }, { status: 400 })
   }
 
@@ -116,6 +118,7 @@ const feedbackPostDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Feedback sent successfully.' },
     { status: 404, description: 'Demo feedback is disabled unless demo mode is enabled.' },
   ],
+  errors: [{ status: 413, description: 'Request body exceeds 1 MiB' }],
 }
 
 export const openApi: OpenApiRouteDoc = {

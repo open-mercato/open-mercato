@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -16,8 +17,9 @@ export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth:
 export async function POST(req: Request) {
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -74,6 +76,7 @@ const methodDoc: OpenApiMethodDoc = {
     description: 'Password reset confirmation with token and new password.',
   },
   responses: [
+    { status: 413, description: 'Request body exceeds 1 MiB' },
     { status: 200, description: 'Password reset successful', schema: successSchema },
   ],
   errors: [

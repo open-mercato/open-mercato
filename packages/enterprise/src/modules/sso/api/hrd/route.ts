@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestJson } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { ssoErrorResponse } from '../error-handler'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -16,7 +17,7 @@ export const metadata = {
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json()
+    const body = await readPublicRequestJson(req)
     const parsed = hrdRequestSchema.safeParse(body)
 
     if (!parsed.success) {
@@ -62,6 +63,7 @@ export async function POST(req: Request) {
     }
     return res
   } catch (err) {
+    if (err instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     logger.error('SSO HRD error', { err })
     return ssoErrorResponse('sso.errors.internal', 'Internal server error', 500)
   }
@@ -83,6 +85,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'HRD result' },
       ],
       errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB' },
         { status: 400, description: 'Invalid request' },
       ],
     },

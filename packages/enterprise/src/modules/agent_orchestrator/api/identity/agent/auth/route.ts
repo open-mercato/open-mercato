@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestText } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -53,7 +54,13 @@ export async function POST(req: Request) {
   const rateLimited = await enforcePublicEndpointRateLimit(container, req, identityAgentAuthRateLimitConfig)
   if (rateLimited) return rateLimited
 
-  const body = await readJsonSafe(req, {})
+  let body: unknown
+  try {
+    body = await readJsonSafe(await readPublicRequestText(req), {})
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
+    throw error
+  }
   const parsed = idJagTokenRequestSchema.safeParse(body)
   if (!parsed.success) {
     const isBadGrant = parsed.error.issues.some((issue) => issue.path[0] === 'grant_type')
@@ -113,6 +120,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Malformed request or unsupported grant_type', schema: oauthErrorSchema },
         { status: 401, description: 'Invalid, forged, or wrong-audience assertion', schema: oauthErrorSchema },
+        { status: 413, description: 'Request body exceeds 1 MiB' },
         { status: 429, description: 'Too many self-registration requests from this client IP', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiter unavailable — the request is refused rather than left uncounted', schema: rateLimitErrorSchema },
       ],

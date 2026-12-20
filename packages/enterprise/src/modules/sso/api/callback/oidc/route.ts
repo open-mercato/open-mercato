@@ -1,3 +1,4 @@
+import { PublicRequestBodyTooLargeError, readPublicRequestBytes } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { toAbsoluteUrl } from '@open-mercato/shared/lib/url'
@@ -33,7 +34,10 @@ async function handleCallback(req: Request): Promise<NextResponse> {
     if (req.method === 'POST') {
       const contentType = req.headers.get('content-type') || ''
       if (contentType.includes('application/x-www-form-urlencoded')) {
-        const form = await req.formData()
+        const body = Buffer.from(await readPublicRequestBytes(req))
+        const form = await new Response(body, {
+          headers: { 'content-type': contentType },
+        }).formData()
         form.forEach((value, key) => {
           callbackParams[key] = String(value)
         })
@@ -103,6 +107,7 @@ async function handleCallback(req: Request): Promise<NextResponse> {
 
     return res
   } catch (err) {
+    if (err instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     logger.error('SSO callback error', { err })
     void emitSsoEvent('sso.login.failed', {
       reason: err instanceof Error ? err.message : 'callback_failed',
@@ -139,6 +144,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 302, description: 'Redirect to application with auth cookies set', mediaType: 'text/html' },
       ],
+      errors: [{ status: 413, description: 'Request body exceeds 1 MiB' }],
     },
   },
 }

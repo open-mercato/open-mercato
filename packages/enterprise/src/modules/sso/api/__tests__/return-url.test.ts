@@ -1,6 +1,12 @@
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 const mockInitiateLogin = jest.fn()
 const mockHandleOidcCallback = jest.fn()
 const mockMfaAdmission = { admit: jest.fn() }
+
+jest.mock('@open-mercato/shared/lib/webhooks/body', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/webhooks/body'),
+  readBoundedRequestBytes: jest.fn(jest.requireActual('@open-mercato/shared/lib/webhooks/body').readBoundedRequestBytes),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
@@ -52,6 +58,19 @@ describe('SSO redirect boundaries', () => {
     const query = new URLSearchParams({ configId, returnUrl })
     await initiate(new Request(`https://app.example/api/sso/initiate?${query}`))
     expect(mockInitiateLogin).toHaveBeenCalledWith(configId, returnUrl, 'https://app.example/api/sso/callback/oidc')
+  })
+
+  it('rejects a form_post body limit failure before the callback exchange', async () => {
+    jest.mocked(readBoundedRequestBytes).mockRejectedValueOnce(new WebhookBodyTooLargeError(16))
+
+    const response = await callbackPost(new Request('https://app.example/api/sso/callback/oidc', {
+      method: 'POST',
+      headers: { cookie: 'sso_state=encrypted-state' },
+      body: new URLSearchParams({ code: 'code', state: 'state' }),
+    }))
+
+    expect(response.status).toBe(413)
+    expect(mockHandleOidcCallback).not.toHaveBeenCalled()
   })
 
   describe.each([['GET', callbackGet], ['POST', callbackPost]] as const)('%s callback', (method, callback) => {
