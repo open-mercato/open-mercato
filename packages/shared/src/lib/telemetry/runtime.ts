@@ -160,6 +160,14 @@ function logThrottledObserverWarning(
   }
 }
 
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null
+    && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as PromiseLike<unknown>).then === 'function'
+  )
+}
+
 function store(): TelemetryRuntimeStore {
   const globalStore = globalThis as unknown as Record<symbol, TelemetryRuntimeStore | undefined>
   let current = globalStore[GLOBAL_KEY]
@@ -293,7 +301,16 @@ export function recordTelemetryMetric(point: TelemetryMetricPoint): boolean {
 
   if (observer) {
     try {
-      observer(point)
+      const result: unknown = observer(point)
+      if (isThenable(result)) {
+        result.then(undefined, (err: unknown) => {
+          logThrottledObserverWarning(
+            `metricObserver:error:${point.name}`,
+            'Telemetry metric observer rejected',
+            { metric: point.name, err },
+          )
+        })
+      }
     } catch (err) {
       logThrottledObserverWarning(
         `metricObserver:error:${point.name}`,
@@ -348,7 +365,16 @@ export function recordTelemetryHttpDuration(
 
   if (observer) {
     try {
-      observer(event)
+      const result: unknown = observer(event)
+      if (isThenable(result)) {
+        result.then(undefined, (err: unknown) => {
+          logThrottledObserverWarning(
+            `httpObserver:error:${event.route}`,
+            'Telemetry HTTP observer rejected',
+            { method: event.method, route: event.route, status: event.status, err },
+          )
+        })
+      }
     } catch (err) {
       logThrottledObserverWarning(
         `httpObserver:error:${event.route}`,
@@ -384,7 +410,16 @@ export function recordTelemetryJobExecution(event: TelemetryJobEvent): boolean {
   const observer = store().jobObserver
   if (!observer) return false
   try {
-    observer(event)
+    const result: unknown = observer(event)
+    if (isThenable(result)) {
+      result.then(undefined, (err: unknown) => {
+        logThrottledObserverWarning(
+          `jobObserver:error:${event.queueName}`,
+          'Telemetry job observer rejected',
+          { queueName: event.queueName, outcome: event.outcome, err },
+        )
+      })
+    }
   } catch (err) {
     logThrottledObserverWarning(
       `jobObserver:error:${event.queueName}`,

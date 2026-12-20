@@ -909,4 +909,56 @@ describe('API dispatcher telemetry wiring', () => {
     expect(mockReportError).not.toHaveBeenCalled()
     expect(mockReportTelemetryError).not.toHaveBeenCalled()
   })
+
+  it('isolates a rejecting async httpObserver without unhandled rejection or calling reportError', async () => {
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+    registerTelemetryHttpObserver(async () => {
+      throw new Error('async http observer exploded')
+    })
+
+    try {
+      const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ok')
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(unhandledRejections).toEqual([])
+      expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+      expect(mockReportError).not.toHaveBeenCalled()
+      expect(mockReportTelemetryError).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+    }
+  })
+
+  it('skips monotonic timing and event construction when neither telemetry runtime nor HTTP observer is registered', async () => {
+    resetTelemetryRuntime()
+    const perfSpy = jest.spyOn(performance, 'now')
+
+    try {
+      const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      expect(res.status).toBe(200)
+      expect(perfSpy).not.toHaveBeenCalled()
+      expect(mockRecordHttpDuration).not.toHaveBeenCalled()
+    } finally {
+      perfSpy.mockRestore()
+    }
+  })
+
+  it('skips observer-specific monotonic timing in OTel-only mode while preserving OTel HTTP duration reporting', async () => {
+    const perfSpy = jest.spyOn(performance, 'now')
+
+    try {
+      const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      expect(res.status).toBe(200)
+      expect(perfSpy).not.toHaveBeenCalled()
+      expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+      expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/ok', 200, expect.any(Number))
+    } finally {
+      perfSpy.mockRestore()
+    }
+  })
 })

@@ -9,7 +9,12 @@ import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManife
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
-import { getTelemetryRuntime, recordTelemetryHttpDuration, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  hasTelemetryHttpObserver,
+  recordTelemetryHttpDuration,
+  reportTelemetryError,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -564,7 +569,9 @@ async function dispatchRequest(
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
   const startedAt = Date.now()
-  const startedPerfMs = performance.now()
+  const startedPerfMs = typeof hasTelemetryHttpObserver === 'function' && hasTelemetryHttpObserver()
+    ? performance.now()
+    : null
   const routeContext: AdmittedRouteTelemetryContext = {
     routePath: null,
     moduleId: null,
@@ -629,27 +636,37 @@ async function dispatchRequest(
             : null
       const durationStatus = threw ? 500 : responseStatus
       if (durationRouteLabel !== null && durationStatus !== null) {
-        try {
-          recordTelemetryHttpDuration(
-            {
+        const hasHttpObserver = !routeContext.skipApm
+          && typeof hasTelemetryHttpObserver === 'function'
+          && hasTelemetryHttpObserver()
+        const telemetryRuntime = getTelemetryRuntime()
+        if (hasHttpObserver || telemetryRuntime?.recordHttpDuration) {
+          try {
+            if (hasHttpObserver) {
+              recordTelemetryHttpDuration({
+                method,
+                route: durationRouteLabel,
+                moduleId: routeContext.moduleId ?? undefined,
+                status: durationStatus,
+                durationMs: Math.max(
+                  0,
+                  startedPerfMs !== null ? performance.now() - startedPerfMs : Date.now() - startedAt,
+                ),
+                wallStartEpochMs: startedAt,
+                tenantId: routeContext.tenantId,
+              })
+            } else {
+              telemetryRuntime?.recordHttpDuration(method, durationRouteLabel, durationStatus, startedAt)
+            }
+          } catch (telemetryError) {
+            // Do not call reportError here — recursing into a failing telemetry sink would compound the failure.
+            logger.warn('Failed to record HTTP request duration telemetry', {
               method,
               route: durationRouteLabel,
-              moduleId: routeContext.moduleId ?? undefined,
               status: durationStatus,
-              durationMs: Math.max(0, performance.now() - startedPerfMs),
-              wallStartEpochMs: startedAt,
-              tenantId: routeContext.tenantId,
-            },
-            { skipApmObserver: routeContext.skipApm },
-          )
-        } catch (telemetryError) {
-          // Do not call reportError here — recursing into a failing telemetry sink would compound the failure.
-          logger.warn('Failed to record HTTP request duration telemetry', {
-            method,
-            route: durationRouteLabel,
-            status: durationStatus,
-            err: telemetryError,
-          })
+              err: telemetryError,
+            })
+          }
         }
       }
     } finally {

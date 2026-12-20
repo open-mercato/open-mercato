@@ -315,6 +315,97 @@ describe('telemetry observer seams', () => {
         disposeLogger()
       }
     })
+
+    it('isolates rejecting async observers and thenables across metric, HTTP, and job signals through the throttled warning path', async () => {
+      const reportError = jest.fn()
+      const runtimeMetric = jest.fn()
+      const runtimeHttp = jest.fn()
+      const emit = jest.fn()
+      const disposeLogger = registerLoggerExtension({ emit })
+      const unhandledRejections: unknown[] = []
+      const onUnhandledRejection = (reason: unknown) => {
+        unhandledRejections.push(reason)
+      }
+      process.on('unhandledRejection', onUnhandledRejection)
+
+      try {
+        registerTelemetryRuntime(createRuntime({
+          recordMetric: runtimeMetric,
+          recordHttpDuration: runtimeHttp,
+          reportError,
+        }))
+
+        const metricFailure = new Error('async metric observer boom')
+        registerTelemetryMetricObserver(async () => {
+          throw metricFailure
+        })
+        const metricPoint: TelemetryMetricPoint = { kind: 'counter', name: 'om.test.async_err', value: 1 }
+        expect(recordTelemetryMetric(metricPoint)).toBe(true)
+        expect(recordTelemetryMetric(metricPoint)).toBe(true)
+
+        const httpFailure = new Error('async http observer boom')
+        registerTelemetryHttpObserver(async () => {
+          throw httpFailure
+        })
+        const httpEvent: TelemetryHttpEvent = {
+          method: 'GET',
+          route: '/orders/async-err',
+          status: 200,
+          durationMs: 8,
+          wallStartEpochMs: 1_700_000_000_000,
+        }
+        recordTelemetryHttpDuration(httpEvent)
+        recordTelemetryHttpDuration(httpEvent)
+
+        const jobFailure = new Error('async job observer boom')
+        const disposeAsyncJobObserver = registerTelemetryJobObserver(async () => {
+          throw jobFailure
+        })
+        const jobEvent: TelemetryJobEvent = {
+          queueName: 'async-err-queue',
+          attemptNumber: 1,
+          durationMs: 12,
+          outcome: 'ok',
+        }
+        expect(recordTelemetryJobExecution(jobEvent)).toBe(true)
+        expect(recordTelemetryJobExecution(jobEvent)).toBe(true)
+        disposeAsyncJobObserver()
+
+        // Custom thenable returning a rejection synchronously via .then
+        const thenableFailure = new Error('custom thenable boom')
+        registerTelemetryJobObserver((() => ({
+          then: (_onFulfilled?: unknown, onRejected?: (reason: unknown) => unknown) => {
+            onRejected?.(thenableFailure)
+          },
+        })) as unknown as () => void)
+        expect(recordTelemetryJobExecution({ ...jobEvent, queueName: 'thenable-err-queue' })).toBe(true)
+
+        // Flush microtask & timer queues so any unhandled rejection would surface
+        await new Promise((resolve) => setImmediate(resolve))
+
+        expect(unhandledRejections).toEqual([])
+        expect(runtimeMetric).toHaveBeenCalledTimes(2)
+        expect(runtimeHttp).toHaveBeenCalledTimes(2)
+        expect(reportError).not.toHaveBeenCalled()
+        // 30s throttle logs once per signal/key: metric + http + async job + thenable job = 4 warnings
+        expect(emit).toHaveBeenCalledTimes(4)
+        expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+          level: 'warn',
+          message: 'Telemetry metric observer rejected',
+        }))
+        expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+          level: 'warn',
+          message: 'Telemetry HTTP observer rejected',
+        }))
+        expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+          level: 'warn',
+          message: 'Telemetry job observer rejected',
+        }))
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection)
+        disposeLogger()
+      }
+    })
   })
 
   describe('APM-only emitter gating parity and collector pull ownership', () => {
