@@ -35,7 +35,7 @@ PR: #13436
 
 ### Phase 2: Module registry
 
-- [ ] 2.1 Extract metadata and module registry processing
+- [x] 2.1 Extract metadata and module registry processing — 35767075ba
 
 ### Phase 3: Entity maintenance
 
