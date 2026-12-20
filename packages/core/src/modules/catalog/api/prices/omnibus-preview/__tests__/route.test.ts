@@ -219,6 +219,37 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     expect(resolveOmnibusBlockMock.mock.calls[0][2]).toBeNull()
   })
 
+  it('excludes bulk and individualized prices when previewing the public Omnibus price (#6418)', async () => {
+    const publicPrice = {
+      id: priceId,
+      tenantId,
+      organizationId,
+      currencyCode: 'PLN',
+      kind: 'regular',
+      minQuantity: 1,
+      maxQuantity: null,
+      channelId: null,
+      startsAt: new Date('2026-06-01T00:00:00.000Z'),
+      endsAt: null,
+      priceKind: { id: priceKindId, code: 'regular', isPromotion: false },
+      product: { id: productId },
+      variant: { id: variantId },
+      offer: null,
+    }
+    findWithDecryptionMock.mockResolvedValue([
+      { ...publicPrice, id: 'bulk-id', minQuantity: 10, startsAt: null },
+      { ...publicPrice, id: 'customer-id', customerId: 'cust-1', startsAt: null },
+      { ...publicPrice, id: 'group-id', customerGroupId: 'cg-1', startsAt: null },
+      { ...publicPrice, id: 'user-id', userId: 'u-1', startsAt: null },
+      { ...publicPrice, id: 'user-group-id', userGroupId: 'ug-1', startsAt: null },
+      publicPrice,
+    ])
+    const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', variantId }))
+    expect(response.status).toBe(200)
+    expect(presentedEntriesMock).toHaveBeenCalledWith(em, [publicPrice])
+    expect(resolveOmnibusBlocksMock.mock.calls[0][1][0].presentedEntry).toEqual(presentedEntry)
+  })
+
   it('derives the product from a variant', async () => {
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', variantId }))
     expect(response.status).toBe(200)
