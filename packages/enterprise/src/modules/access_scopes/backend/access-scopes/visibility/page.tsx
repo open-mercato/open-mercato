@@ -35,14 +35,19 @@ export default function AccessScopeVisibilityPage() {
   const [loadFailed, setLoadFailed] = React.useState(false)
   const [savingEntityId, setSavingEntityId] = React.useState<string | null>(null)
 
-  const load = React.useCallback(async () => {
-    setIsLoading(true)
+  const load = React.useCallback(async (entityId?: string) => {
+    if (!entityId) setIsLoading(true)
     setLoadFailed(false)
     const response = await apiCall<{ items?: AccessScopeVisibilityPolicyItem[] }>(VISIBILITY_POLICIES_API)
-    if (response.ok) setItems(Array.isArray(response.result?.items) ? response.result.items : [])
-    else setLoadFailed(true)
+    if (response.ok) {
+      const refreshed = Array.isArray(response.result?.items) ? response.result.items : []
+      setItems((current) => entityId
+        ? current.map((item) => item.entityId === entityId ? refreshed.find((next) => next.entityId === entityId) ?? item : item)
+        : refreshed)
+    } else if (!entityId) setLoadFailed(true)
+    else flash(t('access_scopes.visibility.errors.load', 'Could not load the visibility policies.'), 'error')
     setIsLoading(false)
-  }, [])
+  }, [t])
 
   React.useEffect(() => {
     void load()
@@ -63,9 +68,9 @@ export default function AccessScopeVisibilityPage() {
         ),
       })
       flash(t('access_scopes.visibility.saved', 'Visibility policy saved.'), 'success')
-      await load()
+      await load(item.entityId)
     } catch (error) {
-      if (!surfaceRecordConflict(error, t, { onRefresh: () => void load() })) {
+      if (!surfaceRecordConflict(error, t, { onRefresh: () => void load(item.entityId) })) {
         flash(readErrorMessage(error) ?? t('access_scopes.visibility.errors.save', 'Could not save the visibility policy.'), 'error')
       }
     } finally {

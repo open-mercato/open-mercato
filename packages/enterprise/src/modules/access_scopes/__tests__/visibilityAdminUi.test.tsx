@@ -162,6 +162,30 @@ describe('visibility policies page', () => {
     expect(flashMock).not.toHaveBeenCalledWith(expect.anything(), 'error')
   })
 
+  it('keeps sibling drafts mounted while refreshing the saved policy and its lock version', async () => {
+    grantedFeatures(['access_scopes.visibility.view', 'access_scopes.visibility.manage'])
+    const productId = 'catalog:catalog_product'
+    const nextVersion = '2026-12-11T11:00:00.000Z'
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [dealPolicy(), dealPolicy({ entityId: productId })] } })
+      .mockResolvedValue({ ok: true, result: { items: [dealPolicy({ writePreset: 'own', updatedAt: nextVersion }), dealPolicy({ entityId: productId })] } })
+    renderWithProviders(<VisibilityPage />)
+    const dealCard = await screen.findByTestId(`visibility-policy-${DEAL}`)
+    const productCard = screen.getByTestId(`visibility-policy-${productId}`)
+    fireEvent.change(within(productCard).getAllByRole('combobox')[0], { target: { value: 'own' } })
+    fireEvent.change(within(dealCard).getAllByRole('combobox')[1], { target: { value: 'own' } })
+    fireEvent.click(within(dealCard).getByTestId('visibility-save'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect((within(dealCard).getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('own'))
+    expect(screen.getByTestId(`visibility-policy-${productId}`)).toBe(productCard)
+    expect((within(productCard).getAllByRole('combobox')[0] as HTMLSelectElement).value).toBe('own')
+    expect(within(productCard).getByTestId('visibility-save').hasAttribute('disabled')).toBe(false)
+    fireEvent.change(within(dealCard).getAllByRole('combobox')[1], { target: { value: '__same_as_read__' } })
+    fireEvent.click(within(dealCard).getByTestId('visibility-save'))
+    await waitFor(() => expect(readMock).toHaveBeenCalledTimes(2))
+    expect(await readMock.mock.results[1].value).toMatchObject({ headers: { [LOCK_HEADER]: nextVersion } })
+  })
+
   it('is read-only without the manage feature', async () => {
     grantedFeatures(['access_scopes.visibility.view'])
     apiCallMock.mockResolvedValue({ ok: true, status: 200, result: { items: [dealPolicy()] } })

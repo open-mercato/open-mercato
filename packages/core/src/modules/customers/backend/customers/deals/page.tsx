@@ -8,6 +8,10 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { FilterBar } from '@open-mercato/ui/backend/FilterBar'
+import type { FilterDef } from '@open-mercato/ui/backend/FilterOverlay'
+import { useInjectionDataWidgets } from '@open-mercato/ui/backend/injection/useInjectionDataWidgets'
+import { DataTableInjectionSpots } from '@open-mercato/ui/backend/injection/spotIds'
 import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { createEmptyTree, makeRuleTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
@@ -219,6 +223,36 @@ export default function CustomersDealsPage() {
   })
   const queryClient = useQueryClient()
 
+  const { widgets: filterWidgets } = useInjectionDataWidgets(DataTableInjectionSpots.filters(extensionPoints.hosts.dealsTable.tableId))
+  const injectedFilters = React.useMemo<FilterDef[]>(() => {
+    const filters = new Map<string, FilterDef>()
+    for (const widget of filterWidgets) {
+      if (!('filters' in widget)) continue
+      for (const definition of widget.filters ?? []) {
+        if (definition.strategy !== 'server' || definition.type !== 'select') continue
+        const id = definition.queryParam ?? definition.id
+        if (filters.has(id)) continue
+        filters.set(id, {
+          id,
+          label: t(definition.label, definition.label),
+          type: 'select',
+          options: definition.options?.map((option) => ({ ...option, label: t(option.label, option.label) })),
+        })
+      }
+    }
+    return Array.from(filters.values())
+  }, [filterWidgets, t])
+  const [injectedFilterValues, setInjectedFilterValues] = React.useState<Record<string, unknown>>(() => Object.fromEntries(searchParams ?? []))
+  const injectedParams = React.useMemo(() => {
+    const params = new URLSearchParams()
+    for (const filter of injectedFilters) {
+      const value = injectedFilterValues[filter.id]
+      if (typeof value === 'string' && value.trim()) params.set(filter.id, value)
+      else if (typeof value === 'boolean') params.set(filter.id, String(value))
+    }
+    return params.toString()
+  }, [injectedFilters, injectedFilterValues])
+
   const [rows, setRows] = React.useState<DealRow[]>([])
   const [page, setPage] = React.useState(() => {
     const raw = Number(searchParams?.get('page') ?? '1')
@@ -366,7 +400,7 @@ export default function CustomersDealsPage() {
   }, [])
 
   const queryParams = React.useMemo(() => {
-    const params = new URLSearchParams()
+    const params = new URLSearchParams(injectedParams)
     params.set('page', String(page))
     params.set('pageSize', String(pageSize))
     if (sorting.length > 0) {
@@ -383,7 +417,7 @@ export default function CustomersDealsPage() {
       params.set(key, val)
     }
     return params.toString()
-  }, [advancedFilterState, hasExpectedCloseAt, needsAttentionOnly, page, pageSize, search, selectedCompanyIds, selectedPersonIds, sorting])
+  }, [advancedFilterState, injectedParams, hasExpectedCloseAt, needsAttentionOnly, page, pageSize, search, selectedCompanyIds, selectedPersonIds, sorting])
 
   const currentParams = React.useMemo(
     () => Object.fromEntries(new URLSearchParams(queryParams)),
@@ -452,7 +486,7 @@ export default function CustomersDealsPage() {
   const queryRef = React.useRef(searchParams?.toString() ?? '')
   React.useEffect(() => {
     if (!pathname) return
-    const params = new URLSearchParams()
+    const params = new URLSearchParams(injectedParams)
     if (search.trim().length) params.set('search', search.trim())
     if (selectedPersonIds.length) selectedPersonIds.forEach((id) => params.append('personId', id))
     if (selectedCompanyIds.length) selectedCompanyIds.forEach((id) => params.append('companyId', id))
@@ -467,7 +501,7 @@ export default function CustomersDealsPage() {
     if (queryRef.current === next) return
     queryRef.current = next
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false })
-  }, [pathname, router, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, hasExpectedCloseAt, advancedFilterState])
+  }, [pathname, router, injectedParams, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, hasExpectedCloseAt, advancedFilterState])
 
   const handleRefresh = React.useCallback(() => {
     void Promise.all([
@@ -1398,6 +1432,14 @@ export default function CustomersDealsPage() {
           exporter={exportConfig}
           entityId={E.customers.customer_deal}
           perspective={{ tableId: extensionPoints.hosts.dealsTable.tableId }}
+          toolbar={injectedFilters.length > 0 ? (
+            <FilterBar
+              filters={injectedFilters}
+              values={injectedFilterValues}
+              onApply={(values) => { setInjectedFilterValues(values); setPage(1) }}
+              onClear={() => { setInjectedFilterValues({}); setPage(1) }}
+            />
+          ) : undefined}
           advancedFilter={{
             auto: true,
             value: filterPanel.tree,
@@ -1474,10 +1516,11 @@ export default function CustomersDealsPage() {
             </>
           )}
           filterAwareEmptyState={{
-            active: needsAttentionOnly || hasExpectedCloseAt !== null || associationFilterTree.root.children.length > 0 || advancedFilterState.root.children.length > 0,
+            active: injectedParams.length > 0 || needsAttentionOnly || hasExpectedCloseAt !== null || associationFilterTree.root.children.length > 0 || advancedFilterState.root.children.length > 0,
             entityNamePlural: t('customers.deals.entityPlural', 'deals'),
-            canRemoveLast: needsAttentionOnly || hasExpectedCloseAt !== null || associationFilterTree.root.children.length > 0 || filterPanel.tree.root.children.length > 0,
+            canRemoveLast: injectedParams.length > 0 || needsAttentionOnly || hasExpectedCloseAt !== null || associationFilterTree.root.children.length > 0 || filterPanel.tree.root.children.length > 0,
             onClearAll: () => {
+              setInjectedFilterValues({})
               handleAdvancedFilterClear()
               setSelectedPersonIds([])
               setSelectedCompanyIds([])
@@ -1500,6 +1543,11 @@ export default function CustomersDealsPage() {
               }
               if (selectedPersonIds.length > 0) {
                 setSelectedPersonIds([])
+                setPage(1)
+                return
+              }
+              if (injectedParams.length > 0) {
+                setInjectedFilterValues({})
                 setPage(1)
                 return
               }

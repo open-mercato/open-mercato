@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import CustomersDealsPage from '../page'
 import messages from '../../../../i18n/en.json'
@@ -21,7 +21,8 @@ let mockScopeVersion = 0
 let mockSearch = ''
 const mockDealListUrls: string[] = []
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
-const captured = { columns: [] as TestColumn[] }
+const captured = { columns: [] as TestColumn[], externalPopover: false, exportUrl: '' }
+const mockFilterWidgets: Array<{ filters: Array<{ id: string; label: string; type: string; strategy: string; options: Array<{ value: string; label: string }> }> }> = []
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
@@ -33,11 +34,25 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   withDataTableNamespaces: <TRecord,>(record: TRecord) => record,
-  DataTable: ({ data, columns }: { data: TestRow[]; columns: TestColumn[] }) => {
+  DataTable: ({ data, columns, toolbar, advancedFilter, exporter }: { data: TestRow[]; columns: TestColumn[]; toolbar?: React.ReactNode; advancedFilter: { externalPopover: boolean }; exporter: { view: { getUrl: (format: string) => string } } }) => {
+    captured.externalPopover = advancedFilter.externalPopover
+    captured.exportUrl = exporter.view.getUrl('csv')
     captured.columns = columns
     const column = columns.find((entry) => entry.accessorKey === 'dealType')
-    return data.map((original) => <div data-testid="deal-type-cell" key={original.id}>{column?.cell({ row: { original } })}</div>)
+    return <>{toolbar}{data.map((original) => <div data-testid="deal-type-cell" key={original.id}>{column?.cell({ row: { original } })}</div>)}</>
   },
+}))
+jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
+  useInjectionDataWidgets: () => ({ widgets: mockFilterWidgets }),
+}))
+jest.mock('@open-mercato/ui/backend/FilterBar', () => ({
+  FilterBar: ({ filters, onApply, onClear }: { filters: Array<{ id: string; label: string; options: Array<{ value: string; label: string }> }>; onApply: (values: Record<string, string>) => void; onClear: () => void }) => <>
+    {filters.map((filter) => <select aria-label={filter.label} key={filter.id} onChange={(event) => onApply({ [filter.id]: event.target.value })}>
+      <option value="">All</option>
+      {filter.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>)}
+    <button onClick={onClear}>Clear injected filters</button>
+  </>,
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: async (url: string) => {
@@ -67,6 +82,7 @@ const items = [
 ]
 
 beforeEach(() => {
+  mockFilterWidgets.length = 0
   captured.columns = []
   mockScopeVersion = 0
   mockSearch = ''
@@ -154,4 +170,16 @@ it('keeps reloaded exclusions and a literal JSON-looking token selectable and se
   })
   const listQuery = new URLSearchParams(mockDealListUrls[mockDealListUrls.length - 1].split('?')[1])
   expect([...listQuery.values()]).toEqual(expect.arrayContaining(['[ "renewal" ]', JSON.stringify(['retired_a', 'retired_b'])]))
+})
+
+it('renders injected server controls with the external popover and applies them to list and export requests', async () => {
+  mockReadDealTypes.mockResolvedValue({ items })
+  mockFilterWidgets.push({ filters: [{ id: 'accessScopeView', label: 'Access view', type: 'select', strategy: 'server', options: [{ value: 'mine', label: 'Mine' }] }] })
+  renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  expect(captured.externalPopover).toBe(true)
+  fireEvent.change(await screen.findByLabelText('Access view'), { target: { value: 'mine' } })
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine'))
+  expect(new URL(captured.exportUrl, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine')
+  fireEvent.click(screen.getByText('Clear injected filters'))
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.has('accessScopeView')).toBe(false))
 })
