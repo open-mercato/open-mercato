@@ -60,19 +60,34 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
       const revoked = await isolated.get('/api/auth/profile', { headers: { 'x-api-key': original } })
       expect(revoked.status()).toBe(401)
       const foreign = await isolated.get(path, { headers: { ...headers, Cookie: `om_selected_org=${otherOrg}` } })
-      expect([200, 403, 404]).toContain(foreign.status())
+      expect(foreign.status()).toBe(422)
+      expect((await readJsonSafe<{ code: string }>(foreign))?.code).toBe('organization_selection_invalid')
       expect((await foreign.text()).includes(foreignId)).toBe(false)
     })
     server = await startMcpHttpServer(current)
-    const allowed = await server.callTool(current, DEAL_READ_TOOL, { q: name })
-    expect(allowed.isError).toBe(false)
-    const removed = await apiRequest(request, 'PUT', '/api/auth/users', {
-      token: admin, data: { id: owner.userId, roles: [] },
+    const url = server.url
+    await withCredentialIsolatedRequest(async isolated => {
+      async function listTools() {
+        const response = await isolated.post(url, {
+          headers: { ...headers, accept: 'application/json, text/event-stream' },
+          data: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+        })
+        expect(response.status()).toBe(200)
+        const body = await readJsonSafe<{ result?: { tools: { name: string }[] } }>(response)
+        expect(Array.isArray(body?.result?.tools)).toBe(true)
+        return body?.result?.tools.map(tool => tool.name)
+      }
+
+      const deals = '/api/customers/deals?pageSize=1'
+      expect((await isolated.get(deals, { headers })).status()).toBe(200)
+      expect(await listTools()).toContain(DEAL_READ_TOOL)
+      const removed = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: admin, data: { id: owner?.userId, roles: [] },
+      })
+      expect(removed.status()).toBe(200)
+      expect((await isolated.get(deals, { headers })).status()).toBe(403)
+      expect(await listTools()).not.toContain(DEAL_READ_TOOL)
     })
-    expect(removed.status()).toBe(200)
-    const denied = await server.callTool(current, DEAL_READ_TOOL, { q: name })
-    expect(denied.isError).toBe(true)
-    expect(JSON.stringify(denied.payload)).toContain('Insufficient permissions')
   } finally {
     await rm(directory, { recursive: true, force: true })
     await server?.stop()
