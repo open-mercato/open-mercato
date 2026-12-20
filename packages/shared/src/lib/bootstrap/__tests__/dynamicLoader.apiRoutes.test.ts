@@ -71,7 +71,8 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
     const appRoot = createAppFixture(true)
     tempRoots.push(appRoot)
 
-    mockBuild.mockImplementation(async ({ outdir, entryPoints, splitting }: {
+    mockBuild.mockImplementation(async ({ outfile, outdir, entryPoints, splitting }: {
+      outfile?: string
       outdir?: string
       entryPoints?: Array<{ in: string; out: string }>
       splitting?: boolean
@@ -87,6 +88,11 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
           'exports.apiRoutes = [{ moduleId: "customers", kind: "route-file", path: "/customers/people", methods: ["GET"], load: async () => ({}) }]\n',
         )
         outputs[entryOutfile] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
+      if (outfile) {
+        fs.writeFileSync(outfile, baseGeneratedExports[path.basename(outfile)] ?? '')
+        outputs[outfile] = {}
         return { metafile: { inputs: {}, outputs } }
       }
       for (const entry of entryPoints ?? []) {
@@ -106,25 +112,30 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
       path: '/customers/people',
       methods: ['GET'],
     })
-    expect(mockBuild).toHaveBeenCalledTimes(2)
     const entryLists = mockBuild.mock.calls.map(([options]) =>
-      (options.entryPoints as Array<{ out: string }>).map((entry) => entry.out),
+      (options.entryPoints as Array<string | { out: string }>).map((entry) => (typeof entry === 'string' ? path.basename(entry) : entry.out)),
     )
-    const sharedEntries = entryLists.find((entries) => entries.includes('modules.cli.generated'))
-    expect(sharedEntries).toBeDefined()
-    expect(sharedEntries).not.toContain('api-routes.generated')
-    expect(entryLists).toContainEqual(['api-routes.generated'])
+    const modulesEntries = entryLists.find((entries) => entries.includes('modules.cli.generated.ts'))
+    expect(modulesEntries).toBeDefined()
+    expect(modulesEntries).not.toContain('api-routes.generated')
+    expect(entryLists.filter((entries) => entries.includes('api-routes.generated'))).toEqual([['api-routes.generated']])
   })
 
   it('returns an empty apiRoutes array when api-routes.generated.ts is absent', async () => {
     const appRoot = createAppFixture(false)
     tempRoots.push(appRoot)
 
-    mockBuild.mockImplementation(async ({ outdir, entryPoints }: {
+    mockBuild.mockImplementation(async ({ outfile, outdir, entryPoints }: {
+      outfile?: string
       outdir?: string
       entryPoints?: Array<{ in: string; out: string }>
     }) => {
       const outputs: Record<string, object> = {}
+      if (outfile) {
+        fs.writeFileSync(outfile, baseGeneratedExports[path.basename(outfile)] ?? '')
+        outputs[outfile] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
       for (const entry of entryPoints ?? []) {
         const entryOutfile = path.join(outdir!, `${entry.out}.mjs`)
         fs.writeFileSync(entryOutfile, baseGeneratedExports[path.basename(entryOutfile)] ?? '')
@@ -136,7 +147,9 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
     const data = await loadBootstrapData(appRoot)
 
     expect(data.apiRoutes).toEqual([])
-    expect(mockBuild).toHaveBeenCalledTimes(1)
+    expect(mockBuild.mock.calls.some(([options]) =>
+      (options.entryPoints as Array<string | { out: string }>).some((entry) => typeof entry !== 'string' && entry.out === 'api-routes.generated'),
+    )).toBe(false)
   })
 
   it('reports and falls back to empty apiRoutes when api-routes.generated.ts fails to compile', async () => {
@@ -153,7 +166,8 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
       shutdown: async () => undefined,
     })
 
-    mockBuild.mockImplementation(async ({ outdir, entryPoints }: {
+    mockBuild.mockImplementation(async ({ outfile, outdir, entryPoints }: {
+      outfile?: string
       outdir?: string
       entryPoints?: Array<{ in: string; out: string }>
     }) => {
@@ -161,6 +175,11 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
         throw compileError
       }
       const outputs: Record<string, object> = {}
+      if (outfile) {
+        fs.writeFileSync(outfile, baseGeneratedExports[path.basename(outfile)] ?? '')
+        outputs[outfile] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
       for (const entry of entryPoints ?? []) {
         const entryOutfile = path.join(outdir!, `${entry.out}.mjs`)
         fs.writeFileSync(entryOutfile, baseGeneratedExports[path.basename(entryOutfile)] ?? '')
@@ -186,7 +205,8 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
     const appRoot = createAppFixture(true)
     tempRoots.push(appRoot)
 
-    mockBuild.mockImplementation(async ({ outdir, entryPoints }: {
+    mockBuild.mockImplementation(async ({ outfile, outdir, entryPoints }: {
+      outfile?: string
       outdir?: string
       entryPoints?: Array<{ in: string; out: string }>
     }) => {
@@ -195,6 +215,11 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
         const entryOutfile = path.join(outdir!, 'api-routes.generated.mjs')
         fs.writeFileSync(entryOutfile, 'exports.apiRoutes = "not-an-array"\n')
         outputs[entryOutfile] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
+      if (outfile) {
+        fs.writeFileSync(outfile, baseGeneratedExports[path.basename(outfile)] ?? '')
+        outputs[outfile] = {}
         return { metafile: { inputs: {}, outputs } }
       }
       for (const entry of entryPoints ?? []) {
@@ -214,7 +239,8 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
     const appRoot = createAppFixture(true)
     tempRoots.push(appRoot)
 
-    mockBuild.mockImplementation(async ({ outdir, entryPoints }: {
+    mockBuild.mockImplementation(async ({ outfile, outdir, entryPoints }: {
+      outfile?: string
       outdir?: string
       entryPoints?: Array<{ in: string; out: string }>
     }) => {
@@ -227,6 +253,11 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
           'exports.apiRoutes = [{ moduleId: "customers", kind: "route-file", path: "/customers/people", methods: ["GET"], load: async () => ({}) }]\n',
         )
         outputs[entryOutfile] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
+      if (outfile) {
+        fs.writeFileSync(outfile, baseGeneratedExports[path.basename(outfile)] ?? '')
+        outputs[outfile] = {}
         return { metafile: { inputs: {}, outputs } }
       }
       for (const entry of entryPoints ?? []) {
@@ -252,7 +283,8 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
     let apiBuilds = 0
     let staleChunkPath = ''
 
-    mockBuild.mockImplementation(async ({ outdir, entryPoints }: {
+    mockBuild.mockImplementation(async ({ outfile, outdir, entryPoints }: {
+      outfile?: string
       outdir?: string
       entryPoints?: Array<{ in: string; out: string }>
     }) => {
@@ -276,6 +308,11 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
         )
         outputs[path.relative(appRoot, entryOutfile)] = {}
         outputs[path.relative(appRoot, chunkOutfile)] = {}
+        return { metafile: { inputs: {}, outputs } }
+      }
+      if (outfile) {
+        fs.writeFileSync(outfile, baseGeneratedExports[path.basename(outfile)] ?? '')
+        outputs[outfile] = {}
         return { metafile: { inputs: {}, outputs } }
       }
       for (const entry of entryPoints ?? []) {
