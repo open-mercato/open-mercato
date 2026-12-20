@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { createMemoryStrategy, type CacheStrategy } from '@open-mercato/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { buildDeliveryRateCacheKey, getOrComputeDeliveryOptions } from '../deliveryRateCache'
 import type { QuotedDeliveryOption } from '../deliveryRateQuote'
 
@@ -17,8 +18,7 @@ const option: QuotedDeliveryOption = {
   serviceCode: null,
   label: 'checkout.delivery.flatRateLabel',
   labelKey: 'checkout.delivery.flatRateLabel',
-  cost: '14.90',
-  currencyCode: 'PLN',
+  cost: restoreMoney({ amount: '14.90', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
   estimatedDays: null,
   source: 'flat_rate',
   taxRate: '23',
@@ -91,9 +91,33 @@ describe('getOrComputeDeliveryOptions (§5.3 cache)', () => {
     await getOrComputeDeliveryOptions(containerWith(memory), scope, 'address-a', 'cart-a', async () => [option])
     expect(setSpy).toHaveBeenCalledWith(
       'checkout:delivery-rates:tenant-1:org-1:session-1:address-a:cart-a',
-      [option],
+      [{ ...option, cost: { amount: '14.9', currencyCode: 'PLN', currencyDecimalPlaces: 2 } }],
       { ttl: 5 * 60 * 1000, tags: ['checkout:delivery-rates:tenant-1'] },
     )
+  })
+
+  it('restores a cached snapshot as Money at the precision it was quoted with', async () => {
+    const container = containerWith(createMemoryStrategy())
+    const kwd = { ...option, cost: restoreMoney({ amount: '2.001', currencyCode: 'KWD', currencyDecimalPlaces: 3 }) }
+
+    await getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', async () => [kwd])
+    const [cached] = await getOrComputeDeliveryOptions(container, scope, 'address-a', 'cart-a', jest.fn())
+
+    expect(cached.cost.amount.toFixed()).toBe('2.001')
+    expect(cached.cost.currency).toMatchObject({ code: 'KWD', decimalPlaces: 3 })
+  })
+
+  it.each([
+    ['a bare decimal-string cost', [{ ...option, cost: '14.90' }]],
+    ['a cost without the snapshot precision', [{ ...option, cost: { amount: '14.90', currencyCode: 'PLN' } }]],
+    ['an empty list', []],
+  ])('recomputes instead of serving a cache entry with %s', async (_label, entry) => {
+    const memory = createMemoryStrategy()
+    await memory.set(buildDeliveryRateCacheKey(scope, 'address-a', 'cart-a'), entry)
+    const compute = jest.fn(async () => [option])
+
+    await expect(getOrComputeDeliveryOptions(containerWith(memory), scope, 'address-a', 'cart-a', compute)).resolves.toEqual([option])
+    expect(compute).toHaveBeenCalledTimes(1)
   })
 
   it('never caches a 422', async () => {

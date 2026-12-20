@@ -26,8 +26,10 @@ jest.mock('../../../../../lib/deliveryRateQuote', () => ({
 }))
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { deliveryUnavailableError, type QuotedDeliveryOption } from '../../../../../lib/deliveryRateQuote'
 import { hashCheckoutSessionToken } from '../../../../../lib/sessionToken'
+import { checkoutDeliveryOptionsResponseDocSchema } from '../../../openapi'
 import { GET, metadata } from '../route'
 
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -51,8 +53,7 @@ const carrierOption: QuotedDeliveryOption = {
   serviceCode: 'locker',
   label: 'Paczkomat',
   labelKey: null,
-  cost: '12.99',
-  currencyCode: 'PLN',
+  cost: restoreMoney({ amount: '12.99', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
   estimatedDays: 2,
   source: 'carrier',
   taxRate: '23',
@@ -64,8 +65,7 @@ const flatRateOption: QuotedDeliveryOption = {
   serviceCode: null,
   label: 'checkout.delivery.flatRateLabel',
   labelKey: 'checkout.delivery.flatRateLabel',
-  cost: '14.90',
-  currencyCode: 'PLN',
+  cost: restoreMoney({ amount: '14.90', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
   estimatedDays: null,
   source: 'flat_rate',
   taxRate: '23',
@@ -212,7 +212,7 @@ describe('GET /api/checkout/sessions/current/delivery-options', () => {
         providerKey: null,
         serviceCode: null,
         label: 't(checkout.delivery.flatRateLabel)',
-        cost: '14.90',
+        cost: { amount: '14.9', currencyCode: 'PLN' },
         currencyCode: 'PLN',
         estimatedDays: null,
         source: 'flat_rate',
@@ -221,6 +221,7 @@ describe('GET /api/checkout/sessions/current/delivery-options', () => {
     for (const hidden of ['costGross', 'deliveryDiscount', 'taxRate', 'labelKey']) {
       expect(body.options[0]).not.toHaveProperty(hidden)
     }
+    expect(checkoutDeliveryOptionsResponseDocSchema.strict().safeParse(body).success).toBe(true)
   })
 
   it('passes the session, its own scope and the resolved store context to the quote', async () => {
@@ -245,7 +246,7 @@ describe('GET /api/checkout/sessions/current/delivery-options', () => {
 
     expect(mockComputeDeliveryOptions).toHaveBeenCalledTimes(1)
     expect(second.body.options).toEqual(first.body.options)
-    expect(second.body.options[0]).toMatchObject({ deliveryMethodCode: 'inpost:locker', label: 'Paczkomat', cost: '12.99' })
+    expect(second.body.options[0]).toMatchObject({ deliveryMethodCode: 'inpost:locker', label: 'Paczkomat', cost: { amount: '12.99', currencyCode: 'PLN' } })
   })
 
   it('recomputes when the cart version or the address changes', async () => {

@@ -196,7 +196,7 @@ type EcommerceStoreSettings = {
     robotsTxt?: string
   }
   shipping?: {
-    flatRate?: { amount: string; currencyCode: string } | null  // decimal string; checkout's delivery fallback for storefront carts (checkout §5.3, D-R5-35)
+    flatRate?: MoneySnapshot | null  // { amount, currencyCode, currencyDecimalPlaces }; written as MoneyInput, resolved by the store route; checkout's delivery fallback for storefront carts (checkout §5.3, D-R5-35)
     taxRate?: string | null                                      // shipping tax rate in percent; unset = untaxed
   }
 }
@@ -1016,7 +1016,7 @@ Open:
 
 ### 2026-12-19 — store shipping settings (checkout CH2a)
 
-§5.1.1: optional `settings.shipping` with `flatRate` (`{ amount, currencyCode }`, amount a decimal string) and `taxRate`, written through `PUT /api/ecommerce/stores` as a full-object replace and returned by the store responses and the storefront context. Rows without the key parse unchanged. Checkout reads it from the resolved store context (checkout §5.3).
+§5.1.1: optional `settings.shipping` with `flatRate` and `taxRate`. `flatRate` is sent as a `MoneyInput` (`{ amount, currencyCode }`, amount a decimal string), resolved against the organization's active currency (`resolveMoney`; an unknown currency or too many decimal places answers `400`) and stored as a `MoneySnapshot` (`snapshotMoney`). The object is written through `PUT /api/ecommerce/stores` as a full-object replace and returned by the store responses and the storefront context. Rows without the key parse unchanged. Checkout reads it from the resolved store context (checkout §5.3).
 
 ### 2026-12-07 — eCommerce package move
 

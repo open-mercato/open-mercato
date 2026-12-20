@@ -3,7 +3,17 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isDecimalInput, isNegativeDecimal } from '@open-mercato/shared/lib/decimal'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { createMoney, fitsCurrencyPrecision, resolveCurrency, roundMoney, type Currency, type Money } from '@open-mercato/shared/lib/money'
+import {
+  createMoney,
+  fitsCurrencyPrecision,
+  isNegativeMoney,
+  moneySnapshotSchema,
+  resolveCurrency,
+  restoreMoney,
+  roundMoney,
+  type Currency,
+  type Money,
+} from '@open-mercato/shared/lib/money'
 import { getAllIntegrations } from '@open-mercato/shared/modules/integrations/types'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CheckoutSessionAddress } from '../data/validators'
@@ -25,15 +35,14 @@ export const CHECKOUT_FLAT_RATE_LABEL_KEY = 'checkout.delivery.flatRateLabel'
 
 export type DeliveryOptionSource = 'carrier' | 'flat_rate'
 
-/** One quoted option as the 5-minute cache keeps it: net `cost` at the currency's places, the label key untranslated. */
+/** One quoted option: net `cost` as `Money` at the session currency's places, the label key untranslated. */
 export type QuotedDeliveryOption = {
   deliveryMethodCode: string
   providerKey: string | null
   serviceCode: string | null
   label: string
   labelKey: string | null
-  cost: string
-  currencyCode: string
+  cost: Money
   estimatedDays: number | null
   source: DeliveryOptionSource
   taxRate: string | null
@@ -92,7 +101,7 @@ type QuoteScope = { tenantId: string; organizationId: string }
 const storeShippingSettingsSchema = z.object({
   shipping: z
     .object({
-      flatRate: z.object({ amount: z.string(), currencyCode: z.string() }).nullable().optional(),
+      flatRate: moneySnapshotSchema.nullable().optional(),
       taxRate: z.string().nullable().optional(),
     })
     .optional(),
@@ -139,10 +148,6 @@ async function resolveSessionCurrency(container: SoftResolver, session: Delivery
     })
     throw deliveryUnavailableError()
   }
-}
-
-function formatCost(money: Money): string {
-  return money.amount.toFixed(money.currency.decimalPlaces)
 }
 
 async function resolveOrigin(container: SoftResolver, session: DeliveryQuoteSession, scope: QuoteScope): Promise<CarrierAddress | null> {
@@ -219,8 +224,7 @@ function toCarrierOption(
     serviceCode: rate.serviceCode,
     label: typeof rate.serviceName === 'string' && rate.serviceName.trim() ? rate.serviceName : rate.serviceCode,
     labelKey: null,
-    cost: formatCost(cost),
-    currencyCode: currency.code,
+    cost,
     estimatedDays: typeof rate.estimatedDays === 'number' && Number.isFinite(rate.estimatedDays) ? rate.estimatedDays : null,
     source: 'carrier',
     taxRate,
@@ -295,7 +299,7 @@ function resolveFlatRateOption(
 ): QuotedDeliveryOption | null {
   const flatRate = shipping?.flatRate
   if (!flatRate) return null
-  if (flatRate.currencyCode.trim().toUpperCase() !== currency.code) {
+  if (flatRate.currencyCode !== currency.code) {
     logger.warn('[internal] the store flat rate is in another currency than the session and is dropped', {
       flatRateCurrencyCode: flatRate.currencyCode,
       sessionCurrencyCode: currency.code,
@@ -303,11 +307,12 @@ function resolveFlatRateOption(
     })
     return null
   }
-  if (!isDecimalInput(flatRate.amount) || isNegativeDecimal(flatRate.amount)) {
-    logger.warn('[internal] the store flat rate amount is not a non-negative decimal and is dropped', { sessionId: session.id })
+  const stored = restoreMoney(flatRate)
+  if (isNegativeMoney(stored)) {
+    logger.warn('[internal] the store flat rate amount is negative and is dropped', { sessionId: session.id })
     return null
   }
-  const cost = createMoney(flatRate.amount, currency)
+  const cost = createMoney(stored.amount, currency)
   if (!fitsCurrencyPrecision(cost)) {
     logger.warn('[internal] the store flat rate has more decimal places than its currency allows and is dropped', {
       currencyCode: currency.code,
@@ -321,8 +326,7 @@ function resolveFlatRateOption(
     serviceCode: null,
     label: CHECKOUT_FLAT_RATE_LABEL_KEY,
     labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY,
-    cost: formatCost(cost),
-    currencyCode: currency.code,
+    cost,
     estimatedDays: null,
     source: 'flat_rate',
     taxRate,

@@ -1,6 +1,7 @@
 import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { moneySnapshotSchema, restoreMoney, snapshotMoney, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CHECKOUT_DELIVERY_RATE_CACHE_TTL_MS } from './constants'
 import type { QuotedDeliveryOption } from './deliveryRateQuote'
@@ -27,8 +28,23 @@ function resolveCache(container: SoftResolver, sessionId: string): CacheStrategy
   }
 }
 
-function isCachedOptionList(value: unknown): value is QuotedDeliveryOption[] {
-  return Array.isArray(value) && value.length > 0 && value.every((entry) => entry !== null && typeof entry === 'object' && typeof (entry as { cost?: unknown }).cost === 'string')
+/** The cached form of one option: `cost` is a `MoneySnapshot`, so it is restored at the precision it was quoted with. */
+export type CachedDeliveryOption = Omit<QuotedDeliveryOption, 'cost'> & { cost: MoneySnapshot }
+
+function toCachedOption(option: QuotedDeliveryOption): CachedDeliveryOption {
+  return { ...option, cost: snapshotMoney(option.cost) }
+}
+
+function restoreCachedOptions(value: unknown): QuotedDeliveryOption[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null
+  const options: QuotedDeliveryOption[] = []
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') return null
+    const cost = moneySnapshotSchema.safeParse((entry as { cost?: unknown }).cost)
+    if (!cost.success) return null
+    options.push({ ...(entry as CachedDeliveryOption), cost: restoreMoney(cost.data) })
+  }
+  return options
 }
 
 /**
@@ -49,7 +65,8 @@ export async function getOrComputeDeliveryOptions(
   if (cache) {
     try {
       const cached = await runWithCacheTenant(scope.tenantId, () => cache.get(key))
-      if (isCachedOptionList(cached)) return cached
+      const restored = restoreCachedOptions(cached)
+      if (restored) return restored
     } catch (error) {
       reportTelemetryError(error, { module: 'checkout', code: 'checkout.delivery_cache_read_failed', attributes: { sessionId: scope.sessionId } })
       logger.warn('[internal] the delivery rate cache read failed; recomputing', { err: error, sessionId: scope.sessionId })
@@ -61,7 +78,7 @@ export async function getOrComputeDeliveryOptions(
   if (cache) {
     try {
       await runWithCacheTenant(scope.tenantId, () =>
-        cache.set(key, options, { ttl: CHECKOUT_DELIVERY_RATE_CACHE_TTL_MS, tags: [buildDeliveryRateCacheTag(scope.tenantId)] }),
+        cache.set(key, options.map(toCachedOption), { ttl: CHECKOUT_DELIVERY_RATE_CACHE_TTL_MS, tags: [buildDeliveryRateCacheTag(scope.tenantId)] }),
       )
     } catch (error) {
       reportTelemetryError(error, { module: 'checkout', code: 'checkout.delivery_cache_write_failed', attributes: { sessionId: scope.sessionId } })

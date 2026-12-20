@@ -10,7 +10,7 @@ Adds the delivery-rate quote of the checkout session (Release 5, Phase B.3, step
 ### Route
 
 - New buyer route `GET /api/checkout/sessions/current/delivery-options`, no staff auth. It reads the session token from the `X-Checkout-Session-Token` header only, like the other `/current` routes, and answers the same `404` body for an unknown token, another buyer, a cart that is gone and another tenant's session.
-- `200 { options: [{ deliveryMethodCode, providerKey, serviceCode, label, cost, currencyCode, estimatedDays, source }], evaluatedAt }`. `cost` is a net decimal string at the session currency's decimal places. `source` is `carrier` or `flat_rate`.
+- `200 { options: [{ deliveryMethodCode, providerKey, serviceCode, label, cost, currencyCode, estimatedDays, source }], evaluatedAt }`. `cost` is a net money amount `{ amount, currencyCode }` (`serializeMoney` / `MoneyInput`; precision from `/api/currencies/currencies`) in the session currency. `source` is `carrier` or `flat_rate`.
 - Without a carrier rate and without a store flat rate in the session currency it answers `422 { "error": "delivery_unavailable", "message": "…" }`.
 - Answers are cached for 5 minutes per session, shipping address and cart version through the `cache` service. Without a cache service every request is quoted afresh.
 
@@ -29,7 +29,8 @@ Adds the delivery-rate quote of the checkout session (Release 5, Phase B.3, step
 
 ### Store setting
 
-- `EcommerceStoreSettings` gains the optional key `shipping: { flatRate: { amount: "<decimal string>", currencyCode: "EUR" } | null, taxRate: "<decimal string 0–100>" | null }`.
+- `EcommerceStoreSettings` gains the optional key `shipping: { flatRate: MoneySnapshot | null, taxRate: "<decimal string 0–100>" | null }`.
+- Send `flatRate` as a `MoneyInput` (`{ "amount": "9.90", "currencyCode": "EUR" }`). The route resolves it against an active currency of the organization and stores a `MoneySnapshot` (`{ amount, currencyCode, currencyDecimalPlaces }`); an unknown currency or more decimal places than the currency allows answers `400` on `settings.shipping.flatRate`. A `currencyDecimalPlaces` sent by the client is ignored.
 - Set it through `PUT /api/ecommerce/stores` with `settings.shipping`. The whole `shipping` object is replaced, as with `contact` and `seo`; a `PUT` without `settings.shipping` keeps the stored value.
 - The key now appears in store responses and in the public storefront context.
 - Rolling back after a store saved `shipping`: older code validates store settings strictly, so it serves that store's settings as defaults until the `shipping` key is removed from the row.

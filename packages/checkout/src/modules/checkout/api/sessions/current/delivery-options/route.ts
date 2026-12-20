@@ -3,6 +3,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
+import { serializeMoney, type MoneyInput } from '@open-mercato/shared/lib/money'
 import type { CheckoutSessionAddress } from '../../../../data/validators'
 import { readCheckoutSessionToken, resolveCurrentSession } from '../../../../lib/currentSessionRoute'
 import { checkoutSessionRateLimitMessage } from '../../../../lib/currentSessionWrite'
@@ -30,7 +31,7 @@ export const metadata = {
   GET: { requireAuth: false },
 }
 
-type DeliveryOptionResponse = Omit<QuotedDeliveryOption, 'labelKey' | 'taxRate'>
+type DeliveryOptionResponse = Omit<QuotedDeliveryOption, 'labelKey' | 'taxRate' | 'cost'> & { cost: MoneyInput; currencyCode: string }
 
 function toResponseOption(option: QuotedDeliveryOption, translate: (key: string, fallback?: string) => string): DeliveryOptionResponse {
   return {
@@ -38,8 +39,8 @@ function toResponseOption(option: QuotedDeliveryOption, translate: (key: string,
     providerKey: option.providerKey,
     serviceCode: option.serviceCode,
     label: option.labelKey ? translate(option.labelKey, option.labelKey) : option.label,
-    cost: option.cost,
-    currencyCode: option.currencyCode,
+    cost: serializeMoney(option.cost),
+    currencyCode: option.cost.currency.code,
     estimatedDays: option.estimatedDays,
     source: option.source,
   }
@@ -106,7 +107,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Quote delivery rates for the current address and cart',
       description:
-        'Carrier rates from the organization\'s enabled shipping integrations (primary warehouse origin, one default parcel), otherwise the store flat rate. Amounts are net decimal strings in the session currency.',
+        'Carrier rates from the organization\'s enabled shipping integrations (primary warehouse origin, one default parcel), otherwise the store flat rate. Each `cost` is a net money amount (`{ amount, currencyCode }`) in the session currency; precision comes from /api/currencies/currencies.',
       headers: checkoutSessionTokenHeadersDocSchema,
       responses: [{ status: 200, description: 'The delivery options', schema: checkoutDeliveryOptionsResponseDocSchema }],
       errors: [

@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
+import { snapshotMoney, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { CheckoutSessionAddress } from '../../data/validators'
 import {
   CHECKOUT_FLAT_RATE_LABEL_KEY,
@@ -97,7 +98,17 @@ function storeContext(shipping: unknown, storeId = STORE_ID) {
   return { store: { id: storeId, settings: { shipping } }, channel: null, tenantId: TENANT_ID, organizationId: ORG_ID }
 }
 
-const plnFlatRate = storeContext({ flatRate: { amount: '14.90', currencyCode: 'PLN' }, taxRate: '23' })
+function snapshot(amount: string, currencyCode: string, currencyDecimalPlaces = DECIMAL_PLACES[currencyCode]): MoneySnapshot {
+  return { amount, currencyCode, currencyDecimalPlaces }
+}
+
+type OptionView = Omit<QuotedDeliveryOption, 'cost'> & { cost: MoneySnapshot }
+
+function view(options: QuotedDeliveryOption[]): OptionView[] {
+  return options.map((option) => ({ ...option, cost: snapshotMoney(option.cost) }))
+}
+
+const plnFlatRate = storeContext({ flatRate: snapshot('14.90', 'PLN'), taxRate: '23' })
 
 function rate(overrides: Record<string, unknown> = {}) {
   return { serviceCode: 'locker', serviceName: 'Paczkomat', amount: 12.99, currencyCode: 'PLN', estimatedDays: 2, ...overrides }
@@ -120,15 +131,14 @@ describe('computeDeliveryOptions (§5.3)', () => {
 
     const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
 
-    expect(options).toEqual<QuotedDeliveryOption[]>([
+    expect(view(options)).toEqual<OptionView[]>([
       {
         deliveryMethodCode: 'inpost:locker',
         providerKey: 'inpost',
         serviceCode: 'locker',
         label: 'Paczkomat',
         labelKey: null,
-        cost: '12.99',
-        currencyCode: 'PLN',
+        cost: snapshot('12.99', 'PLN'),
         estimatedDays: 2,
         source: 'carrier',
         taxRate: '23',
@@ -139,8 +149,7 @@ describe('computeDeliveryOptions (§5.3)', () => {
         serviceCode: 'standard',
         label: 'Mock Standard',
         labelKey: null,
-        cost: '9.00',
-        currencyCode: 'PLN',
+        cost: snapshot('9', 'PLN'),
         estimatedDays: 2,
         source: 'carrier',
         taxRate: '23',
@@ -162,15 +171,14 @@ describe('computeDeliveryOptions (§5.3)', () => {
 
     const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
 
-    expect(options).toEqual<QuotedDeliveryOption[]>([
+    expect(view(options)).toEqual<OptionView[]>([
       {
         deliveryMethodCode: 'flat_rate',
         providerKey: null,
         serviceCode: null,
         label: CHECKOUT_FLAT_RATE_LABEL_KEY,
         labelKey: CHECKOUT_FLAT_RATE_LABEL_KEY,
-        cost: '14.90',
-        currencyCode: 'PLN',
+        cost: snapshot('14.9', 'PLN'),
         estimatedDays: null,
         source: 'flat_rate',
         taxRate: '23',
@@ -305,7 +313,9 @@ describe('computeDeliveryOptions (§5.3)', () => {
 
       const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
 
-      expect(options).toEqual([expect.objectContaining({ deliveryMethodCode: 'mock_carrier:standard', cost: '7.50' })])
+      expect(view(options)).toEqual([
+        expect.objectContaining({ deliveryMethodCode: 'mock_carrier:standard', cost: snapshot('7.5', 'PLN') }),
+      ])
     })
 
     it('answers 422 when every carrier rate is in another currency and there is no flat rate', async () => {
@@ -321,7 +331,7 @@ describe('computeDeliveryOptions (§5.3)', () => {
       await expect(
         computeDeliveryOptions(container, {
           session: makeSession(),
-          storeContext: storeContext({ flatRate: { amount: '9.99', currencyCode: 'EUR' } }),
+          storeContext: storeContext({ flatRate: snapshot('9.99', 'EUR') }),
         }),
       ).rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
     })
@@ -343,12 +353,12 @@ describe('computeDeliveryOptions (§5.3)', () => {
   describe('amounts', () => {
     it('rounds a carrier number half-up to the currency places (JPY 0, KWD 3)', async () => {
       const jpy = makeContainer({ carrierRates: { inpost: [rate({ currencyCode: 'JPY', amount: 1234.5 })] } })
-      await expect(computeDeliveryOptions(jpy.container, { session: makeSession({ currencyCode: 'JPY' }), storeContext: null }))
-        .resolves.toEqual([expect.objectContaining({ cost: '1235', currencyCode: 'JPY' })])
+      const jpyOptions = await computeDeliveryOptions(jpy.container, { session: makeSession({ currencyCode: 'JPY' }), storeContext: null })
+      expect(view(jpyOptions)).toEqual([expect.objectContaining({ cost: snapshot('1235', 'JPY') })])
 
       const kwd = makeContainer({ carrierRates: { inpost: [rate({ currencyCode: 'KWD', amount: 2.0005 })] } })
-      await expect(computeDeliveryOptions(kwd.container, { session: makeSession({ currencyCode: 'KWD' }), storeContext: null }))
-        .resolves.toEqual([expect.objectContaining({ cost: '2.001', currencyCode: 'KWD' })])
+      const kwdOptions = await computeDeliveryOptions(kwd.container, { session: makeSession({ currencyCode: 'KWD' }), storeContext: null })
+      expect(view(kwdOptions)).toEqual([expect.objectContaining({ cost: snapshot('2.001', 'KWD') })])
     })
 
     it('drops a carrier rate with a negative or non-numeric amount', async () => {
@@ -360,33 +370,34 @@ describe('computeDeliveryOptions (§5.3)', () => {
         .resolves.toEqual([expect.objectContaining({ source: 'flat_rate' })])
     })
 
-    it('drops a flat rate with more decimal places than its currency allows', async () => {
+    it('drops a flat rate snapshot with more decimal places than the session currency now allows', async () => {
       const { container } = makeContainer({ enabledIntegrations: [] })
 
       await expect(
         computeDeliveryOptions(container, {
           session: makeSession(),
-          storeContext: storeContext({ flatRate: { amount: '9.999', currencyCode: 'PLN' } }),
+          storeContext: storeContext({ flatRate: snapshot('9.999', 'PLN', 3) }),
         }),
       ).rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
     })
 
-    it('pads a flat rate to the currency places', async () => {
+    it('restores the flat rate snapshot as Money in the session currency', async () => {
       const { container } = makeContainer({ enabledIntegrations: [] })
 
-      await expect(
-        computeDeliveryOptions(container, {
-          session: makeSession(),
-          storeContext: storeContext({ flatRate: { amount: '10', currencyCode: 'PLN' } }),
-        }),
-      ).resolves.toEqual([expect.objectContaining({ cost: '10.00', taxRate: null })])
+      const options = await computeDeliveryOptions(container, {
+        session: makeSession(),
+        storeContext: storeContext({ flatRate: snapshot('10', 'PLN') }),
+      })
+
+      expect(options[0].cost.currency).toMatchObject({ code: 'PLN', decimalPlaces: 2 })
+      expect(view(options)).toEqual([expect.objectContaining({ cost: snapshot('10', 'PLN'), taxRate: null })])
     })
   })
 
   describe('store flat-rate fallback', () => {
     it('applies no fallback when the request store is not the session store', async () => {
       const { container } = makeContainer({ enabledIntegrations: [] })
-      const otherStore = storeContext({ flatRate: { amount: '14.90', currencyCode: 'PLN' } }, 'store-other')
+      const otherStore = storeContext({ flatRate: snapshot('14.90', 'PLN') }, 'store-other')
 
       await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: otherStore }))
         .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
@@ -399,9 +410,12 @@ describe('computeDeliveryOptions (§5.3)', () => {
         .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })
     })
 
-    it('ignores store settings of an unexpected shape', async () => {
+    it.each([
+      ['a JSON object of an unexpected shape', { amount: 'abc', currencyCode: 'PLN', currencyDecimalPlaces: 2 }],
+      ['an unresolved MoneyInput without the snapshot precision', { amount: '14.90', currencyCode: 'PLN' }],
+    ])('ignores a stored flat rate that is %s', async (_label, flatRate) => {
       const { container } = makeContainer({ enabledIntegrations: [] })
-      const malformed = { store: { id: STORE_ID, settings: { shipping: { flatRate: { amount: 14.9, currencyCode: 'PLN' } } } }, channel: null }
+      const malformed = { store: { id: STORE_ID, settings: { shipping: { flatRate } } }, channel: null }
 
       await expect(computeDeliveryOptions(container, { session: makeSession(), storeContext: malformed }))
         .rejects.toMatchObject({ status: 422, body: { code: 'delivery_unavailable' } })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { moneyInputSchema } from '@open-mercato/shared/lib/money'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { OpenApiResponseDoc } from '@open-mercato/shared/lib/openapi/types'
 import { checkoutSessionAddressSchema, checkoutSessionStatusSchema } from '../../data/validators'
@@ -52,7 +53,7 @@ export const checkoutDeliveryOptionDocSchema = z.object({
   providerKey: z.string().nullable(),
   serviceCode: z.string().nullable(),
   label: z.string(),
-  cost: z.string(),
+  cost: moneyInputSchema,
   currencyCode: z.string(),
   estimatedDays: z.number().nullable(),
   source: z.enum(['carrier', 'flat_rate']),

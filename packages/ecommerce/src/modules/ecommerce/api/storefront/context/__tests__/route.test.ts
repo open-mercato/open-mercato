@@ -134,7 +134,7 @@ describe('GET /api/ecommerce/storefront/context', () => {
 
   it('projects the store shipping setting when the store has one', () => {
     const context = makeContext(authenticatedBuyer)
-    const shipping = { flatRate: { amount: '9.99', currencyCode: 'EUR' }, taxRate: '23' }
+    const shipping = { flatRate: { amount: '9.99', currencyCode: 'EUR', currencyDecimalPlaces: 2 }, taxRate: '23' }
     const projection = projectStorefrontContext(
       { ...context, store: { ...context.store, settings: ecommerceStoreSettingsSchema.parse({ shipping }) } },
       { displayName: null, companyName: null },

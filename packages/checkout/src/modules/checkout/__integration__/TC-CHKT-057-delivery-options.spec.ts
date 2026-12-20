@@ -152,7 +152,7 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
       deliveryMethodCode: 'flat_rate',
       providerKey: null,
       serviceCode: null,
-      cost: '9.90',
+      cost: { amount: '9.9', currencyCode: 'EUR' },
       currencyCode: 'EUR',
       estimatedDays: null,
       source: 'flat_rate',
@@ -160,6 +160,22 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
     expect(typeof option.label).toBe('string')
     expect(option.label).not.toBe('checkout.delivery.flatRateLabel')
     for (const hidden of ['taxRate', 'labelKey', 'costGross', 'deliveryDiscount']) expect(option).not.toHaveProperty(hidden)
+  })
+
+  test('the store flat rate is stored as a MoneySnapshot and refused beyond its currency precision', async ({ request }) => {
+    await setStoreShipping(request, adminToken, store!.storeId, { flatRate: { amount: '9.90', currencyCode: 'EUR' } })
+    const read = await apiRequest(request, 'GET', `${STORES_PATH}?id=${store!.storeId}`, { token: adminToken })
+    expect(read.status(), await read.text()).toBe(200)
+    const listed = await readJsonSafe<{ items?: Array<{ settings?: { shipping?: unknown } }> }>(read)
+    expect(listed?.items?.[0]?.settings?.shipping).toEqual({
+      flatRate: { amount: '9.9', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+    })
+
+    const refused = await apiRequest(request, 'PUT', STORES_PATH, {
+      token: adminToken,
+      data: { id: store!.storeId, settings: { shipping: { flatRate: { amount: '9.999', currencyCode: 'EUR' } } } },
+    })
+    expect(refused.status(), await refused.text()).toBe(400)
   })
 
   test('a flat rate in another currency answers 422 delivery_unavailable', async ({ request }) => {
@@ -265,7 +281,7 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
       for (const option of options) {
         expect(option).toEqual(expect.objectContaining({ source: 'carrier', providerKey: 'mock_carrier', currencyCode: 'USD' }))
         expect(String(option.deliveryMethodCode)).toMatch(/^mock_carrier:/)
-        expect(String(option.cost)).toMatch(/^\d+\.\d{2}$/)
+        expect(option.cost).toEqual({ amount: expect.stringMatching(/^\d+(\.\d{1,2})?$/), currencyCode: 'USD' })
       }
     } finally {
       if (!wasEnabled) {
