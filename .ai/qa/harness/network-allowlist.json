@@ -16,5 +16,19 @@
     "route": "/api/workflows/definitions/:id/draft",
     "statuses": [404],
     "reason": "The visual editor asks whether the user has an unsaved draft. 404 is the documented answer when there is none (packages/core/src/modules/workflows/api/definitions/[id]/draft/route.ts)."
+  },
+  {
+    "method": "GET",
+    "route": "/api/staff/portal/support-tickets",
+    "statuses": [403],
+    "message": "staff.errors.customerAccountNotLinked",
+    "reason": "The portal support widget asks for tickets on every portal page. A portal user who is not linked to a staff customer account gets this 403, and the widget shows its not-linked state (packages/core/src/modules/staff/lib/support/portalTickets.ts)."
+  },
+  {
+    "method": "GET",
+    "route": "/api/staff/portal/support-tickets/options",
+    "statuses": [403],
+    "message": "staff.errors.customerAccountNotLinked",
+    "reason": "Same widget and same not-linked answer as the ticket list (packages/core/src/modules/staff/lib/support/portalTickets.ts)."
   }
 ]

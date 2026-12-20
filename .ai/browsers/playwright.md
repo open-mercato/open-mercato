@@ -52,8 +52,12 @@ await log.qaApi('/api/customers/people', { method: 'POST', data: { firstName: 'A
 ```
 
 Use `log.qaApi()` for direct API calls, because the browser listeners do not see
-them. The log keeps method, route, status, the error message and the paths your
-script opened with `page.goto()`, never request bodies or query strings.
+them. The log keeps method, route, status, the error message, the paths your
+script opened with `page.goto()` and the first success of a request that failed
+earlier in the same step, never request bodies or query strings.
+
+Use one context per user. Never call `context.clearCookies()` while an app page
+is open: its background requests then fail with 401s that your script caused.
 
 A production build sets the `auth_token` cookie as `Secure`, so `qaApi()` over
 plain HTTP gets a 401 even after a UI sign-in. Read the cookie from

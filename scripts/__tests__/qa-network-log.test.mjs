@@ -76,12 +76,28 @@ test('a pre-existing bug does not fail the PR, but only with full proof', async 
   const report = (record) => ({
     ...cleanReport,
     unexpectedErrors: [{ step: 2, error: processesKey, outcome: 'PRE_EXISTING', why: 'Detail response omits singleAgent', ...record }],
-    scenario: [{ step: 2, result: 'PRE_EXISTING' }, { step: '2b', result: 'PASS' }],
+    scenario: [{ step: 2, result: 'PRE_EXISTING' }, { step: '2b', repeats: 2, result: 'PASS' }],
   })
   assert.deepEqual(session.check(report(proof)).problems, [])
   for (const field of Object.keys(proof)) {
     assert.match(session.check(report({ ...proof, [field]: '' })).problems[0], new RegExp(field))
   }
+})
+
+test('a check that hit a pre-existing error counts only once it is repeated without it', async (t) => {
+  const session = createSession(t)
+  await failSaveOnce(session)
+  const proof = { baseSha: '09b3a4b', baseReproduction: 'Same PUT returns 400 on the base branch', issue: 'https://example.test/issues/12734' }
+  const report = (verdict, repeat) => ({
+    ...cleanReport,
+    verdict,
+    unexpectedErrors: [{ step: 2, error: processesKey, outcome: 'PRE_EXISTING', why: 'Detail response omits singleAgent', ...proof }],
+    scenario: [{ step: 1, result: 'PASS' }, { step: 2, result: 'PRE_EXISTING' }, ...(repeat ? [repeat] : [])],
+  })
+  assert.match(session.check(report('PASS')).problems[0], /repeat that check as its own step with "repeats": "2"/)
+  assert.equal(session.check(report('PASS', { step: '2b', repeats: 2, result: 'FAIL' })).problems.length, 1)
+  assert.deepEqual(session.check(report('PASS', { step: '2b', repeats: '2', result: 'PASS' })).problems, [])
+  assert.deepEqual(session.check(report('PARTIAL')).problems, [])
 })
 
 test('an error can be explained away only where that is allowed', async (t) => {
@@ -182,11 +198,112 @@ test('expectations are frozen by the first run that had the step', async (t) => 
     log.step(2)
     answer(processesUrl, rejectedSave)()
   })
-  session.writePlan([{ id: 1 }, { id: 2, expectedErrors: ['PUT /api/agent_orchestrator/processes 400'] }, { id: 3, expectedErrors: ['nonsense'] }])
+  const refusals = { 'PUT /api/agent_orchestrator/processes 400': { onBase: 'refused', evidence: 'The base validator refuses it' } }
+  session.writePlan([{ id: 1 }, { id: 2, expectedErrors: ['PUT /api/agent_orchestrator/processes 400'], refusals }, { id: 3, expectedErrors: ['nonsense'] }])
   await session.run(() => undefined)
   const { problems, unresolved } = session.check(cleanReport)
   assert.deepEqual(unresolved.map((entry) => entry.error), [processesKey])
   assert.ok(problems.some((problem) => problem.includes('"nonsense"')))
+})
+
+const ordersUpdate = 'PATCH /api/sales/orders/:id 400'
+const ordersUpdateUrl = `${baseUrl}/api/sales/orders/0b9f8a52-37a5-4c5e-8d7b-0a5f3a1c9e11`
+const announced = { onBase: 'worked', evidence: 'The base route saves a currency change', announcedIn: 'Spec: "a currency change on an order with lines is refused"' }
+
+test('a refusal the plan expects needs a note on what the base branch does', async (t) => {
+  const plan = (refusal) => [{ id: 1, expectedErrors: [ordersUpdate], refusals: refusal ? { [ordersUpdate]: refusal } : {} }]
+  const refused = (refusal) => {
+    const session = createSession(t, plan(refusal))
+    return session.run(() => undefined)
+  }
+  await assert.rejects(refused(undefined), /needs a "refusals" entry/)
+  await assert.rejects(refused({ onBase: 'worked', evidence: 'base saves it' }), /announcedIn/)
+  await assert.rejects(refused({ ...announced, existingTests: [{ file: 'TC-SALES-2453.spec.ts' }] }), /existingTests/)
+  await assert.rejects(refused({ onBase: 'unknown', evidence: 'x' }), /onBase/)
+  const session = createSession(t, [{ id: 1, expectedErrors: ['DELETE /api/customers/people/:id 403', 'GET /api/x 429'], refusals: { 'GET /api/x 429': { onBase: 'refused', evidence: 'Rate limit on base' } } }])
+  await session.run(() => undefined)
+})
+
+test('a refusal that breaks an existing test is not an expected error', async (t) => {
+  const outcome = async (existingTests) => {
+    const session = createSession(t, [{ id: 1, expectedErrors: [ordersUpdate], refusals: { [ordersUpdate]: { ...announced, existingTests } } }])
+    await session.run(({ log, answer }) => {
+      log.step(1)
+      answer(ordersUpdateUrl, { method: 'PATCH', status: 400 })()
+    })
+    return session.check(cleanReport).problems
+  }
+  assert.deepEqual(await outcome([{ file: 'orders.route.test.ts', expects: 'refusal' }]), [])
+  const broken = await outcome([{ file: 'TC-SALES-2453-DOC.spec.ts', expects: 'success' }])
+  assert.equal(broken.length, 1)
+  assert.match(broken[0], /TC-SALES-2453-DOC\.spec\.ts expects this request to succeed/)
+})
+
+test('an environment error counts only once the same request succeeds in the same step', async (t) => {
+  const session = createSession(t)
+  const inviteUrl = `${baseUrl}/api/auth/users/invite`
+  const inviteKey = 'POST /api/auth/users/invite → 502'
+  await session.run(({ log, answer }) => {
+    log.step(1)
+    answer(inviteUrl, { method: 'POST', status: 502 })()
+  })
+  const explain = (record) => session.check({
+    ...cleanReport,
+    unexpectedErrors: [{ step: 1, error: inviteKey, outcome: 'ENVIRONMENT', why: 'No mail server was configured', wrong: 'SMTP_HOST unset', corrected: 'SMTP_HOST=127.0.0.1 with a local mailbox', ...record }],
+  }).problems
+  assert.match(explain({ corrected: '' })[0], /ENVIRONMENT needs "wrong"/)
+  assert.match(explain()[0], /run step 1 again/)
+  await session.run(({ log, answer }) => {
+    log.step(2)
+    answer(inviteUrl, { method: 'POST' })()
+  })
+  assert.match(explain()[0], /run step 1 again/, 'a success in another step does not count')
+  await session.run(({ log, answer }) => {
+    log.step(1)
+    answer(inviteUrl, { method: 'POST' })()
+    answer(inviteUrl, { method: 'POST' })()
+  })
+  assert.deepEqual(explain(), [])
+  assert.equal(session.readEntries().filter((entry) => entry.kind === 'ok').length, 1)
+})
+
+test('a direct API call that succeeds after a failure is logged once', async (t) => {
+  const session = createSession(t)
+  await session.run(async ({ log, context }) => {
+    log.step(1)
+    await log.qaApi('/api/customers/people', { method: 'POST' })
+    context.request = { fetch: async () => ({ status: () => 201, text: async () => '{}' }) }
+    await log.qaApi('/api/customers/people', { method: 'POST' })
+    await log.qaApi('/api/customers/people', { method: 'POST' })
+  })
+  assert.deepEqual(session.readEntries().filter((entry) => entry.kind === 'ok').map(({ via, step, method, route }) => ({ via, step, method, route })),
+    [{ via: 'script', step: '1', method: 'POST', route: '/api/customers/people' }])
+})
+
+test('only a gateway error can be an environment error', async (t) => {
+  const session = createSession(t)
+  await session.run(({ log, answer }) => {
+    log.step(1)
+    answer(processesUrl, rejectedSave)()
+    answer(processesUrl, { method: 'PUT' })()
+  })
+  const problems = session.check({
+    ...cleanReport,
+    unexpectedErrors: [{ step: 1, error: processesKey, outcome: 'ENVIRONMENT', why: 'Fixture mode', wrong: 'mode: single', corrected: 'mode: workflow' }],
+  }).problems
+  assert.match(problems[0], /only a 502 or 503/)
+})
+
+test('an allowlisted refusal must also carry its known message', async (t) => {
+  const session = createSession(t)
+  const ticketsUrl = `${baseUrl}/api/staff/portal/support-tickets`
+  await session.run(({ answer }) => {
+    answer(ticketsUrl, { status: 403, body: JSON.stringify({ ok: false, error: 'staff.errors.customerAccountNotLinked', code: 'customer_account_not_linked' }) })()
+    answer(`${ticketsUrl}/options`, { status: 403, body: JSON.stringify({ ok: false, error: 'staff.errors.customerAccountNotLinked' }) })()
+  })
+  assert.deepEqual(session.check(cleanReport).problems, [])
+  await session.run(({ answer }) => answer(ticketsUrl, { status: 403, body: JSON.stringify({ error: 'Forbidden' }) })())
+  assert.deepEqual(session.check(cleanReport).unresolved.map((entry) => entry.error), ['GET /api/staff/portal/support-tickets → 403 "Forbidden"'])
 })
 
 test('known background noise, other origins and console errors do not block', async (t) => {

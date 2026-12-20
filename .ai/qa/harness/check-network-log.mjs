@@ -1,15 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { LOG_FILE, normalizeRoute } from './network-log.mjs'
+import { LOG_FILE, REFUSAL_STATUSES, needsRefusalNote, normalizeRoute, readBrokenTest, readRefusalProblem } from './network-log.mjs'
 
 const ALLOWLIST_PATH = fileURLToPath(new URL('./network-allowlist.json', import.meta.url))
-const OUTCOMES = ['FAIL', 'PRE_EXISTING', 'SCRIPT_ERROR', 'EXPECTED', 'noise']
+const OUTCOMES = ['FAIL', 'PRE_EXISTING', 'SCRIPT_ERROR', 'ENVIRONMENT', 'EXPECTED', 'noise']
 const PRE_EXISTING_PROOF = ['baseSha', 'baseReproduction', 'issue']
-const REFUSAL_STATUSES = [401, 403]
 const WRONG_ADDRESS_STATUSES = [400, 404]
+const ENVIRONMENT_STATUSES = [502, 503]
 
 const isFilled = (value) => typeof value === 'string' && value.trim().length > 0
+const hasBothSides = (record) => isFilled(record.wrong) && isFilled(record.corrected) && record.wrong.trim() !== record.corrected.trim()
 
 export function parseLog(text) {
   return text.split('\n').filter((line) => line.trim().length > 0).map((line) => JSON.parse(line))
@@ -20,21 +21,38 @@ function parseExpectedError(value) {
   return match ? `${match[1]} ${normalizeRoute(match[2])} ${match[3]}` : null
 }
 
+function readRejection(value, refusal) {
+  if (!needsRefusalNote(value)) return null
+  const problem = readRefusalProblem(value, refusal)
+  if (problem) return problem
+  const brokenTest = readBrokenTest(refusal)
+  return brokenTest
+    ? `${brokenTest} expects this request to succeed, so the refusal breaks existing behavior and is not an expected error`
+    : null
+}
+
 function readExpectations(entries) {
   const expectations = new Map()
+  const rejected = new Map()
   const invalid = new Set()
   for (const run of entries.filter((entry) => entry.kind === 'run')) {
     for (const [step, values] of Object.entries(run.expectedErrors ?? {})) {
       if (expectations.has(step)) continue
-      const parsed = values.map((value) => {
+      const accepted = new Set()
+      for (const value of values) {
         const expected = parseExpectedError(value)
-        if (!expected) invalid.add(String(value))
-        return expected
-      })
-      expectations.set(step, new Set(parsed.filter(Boolean)))
+        if (!expected) {
+          invalid.add(String(value))
+          continue
+        }
+        const rejection = readRejection(value, run.refusals?.[step]?.[value])
+        if (rejection) rejected.set(`${step} ${expected}`, rejection)
+        else accepted.add(expected)
+      }
+      expectations.set(step, accepted)
     }
   }
-  return { expectations, invalid: [...invalid] }
+  return { expectations, rejected, invalid: [...invalid] }
 }
 
 function groupErrors(entries) {
@@ -47,7 +65,7 @@ function groupErrors(entries) {
       ? `${entry.method} ${entry.route} → ${entry.status}${message ? ` "${message}"` : ''}`
       : `page error: ${message}`
     const id = JSON.stringify([key, entry.step, entry.via])
-    const group = groups.get(id) ?? { key, ...entry, count: 0, openedAddresses: new Set() }
+    const group = groups.get(id) ?? { key, ...entry, message, count: 0, openedAddresses: new Set() }
     group.count += 1
     group.lastIndex = index
     group.openedAddresses.add(entry.openedAddress ?? null)
@@ -57,7 +75,7 @@ function groupErrors(entries) {
 }
 
 function checkScriptError(group, record, entries) {
-  if (!isFilled(record.wrong) || !isFilled(record.corrected) || record.wrong.trim() === record.corrected.trim()) {
+  if (!hasBothSides(record)) {
     return 'SCRIPT_ERROR needs "wrong" (the malformed part of your own call) and "corrected" (what you sent instead); a well-formed request the app refused is a FAIL'
   }
   if (group.via === 'script') return null
@@ -73,6 +91,23 @@ function checkScriptError(group, record, entries) {
   return reopened ? null : `run step ${group.step} again at the "corrected" address; the log shows no later page.goto() to it`
 }
 
+function checkEnvironment(group, record, entries) {
+  if (!hasBothSides(record)) {
+    return 'ENVIRONMENT needs "wrong" (the missing or broken setting) and "corrected" (what you set instead)'
+  }
+  if (group.kind !== 'http' || !ENVIRONMENT_STATUSES.includes(group.status)) {
+    return `only a ${ENVIRONMENT_STATUSES.join(' or ')} can be an ENVIRONMENT error; any other status is the app's own answer`
+  }
+  const retried = entries.some((entry, index) => index > group.lastIndex && entry.kind === 'ok'
+    && entry.step === group.step && entry.method === group.method && entry.route === group.route)
+  return retried ? null : `fix the environment and run step ${group.step} again; the log shows no later success of ${group.method} ${group.route} in that step`
+}
+
+function isAllowlisted(group, allowlist) {
+  return allowlist.some((item) => item.method === group.method && item.route === group.route
+    && item.statuses.includes(group.status) && (!item.message || (group.message ?? '').includes(item.message)))
+}
+
 function checkOutcome(group, record, entries) {
   if (!OUTCOMES.includes(record.outcome)) return `outcome must be one of ${OUTCOMES.join(', ')}`
   if (!isFilled(record.why)) return 'explain the outcome in "why"'
@@ -81,6 +116,7 @@ function checkOutcome(group, record, entries) {
     if (missing.length > 0) return `PRE_EXISTING needs ${missing.join(', ')}; without proof the outcome is FAIL`
   }
   if (record.outcome === 'SCRIPT_ERROR') return checkScriptError(group, record, entries)
+  if (record.outcome === 'ENVIRONMENT') return checkEnvironment(group, record, entries)
   if (record.outcome === 'EXPECTED' && !(group.kind === 'http' && REFUSAL_STATUSES.includes(group.status))) {
     return 'only a 401 or 403 can be accepted as EXPECTED after the plan was frozen'
   }
@@ -102,21 +138,24 @@ export function checkNetworkLog({ entries, report, allowlist }) {
   for (const field of ['unexpectedErrors', 'deviations']) {
     if (report && !Array.isArray(report[field])) problems.push(`report.json needs "${field}" (an empty array when there is nothing to list)`)
   }
-  const { expectations, invalid } = readExpectations(entries)
+  const { expectations, rejected, invalid } = readExpectations(entries)
   for (const value of invalid) problems.push(`plan.json expects "${value}", which is not in the form "METHOD /route STATUS"`)
 
   const records = Array.isArray(report?.unexpectedErrors) ? report.unexpectedErrors : []
-  const steps = new Map((report?.scenario ?? []).map((step) => [String(step.step), step.result]))
+  const scenario = report?.scenario ?? []
+  const steps = new Map(scenario.map((step) => [String(step.step), step.result]))
+  const preExistingSteps = new Set()
   for (const group of groupErrors(entries)) {
+    const rejection = group.kind === 'http' ? rejected.get(`${group.step} ${group.method} ${group.route} ${group.status}`) : null
     if (group.kind === 'http') {
       if (expectations.get(group.step)?.has(`${group.method} ${group.route} ${group.status}`)) continue
-      if (allowlist.some((item) => item.method === group.method && item.route === group.route && item.statuses.includes(group.status))) continue
+      if (isAllowlisted(group, allowlist)) continue
     }
     const label = `step ${group.step}: ${group.key} (${group.count}×)`
     const record = records.find((candidate) => candidate.error === group.key && String(candidate.step) === group.step)
     if (!record) {
       unresolved.push({ step: group.step, error: group.key, count: group.count, sentBy: group.via ?? 'page' })
-      problems.push(`${label} is not in unexpectedErrors`)
+      problems.push(`${label} is not in unexpectedErrors${rejection ? ` (plan.json expects it, but ${rejection})` : ''}`)
       continue
     }
     const problem = checkOutcome(group, record, entries)
@@ -129,6 +168,13 @@ export function checkNetworkLog({ entries, report, allowlist }) {
     }
     if (['FAIL', 'PRE_EXISTING'].includes(record.outcome) && steps.get(group.step) === 'PASS') {
       problems.push(`${label} is ${record.outcome}, so step ${group.step} cannot be PASS; report a workaround as its own step`)
+    }
+    if (record.outcome === 'PRE_EXISTING') preExistingSteps.add(group.step)
+  }
+  if (report?.verdict === 'PASS') {
+    for (const step of preExistingSteps) {
+      if (scenario.some((candidate) => String(candidate.repeats) === step && candidate.result === 'PASS')) continue
+      problems.push(`step ${step} hit a PRE_EXISTING error, so what it checked left the verdict: repeat that check as its own step with "repeats": "${step}" that avoids the error, or the verdict cannot be PASS`)
     }
   }
   for (const entry of entries) {
