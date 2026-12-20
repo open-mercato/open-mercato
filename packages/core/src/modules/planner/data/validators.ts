@@ -79,14 +79,24 @@ export const plannerAvailabilityWeeklyReplaceSchema = z.object({
 
 export type PlannerAvailabilityWeeklyReplaceInput = z.infer<typeof plannerAvailabilityWeeklyReplaceSchema>
 
+export const PLANNER_DATE_SPECIFIC_MAX_DATES = 366
+export const PLANNER_DATE_SPECIFIC_MAX_WINDOWS = 24
+export const PLANNER_DATE_SPECIFIC_MAX_RULES = 1500
+
+export function isDateSpecificReplacementLimitError(error: z.ZodError): boolean {
+  return error.issues.some(
+    (issue) => issue.code === 'too_big' && (issue.path[0] === 'dates' || issue.path[0] === 'windows'),
+  )
+}
+
 export const plannerAvailabilityDateSpecificReplaceSchema = z.object({
   ...scopedCreateFields,
   subjectType: availabilitySubjectSchema,
   subjectId: z.string().uuid(),
   timezone: z.string().min(1),
   date: dateSpecificDateSchema.optional(),
-  dates: z.array(dateSpecificDateSchema).optional(),
-  windows: z.array(dateSpecificWindowSchema).default([]),
+  dates: z.array(dateSpecificDateSchema).max(PLANNER_DATE_SPECIFIC_MAX_DATES).optional(),
+  windows: z.array(dateSpecificWindowSchema).max(PLANNER_DATE_SPECIFIC_MAX_WINDOWS).default([]),
   isAvailable: z.boolean().default(true),
   kind: availabilityKindSchema.optional(),
   note: z.string().trim().max(200).optional().nullable(),

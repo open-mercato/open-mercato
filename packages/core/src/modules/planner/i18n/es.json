@@ -95,7 +95,7 @@
   "planner.audit.teams.create": "Crear equipo",
   "planner.audit.teams.delete": "Eliminar equipo",
   "planner.audit.teams.update": "Actualizar equipo",
-  "planner.availability.errors.dateSpecificReplacementLimit": "Reemplaza la disponibilidad en lotes más pequeños de hasta {{dates}} fechas y {{rules}} reglas.",
+  "planner.availability.errors.dateSpecificReplacementLimit": "Reemplaza la disponibilidad en lotes más pequeños de hasta {{dates}} fechas, {{windows}} franjas por día y {{rules}} reglas.",
   "planner.availability.errors.invalidWindow": "Las horas deben estar entre 00:00 y 23:59, y la hora de fin debe ser posterior a la de inicio.",
   "planner.availability.errors.organizationRequired": "Se requiere el contexto de la organización.",
   "planner.availability.errors.unauthorized": "No autorizado",
