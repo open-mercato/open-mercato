@@ -1,10 +1,11 @@
 import { randomInt, randomUUID } from 'node:crypto'
-import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/shared/lib/scope/cookies'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createMultiOrgAdmin, createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { createOrganizationFixture, setRoleAclFeatures, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+
+const ALL_ORGANIZATIONS_COOKIE_VALUE = '__all__'
 
 export const integrationMeta = { dependsOnModules: ['currencies', 'directory', 'auth'] }
 
@@ -52,7 +53,8 @@ test('TC-CUR-13082: real selected-organization precision follows feature scope',
     expect(superadminAll.status()).toBe(200)
     const allRows = (await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(superadminAll))?.items ?? []
     expect(allRows.map((row) => row.id)).toEqual(expect.arrayContaining(owned.map((row) => row.id)))
-    expect(allRows.every((row) => row.tenantId === actor.tenantId)).toBe(true)
+    const actorTenantId = actor.tenantId
+    expect(allRows.every((row) => row.tenantId === actorTenantId)).toBe(true)
     const ordinaryAll = await get(actor.token, allOrganizations, code)
     expect(ordinaryAll.status()).toBe(200)
     expect((await readJsonSafe<{ items?: unknown[] }>(ordinaryAll))?.items).toEqual([
