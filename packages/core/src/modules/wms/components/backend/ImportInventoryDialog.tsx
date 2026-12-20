@@ -1,12 +1,12 @@
 "use client"
 
 import * as React from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, FileText } from 'lucide-react'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { flashMutationError } from '../../lib/flashMutationError'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -89,6 +89,26 @@ type ApplySummary = {
   skipped: number
   failed: number
 }
+
+type ApplyRow = { rowNumber: number; status: 'applied' | 'skipped' | 'failed'; error?: string }
+
+type ApplyResponse = {
+  ok?: boolean
+  progressJobId?: string
+  summary?: ApplySummary
+  rows?: ApplyRow[]
+}
+
+type ApplyJob = {
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+  processedCount: number
+  totalCount?: number | null
+  result?: ApplyResponse | null
+  error?: string | null
+}
+
+const backgroundImportMinRows = 100
+const applyEndpoint = '/api/wms/inventory/import/apply'
 
 type ParsedFileMeta = {
   headers: string[]
@@ -196,12 +216,22 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
   const [validation, setValidation] = React.useState<ValidationResponse | null>(null)
   const [importBatchId, setImportBatchId] = React.useState<string>()
   const [partialSummary, setPartialSummary] = React.useState<ApplySummary | null>(null)
+  const [failedRows, setFailedRows] = React.useState<ApplyRow[]>([])
+  const [queued, setQueued] = React.useState<{ id: string; skipped: number } | null>(null)
   const [validating, setValidating] = React.useState(false)
   const [applying, setApplying] = React.useState(false)
   const [showIssueDetails, setShowIssueDetails] = React.useState(false)
   const [skipDuplicates, setSkipDuplicates] = React.useState(true)
   const [reconcileMode, setReconcileMode] = React.useState(false)
   const [isDragging, setIsDragging] = React.useState(false)
+  const jobQuery = useQuery({
+    queryKey: ['wms-inventory-import-job', access.tenantId, access.organizationId, queued?.id],
+    enabled: open && Boolean(queued),
+    queryFn: ({ signal }) => readApiResultOrThrow<ApplyJob>(`${applyEndpoint}?progressJobId=${encodeURIComponent(queued?.id ?? '')}`, { signal }),
+    refetchInterval: ({ state }) => state.data?.status === 'pending' || state.data?.status === 'running' ? 1000 : false,
+    retry: 2,
+  })
+  const applyInProgress = applying || queued !== null
   const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'wms-inventory-import' })
   const mutationContext = React.useMemo(
     () => ({ retryLastMutation }),
@@ -216,6 +246,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     setValidation(null)
     setImportBatchId(undefined)
     setPartialSummary(null)
+    setFailedRows([])
+    setQueued(null)
     setValidating(false)
     setApplying(false)
     setShowIssueDetails(false)
@@ -451,6 +483,40 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
   const mappedColumnCount = countMappedColumns(columnMappings)
 
+  const finishApply = React.useCallback(async (result: ApplyResponse, skippedDuplicates: number) => {
+    if (!result.summary) {
+      flash(t('wms.backend.inventory.import.errors.apply', 'Import failed.'), 'error')
+      return
+    }
+
+    const { applied, failed } = result.summary
+    const skipped = result.summary.skipped + skippedDuplicates
+    setPartialSummary(failed > 0 ? { applied, skipped, failed } : null)
+    setFailedRows(result.rows?.filter((row) => row.status === 'failed') ?? [])
+    if (failed === 0) {
+      flash(t('wms.backend.inventory.import.flash.applied', 'Import finished ({applied} applied, {skipped} skipped).', {
+        applied,
+        skipped,
+      }), 'success')
+    }
+    await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
+    await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
+    if (failed === 0) closeDialog()
+  }, [closeDialog, queryClient, t])
+
+  React.useEffect(() => {
+    if (!queued) return
+    const job = jobQuery.data
+    if (!jobQuery.isError && (!job || job.status === 'pending' || job.status === 'running')) return
+    setQueued(null)
+    if (job?.result) {
+      setApplying(true)
+      void finishApply(job.result, queued.skipped).finally(() => setApplying(false))
+    } else {
+      flash(job?.error || t('wms.backend.inventory.import.errors.apply', 'Import failed.'), 'error')
+    }
+  }, [finishApply, jobQuery.data, jobQuery.isError, queued, t])
+
   const handleApply = React.useCallback(async () => {
     if (!access.scopeReady || !access.organizationId || !access.tenantId) return
     if (!importBatchId) return
@@ -466,11 +532,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     try {
       const result = await runMutation({
         operation: async () => {
-          const call = await apiCall<{
-            ok?: boolean
-            summary?: Partial<ApplySummary>
-          }>(
-            '/api/wms/inventory/import/apply',
+          const call = await apiCall<ApplyResponse>(
+            applyRows.length >= backgroundImportMinRows ? `${applyEndpoint}?async=1` : applyEndpoint,
             {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -499,23 +562,11 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
         mutationPayload,
       })
 
-      const applied = result?.summary?.applied ?? 0
-      const skipped = (result?.summary?.skipped ?? 0) + skippedDuplicateCount
-      const failed = result?.summary?.failed ?? 0
-      if (failed > 0) {
-        setPartialSummary({ applied, skipped, failed })
+      if (result?.progressJobId) {
+        setQueued({ id: result.progressJobId, skipped: skippedDuplicateCount })
       } else {
-        flash(
-          t('wms.backend.inventory.import.flash.applied', 'Import finished ({applied} applied, {skipped} skipped).', {
-            applied,
-            skipped,
-          }),
-          'success',
-        )
+        await finishApply(result ?? {}, skippedDuplicateCount)
       }
-      await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
-      await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
-      if (failed === 0) closeDialog()
     } catch (error) {
       flashMutationError(error, t('wms.backend.inventory.import.errors.apply', 'Import failed.'), t)
     } finally {
@@ -526,9 +577,8 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
     access.scopeReady,
     access.tenantId,
     applyRows,
-    closeDialog,
+    finishApply,
     importBatchId,
-    queryClient,
     mutationContext,
     reconcileMode,
     runMutation,
@@ -562,12 +612,12 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
       }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
-        if (validating || applying) return
+        if (validating || applyInProgress) return
         if (step === 3 && !canApply) return
         void handlePrimaryAction()
       }
     },
-    [applying, canApply, closeDialog, handlePrimaryAction, step, validating],
+    [applyInProgress, canApply, closeDialog, handlePrimaryAction, step, validating],
   )
 
   const stepSubtitle = React.useMemo(() => {
@@ -592,7 +642,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
   const primaryDisabled =
     validating ||
-    applying ||
+    applyInProgress ||
     (step === 1 && !selectedFile) ||
     (step === 3 && !canApply)
 
@@ -602,12 +652,12 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
         ? t('wms.backend.inventory.import.actions.validating', 'Validating…')
         : t('wms.backend.inventory.import.actions.next', 'Next')
     }
-    return applying
+    return applyInProgress
       ? t('wms.backend.inventory.import.actions.applying', 'Importing…')
       : t('wms.backend.inventory.import.actions.importRows', 'Import {count} rows', {
           count: formatRowCount(importableRowCount),
         })
-  }, [applying, importableRowCount, step, t, validating])
+  }, [applyInProgress, importableRowCount, step, t, validating])
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : closeDialog())}>
@@ -836,6 +886,14 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
 
           {step === 3 && validation ? (
             <>
+              {queued ? (
+                <p className="text-sm text-muted-foreground" role="status">
+                  {t('wms.backend.inventory.import.review.applyingProgress', 'Processing {processed} of {total} rows', {
+                    processed: jobQuery.data?.processedCount ?? 0,
+                    total: jobQuery.data?.totalCount ?? applyRows.length,
+                  })}
+                </p>
+              ) : null}
               {partialSummary ? (
                 <Alert status="warning" style="light">
                   <AlertDescription>
@@ -846,6 +904,26 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                     )}
                   </AlertDescription>
                 </Alert>
+              ) : null}
+              {failedRows.length > 0 ? (
+                <details className="text-sm">
+                  <summary className="cursor-pointer font-medium">
+                    {t('wms.backend.inventory.import.review.applyErrors', 'Rows that could not be imported')}
+                  </summary>
+                  <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-muted-foreground">
+                    {failedRows.map((row) => (
+                      <li key={row.rowNumber}>
+                        {t('wms.backend.inventory.import.review.banner.rowIssue', 'Row {row}: {issue}', {
+                          row: row.rowNumber,
+                          issue: t(
+                            `wms.backend.inventory.import.validation.${row.error ?? 'apply_failed'}`,
+                            t('wms.backend.inventory.import.errors.apply', 'Import failed.'),
+                          ),
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               ) : null}
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border px-3.5 py-3">
@@ -1007,7 +1085,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
           </p>
           <div className="flex w-full flex-col-reverse gap-2 sm:ml-auto sm:w-auto sm:flex-row">
             {step === 1 ? (
-              <Button type="button" variant="outline" onClick={closeDialog} disabled={validating || applying}>
+              <Button type="button" variant="outline" onClick={closeDialog} disabled={validating || applyInProgress}>
                 {t('wms.backend.inventory.import.actions.cancel', 'Cancel')}
               </Button>
             ) : (
@@ -1015,7 +1093,7 @@ export function ImportInventoryDialog({ open, onOpenChange, access }: ImportInve
                 type="button"
                 variant="outline"
                 onClick={() => setStep((current) => (current === 3 ? 2 : 1))}
-                disabled={validating || applying}
+                disabled={validating || applyInProgress}
               >
                 {t('wms.backend.inventory.import.actions.back', 'Back')}
               </Button>
