@@ -42,8 +42,8 @@ The shared hooks power both top-bar badges. Test rapid delivery and refresh orde
 
 ### Phase 2: Count reconciliation
 
-- [ ] 2.1 Preserve optimistic list updates and reconcile overlapping SSE delivery with an authoritative count
-- [ ] 2.2 Verify the bell in browser integration and record release-line applicability
+- [x] 2.1 Preserve optimistic list updates and reconcile overlapping SSE delivery with an authoritative count — ed1295d4ec
+- [x] 2.2 Verify the bell in browser integration and record release-line applicability — ed1295d4ec
 
 ### Phase 3: Verification and handoff
 
