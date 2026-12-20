@@ -224,6 +224,86 @@ describe('findOrganizationParentCycle', () => {
 })
 
 describe('rebuildHierarchyForTenant — cyclic data', () => {
+  it('preserves timestamps when rebuilding an unchanged hierarchy', async () => {
+    const oldDate = new Date('2024-01-01T00:00:00.000Z')
+    const rows: OrgShape[] = [{
+      ...org('root', null),
+      rootId: 'root',
+      treePath: 'root',
+      depth: 0,
+      ancestorIds: [],
+      childIds: [],
+      descendantIds: [],
+      updatedAt: oldDate,
+    }]
+    const em = {
+      find: jest.fn(async () => rows),
+      flush: jest.fn(async () => {}),
+    }
+
+    await rebuildHierarchyForTenant(em as never, TENANT_ID)
+
+    expect(rows[0].updatedAt).toBe(oldDate)
+    expect(em.find).toHaveBeenCalledWith(
+      expect.anything(),
+      { tenant: TENANT_ID, deletedAt: null },
+      { orderBy: { name: 'ASC' } },
+    )
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('updates the affected branches after a move and leaves another branch unchanged', async () => {
+    const rows = [
+      org('first', null),
+      org('second', null),
+      org('child', 'first'),
+      org('unrelated', null),
+      org('unrelated-child', 'unrelated'),
+    ]
+    const em = {
+      find: jest.fn(async () => rows),
+      flush: jest.fn(async () => {}),
+    }
+    await rebuildHierarchyForTenant(em as never, TENANT_ID)
+    const oldDate = new Date('2024-01-01T00:00:00.000Z')
+    for (const row of rows) row.updatedAt = oldDate
+    rows[2].parentId = 'second'
+
+    const result = await rebuildHierarchyForTenant(em as never, TENANT_ID)
+
+    expect(rows[0].updatedAt).not.toBe(oldDate)
+    expect(rows[1].updatedAt).not.toBe(oldDate)
+    expect(rows[2].updatedAt).not.toBe(oldDate)
+    expect(rows[3].updatedAt).toBe(oldDate)
+    expect(rows[4].updatedAt).toBe(oldDate)
+    expect(rows[2].ancestorIds).toEqual(['second'])
+    expect(result.map.get('child')?.parentId).toBe('second')
+    const timestamps = rows.map((row) => row.updatedAt)
+
+    await rebuildHierarchyForTenant(em as never, TENANT_ID)
+    expect(rows.map((row) => row.updatedAt)).toEqual(timestamps)
+    for (const [index, row] of rows.entries()) expect(row.updatedAt).toBe(timestamps[index])
+    expect(em.flush).toHaveBeenCalledTimes(3)
+  })
+
+  it('repairs changes to hierarchy fields and ordered arrays', async () => {
+    const rows = [org('root', null), org('first', 'root'), org('second', 'root')]
+    const em = { find: jest.fn(async () => rows), flush: jest.fn(async () => {}) }
+    await rebuildHierarchyForTenant(em as never, TENANT_ID)
+    const oldDate = new Date('2024-01-01T00:00:00.000Z')
+    for (const row of rows) row.updatedAt = oldDate
+    rows[0].childIds = [...rows[0].childIds!].reverse()
+    rows[1].treePath = 'incorrect'
+
+    await rebuildHierarchyForTenant(em as never, TENANT_ID)
+
+    expect(rows[0].childIds).toEqual(['first', 'second'])
+    expect(rows[0].updatedAt).not.toBe(oldDate)
+    expect(rows[1].treePath).not.toBe('incorrect')
+    expect(rows[1].updatedAt).not.toBe(oldDate)
+    expect(rows[2].updatedAt).toBe(oldDate)
+  })
+
   it('persists a repaired parent for a cycle in the stored rows', async () => {
     const rows = [org('org-b', 'org-a', 'Same'), org('org-a', 'org-b', 'Same')]
     const em = {
