@@ -135,13 +135,15 @@ export type IndexRecordParams = {
   organizationId?: string | null
   record: Record<string, unknown>
   customFields?: Record<string, unknown>
+  strategyId?: SearchStrategyId
 }
 
-type IndexRecordByIdParams = {
+export type IndexRecordByIdParams = {
   entityId: EntityId
   recordId: string
   tenantId: string
   organizationId?: string | null
+  strategyId?: SearchStrategyId
 }
 
 /**
@@ -394,6 +396,13 @@ export class SearchIndexer {
   }
 
   /**
+   * Check if an entity is allowed to be indexed by a specific search strategy.
+   */
+  isEntityStrategyAllowed(entityId: EntityId, strategyId: SearchStrategyId): boolean {
+    return isEntityIndexStrategyAllowed(entityId, strategyId, this.moduleConfigs)
+  }
+
+  /**
    * Evaluate the entity's `shouldIndex` gate. Entities without the hook always pass;
    * a hook that throws counts as a rejection (fail closed).
    */
@@ -430,7 +439,11 @@ export class SearchIndexer {
   ): Promise<'indexed' | 'excluded' | 'unconfigured'> {
     const built = await this.buildIndexableRecord(params, exclusions)
     if (built === 'unconfigured' || built === 'excluded') return built
-    await this.searchService.index(built)
+    if (params.strategyId !== undefined) {
+      await this.searchService.index(built, params.strategyId)
+    } else {
+      await this.searchService.index(built)
+    }
     return 'indexed'
   }
 
@@ -562,12 +575,7 @@ export class SearchIndexer {
    * Index a record by ID (loads the record from database first).
    * Used by workers that only have record identifiers.
    */
-  async indexRecordById(params: {
-    entityId: EntityId
-    recordId: string
-    tenantId: string
-    organizationId?: string | null
-  }): Promise<{ action: 'indexed' | 'skipped'; reason?: string }> {
+  async indexRecordById(params: IndexRecordByIdParams): Promise<{ action: 'indexed' | 'skipped'; reason?: string }> {
     return this.indexRecordByIdWithExclusions(params, this.createCustomFieldExclusionLookup())
   }
 
@@ -582,6 +590,13 @@ export class SearchIndexer {
     const config = this.entityConfigMap.get(params.entityId)
     if (!config || config.enabled === false) {
       return { action: 'skipped', reason: 'entity not configured' }
+    }
+
+    if (
+      params.strategyId !== undefined &&
+      !isEntityIndexStrategyAllowed(params.entityId, params.strategyId, this.moduleConfigs)
+    ) {
+      return { action: 'skipped', reason: `strategy ${params.strategyId} not allowed` }
     }
 
     // Load record from database
@@ -616,6 +631,7 @@ export class SearchIndexer {
         organizationId: params.organizationId,
         record,
         customFields,
+        ...(params.strategyId !== undefined ? { strategyId: params.strategyId } : {}),
       }, exclusions)
 
       if (outcome === 'excluded') {
