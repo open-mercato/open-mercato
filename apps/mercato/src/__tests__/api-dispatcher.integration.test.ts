@@ -30,7 +30,7 @@ jest.mock('@/.mercato/generated/api-route-shards.generated', () => ({
       metadata: { GET: { requireAuth: true } },
     })),
   }],
-}))
+}), { virtual: true })
 
 async function loadHostRoute() {
   const dispatcher = await import('@open-mercato/core/api/dispatcher')
