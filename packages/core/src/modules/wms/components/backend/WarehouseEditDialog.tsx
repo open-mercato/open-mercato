@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/
 import { extractCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields-client'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { E } from '#generated/entities.ids.generated'
-import { flashMutationError } from '../../lib/flashMutationError'
+import { flashMutationError, hasServerFieldErrors } from '../../lib/flashMutationError'
 import {
   countryOptionFromStored,
   loadCountryOptions,
@@ -181,6 +181,7 @@ export function WarehouseEditDialog({ open, onOpenChange, mode, row, onSaved }: 
         updatedAt: updatedAt || null,
       })
     } catch (error) {
+      if (hasServerFieldErrors(error)) throw error
       flashMutationError(error, t('wms.backend.config.warehouses.errors.save', 'Failed to save warehouse.'), t)
     } finally {
       setSubmitting(false)

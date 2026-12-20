@@ -650,8 +650,9 @@ export function ZoneSection({ viewAllHref }: ConfigSectionOptions = {}) {
       closeDialog()
       await refresh()
     } catch (error) {
-      flashMutationError(error, t('wms.backend.config.zones.errors.save', 'Failed to save zone.'), t)
       setSubmitting(false)
+      if (hasServerFieldErrors(error)) throw error
+      flashMutationError(error, t('wms.backend.config.zones.errors.save', 'Failed to save zone.'), t)
     }
   }, [closeDialog, dialog, refresh, runMutation, t])
 
