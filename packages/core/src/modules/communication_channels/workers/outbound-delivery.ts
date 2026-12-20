@@ -130,7 +130,7 @@ export default async function handle(
   let outcome: DeliverOutboundMessageResult
   try {
     const container = ctx.container
-    if (!container || typeof container.hasRegistration !== 'function' || typeof container.hasRegistration('commandOperationLedger') !== 'boolean') {
+    if (!container || typeof container.hasRegistration !== 'function' || container.hasRegistration('commandBus') !== true) {
       throw new Error('[internal] Outbound delivery requires the producer registration-capable container')
     }
     const commandCtx: CommandRuntimeContext = {

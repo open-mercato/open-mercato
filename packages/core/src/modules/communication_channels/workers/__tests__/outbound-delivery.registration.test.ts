@@ -171,15 +171,36 @@ it('preserves an explicitly unprotected registered ledger admission', async () =
   expect(fixture.provider).toHaveBeenCalledTimes(1)
 })
 
-it.each(['missing-container', 'missing-membership', 'unknown-membership', 'throwing-membership'] as const)('refuses %s without guessing registration or mutating', async (kind) => {
+it.each(['missing-container', 'missing-membership', 'unregistered-command-bus', 'unknown-membership', 'throwing-membership'] as const)('refuses %s without guessing registration or mutating', async (kind) => {
   const fixture = scenario()
   const job = makeJob()
   const ctx = fixture.context(job)
   if (kind === 'missing-container') delete ctx.container
   if (kind === 'missing-membership') ctx.container = { resolve: fixture.container.resolve.bind(fixture.container) } as unknown as AwilixContainer
+  if (kind === 'unregistered-command-bus') {
+    const container = createContainer()
+    ownedContainers.push(container)
+    ctx.container = container
+  }
   if (kind === 'unknown-membership') jest.spyOn(fixture.container, 'hasRegistration').mockReturnValue(undefined as unknown as boolean)
   if (kind === 'throwing-membership') jest.spyOn(fixture.container, 'hasRegistration').mockImplementation(() => { throw new Error('[internal] Membership unavailable') })
   await expect(handle(job, ctx)).rejects.toThrow()
+  expect(fixture.provider).not.toHaveBeenCalled()
+  expect(fixture.seen).toHaveLength(0)
+  expect(mockEnqueue).not.toHaveBeenCalled()
+})
+
+it.each([undefined, 'registered'] as const)('refuses nonboolean ledger membership %p even when the producer command bus is registered', async (membership) => {
+  const fixture = scenario('unprotected')
+  const job = makeJob()
+  const hasRegistration = fixture.container.hasRegistration.bind(fixture.container)
+  jest.spyOn(fixture.container, 'hasRegistration').mockImplementation((name) => (
+    name === 'commandOperationLedger' ? membership as unknown as boolean : hasRegistration(name)
+  ))
+  const execution = handle(job, fixture.context(job))
+  await expect(execution).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+  await expect(execution).rejects.toMatchObject({ name: 'SafeCommandPreconditionError', reason: 'unsupported_host', mutationStarted: false })
+  expect(fixture.admission).not.toHaveBeenCalled()
   expect(fixture.provider).not.toHaveBeenCalled()
   expect(fixture.seen).toHaveLength(0)
   expect(mockEnqueue).not.toHaveBeenCalled()

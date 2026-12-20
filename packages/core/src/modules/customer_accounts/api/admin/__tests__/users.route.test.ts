@@ -62,17 +62,18 @@ const mockEm: Record<string, unknown> = {
   transactional: (cb: (tx: unknown) => Promise<unknown>) => cb(mockEm),
 }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbac],
+  ['em', () => mockEm],
+  ['customerUserService', () => ({
+    findByEmail: mockFindByEmail,
+    createUser: mockCreateUser,
+  })],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'commandBus') return new CommandBus()
-    if (token === 'rbacService') return mockRbac
-    if (token === 'em') return mockEm
-    if (token === 'customerUserService') return {
-      findByEmail: mockFindByEmail,
-      createUser: mockCreateUser,
-    }
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({

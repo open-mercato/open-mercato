@@ -39,7 +39,10 @@ const services: Record<string, unknown> = {
   customerUserService: mockUserService,
   em: mockEm,
 }
-const mockContainer = { resolve: (name: string) => services[name] }
+const mockContainer = {
+  hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+  resolve: (name: string) => services[name],
+}
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => mockAuth }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))

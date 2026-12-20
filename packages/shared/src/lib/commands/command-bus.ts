@@ -831,7 +831,7 @@ export class CommandBus {
   }
 
   private recoveryLedger(ctx: CommandRuntimeContext): CommandOperationLedger {
-    if (!ctx.container.hasRegistration('commandOperationLedger')) throw new SafeCommandPreconditionError('unsupported_host')
+    if (ctx.container.hasRegistration('commandOperationLedger') !== true) throw new SafeCommandPreconditionError('unsupported_host')
     const ledger = ctx.container.resolve<CommandOperationLedger>('commandOperationLedger')
     if (ledger.protocol !== 'command-recovery/v1') throw new SafeCommandPreconditionError('protocol_unready')
     return ledger
@@ -844,7 +844,9 @@ export class CommandBus {
   }
 
   private async assertLegacyAdmission(commandId: string, mode: 'execute' | 'undo' | 'redo', ctx: CommandRuntimeContext): Promise<void> {
-    if (!ctx.container.hasRegistration('commandOperationLedger')) return
+    const ledgerRegistered = ctx.container.hasRegistration('commandOperationLedger')
+    if (typeof ledgerRegistered !== 'boolean') throw new SafeCommandPreconditionError('unsupported_host')
+    if (!ledgerRegistered) return
     const tenantId = ctx.auth?.tenantId ?? ctx.tenantId ?? ctx.organizationScope?.tenantId
     const organizationId = ctx.selectedOrganizationId
     if (organizationId !== undefined && !recoveryScopeSchema.shape.organizationId.safeParse(organizationId).success) throw new SafeCommandPreconditionError('unsupported_scope')

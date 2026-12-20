@@ -29,6 +29,7 @@ jest.mock('../../lib/system-user', () => ({
   resolveCommunicationChannelsSystemUserId: jest.fn(async () => 'system-user'),
 }))
 
+import { asValue, createContainer } from 'awilix'
 import bridge from '../../subscribers/outbound-bridge'
 import worker, { type OutboundDeliveryPayload } from '../../workers/outbound-delivery'
 import type { QueuedJob } from '@open-mercato/queue'
@@ -228,20 +229,18 @@ function makeFixture(options: {
     credentialsScope: { userId?: string | null },
   ) => ({ mailbox: credentialsScope.userId }))
   const registryGet = jest.fn((providerKey: string) => adapters.get(providerKey))
+  const container = createContainer().register({
+    em: asValue(em),
+    channelAdapterRegistry: asValue({ get: registryGet }),
+    integrationCredentialsService: asValue({
+      resolve: resolveCredentials,
+      resolveById: (_rowId: string, integrationId: string, credentialsScope: { userId?: string | null }) =>
+        resolveCredentials(integrationId, credentialsScope),
+    }),
+    integrationLogService: asValue({ error: jest.fn() }),
+  })
   const ctx: CommandRuntimeContext = {
-    container: {
-      resolve: (name: string) => {
-        if (name === 'em') return em
-        if (name === 'channelAdapterRegistry') return { get: registryGet }
-        if (name === 'integrationCredentialsService') return {
-          resolve: resolveCredentials,
-          resolveById: (_rowId: string, integrationId: string, credentialsScope: { userId?: string | null }) =>
-            resolveCredentials(integrationId, credentialsScope),
-        }
-        if (name === 'integrationLogService') return { error: jest.fn() }
-        throw new Error(`[internal] Unexpected dependency: ${name}`)
-      },
-    } as unknown as CommandRuntimeContext['container'],
+    container,
     auth: null,
     organizationScope: null,
     selectedOrganizationId: organizationId,
@@ -459,21 +458,23 @@ describe('native routing across bridge, worker, command and provider conversion 
     const enqueue = jest.fn(async (payload: OutboundDeliveryPayload) => { jobs.push(payload); return 'job' })
     mockQueue.mockReturnValue({ enqueue } as unknown as ReturnType<typeof getCommunicationChannelsQueue>)
     const outcomes: unknown[] = []
-    const resolve = <Service,>(name: string): Service => {
-      if (name === 'commandBus') return {
+    const container = fixture.ctx.container
+    container.register({
+      commandBus: asValue({
         execute: async (commandId: string, args: { input: Parameters<typeof deliverOutboundMessageCommand.execute>[0]; ctx: CommandRuntimeContext }) => {
           expect(commandId).toBe(deliverOutboundMessageCommand.id)
+          expect(args.ctx.container).toBe(container)
           const result = await deliverOutboundMessageCommand.execute(args.input, args.ctx)
           outcomes.push(result)
           return { result }
         },
-      } as Service
-      return fixture.ctx.container.resolve(name) as Service
-    }
+      }),
+    })
+    const resolve = container.resolve.bind(container)
     await bridge({ messageId: MESSAGE_ID, replyTo: fixture.message.parentMessageId, ...fixture.scope }, { resolve })
     if (reorder) fixture.mappingRows.reverse()
     for (const payload of [...jobs]) {
-      await worker({ payload } as QueuedJob<OutboundDeliveryPayload>, { resolve })
+      await worker({ payload } as QueuedJob<OutboundDeliveryPayload>, { resolve, container })
     }
     return { jobs, outcomes }
   }
