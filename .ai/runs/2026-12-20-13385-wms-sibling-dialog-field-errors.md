@@ -25,9 +25,11 @@ Show server-side field validation errors from the WMS zone, location and warehou
 
 ## Progress
 
+PR: #13437
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix and tests
 
-- [ ] 1.1 Rethrow field-level server errors from the zone, location and warehouse dialog submits
-- [ ] 1.2 Add unit tests for each dialog's submit error paths
+- [x] 1.1 Rethrow field-level server errors from the zone, location and warehouse dialog submits — 7e7cf5768c
+- [x] 1.2 Add unit tests for each dialog's submit error paths — 8f55339f1c
