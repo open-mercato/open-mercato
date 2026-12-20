@@ -62,6 +62,33 @@ async function flushMicrotasks() {
   })
 }
 
+type MockApiResult = Awaited<ReturnType<typeof apiCall>>
+
+function deferApiResult() {
+  let resolve!: (value: MockApiResult) => void
+  const promise = new Promise<MockApiResult>((complete) => { resolve = complete })
+  return { promise, resolve }
+}
+
+function deferRefresh() {
+  const list = deferApiResult()
+  const count = deferApiResult()
+  const confirmedCount = deferApiResult()
+  const requestCount = jest.fn(() => confirmedCount.promise).mockReturnValueOnce(count.promise)
+  mockApiCall.mockImplementation((url) =>
+    url === '/api/notifications/unread-count' ? requestCount() : list.promise,
+  )
+  return { list, count, confirmedCount, requestCount }
+}
+
+function deliverNotification(notification: NotificationDto) {
+  act(() => {
+    window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+      detail: { id: 'notifications.notification.created', payload: { notification } },
+    }))
+  })
+}
+
 const PUBLIC_KEYS = [
   'dismiss',
   'dismissUndo',
@@ -556,61 +583,212 @@ describe('useNotificationsSse transport', () => {
     expect(result.current.hasNew).toBe(false)
   })
 
-  it('discards stale in-flight fetches superseded by an optimistic SSE notification insert', async () => {
+  it.each([
+    { listSnapshot: 'stale', countSnapshot: 'fresh', firstResponse: 'list' },
+    { listSnapshot: 'failed', countSnapshot: 'fresh', firstResponse: 'list' },
+    { listSnapshot: 'stale', countSnapshot: 'fresh', firstResponse: 'count' },
+    { listSnapshot: 'failed', countSnapshot: 'fresh', firstResponse: 'count' },
+    { listSnapshot: 'stale', countSnapshot: 'stale', firstResponse: 'count' },
+    { listSnapshot: 'failed', countSnapshot: 'stale', firstResponse: 'count' },
+    { listSnapshot: 'fresh', countSnapshot: 'stale', firstResponse: 'count' },
+  ])('reconciles an overlapping SSE insert with a $listSnapshot list and $countSnapshot count ($firstResponse first)', async ({
+    listSnapshot,
+    countSnapshot,
+    firstResponse,
+  }) => {
     const counts: number[] = []
     const unsub = subscribeNotificationCountChanged((count) => counts.push(count))
     try {
-      listItems = [makeNotification('n-1', 'unread')]
+      const original = makeNotification('n-1')
+      const live = makeNotification('n-2')
+      listItems = [original]
       unreadCountValue = 1
       const { result } = renderHook(useNotificationsSse, { wrapper })
       await flushMicrotasks()
       expect(counts).toEqual([1])
 
-      let resolveStaleList: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
-      mockApiCall.mockImplementation(async (url) => {
-        if (url === '/api/notifications/unread-count') {
-          return { ok: true, result: { unreadCount: 1 } } as Awaited<ReturnType<typeof apiCall>>
-        }
-        return new Promise((resolve) => { resolveStaleList = resolve }) as ReturnType<typeof apiCall>
-      })
+      const { list, count, confirmedCount, requestCount } = deferRefresh()
+      act(() => { result.current.refresh() })
+      const listResponse = listSnapshot === 'failed'
+        ? { ok: false, status: 503, result: null }
+        : { ok: true, result: { items: listSnapshot === 'fresh' ? [live, original] : [original] } }
+      const countResponse = { ok: true, result: { unreadCount: countSnapshot === 'fresh' ? 2 : 1 } }
 
-      // Start an in-flight refetch, then deliver n-2 optimistically over SSE before it resolves
-      act(() => {
-        result.current.refresh()
-      })
-      act(() => {
-        window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
-          detail: {
-            id: 'notifications.notification.created',
-            payload: { notification: makeNotification('n-2', 'unread') },
-          },
-        }))
-      })
-      await flushMicrotasks()
+      if (firstResponse === 'list') {
+        await act(async () => { list.resolve(listResponse as MockApiResult) })
+      } else {
+        await act(async () => { count.resolve(countResponse as MockApiResult) })
+      }
+
+      deliverNotification(live)
       expect(result.current.notifications.map((n) => n.id)).toEqual(['n-2', 'n-1'])
       expect(result.current.unreadCount).toBe(2)
       expect(counts).toEqual([1, 2])
 
-      // Stale fetch resolving with [n-1] / unreadCount: 1 must not clobber optimistic state
       await act(async () => {
-        resolveStaleList({ ok: true, result: { items: [makeNotification('n-1', 'unread')] } } as Awaited<ReturnType<typeof apiCall>>)
-        await Promise.resolve()
-        await Promise.resolve()
+        if (firstResponse === 'list') {
+          count.resolve(countResponse as MockApiResult)
+        } else {
+          list.resolve(listResponse as MockApiResult)
+        }
       })
       expect(result.current.notifications.map((n) => n.id)).toEqual(['n-2', 'n-1'])
       expect(result.current.unreadCount).toBe(2)
+      expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/notifications?pageSize=50')).toHaveLength(2)
+      expect(requestCount).toHaveBeenCalledTimes(2)
+
+      await act(async () => { confirmedCount.resolve({ ok: true, result: { unreadCount: 2 } } as MockApiResult) })
       expect(counts).toEqual([1, 2])
+
+      installDefaultApiMock()
+      listItems = [{ ...live, status: 'read' }, original]
+      unreadCountValue = 1
+      await act(async () => { result.current.refresh() })
+      expect(result.current.notifications).toEqual(listItems)
+      expect(result.current.unreadCount).toBe(1)
+      expect(counts).toEqual([1, 2, 1])
     } finally {
       unsub()
     }
   })
 
+  it('confirms the count again when another unread SSE notification arrives during confirmation', async () => {
+    const original = makeNotification('n-1')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+
+    const { list, count, confirmedCount, requestCount } = deferRefresh()
+    act(() => { result.current.refresh() })
+    deliverNotification(makeNotification('n-2'))
+    await act(async () => {
+      list.resolve({ ok: true, result: { items: [original] } } as MockApiResult)
+      count.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(requestCount).toHaveBeenCalledTimes(2)
+
+    const nextConfirmation = deferApiResult()
+    requestCount.mockReturnValueOnce(nextConfirmation.promise)
+    deliverNotification(makeNotification('n-3'))
+    await act(async () => {
+      confirmedCount.resolve({ ok: true, result: { unreadCount: 2 } } as MockApiResult)
+    })
+    expect(result.current.unreadCount).toBe(3)
+    expect(requestCount).toHaveBeenCalledTimes(3)
+
+    deliverNotification(makeNotification('n-4', 'read'))
+    await act(async () => {
+      nextConfirmation.resolve({ ok: true, result: { unreadCount: 4 } } as MockApiResult)
+    })
+    expect(result.current.notifications.map((n) => n.id)).toEqual(['n-4', 'n-3', 'n-2', 'n-1'])
+    expect(result.current.unreadCount).toBe(4)
+    expect(requestCount).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['a subsequent refresh', 'unmount'])('ignores a pending count confirmation after %s', async (supersedingAction) => {
+    const original = makeNotification('n-1')
+    const live = makeNotification('n-2')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result, unmount } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+
+    const { list, count, confirmedCount, requestCount } = deferRefresh()
+    act(() => { result.current.refresh() })
+    deliverNotification(live)
+    await act(async () => {
+      list.resolve({ ok: true, result: { items: [original] } } as MockApiResult)
+      count.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(requestCount).toHaveBeenCalledTimes(2)
+
+    deliverNotification(makeNotification('n-3'))
+    if (supersedingAction === 'unmount') {
+      unmount()
+    } else {
+      installDefaultApiMock()
+      listItems = [{ ...live, status: 'read' }]
+      unreadCountValue = 0
+      await act(async () => { result.current.refresh() })
+      expect(result.current.unreadCount).toBe(0)
+    }
+
+    const apiCalls = mockApiCall.mock.calls.length
+    await act(async () => {
+      confirmedCount.resolve({ ok: true, result: { unreadCount: 2 } } as MockApiResult)
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(apiCalls)
+    if (supersedingAction !== 'unmount') {
+      expect(result.current.notifications).toEqual(listItems)
+      expect(result.current.unreadCount).toBe(0)
+    }
+  })
+
+  it('keeps the optimistic count if confirmation fails and accepts the next successful refresh', async () => {
+    const original = makeNotification('n-1')
+    const live = makeNotification('n-2')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+
+    const { list, count, confirmedCount, requestCount } = deferRefresh()
+    act(() => { result.current.refresh() })
+    deliverNotification(live)
+    await act(async () => {
+      list.resolve({ ok: true, result: { items: [original] } } as MockApiResult)
+      count.resolve({ ok: true, result: { unreadCount: 4 } } as MockApiResult)
+    })
+    expect(requestCount).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      confirmedCount.resolve({ ok: false, status: 503, result: null } as MockApiResult)
+    })
+    expect(result.current.unreadCount).toBe(2)
+    expect(requestCount).toHaveBeenCalledTimes(2)
+
+    installDefaultApiMock()
+    listItems = [live, original]
+    unreadCountValue = 4
+    await act(async () => { result.current.refresh() })
+    expect(result.current.unreadCount).toBe(4)
+  })
+
+  it('does not undo a notification read when the pending confirmation predates it', async () => {
+    const original = makeNotification('n-1')
+    const live = makeNotification('n-2')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+
+    const { list, count, confirmedCount, requestCount } = deferRefresh()
+    act(() => { result.current.refresh() })
+    deliverNotification(live)
+    await act(async () => {
+      list.resolve({ ok: true, result: { items: [original] } } as MockApiResult)
+      count.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(requestCount).toHaveBeenCalledTimes(2)
+    await act(async () => { await result.current.markAsRead(live.id) })
+    expect(result.current.unreadCount).toBe(1)
+
+    requestCount.mockResolvedValueOnce({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    await act(async () => {
+      confirmedCount.resolve({ ok: true, result: { unreadCount: 2 } } as MockApiResult)
+    })
+    expect(result.current.unreadCount).toBe(1)
+    expect(requestCount).toHaveBeenCalledTimes(3)
+  })
+
   it('merges optimistic SSE inserts with an in-flight initial fetch instead of dropping server items', async () => {
     let resolveInitial: (value: Awaited<ReturnType<typeof apiCall>>) => void = () => {}
     const existing = Array.from({ length: 15 }, (_, index) => makeNotification(`n-${index + 1}`, 'unread'))
+    let serverUnreadCount = existing.length
     mockApiCall.mockImplementation(async (url) => {
       if (url === '/api/notifications/unread-count') {
-        return { ok: true, result: { unreadCount: existing.length } } as Awaited<ReturnType<typeof apiCall>>
+        return { ok: true, result: { unreadCount: serverUnreadCount } } as MockApiResult
       }
       return new Promise((resolve) => { resolveInitial = resolve }) as ReturnType<typeof apiCall>
     })
@@ -631,6 +809,7 @@ describe('useNotificationsSse transport', () => {
     expect(result.current.notifications.map((n) => n.id)).toEqual(['n-first'])
     expect(result.current.unreadCount).toBe(1)
 
+    serverUnreadCount += 1
     await act(async () => {
       resolveInitial({ ok: true, result: { items: existing } } as Awaited<ReturnType<typeof apiCall>>)
       await Promise.resolve()

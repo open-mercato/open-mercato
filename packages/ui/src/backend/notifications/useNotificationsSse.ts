@@ -25,7 +25,6 @@ export function useNotificationsSse(): UseNotificationsSseResult {
     lastIdRef,
     seenIdsRef,
     setNotifications,
-    setUnreadCount,
     triggerPulse,
     dispatchNotifications,
   } = useNotificationsFeed()
@@ -45,9 +44,6 @@ export function useNotificationsSse(): UseNotificationsSseResult {
       setNotifications((prev) => [notification, ...prev.filter((item) => item.id !== notification.id)].slice(0, MAX_NOTIFICATIONS))
       if (!alreadySeen) {
         recordOptimisticNotification(notification)
-        if (notification.status === 'unread') {
-          setUnreadCount((prev) => prev + 1)
-        }
         triggerPulse()
       }
       dispatchNotifications([notification])
@@ -59,7 +55,6 @@ export function useNotificationsSse(): UseNotificationsSseResult {
       lastIdRef,
       seenIdsRef,
       setNotifications,
-      setUnreadCount,
       triggerPulse,
     ],
   )

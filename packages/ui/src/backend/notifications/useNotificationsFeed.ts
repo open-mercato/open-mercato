@@ -37,7 +37,6 @@ export type UseNotificationsFeedInternal = {
   lastIdRef: React.MutableRefObject<string | null>
   seenIdsRef: React.MutableRefObject<Set<string>>
   setNotifications: React.Dispatch<React.SetStateAction<NotificationDto[]>>
-  setUnreadCount: React.Dispatch<React.SetStateAction<number>>
   triggerPulse: () => void
   dispatchNotifications: (items: NotificationDto[]) => void
 }
@@ -45,6 +44,10 @@ export type UseNotificationsFeedInternal = {
 export const MAX_NOTIFICATIONS = 50
 const PULSE_DURATION_MS = 3000
 const MAX_SEEN_NOTIFICATION_IDS = 200
+
+function requestUnreadCount() {
+  return apiCall<{ unreadCount: number }>('/api/notifications/unread-count')
+}
 
 export function useNotificationsFeed(
   options: UseNotificationsFeedOptions = {},
@@ -62,12 +65,18 @@ export function useNotificationsFeed(
   const lastIdRef = React.useRef<string | null>(null)
   const seenIdsRef = React.useRef<Set<string>>(new Set())
   const optimisticEntriesRef = React.useRef<Array<{ notification: NotificationDto; atSeq: number }>>([])
+  const optimisticUnreadRevisionRef = React.useRef(0)
+  const localUnreadRevisionRef = React.useRef(0)
   const initialFetchDoneRef = React.useRef(false)
   const prevUnreadRef = React.useRef(0)
   const pulseTimeoutRef = React.useRef<number | null>(null)
   const fetchSeqRef = React.useRef(0)
   const mountedRef = React.useRef(true)
   const fetchNotificationsRef = React.useRef<() => Promise<void>>(async () => {})
+  const setLocalUnreadCount = React.useCallback((next: React.SetStateAction<number>) => {
+    localUnreadRevisionRef.current += 1
+    setUnreadCount(next)
+  }, [])
   const {
     markAsRead,
     executeAction,
@@ -77,7 +86,7 @@ export function useNotificationsFeed(
     markAllRead,
     markAsReadRef,
     dismissRef,
-  } = useNotificationActions(notifications, setNotifications, setUnreadCount)
+  } = useNotificationActions(notifications, setNotifications, setLocalUnreadCount)
 
   const recordSeenId = React.useCallback((id: string) => {
     const seen = seenIdsRef.current
@@ -101,8 +110,12 @@ export function useNotificationsFeed(
     remaining.unshift({ notification, atSeq })
     optimisticEntriesRef.current = remaining.slice(0, MAX_NOTIFICATIONS)
     recordSeenId(notification.id)
+    if (notification.status === 'unread') {
+      optimisticUnreadRevisionRef.current += 1
+      setLocalUnreadCount((prev) => prev + 1)
+    }
     setIsLoading(false)
-  }, [recordSeenId])
+  }, [recordSeenId, setLocalUnreadCount])
 
   const clearPulseTimeout = React.useCallback(() => {
     if (pulseTimeoutRef.current !== null && typeof window !== 'undefined') {
@@ -147,15 +160,16 @@ export function useNotificationsFeed(
 
   const fetchNotifications = React.useCallback(async () => {
     const seq = ++fetchSeqRef.current
+    const isCurrentFetch = () => mountedRef.current && seq === fetchSeqRef.current
+    const optimisticUnreadRevision = optimisticUnreadRevisionRef.current
     try {
-      const [notifResult, countResult] = await Promise.all([
+      const [notifResult, initialCountResult] = await Promise.all([
         apiCall<{ items: NotificationDto[] }>('/api/notifications?pageSize=50'),
-        apiCall<{ unreadCount: number }>('/api/notifications/unread-count'),
+        requestUnreadCount(),
       ])
 
-      if (!mountedRef.current || seq !== fetchSeqRef.current) return
+      if (!isCurrentFetch()) return
 
-      let missingOptimisticUnread = 0
       const pendingOptimistic = optimisticEntriesRef.current.filter((entry) => entry.atSeq >= seq)
 
       if (notifResult.ok && notifResult.result) {
@@ -164,7 +178,6 @@ export function useNotificationsFeed(
         const missingOptimistic = pendingOptimistic
           .map((entry) => entry.notification)
           .filter((item) => !fetchedIds.has(item.id))
-        missingOptimisticUnread = missingOptimistic.filter((item) => item.status === 'unread').length
         const merged = [...missingOptimistic, ...fetched].slice(0, MAX_NOTIFICATIONS)
 
         if (
@@ -188,23 +201,30 @@ export function useNotificationsFeed(
         optimisticEntriesRef.current = pendingOptimistic.filter((entry) => !fetchedIds.has(entry.notification.id))
         setNotifications(merged)
         dispatchNotifications(fetched)
-      } else {
-        missingOptimisticUnread = pendingOptimistic.filter((entry) => entry.notification.status === 'unread').length
       }
 
+      let countResult = initialCountResult
+      if (optimisticUnreadRevision !== optimisticUnreadRevisionRef.current) {
+        let localUnreadRevision: number
+        do {
+          localUnreadRevision = localUnreadRevisionRef.current
+          countResult = await requestUnreadCount()
+          if (!isCurrentFetch()) return
+        } while (localUnreadRevision !== localUnreadRevisionRef.current)
+      }
       if (countResult.ok && countResult.result) {
         const nextCount = Number(countResult.result.unreadCount ?? 0)
         if (Number.isFinite(nextCount)) {
-          setUnreadCount(Math.max(0, nextCount) + missingOptimisticUnread)
+          setUnreadCount(Math.max(0, nextCount))
         }
       }
 
       setError(null)
     } catch (err) {
-      if (!mountedRef.current || seq !== fetchSeqRef.current) return
+      if (!isCurrentFetch()) return
       setError(err instanceof Error ? err.message : 'Failed to fetch notifications')
     } finally {
-      if (mountedRef.current && seq === fetchSeqRef.current) {
+      if (isCurrentFetch()) {
         setIsLoading(false)
       }
     }
@@ -270,7 +290,6 @@ export function useNotificationsFeed(
     lastIdRef,
     seenIdsRef,
     setNotifications,
-    setUnreadCount,
     triggerPulse,
     dispatchNotifications,
   }
