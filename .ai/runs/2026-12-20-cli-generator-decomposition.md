@@ -39,7 +39,7 @@ PR: #13436
 
 ### Phase 3: Entity maintenance
 
-- [ ] 3.1 Extract maintenance preparation and the read-only check
+- [x] 3.1 Extract maintenance preparation and the read-only check — 68eb097e60
 
 ### Phase 4: Verification
 
