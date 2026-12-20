@@ -12,6 +12,9 @@ jest.mock('../workflow-executor', () => ({
   dispatchAgentOutcomeForCurrentStep: jest.fn(),
   handleTransitionFailure: jest.fn(),
 }))
+jest.mock('../parallel-handler', () => ({
+  resumeBranch: jest.fn(),
+}))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: jest.fn(),
 }))
@@ -29,6 +32,7 @@ import {
   SignalError,
 } from '../signal-handler'
 import { dispatchAgentOutcomeForCurrentStep, handleTransitionFailure } from '../workflow-executor'
+import { resumeBranch } from '../parallel-handler'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { StepInstance, WorkflowDefinition, WorkflowInstance } from '../../data/entities'
 
@@ -44,6 +48,8 @@ describe('Workflow Signals - Phase 9.1', () => {
   const definitionId = 'def-123'
 
   const mockEm = {
+    find: jest.fn(),
+    findOne: jest.fn(),
     flush: jest.fn(),
     nativeUpdate: jest.fn(),
   } as any
@@ -163,6 +169,67 @@ describe('Workflow Signals - Phase 9.1', () => {
       },
     ])
     mockExecuteTransition.mockResolvedValue({ success: true })
+  })
+
+  describe('Branch-scoped signals', () => {
+    const branchInstanceId = 'branch-instance-123'
+    const options = {
+      instanceId,
+      signalName: 'approval_granted',
+      payload: { approved: true },
+      userId,
+      tenantId,
+      organizationId,
+    }
+
+    beforeEach(() => {
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce({ ...mockInstance, status: 'FORKED' } as WorkflowInstance)
+        .mockResolvedValueOnce(mockDefinition as WorkflowDefinition)
+      mockEm.find.mockResolvedValueOnce([{ id: branchInstanceId, currentStepId: 'wait_approval' }])
+      mockEm.findOne.mockResolvedValueOnce(mockStepInstance)
+    })
+
+    it('refuses a declined resume without logging a receipt or executing the workflow', async () => {
+      jest.mocked(resumeBranch).mockResolvedValueOnce(false)
+
+      await expect(sendSignal(mockEm, mockContainer, options)).rejects.toMatchObject({
+        code: 'WORKFLOW_NOT_PAUSED',
+      })
+      expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+    })
+
+    it('logs one receipt after a successful resume and before continuing execution', async () => {
+      const mockResumeBranch = jest.mocked(resumeBranch)
+      mockResumeBranch.mockResolvedValueOnce(true)
+
+      await sendSignal(mockEm, mockContainer, options)
+
+      expect(mockResumeBranch).toHaveBeenCalledWith(mockEm, {
+        instanceId,
+        branchInstanceId,
+        tenantId,
+        organizationId,
+        contextMerge: options.payload,
+        exitStepInstanceId: mockStepInstance.id,
+        exitOutput: { signalName: options.signalName, payload: options.payload },
+      })
+      expect(mockLogWorkflowEvent).toHaveBeenCalledTimes(1)
+      expect(mockLogWorkflowEvent).toHaveBeenCalledWith(mockEm, {
+        workflowInstanceId: instanceId,
+        stepInstanceId: mockStepInstance.id,
+        branchInstanceId,
+        eventType: 'SIGNAL_RECEIVED',
+        eventData: { signalName: options.signalName, branch: true },
+        userId,
+        tenantId,
+        organizationId,
+      })
+      expect(mockExecuteWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, instanceId, { userId })
+      expect(mockResumeBranch.mock.invocationCallOrder[0]).toBeLessThan(mockLogWorkflowEvent.mock.invocationCallOrder[0])
+      expect(mockLogWorkflowEvent.mock.invocationCallOrder[0]).toBeLessThan(mockExecuteWorkflow.mock.invocationCallOrder[0])
+    })
   })
 
   describe('Basic Signal Sending', () => {

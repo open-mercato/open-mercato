@@ -207,17 +207,6 @@ export async function sendSignal(
       status: 'ACTIVE',
     })
 
-    await eventLogger.logWorkflowEvent(em, {
-      workflowInstanceId: instanceId,
-      stepInstanceId: branchStepInstance?.id,
-      branchInstanceId: targetBranch.id,
-      eventType: 'SIGNAL_RECEIVED',
-      eventData: { signalName, branch: true },
-      userId,
-      tenantId,
-      organizationId,
-    })
-
     const { resumeBranch } = await import('./parallel-handler')
     const resumed = await resumeBranch(em, {
       instanceId,
@@ -228,9 +217,25 @@ export async function sendSignal(
       exitStepInstanceId: branchStepInstance?.id ?? null,
       exitOutput: { signalName, payload },
     })
-    if (resumed) {
-      await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
+    if (!resumed) {
+      throw new SignalError(
+        'Workflow is not paused',
+        'WORKFLOW_NOT_PAUSED',
+        { instanceId, branchInstanceId: targetBranch.id }
+      )
     }
+
+    await eventLogger.logWorkflowEvent(em, {
+      workflowInstanceId: instanceId,
+      stepInstanceId: branchStepInstance?.id,
+      branchInstanceId: targetBranch.id,
+      eventType: 'SIGNAL_RECEIVED',
+      eventData: { signalName, branch: true },
+      userId,
+      tenantId,
+      organizationId,
+    })
+    await workflowExecutor.executeWorkflow(em, container, instanceId, { userId })
     return
   }
 
