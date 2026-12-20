@@ -70,7 +70,7 @@ async function queryFingerprintFromUrl(
       const res = await client.query<Record<string, unknown>>(IDENTITY_SQL)
       const row = res.rows[0]
       if (!row) {
-        throw new Error('Failed to read PostgreSQL identity fingerprint')
+        throw new Error('[internal] Failed to read PostgreSQL identity fingerprint')
       }
       return normalizeFingerprintRow(row)
     } catch (error) {
@@ -87,7 +87,7 @@ export async function queryFingerprintWithClient(
   const res = await queryFn(IDENTITY_SQL)
   const row = res.rows[0]
   if (!row) {
-    throw new Error('Failed to read PostgreSQL identity fingerprint')
+    throw new Error('[internal] Failed to read PostgreSQL identity fingerprint')
   }
   return normalizeFingerprintRow(row)
 }
@@ -161,7 +161,7 @@ export async function verifyApmIsolationGuards(
 ): Promise<ApmIsolationCheckResult> {
   const { config, env = process.env } = options
   if (!config.databaseUrl) {
-    throw new Error('OM_APM_DATABASE_URL is not configured')
+    throw new Error('[internal] OM_APM_DATABASE_URL is not configured')
   }
 
   const apmFingerprint = options.readApmFingerprint

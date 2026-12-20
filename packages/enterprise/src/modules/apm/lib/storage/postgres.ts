@@ -279,7 +279,7 @@ export class PostgresApmStorage implements ApmStorage {
 
   private assertPool(): Pool {
     if (!this.pool || this.closed) {
-      throw new Error('APM PostgreSQL pool is not available')
+      throw new Error('[internal] APM PostgreSQL pool is not available')
     }
     return this.pool
   }
@@ -304,7 +304,7 @@ export class PostgresApmStorage implements ApmStorage {
       return null
     }
     if (this.isolationState === 'permanently_disabled_isolation_violation') {
-      throw new Error('APM storage is permanently disabled due to an isolation violation')
+      throw new Error('[internal] APM storage is permanently disabled due to an isolation violation')
     }
     if (this.isolationState === 'verified') {
       return { ok: true, sharedClusterWarning: this.sharedClusterWarning }
@@ -1063,7 +1063,7 @@ $$`
       await this.verifyIsolation({ deferOnUnavailable: true })
     }
     if (this.isolationState !== 'verified') {
-      throw new Error(`APM storage unavailable (state: ${this.isolationState})`)
+      throw new Error(`[internal] APM storage unavailable (state: ${this.isolationState})`)
     }
 
     const durationMs = RANGE_DURATION_MS[range]

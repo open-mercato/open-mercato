@@ -17,16 +17,16 @@ export async function runApmMigrateCommand(options: RunApmMigrateOptions = {}): 
   const stderr = options.stderr ?? ((text: string) => process.stderr.write(text))
 
   if (!isApmModuleFlagEnabled(env)) {
-    const message = 'Enterprise APM module is disabled (requires OM_ENABLE_ENTERPRISE_MODULES=true and OM_ENABLE_ENTERPRISE_MODULES_APM=true).'
-    stderr(`${message}\n`)
-    throw new Error(`[internal] ${message}`)
+    const errorText = '[internal] Enterprise APM module is disabled (requires OM_ENABLE_ENTERPRISE_MODULES=true and OM_ENABLE_ENTERPRISE_MODULES_APM=true).'
+    stderr(`${errorText}\n`)
+    throw new Error(errorText)
   }
 
   const config = loadApmConfig(env)
   if (!config.databaseUrl) {
-    const message = 'OM_APM_DATABASE_URL is required to run APM migrations.'
-    stderr(`${message}\n`)
-    throw new Error(`[internal] ${message}`)
+    const errorText = '[internal] OM_APM_DATABASE_URL is required to run APM migrations.'
+    stderr(`${errorText}\n`)
+    throw new Error(errorText)
   }
 
   const storage = createPostgresApmStorage({ config, env })

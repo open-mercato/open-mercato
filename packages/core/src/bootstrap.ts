@@ -210,6 +210,7 @@ const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
   'domain_routing:*',
   'sso:scim-admission:*',
   'database_usage:*',
+  'apm:*',
   'module-config:*',
   'rbac:*',
   'customer_rbac:*',
