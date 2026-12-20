@@ -1,11 +1,11 @@
 import { createLogger } from '../logger'
 import {
   getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
   type TelemetryMetricCollector,
   type TelemetryMetricPoint,
-  type TelemetryRuntime,
 } from '../telemetry/runtime'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
@@ -45,7 +45,7 @@ const DEK_CACHE_SLOTS: readonly {
 type EncryptionMetricsState = {
   dekCounts: number[]
   decryptSampleCounter: number
-  registeredRuntime: TelemetryRuntime | undefined
+  collectorRegistered: boolean
   collector: TelemetryMetricCollector
 }
 
@@ -76,7 +76,7 @@ function getEncryptionMetricsState(): EncryptionMetricsState {
     state = {
       dekCounts: [0, 0, 0, 0, 0, 0],
       decryptSampleCounter: 0,
-      registeredRuntime: undefined,
+      collectorRegistered: false,
       collector: () => flushEncryptionMetrics(),
     }
     globalState[ENCRYPTION_METRICS_STATE_KEY] = state
@@ -128,17 +128,16 @@ function flushDekCacheSlot(state: EncryptionMetricsState, slot: number): void {
 
 /** @internal */
 export function isEncryptionMetricsActive(): boolean {
-  return typeof getTelemetryRuntime()?.recordMetric === 'function'
+  return hasTelemetryMetricConsumer()
 }
 
 /** @internal */
 export function recordDekCacheMetric(cache: DekCacheLayer, outcome: DekCacheOutcome): void {
-  const runtime = getTelemetryRuntime()
-  if (typeof runtime?.recordMetric !== 'function') return
+  if (!isEncryptionMetricsActive()) return
   const state = getEncryptionMetricsState()
-  if (state.registeredRuntime !== runtime) {
+  if (!state.collectorRegistered) {
     registerTelemetryMetricCollector(state.collector)
-    state.registeredRuntime = runtime
+    state.collectorRegistered = true
   }
   const slot = dekCacheSlotIndex(cache, outcome)
   const next = state.dekCounts[slot] + 1
@@ -189,5 +188,5 @@ export function resetEncryptionMetricsForTests(): void {
   const state = getEncryptionMetricsState()
   state.dekCounts.fill(0)
   state.decryptSampleCounter = 0
-  state.registeredRuntime = undefined
+  state.collectorRegistered = false
 }

@@ -58,6 +58,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import {
   getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
   reportTelemetryError,
@@ -127,7 +128,7 @@ function ensureCacheFallbackMetricCollector(state: CacheFallbackTelemetryState):
 export function createCacheTelemetryObserver(): CacheOperationObserver {
   return {
     isEnabled() {
-      return Boolean(getTelemetryRuntime()?.recordMetric)
+      return hasTelemetryMetricConsumer()
     },
     onOperation(event) {
       recordTelemetryMetric({

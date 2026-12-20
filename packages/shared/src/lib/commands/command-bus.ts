@@ -51,6 +51,8 @@ import { CrudHttpError, isCrudHttpError } from '../crud/errors'
 import { getAmbientAuditCorrelation } from './auditCorrelationScope'
 import {
   getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
+  recordTelemetryMetric,
   reportTelemetryError,
   withTelemetrySpan,
   type TelemetrySpan,
@@ -174,16 +176,17 @@ function recordCommandDuration(
   finishedAt: number,
 ): void {
   try {
-    getTelemetryRuntime()?.recordHistogram?.(
-      COMMAND_DURATION_METRIC,
-      Math.max(0, elapsedMs) / 1000,
-      {
+    recordTelemetryMetric({
+      kind: 'histogram',
+      name: COMMAND_DURATION_METRIC,
+      value: Math.max(0, elapsedMs) / 1000,
+      labels: {
         'command.id': commandId,
         'command.mode': mode,
         outcome,
       },
-      's',
-    )
+      unit: 's',
+    })
   } catch (err) {
     logCommandMetricFailure(commandId, err, finishedAt)
   }
@@ -231,7 +234,8 @@ async function runObservedCommand<T>(
   mode: CommandTelemetryMode,
   fn: (span: TelemetrySpan) => Promise<T>,
 ): Promise<T> {
-  if (!getTelemetryRuntime()) return fn(NOOP_COMMAND_SPAN)
+  const runtime = getTelemetryRuntime()
+  if (!runtime && !hasTelemetryMetricConsumer()) return fn(NOOP_COMMAND_SPAN)
 
   let commandRejected = false
   let commandRejection: unknown
@@ -251,6 +255,10 @@ async function runObservedCommand<T>(
       const finishedAt = performance.now()
       recordCommandDuration(commandId, mode, outcome, finishedAt - startedAt, finishedAt)
     }
+  }
+
+  if (!runtime) {
+    return run(NOOP_COMMAND_SPAN)
   }
 
   let command: Promise<T> | undefined
