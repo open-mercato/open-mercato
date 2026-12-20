@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { expect } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { createRoleFixture, createUserFixture, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { putWithLock } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 import { createOrderLineFixture, createSalesOrderFixture } from '@open-mercato/core/helpers/integration/salesFixtures'
@@ -14,31 +15,40 @@ const staleUndo = 'This change can no longer be undone because the order was cha
 
 test('TC-SALES-13494: Audit logs keeps a later order comment when it refuses line deletion undo', async ({ page, request, fixtures }, testInfo) => {
   const admin = fixtures.admin
-  const employee = await getAuthToken(request, 'employee')
-  const adminScope = getTokenScope(admin)
-  const employeeScope = getTokenScope(employee)
-  expect(employeeScope.tenantId === adminScope.tenantId && employeeScope.organizationId === adminScope.organizationId).toBe(true)
-  expect(employeeScope.userId === adminScope.userId).toBe(false)
+  const { tenantId, organizationId, userId: adminId } = getTokenScope(admin)
+  const actor = 'sales-undo-' + randomUUID()
+  const email = actor + '@example.com'
+  const password = 'QaOrder1!' + actor
+  const roleId = await createRoleFixture(request, admin, { name: actor, tenantId })
+  fixtures.own('/api/auth/roles', roleId)
+  await setRoleAclFeatures(request, admin, {
+    roleId,
+    features: ['sales.orders.view', 'sales.orders.manage', 'sales.channels.view', 'audit_logs.view_self', 'audit_logs.undo_self'],
+    organizations: [organizationId],
+  })
+  const editorId = await createUserFixture(request, admin, { email, password, organizationId, roles: [roleId] })
+  fixtures.own('/api/auth/users', editorId)
+  const editor = await getAuthToken(page.request, email, password)
+  expect(getTokenScope(editor)).toEqual({ tenantId, organizationId, userId: editorId })
+  expect(editorId).not.toBe(adminId)
 
   const orderId = await createSalesOrderFixture(request, admin)
   fixtures.own(ordersPath, orderId)
   const lineId = await createOrderLineFixture(request, admin, orderId, { name: 'QA line under test' })
-  fixtures.own(linesPath, lineId, { orderId })
 
   const deletion = await apiRequest(request, 'DELETE', linesPath, {
-    token: admin, data: { id: lineId, orderId },
+    token: editor, data: { id: lineId, orderId },
   })
   expect(deletion.status()).toBe(200)
   const action = expectOperation(deletion, 'order line deletion')
-  const current = await readOrder(request, employee, orderId)
+  const current = await readOrder(request, admin, orderId)
   expect(typeof current.updatedAt).toBe('string')
   const comment = 'QA later editor comment'
-  const edit = await putWithLock(request, employee, ordersPath, { id: orderId, comment }, String(current.updatedAt))
+  const edit = await putWithLock(request, admin, ordersPath, { id: orderId, comment }, String(current.updatedAt))
   expect(edit.status()).toBe(200)
   const linesBeforeUndo = await readSalesRecords(request, admin, linesPath + '?orderId=' + orderId)
   expect(linesBeforeUndo.some((line) => line.id === lineId)).toBe(false)
 
-  await login(page, 'admin')
   await page.goto('/backend/audit-logs')
   const row = page.getByRole('row').filter({ hasText: orderId }).filter({ hasText: 'Delete order line' })
   const undo = row.getByRole('button', { name: /^Undo this action(?:$|:)/ })
