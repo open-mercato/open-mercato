@@ -366,6 +366,7 @@ function makeCtx(opts: {
           if (opts.promotionCodeService === THROW_ON_RESOLVE) throw new Error('promotionCodeService construction failed')
           return opts.promotionCodeService
         }
+        if (token === 'customerGroupsService') return undefined
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn(),
@@ -437,8 +438,8 @@ describe('cart.merge — §7.1 policy rows', () => {
 
     expect(seededMergeLogs).toHaveLength(1)
     expect(seededMergeLogs[0]).toMatchObject({ sourceCartId: 'cart-target', targetCartId: 'cart-guest', strategy: 'replace' })
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.adopted', expect.objectContaining({ cartId: 'cart-guest' }))
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.merged', expect.objectContaining({ sourceCartId: 'cart-target', targetCartId: 'cart-guest', strategy: 'replace' }))
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.adopted', expect.objectContaining({ cartId: 'cart-guest' }), expect.objectContaining({ persistent: true }))
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.merged', expect.objectContaining({ sourceCartId: 'cart-target', targetCartId: 'cart-guest', strategy: 'replace' }), expect.objectContaining({ persistent: true }))
   })
 
   it('row 2: keeps the target cart unchanged when the guest (source) cart is empty', async () => {
@@ -1157,7 +1158,7 @@ describe('cart.merge — absorbed-cart code reservation release', () => {
     try {
       const result = await runMerge(makeCtx({ em: makeEm(), promotionCodeService: { releaseCode } }))
       expect(result.mergeSummary.strategy).toBe('sum')
-      expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.merged', expect.objectContaining({ sourceCartId: 'cart-guest' }))
+      expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.merged', expect.objectContaining({ sourceCartId: 'cart-guest' }), expect.objectContaining({ persistent: true }))
       expect(telemetry.reportError).toHaveBeenCalledWith(releaseError, { module: 'cart', code: 'cart.code_reservation_release_failed' })
     } finally {
       telemetry.unregister()
@@ -1216,6 +1217,23 @@ describe('cart.merge — scope on lifecycle payloads (S3, TC-CART-SWP-05)', () =
       customerId: 'customer-1',
       customerUserId: 'customer-user-1',
     })
+  })
+
+  it('emits cart.cart.merged and cart.cart.adopted as persistent events with the survivor organization scope (rev 10.17)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash', customerId: null, customerUserId: null }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token'), customerId: null, customerUserId: null }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-1', quantity: '1' })]
+
+    await getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      makeCtx({ em: makeEm() }),
+    )
+
+    const expectedOptions = { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID }
+    expect(emitCartEventMock.mock.calls.find(([eventId]) => eventId === 'cart.cart.merged')![2]).toEqual(expectedOptions)
+    expect(emitCartEventMock.mock.calls.find(([eventId]) => eventId === 'cart.cart.adopted')![2]).toEqual(expectedOptions)
   })
 })
 

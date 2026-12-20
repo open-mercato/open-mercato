@@ -247,6 +247,7 @@ function makeCtx(opts: {
         if (token === 'catalogBuyerPricingService') return { resolveLinePrice: jest.fn() }
         if (token === 'salesCalculationService') return salesCalculationService
         if (token === 'catalogScopedProductService') return { loadScopedProducts: jest.fn(async () => new Map()) }
+        if (token === 'customerGroupsService') return undefined
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn(),

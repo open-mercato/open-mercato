@@ -264,6 +264,7 @@ function makeCtx(opts: {
           if (opts.catalogScopedProductService) return opts.catalogScopedProductService
           throw new Error('catalogScopedProductService not registered')
         }
+        if (token === 'customerGroupsService') return undefined
         throw new Error(`Unexpected DI token: ${token}`)
       },
     } as any,
