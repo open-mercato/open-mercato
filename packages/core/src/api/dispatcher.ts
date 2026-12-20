@@ -9,7 +9,7 @@ import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManife
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
-import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, recordTelemetryHttpDuration, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -78,6 +78,9 @@ type MethodMetadata = {
    * reads/clears that telemetry, so tracking it would perturb the data it just reported). Set
    * `skipModuleResourceUsageTracking: true` in the route's `metadata` export for the method. */
   skipModuleResourceUsageTracking?: boolean
+  /** Route-declared opt-out from the in-process HTTP APM observer (e.g. `/api/apm/*` self-calls)
+   * while leaving OTel HTTP duration recording intact. */
+  skipApmTracking?: boolean
   /** Route-declared acknowledgement that its handler reads a body-supplied `tenantId` by some path
    * OTHER than the shared `withScopedPayload`/`parseScopedCommandInput` helpers (issue #7877) — the
    * convention (`packages/core/AGENTS.md`: "Always derive `tenantId` from the authenticated context,
@@ -189,6 +192,9 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
   }
   if (typeof source.skipModuleResourceUsageTracking === 'boolean') {
     normalized.skipModuleResourceUsageTracking = source.skipModuleResourceUsageTracking
+  }
+  if (typeof source.skipApmTracking === 'boolean') {
+    normalized.skipApmTracking = source.skipApmTracking
   }
   if (typeof source.honorsBodyTenantId === 'boolean') {
     normalized.honorsBodyTenantId = source.honorsBodyTenantId
@@ -558,8 +564,12 @@ async function dispatchRequest(
   paramsPromise: Promise<{ slug: string[] }>
 ): Promise<Response> {
   const startedAt = Date.now()
+  const startedPerfMs = performance.now()
   const routeContext: AdmittedRouteTelemetryContext = {
     routePath: null,
+    moduleId: null,
+    tenantId: null,
+    skipApm: false,
     admissionRejected: false,
     skipDuration: false,
     reported5xx: false,
@@ -620,7 +630,18 @@ async function dispatchRequest(
       const durationStatus = threw ? 500 : responseStatus
       if (durationRouteLabel !== null && durationStatus !== null) {
         try {
-          getTelemetryRuntime()?.recordHttpDuration(method, durationRouteLabel, durationStatus, startedAt)
+          recordTelemetryHttpDuration(
+            {
+              method,
+              route: durationRouteLabel,
+              moduleId: routeContext.moduleId ?? undefined,
+              status: durationStatus,
+              durationMs: Math.max(0, performance.now() - startedPerfMs),
+              wallStartEpochMs: startedAt,
+              tenantId: routeContext.tenantId,
+            },
+            { skipApmObserver: routeContext.skipApm },
+          )
         } catch (telemetryError) {
           // Do not call reportError here — recursing into a failing telemetry sink would compound the failure.
           logger.warn('Failed to record HTTP request duration telemetry', {
@@ -639,6 +660,9 @@ async function dispatchRequest(
 
 type AdmittedRouteTelemetryContext = {
   routePath: string | null
+  moduleId: string | null
+  tenantId: string | null
+  skipApm: boolean
   admissionRejected: boolean
   skipDuration: boolean
   reported5xx: boolean
@@ -686,6 +710,7 @@ async function routeAdmittedRequest(
     return response
   }
   routeContext.routePath = match.route.path
+  routeContext.moduleId = match.route.moduleId ?? null
   const loadedRouteModule = await match.route.load()
   const rawHandler = match.route.kind === 'legacy'
     ? (loadedRouteModule.default ?? loadedRouteModule[method] ?? loadedRouteModule.handler)
@@ -702,6 +727,8 @@ async function routeAdmittedRequest(
   }
   const handler = rawHandler as (req: NextRequest, ctx?: HandlerContext) => Promise<Response> | Response
   const routeMetadata = normalizeLoadedMetadata(loadedRouteModule.metadata, method, match.route.kind)
+  const methodMetadata = extractMethodMetadata(routeMetadata, method)
+  routeContext.skipApm = methodMetadata?.skipApmTracking === true
   if (typeof loadedRouteModule.beforeAuth === 'function') {
     const beforeAuth = loadedRouteModule.beforeAuth as ApiRouteBeforeAuth
     const response = await beforeAuth(req, { method, params: match.params })
@@ -713,7 +740,6 @@ async function routeAdmittedRequest(
       return response
     }
   }
-  const methodMetadata = extractMethodMetadata(routeMetadata, method)
   const skipPlatformAuth = methodMetadata?.requireAuth === false
     && methodMetadata.skipPlatformAuth === true
     && !methodMetadata.requireFeatures?.length
@@ -721,6 +747,7 @@ async function routeAdmittedRequest(
     ? { auth: null, status: 'missing' as const }
     : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
+  routeContext.tenantId = auth?.tenantId ?? null
   const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
   if (!sharedResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
     attachTrustedAuthContext(req, { auth, status: authResolution.status })
