@@ -283,7 +283,7 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
   })
   it('refuses a foreign shipping adjustment before creating a shipment', async () => {
     mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
-      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] : [],
+      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] : [],
     } }))
     render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
     await act(async () => {})
@@ -306,8 +306,9 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
     { amount: '1.001', currencyCode: 'PLN', succeeds: false },
   ])('validates explicit document-currency charge before mutations: %j', async ({ amount, currencyCode, succeeds }) => {
     mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
-      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] :
-      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2 }] : [],
+      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] :
+      url.includes('tax-rates') ? [{ id: 'tax-23', name: 'VAT', rate: '23', organizationId: 'org-1', tenantId: 'tenant-1' }] :
+      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }] : [],
     } }))
     jest.mocked(createCrud).mockResolvedValue({ ok: true, result: { id: 'shipment-id' } } as Awaited<ReturnType<typeof createCrud>>)
     render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
@@ -318,7 +319,7 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
       expect(screen.getByText('PLN')).toBeInTheDocument()
     }
     const values = { shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: true,
-      shippingChargeNet: { amount, currencyCode }, shippingChargeGross: { amount: '98.40', currencyCode: 'PLN' } }
+      shippingChargeTaxRateId: 'tax-23', shippingChargeNet: { amount, currencyCode }, shippingChargeGross: { amount: '98.40', currencyCode: 'PLN' } }
     await act(async () => {
       if (succeeds) await capturedShipmentSubmit?.(values)
       else await expect(capturedShipmentSubmit?.(values)).rejects.toThrow('Enter net and gross shipping charges')
@@ -330,15 +331,36 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
     expect(createCrud).toHaveBeenCalledTimes(2)
     expect(createCrud).toHaveBeenNthCalledWith(1, 'sales/shipments', expect.objectContaining({ orderId: 'order-1' }), expect.anything())
     expect(createCrud).toHaveBeenNthCalledWith(2, 'sales/order-adjustments', expect.objectContaining({
-      amountNet: '80', amountGross: '98.4', currencyCode: 'PLN',
-      metadata: expect.objectContaining({ shipmentId: 'shipment-id', calculation: 'manual_document_currency' }),
+      amountNet: '80', amountGross: '98.4', currencyCode: 'PLN', calculatorKey: 'shipping-provider:flat-rate',
+      metadata: expect.objectContaining({ shipmentId: 'shipment-id', calculation: 'manual_document_currency', manualOverride: true, taxRateId: 'tax-23', taxRate: 23 }),
     }), expect.anything())
+  })
+
+  it.each(['wrong-organization', 'denied', 'missing'] as const)('refuses manual shipping before writes when order precision is %s', async (failure) => {
+    mockApiCall.mockImplementation(async (url: string) => ({
+      ok: !(url.includes('currencies/currencies') && failure === 'denied'),
+      result: { items: url.includes('shipping-methods')
+        ? [{ id: 'usd-method', name: 'Ground', currencyCode: 'USD', baseRateNet: '10', baseRateGross: '10' }]
+        : url.includes('currencies/currencies') && failure !== 'missing'
+          ? [{ code: 'PLN', decimalPlaces: 4, tenantId: 'tenant-1', organizationId: 'other-org' }]
+          : [] },
+    }))
+    render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: true,
+        shippingChargeNet: { amount: '80', currencyCode: 'PLN' }, shippingChargeGross: { amount: '98.40', currencyCode: 'PLN' },
+      })).rejects.toThrow('Enter net and gross shipping charges')
+    })
+    expect(createCrud).not.toHaveBeenCalled()
   })
 
   it('keeps the native same-currency per-item shipping charge unchanged', async () => {
     mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
       url.includes('shipping-methods') ? [{ id: 'pln-method', name: 'Ground', currencyCode: 'PLN', baseRateNet: '9.90', baseRateGross: '9.90' }] :
-      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2 }] : [],
+      url.includes('tax-rates') ? [{ id: 'tax-23', name: 'VAT', rate: '23', organizationId: 'org-1', tenantId: 'tenant-1' }] :
+      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }] : [],
     } }))
     jest.mocked(createCrud).mockResolvedValue({ ok: true, result: { id: 'shipment-id' } } as Awaited<ReturnType<typeof createCrud>>)
     render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)

@@ -47,6 +47,7 @@ type ShippingMethodOption = {
   name: string
   code: string
   currencyCode: string | null
+  providerKey: string | null
   baseRateNet: string | null
   baseRateGross: string | null
   minPrice: string | null
@@ -599,6 +600,7 @@ export function ShipmentDialog({
         name,
         code: code ?? id,
         currencyCode: typeof (item as any).currencyCode === 'string' ? (item as any).currencyCode : null,
+        providerKey: typeof item.providerKey === 'string' ? item.providerKey : null,
         baseRateNet,
         baseRateGross,
         minPrice,
@@ -1069,7 +1071,7 @@ export function ShipmentDialog({
         )
       }
       const selectedMethod = shippingMethods.find((entry) => entry.id === shippingMethodId)
-      let manualCharge: { net: Money; gross: Money } | null = null
+      let manualCharge: { net: Money; gross: Money; taxMetadata: Record<string, unknown> } | null = null
       if (mode === 'create' && values.addShippingAdjustment && selectedMethod?.currencyCode &&
         selectedMethod.currencyCode.trim().toUpperCase() !== currencyCode?.trim().toUpperCase()) {
         const message = t('sales.documents.shipments.manualChargeRequired', 'Enter net and gross shipping charges in the document currency. The carrier quote is not converted automatically.')
@@ -1085,16 +1087,35 @@ export function ShipmentDialog({
           throw createCrudFormError(message, { shippingChargeNet: message, shippingChargeGross: message })
         }
         try {
-          const decimalPlaces = await loadCurrencyDecimalPlaces(code)
-          const precisionService = { getDecimalPlaces: async () => decimalPlaces }
-          const container = { resolve: <T,>() => precisionService as T }
           const scope = { tenantId, organizationId }
+          const decimalPlaces = await loadCurrencyDecimalPlaces(code, scope)
+          const precisionService = {
+            getDecimalPlaces: async (lookup: { code: string; tenantId: string; organizationId?: string | null }) =>
+              lookup.code === code && lookup.tenantId === tenantId && lookup.organizationId === organizationId ? decimalPlaces : null,
+          }
+          const container = { resolve: <T,>() => precisionService as T }
           const net = await resolveMoney(container, scope, netInput.data)
           const gross = await resolveMoney(container, scope, grossInput.data)
           if (isNegativeMoney(net) || isNegativeMoney(gross) || !fitsCurrencyPrecision(net) || !fitsCurrencyPrecision(gross)) {
             throw createCrudFormError(message)
           }
-          manualCharge = { net, gross }
+          const taxMetadata: Record<string, unknown> = {}
+          const taxRateId = typeof values.shippingChargeTaxRateId === 'string' ? values.shippingChargeTaxRateId : ''
+          if (taxRateId) {
+            const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
+              `/api/sales/tax-rates?id=${encodeURIComponent(taxRateId)}&pageSize=1`,
+            )
+            const selectedTax = response.ok ? response.result?.items?.find((item) => item.id === taxRateId) : null
+            const rate = selectedTax && (typeof selectedTax.rate === 'string' || typeof selectedTax.rate === 'number') ? Number(selectedTax.rate) : NaN
+            if (!selectedTax || selectedTax.organizationId !== organizationId || selectedTax.tenantId !== tenantId || !Number.isFinite(rate)) {
+              throw createCrudFormError(message)
+            }
+            taxMetadata.taxRateId = taxRateId
+            taxMetadata.taxRate = rate
+          } else if (compareDecimals(net.amount, gross.amount) !== 0) {
+            throw createCrudFormError(message)
+          }
+          manualCharge = { net, gross, taxMetadata }
         } catch {
           throw createCrudFormError(message, { shippingChargeNet: message, shippingChargeGross: message })
         }
@@ -1219,6 +1240,7 @@ export function ShipmentDialog({
                   tenantId: tenantId ?? undefined,
                   scope: 'order',
                   kind: 'shipping',
+                  calculatorKey: manualCharge && method?.providerKey ? `shipping-provider:${method.providerKey}` : undefined,
                   label:
                     method?.name ??
                     t('sales.documents.shipments.shippingAdjustmentLabel', 'Shipping cost'),
@@ -1227,8 +1249,10 @@ export function ShipmentDialog({
                   amountNet: amountNet ?? undefined,
                   currencyCode: currency ?? undefined,
                   metadata: {
+                    ...manualCharge?.taxMetadata,
                     shipmentId,
                     shippingMethodId,
+                    ...(manualCharge && method?.providerKey ? { manualOverride: true } : {}),
                     calculation: manualCharge ? 'manual_document_currency' : 'per_item_base_rate',
                     quantity: totalQuantity,
                   },
@@ -1658,6 +1682,28 @@ export function ShipmentDialog({
           </div>
         },
       })),
+      {
+        id: 'shippingChargeTaxRateId',
+        label: t('sales.documents.adjustments.taxRate', 'Tax class'),
+        type: 'custom',
+        component: ({ value, setValue, values }) => {
+          const method = shippingMethods.find((entry) => entry.id === values?.shippingMethodId)
+          const code = currencyCode?.trim().toUpperCase()
+          if (mode !== 'create' || !values?.addShippingAdjustment || !code || !method?.currencyCode || method.currencyCode.trim().toUpperCase() === code) return null
+          return <LookupSelect
+            value={typeof value === 'string' ? value : null}
+            onChange={(next) => setValue(next ?? '')}
+            placeholder={t('sales.documents.adjustments.taxRate.placeholder', 'No tax class selected')}
+            minQuery={0}
+            fetchItems={async (query) => {
+              const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(`/api/sales/tax-rates?pageSize=100&search=${encodeURIComponent(query ?? '')}`)
+              return (response.ok ? response.result?.items ?? [] : [])
+                .filter((item) => typeof item.id === 'string' && typeof item.name === 'string' && item.tenantId === tenantId && item.organizationId === organizationId)
+                .map((item) => ({ id: String(item.id), title: String(item.name) }))
+            }}
+          />
+        },
+      },
       itemsField,
       {
         id: 'postComment',
@@ -1729,7 +1775,7 @@ export function ShipmentDialog({
         {
           id: 'items',
           column: 1,
-          fields: ['items', 'addShippingAdjustment', 'shippingChargeNet', 'shippingChargeGross', 'postComment'],
+          fields: ['items', 'addShippingAdjustment', 'shippingChargeNet', 'shippingChargeGross', 'shippingChargeTaxRateId', 'postComment'],
         },
         {
           id: 'shipmentCustomFields',

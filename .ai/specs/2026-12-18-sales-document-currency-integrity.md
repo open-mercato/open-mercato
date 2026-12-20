@@ -28,3 +28,13 @@ Dialog tests exercise actual submit handlers: a foreign service price sends no l
 ## Changelog
 
 - 2026-12-19: Route computed return create/undo/redo and explicit display recalculation through the document currency guard before persisting totals. Preserve external source-owned totals behavior. Regression coverage includes computed foreign-line refusal, replay refusal and unchanged external headers. Manual shipping tax, provider override, scoped precision and live integration findings remain pending; no money QA approval is claimed.
+
+## Current-head correction and acceptance gates
+
+Current875 follow-up sorts the five Sales locale dictionaries without changing keys/values. Service fixtures reject foreign currency without mutation; ETH precision uses a coherent ETH document and line. EUDR prefill explicitly creates an EUR order for its EUR line.
+
+Manual shipping now uses the existing explicit tax-class metadata (`taxRateId`, `taxRate`) to account for the entered net/gross difference. No rate is inferred from amounts. Provider-backed manual charges use the existing `shipping-provider:<key>` calculator key and `manualOverride` so the native provider quote is not regenerated into the document total. Precision responses must match the order tenant and organization; denied, missing, or wrong-organization precision rejects before shipment creation. The current currency GET cannot select a different organization from ordinary auth context; positive cross-organization reads remain a contract blocker requiring the endpoint owner's supported scope mechanism.
+
+The header regression supplies unchanged document currency to trigger the actual interleaved recalculation read, and separately checks that a populated USD-to-EUR update rolls back comment, currency, totals and updatedAt. Supporting that populated currency transition while retaining USD amounts would require an explicit graph repricing policy absent from the current contract. Empty-document currency updates remain supported.
+
+TC-SALES-13082-currency-shipping authors self-contained organization, actor, currency, method, tax and order fixtures. It requires invalid/manual missing/negative/overprecision input to create no shipment or adjustment, valid PLN80/98.40 to create exactly one of each with PLN18.40 additional tax and PLN221.40 grand gross, and unchanged native USD quote. Authoring does not prove execution: focused runtime, integration selectors/API persistence and independent corrected-head review remain pending serial ROOT admission. Ancestor172 tests are not current-head acceptance.
