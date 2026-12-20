@@ -1,0 +1,169 @@
+import { randomUUID } from 'node:crypto'
+import { expect, request as playwrightRequest, test, type APIRequestContext } from '@playwright/test'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
+import { createCustomerUserFixture, deleteCustomerUserFixture, portalLogin } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { startIsolatedAppInstance, type IsolatedAppInstance } from '@open-mercato/core/helpers/integration/appInstance'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+
+export const integrationMeta = { requiredModules: ['auth', 'customer_accounts'] }
+
+const creation = { algorithm: 'argon2id' as const, version: 19 as const, memoryCost: 19456, timeCost: 2, parallelism: 1, saltLength: 16, outputLength: 32 }
+const audit = { ...creation, memoryCost: 2048, timeCost: 3 }
+const profiles = [
+  { name: 'bcrypt10', algorithm: 'bcrypt' as const, cost: 10 },
+  { name: 'creation', ...creation },
+  { name: 'above-work', ...audit, timeCost: 4 },
+  { name: 'lanes', ...audit, timeCost: 1, parallelism: 2 },
+  { name: 'version16', ...audit, version: 16 as const, timeCost: 1 },
+  { name: 'tiny-gap', ...audit, memoryCost: 6140, timeCost: 1 },
+  { name: 'alignment', ...audit, memoryCost: 1028 },
+  { name: 'equal-work', ...audit, memoryCost: 3072, timeCost: 2 },
+  { name: 'salt-output', ...audit, saltLength: 8, outputLength: 64 },
+  { name: 'padding-control', ...audit, memoryCost: 1024 },
+]
+
+type Actor = { id: string; email: string; password: string; kind: 'staff' | 'portal'; originalHash: string }
+
+test.describe('TC-AUTH-11489: existing credentials in an opted-in serving process', () => {
+  const actors = new Map<string, Actor>()
+  let adminToken: string | null = null
+  let roleId: string | null = null
+  let tenantId = ''
+  let organizationId = ''
+  let instance: IsolatedAppInstance | undefined
+  let serving: APIRequestContext | undefined
+
+  async function storedHash(actor: Actor): Promise<string> {
+    return withClient(async (client) => {
+      const table = actor.kind === 'staff' ? 'users' : 'customer_users'
+      const result = await client.query<{ password_hash: string }>(
+        `select password_hash from ${table} where id = $1 and tenant_id = $2 and organization_id = $3 and deleted_at is null`,
+        [actor.id, tenantId, organizationId],
+      )
+      expect(result.rows).toHaveLength(1)
+      return result.rows[0].password_hash
+    })
+  }
+
+  test.beforeAll(async ({ request }) => {
+    expect(process.env.OM_INTEGRATION_TEST, 'requires the owned ephemeral integration runner').toBe('true')
+    expect(process.env.DATABASE_URL, 'runner must supply its DB explicitly; never fall back to a developer .env').toBeTruthy()
+    const native = await import('@node-rs/argon2')
+    const bcrypt = await import('bcryptjs')
+    adminToken = await getAuthToken(request)
+    const scope = getTokenContext(adminToken)
+    tenantId = scope.tenantId
+    organizationId = scope.organizationId
+    expect(tenantId).toBeTruthy()
+    expect(organizationId).toBeTruthy()
+    roleId = await createRoleFixture(request, adminToken, { name: `qa-schedule-${randomUUID()}` })
+
+    for (const profile of profiles) {
+      for (const kind of ['staff', 'portal'] as const) {
+        const stamp = randomUUID()
+        const password = `Schedule1!${stamp}`
+        const email = `qa-schedule-${stamp}@test.local`
+        const id = kind === 'staff'
+          ? await createUserFixture(request, adminToken, { email, password, organizationId, roles: [roleId] })
+          : (await createCustomerUserFixture(request, adminToken, { email, password })).id
+        const actor: Actor = { id, email, password, kind, originalHash: '' }
+        actors.set(`${kind}:${profile.name}`, actor)
+        actor.originalHash = profile.algorithm === 'bcrypt'
+          ? await bcrypt.hash(password, profile.cost)
+          : await native.hash(password, {
+            memoryCost: profile.memoryCost, timeCost: profile.timeCost, parallelism: profile.parallelism,
+            algorithm: 2, version: profile.version === 16 ? 0 : 1,
+            salt: Buffer.alloc(profile.saltLength, 7), outputLen: profile.outputLength,
+          })
+        await withClient(async (client) => {
+          const table = kind === 'staff' ? 'users' : 'customer_users'
+          const result = await client.query(
+            `update ${table} set password_hash = $1, updated_at = now() where id = $2 and tenant_id = $3 and organization_id = $4 and deleted_at is null`,
+            [actor.originalHash, id, tenantId, organizationId],
+          )
+          expect(result.rowCount).toBe(1)
+        })
+        expect(await storedHash(actor)).toBe(actor.originalHash)
+      }
+    }
+
+    const argonProfiles = profiles.filter((profile) => profile.algorithm === 'argon2id')
+    const schedule = {
+      profiles: profiles.map(({ name: _name, ...profile }) => profile),
+      budgets: {
+        maxProfileCount: profiles.length, maxMemoryKiB: creation.memoryCost,
+        maxWorkKiBPasses: 3 * argonProfiles.reduce((sum, profile) => sum + profile.memoryCost * profile.timeCost, 0),
+        maxBcryptWork: 3 * 2 ** 10, maxSaltLength: 16, maxOutputLength: 64,
+        maxConcurrentMemoryKiB: creation.memoryCost, maxConcurrency: 1, maxQueue: 2,
+      },
+    }
+    instance = await startIsolatedAppInstance({ env: {
+      OM_PASSWORD_HASH: 'argon2id', OM_PASSWORD_ARGON2_MEMORY_KIB: String(creation.memoryCost),
+      OM_PASSWORD_ARGON2_TIME_COST: String(creation.timeCost), OM_PASSWORD_ARGON2_PARALLELISM: String(creation.parallelism),
+      OM_PASSWORD_VERIFY_SCHEDULE: JSON.stringify(schedule),
+    } })
+    serving = await playwrightRequest.newContext({ baseURL: instance.baseUrl })
+  })
+
+  test.afterAll(async ({ request }) => {
+    try {
+      await serving?.dispose()
+    } finally {
+      try {
+        await instance?.stop()
+      } finally {
+        for (const actor of actors.values()) {
+          if (actor.kind === 'staff') await deleteUserIfExists(request, adminToken, actor.id)
+          else await deleteCustomerUserFixture(request, adminToken, actor.id)
+        }
+        await deleteRoleIfExists(request, adminToken, roleId)
+      }
+    }
+  })
+
+  for (const profile of profiles) {
+    for (const kind of ['staff', 'portal'] as const) {
+      test(`${kind} ${profile.name}: wrong password preserves hash, first and repeated correct login establish sessions`, async () => {
+        const actor = actors.get(`${kind}:${profile.name}`)
+        if (!actor || !serving) throw new Error('[internal] serving schedule fixture did not initialize')
+        const wrong = kind === 'staff'
+          ? await serving.post('/api/auth/login', { form: { email: actor.email, password: 'Wrong1!Password', tenantId } })
+          : await serving.post('/api/customer_accounts/login', { data: { email: actor.email, password: 'Wrong1!Password', tenantId } })
+        expect(wrong.status()).toBe(401)
+        expect(wrong.headers()['set-cookie'] ?? '').not.toMatch(/(?:auth_token|session_token)=[^;]/)
+        expect(await storedHash(actor)).toBe(actor.originalHash)
+
+        for (const attempt of ['first', 'repeat']) {
+          if (kind === 'staff') {
+            const response = await serving.post('/api/auth/login', { form: { email: actor.email, password: actor.password, tenantId, remember: '1' } })
+            expect(response.status(), `${attempt} correct login`).toBe(200)
+            const body = await readJsonSafe<{ ok?: boolean; token?: string; refreshToken?: string }>(response)
+            expect(body?.ok).toBe(true)
+            expect(body?.token).toBeTruthy()
+            expect(body?.refreshToken).toBeTruthy()
+            const authenticated = await serving.get('/api/auth/profile', { headers: { Authorization: `Bearer ${body!.token}` } })
+            expect(authenticated.status()).toBe(200)
+            const identity = await readJsonSafe<{ email?: string }>(authenticated)
+            expect(identity?.email).toBe(actor.email)
+            const refresh = await serving.post('/api/auth/session/refresh', { data: { refreshToken: body!.refreshToken } })
+            expect(refresh.status()).toBe(200)
+            const refreshed = await readJsonSafe<{ accessToken?: string }>(refresh)
+            expect(refreshed?.accessToken).toBeTruthy()
+          } else {
+            const session = await portalLogin(serving, { email: actor.email, password: actor.password, tenantId })
+            const authenticated = await serving.get('/api/customer_accounts/portal/sessions', { headers: { Cookie: session.cookieHeader } })
+            expect(authenticated.status()).toBe(200)
+            const refresh = await serving.post('/api/customer_accounts/portal/sessions-refresh', { headers: { Cookie: session.cookieHeader } })
+            expect(refresh.status()).toBe(200)
+          }
+        }
+        const upgraded = await storedHash(actor)
+        expect(upgraded).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/)
+        if (profile.name !== 'creation') expect(upgraded).not.toBe(actor.originalHash)
+        else expect(upgraded).toBe(actor.originalHash)
+      })
+    }
+  }
+})
