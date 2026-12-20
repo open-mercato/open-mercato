@@ -446,10 +446,8 @@ export async function validateOpenMercatoCallActions(
     const apiKeyId = typeof config.apiKeyId === 'string' ? config.apiKeyId : ''
     const params = { index: index + 1 }
 
-<<<<<<< HEAD
-=======
-    let endpointUnavailable = isExcludedOpenMercatoEndpoint(endpoint)
-    if (!endpointUnavailable && !options.grantCeilingOnly) {
+    let endpointUnavailable = false
+    if (!options.grantCeilingOnly) {
       if (endpointOptions) {
         endpointUnavailable = !findOpenMercatoEndpointOption(endpoint, method, endpointOptions)
       } else {
@@ -470,7 +468,6 @@ export async function validateOpenMercatoCallActions(
       ))
     }
 
->>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
     if (options.grantCeilingOnly) {
       const storedApiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)
       if (storedApiKey && options.grant && readApiKeyRoleIds(storedApiKey).length > 0 && !await canActorUseOpenMercatoApiKeyProfile({
@@ -488,15 +485,6 @@ export async function validateOpenMercatoCallActions(
         ))
       }
       continue
-    }
-
-    availableEndpointOptions ??= await getCurrentOpenMercatoEndpointOptions()
-    if (!findOpenMercatoEndpointOption(endpoint, method, availableEndpointOptions)) {
-      errors.push(translate(
-        'business_rules.errors.openMercatoCall.endpointUnavailable',
-        'Action {{index}}: selected OpenMercato endpoint is not available',
-        params,
-      ))
     }
 
     const apiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)

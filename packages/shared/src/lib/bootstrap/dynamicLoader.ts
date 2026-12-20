@@ -91,11 +91,7 @@ import { createRequire, isBuiltin } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
 let activeBootstrapLoads = 0
-<<<<<<< HEAD
-=======
-const sharedBootstrapBuilds = new Map<string, Promise<Set<string> | null>>()
 const apiRoutesBuilds = new Map<string, Promise<Record<string, unknown>>>()
->>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
 let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
@@ -117,13 +113,9 @@ async function withEsbuildLifecycle<T>(load: () => Promise<T>): Promise<T> {
     return await load()
   } finally {
     activeBootstrapLoads -= 1
-<<<<<<< HEAD
-=======
     if (activeBootstrapLoads === 0) {
-      sharedBootstrapBuilds.clear()
       apiRoutesBuilds.clear()
     }
->>>>>>> 3b4e352c40 (fix(business_rules): register API route manifests in standalone workers (#7361) (#13381))
     if (activeBootstrapLoads === 0 && esbuildRuntime) {
       // esbuild keeps a helper process alive after build(). Bootstrap compilation
       // is a bounded phase, so release it once every concurrent loader is done.
