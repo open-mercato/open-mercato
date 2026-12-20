@@ -4256,6 +4256,40 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "relationship_health": {
+          "name": "relationship_health",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "relationship_health_hash": {
+          "name": "relationship_health_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "renewal_quarter": {
           "name": "renewal_quarter",
           "type": "text",
@@ -4418,6 +4452,18 @@
           "composite": true,
           "constraint": false,
           "keyName": "customer_entities_primary_email_hash_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "tenant_id",
+            "organization_id",
+            "relationship_health_hash"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "customer_entities_relationship_health_hash_idx",
           "primary": false,
           "unique": false
         },

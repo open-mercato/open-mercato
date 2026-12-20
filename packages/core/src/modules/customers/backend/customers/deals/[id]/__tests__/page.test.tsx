@@ -6,7 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import DealDetailPage from '../page'
 import { metadata } from '../page.meta'
 import { DEFAULT_DEAL_STATUS_VOCABULARY } from '../../../../../lib/dealStatus'
@@ -435,6 +435,7 @@ function createDealPayload(closureOutcome: 'won' | 'lost' | null = null) {
 
 function undoInteractionOperation(id: string) {
   act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
     pushOperation({
       id,
       undoToken: `token-${id}`,

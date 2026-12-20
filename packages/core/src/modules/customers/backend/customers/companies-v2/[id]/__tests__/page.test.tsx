@@ -6,7 +6,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import CompanyDetailV2Page from '../page'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const mockBuildCompanyEditPayload = jest.fn()
@@ -290,6 +290,7 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 
 function undoInteractionOperation(id: string) {
   act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
     pushOperation({
       id,
       undoToken: `token-${id}`,

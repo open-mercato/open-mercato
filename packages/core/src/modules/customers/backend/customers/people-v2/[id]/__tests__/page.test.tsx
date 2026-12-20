@@ -7,7 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { SectionAction } from '../../../../../components/detail/types'
 import PersonDetailV2Page from '../page'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
@@ -207,6 +207,7 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 
 function undoInteractionOperation(id: string) {
   act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
     pushOperation({
       id,
       undoToken: `token-${id}`,

@@ -13,6 +13,7 @@ import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core
 import { Cart, CartLine } from '../data/entities'
 import type { CartTaxMode } from '../data/entities'
 import { absDecimal, decimalToString, parseDecimal, resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { computeGoodsGrossExact, resolveCartRequiresApproval } from './approvalGate'
 import { resolvedPriceString, samePrice } from './exactPricing'
 import { applyUnitPriceOverrideSnapshot, pickOverrideTaxRate, readUnitPriceOverride, unitPriceOverrideTotalsInput } from './unitPriceOverride'
 
@@ -314,7 +315,6 @@ export function buildCartLineRepricePhases(
   const scope: CartRepriceScope = { tenantId: cart.tenantId, organizationId: cart.organizationId }
   const buyerPricingService = container.resolve<CatalogBuyerPricingService>('catalogBuyerPricingService')
   const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
-  const pricingContext = buildPricingContext(cart)
   const amountDecimalPlaces = resolveAmountDecimalPlaces(currencyDecimalPlaces)
 
   // Step 7.1 — §4.2/§6a.2: a flagged line is excluded from re-pricing (same reasoning as the
@@ -341,6 +341,10 @@ export function buildCartLineRepricePhases(
     // actually runs, which is after `buildCartLineRepricePhases` itself was already called
     // (phases are all constructed up front, before `withAtomicFlush` executes any of them).
     if (line.flagState != null) return
+    // Built at execution time (after `applyTriggerFieldsPhase` runs inside the
+    // transaction) so currency/customer/group/priceKind drift is reflected in
+    // the very first re-price rather than fetching rows for the stale context.
+    const pricingContext = buildPricingContext(cart)
     const rows = await fetchLinePriceRows(em, scope, pricingContext, line.productId, line.variantId ?? null)
     const quantity = Number(line.quantity)
     const resolved = await buyerPricingService.resolveLinePrice(
@@ -428,6 +432,10 @@ export function toCartTotalsLineSnapshot(
  * `lines` is filtered to `flagState == null` here (not by the caller) so this is the one
  * place that ever has to remember a flagged line is excluded from totals (§4.2/§6a.2) —
  * mirrors `buildCartLineRepricePhases`'s own defensive filter above.
+ *
+ * It also recomputes `requiresApproval` from fresh terms (§9a.2). Pass the caller's
+ * transactional `em`: every caller holds `cart:lines:<id>`, and the terms must be read on that
+ * connection (#8414).
  */
 export function buildRecomputeCartTotalsPhase(
   container: { resolve: <T = unknown>(name: string) => T },
@@ -437,6 +445,7 @@ export function buildRecomputeCartTotalsPhase(
   changes: CartPriceChange[],
   adjustments: SalesAdjustmentDraft[] = [],
   currencyDecimalPlaces: number | null = null,
+  em?: EntityManager,
 ): () => Promise<void> {
   return async () => {
     const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
@@ -454,6 +463,7 @@ export function buildRecomputeCartTotalsPhase(
       },
     })
     cart.totals = result.totals as unknown as Record<string, unknown>
+    cart.requiresApproval = await resolveCartRequiresApproval(container, cart, computeGoodsGrossExact(cart.totals), { em })
     cart.totalsComputedAt = now
     if (changes.length > 0) cart.lastPriceChangeAt = now
   }

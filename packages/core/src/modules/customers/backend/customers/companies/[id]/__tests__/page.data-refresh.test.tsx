@@ -10,8 +10,10 @@ import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
+import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import CompanyDetailPage from '../page'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const reportErrorMock = jest.fn()
@@ -73,7 +75,17 @@ jest.mock('@open-mercato/ui/backend/detail', () => ({
   NotesSection: () => null,
   RecordNotFoundState: ({ label }: { label: string }) => <div data-testid="record-not-found">{label}</div>,
   ErrorMessage: ({ label }: { label: string }) => <div data-testid="error-message">{label}</div>,
-  DetailFieldsSection: () => null,
+  DetailFieldsSection: ({ fields }: { fields: Array<{ key: string; render?: () => React.ReactNode }> }) => (
+    <div>
+      {fields.filter((field) => field.key === 'relationshipHealth').map((field) => <div key={field.key}>{field.render?.()}</div>)}
+    </div>
+  ),
+}))
+
+jest.mock('../../../../../components/detail/RelationshipHealthLegacyAlert', () => ({
+  RelationshipHealthLegacyAlert: ({ onChange }: { onChange: (next: string | null) => void }) => (
+    <button type="button" data-testid="apply-legacy-health" onClick={() => onChange('healthy')}>apply</button>
+  ),
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
@@ -186,6 +198,7 @@ function deferred<Value>() {
 
 function undoInteractionOperation(id: string) {
   act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
     pushOperation({
       id,
       undoToken: `token-${id}`,
@@ -317,6 +330,19 @@ describe('CustomerCompanyDetailPage — refresh after activity changes (#7205)',
     } else {
       expect(reportErrorMock).not.toHaveBeenCalled()
     }
+  })
+
+  it('reports and flashes an unexpected failure while applying the legacy health without sending the value', async () => {
+    const failure = Object.assign(new Error('Server exploded'), { status: 500 })
+    jest.mocked(apiCallOrThrow).mockRejectedValueOnce(failure)
+    readApiResultOrThrowMock.mockResolvedValue(overview('Call A'))
+    renderWithProviders(<CompanyDetailPage params={{ id: companyId }} />)
+    fireEvent.click(await screen.findByTestId('apply-legacy-health'))
+    await waitFor(() => {
+      expect(reportErrorMock).toHaveBeenCalledWith(failure, { module: 'customers', code: 'customers.company_legacy_health_update_failed' })
+    })
+    expect(JSON.stringify(reportErrorMock.mock.calls)).not.toContain('healthy')
+    expect(flash).toHaveBeenCalledWith('Server exploded', 'error')
   })
 
   describe('interaction undo', () => {

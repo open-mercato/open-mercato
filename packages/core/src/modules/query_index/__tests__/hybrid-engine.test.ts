@@ -3,7 +3,7 @@ import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryption
 import { expressionBuilder, type OperationNode } from 'kysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
-import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
+import { queryExportContinuation, registerExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
@@ -498,6 +498,28 @@ describe('HybridQueryEngine', () => {
     await engine.query('example:todo', { fields: ['id', 'cf:priority'], includeCustomFields: true, organizationId: 'org1', tenantId: 't1' })
     expect(fallback.query).toHaveBeenCalled()
     expect(emitEvent).not.toHaveBeenCalled()
+  })
+
+  test('retains the batched keyset reader on page one when the index is missing', async () => {
+    const db = createFakeKysely({ baseTable: 'todos', hasIndexAny: false, baseCount: 5, indexCount: 0 })
+    const fallback = { query: jest.fn() }
+    const readPage = jest.fn(async () => ({ items: [] }))
+    registerExportContinuation(fallback, fallback.query, readPage)
+    const engine = new HybridQueryEngine(buildEm(db), fallback)
+    const readIds = jest.fn(async () => [])
+    const options = {
+      fields: ['id'],
+      filters: { 'cf:priority': { $eq: 'high' } },
+      organizationId: 'org1',
+      tenantId: 't1',
+      page: { page: 1, pageSize: 50 },
+      decryptEncryptedFields: false,
+    }
+
+    await expect(queryExportContinuation(engine, 'example:todo', options, { allowPageOne: true, readIds }))
+      .resolves.toEqual({ items: [] })
+    expect(readPage).toHaveBeenCalledWith('example:todo', options, readIds)
+    expect(fallback.query).not.toHaveBeenCalled()
   })
 
   test('falls back when a cf sort is the only custom-field signal and no index rows exist', async () => {
@@ -2303,19 +2325,23 @@ describe('doc-field null equality (issue #4841)', () => {
   const runCfFilters = async (
     filters: Record<string, unknown>,
     authorizedCustomFields?: Readonly<Record<string, readonly string[]>>,
+    fixture: { fields?: string[]; nativeColumns?: string[] } = {},
   ) => {
     const db = createFakeKysely({
       baseTable: 'todos',
       hasIndexAny: true,
       baseCount: 5,
       indexCount: 5,
+      ...(fixture.nativeColumns && {
+        columns: fixture.nativeColumns.map((column_name) => ({ table_name: 'todos', column_name })),
+      }),
     })
     const em = buildEm(db)
     const fallback = { query: jest.fn() }
     const engine = new HybridQueryEngine(em, fallback as any, () => null)
 
     await engine.query('example:todo', {
-      fields: ['id', 'cf:priority'],
+      fields: fixture.fields ?? ['id', 'cf:priority'],
       includeCustomFields: true,
       organizationId: 'org1',
       tenantId: 't1',
@@ -2362,6 +2388,23 @@ describe('doc-field null equality (issue #4841)', () => {
     expect(combined).toContain('"value":"cf:priority"')
     expect(combined).toContain('"value":"standard"')
     expect(combined).not.toContain('"value":"priority"')
+  })
+
+  test('a custom field named like a native column never reads the native document key', async () => {
+    const predicates = await runCfFilters(
+      { 'cf:priority': 'standard', 'cf:severity': 'high' },
+      undefined,
+      {
+        fields: ['id', 'cf:priority', 'cf:severity'],
+        nativeColumns: ['id', 'tenant_id', 'organization_id', 'deleted_at', 'priority'],
+      },
+    )
+    const combined = predicates.join('\n')
+
+    expect(combined).toContain('"value":"cf:priority"')
+    expect(combined).not.toContain('"value":"priority"')
+    expect(combined).toContain('"value":"cf:severity"')
+    expect(combined).toContain('"value":"severity"')
   })
 
   test('a set custom field is matched with is not null rather than <> null', async () => {

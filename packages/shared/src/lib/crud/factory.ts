@@ -100,7 +100,7 @@ import type { EnricherContext } from './response-enricher'
 import type { ApiInterceptorMethod, InterceptorRequest, InterceptorResponse } from './api-interceptor'
 import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor-runner'
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
-import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
+import { mergeIdFilter, parseIdsParam, isIdsParamProvided, isUuid } from './ids'
 import { buildQueryParams } from './query-params'
 import { isAddressCustomFieldHost } from '../../modules/entities/address-field-hosts'
 import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
@@ -1057,10 +1057,6 @@ function cloneInterceptorQuery(value: Record<string, unknown>): Record<string, u
     // detects an in-place rewrite of them.
     return value
   }
-}
-
-function isUuid(v: any): v is string {
-  return typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v)
 }
 
 type AccessLogServiceLike = {

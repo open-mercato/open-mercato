@@ -31,6 +31,11 @@ import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, m
 import { PROFILE_PRESENCE_ALIAS, scopeCompanyProfileFilters } from '../../lib/companyProfileFilters'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
+  applyRelationshipHealthFilters,
+  relationshipHealthFilterDescription,
+  relationshipHealthQuerySchema,
+} from '../../lib/relationshipHealthFilter'
+import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
   defaultOkResponseSchema,
@@ -75,6 +80,7 @@ const listSchema = z
     sortDir: z.enum(['asc', 'desc']).optional(),
     status: z.string().optional(),
     lifecycleStage: z.string().optional(),
+    relationshipHealth: relationshipHealthQuerySchema,
     source: z.string().optional(),
     hasEmail: z.string().optional(),
     hasPhone: z.string().optional(),
@@ -155,6 +161,7 @@ const companyListFields = [
   'status',
   'is_active',
   'lifecycle_stage',
+  'relationship_health',
   'source',
   'next_interaction_at',
   'next_interaction_name',
@@ -412,6 +419,7 @@ const crud = makeCrudRoute({
           logger.warn('custom field filter resolution failed; falling back to base filters', { component: 'companies.list', err })
         }
       }
+      await applyRelationshipHealthFilters(filters, advancedFilterTree, query.relationshipHealth)
       if (!ctx) return filters
       const merged = mergeAdvancedFilterTree(filters, advancedFilterTree)
       return query.parentCompanyId || advancedFilterTree
@@ -558,7 +566,7 @@ const crud = makeCrudRoute({
 
       payload.items = items.map((item) => {
         if (!item || typeof item !== 'object') return item
-        const record = item as Record<string, unknown>
+        const { relationship_health_hash: _hash, relationshipHealthHash: _entityHash, ...record } = item as Record<string, unknown>
         const id = typeof record.id === 'string' ? record.id : ''
         return {
           ...record,
@@ -593,6 +601,7 @@ const companyListItemSchema = z.object({
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
   lifecycle_stage: z.string().nullable().optional(),
+  relationship_health: z.string().nullable().optional(),
   source: z.string().nullable().optional(),
   next_interaction_at: z.string().nullable().optional(),
   next_interaction_name: z.string().nullable().optional(),
@@ -618,7 +627,7 @@ const companyCreateResponseSchema = z.object({
 export const openApi = withListGetErrors(createCustomersCrudOpenApi({
   resourceName: 'Company',
   pluralName: 'Companies',
-  description: 'Returns a paginated collection of companies in the authorized organization scope. Advanced filters on relationship_type accept has_any_of, has_all_of and has_none_of with 1–32 normalized tokens, or is_empty without a value. Other operators and filters that resolve to more than 20,000 company IDs return 400.',
+  description: `Returns a paginated collection of companies in the authorized organization scope. Advanced filters on relationship_type accept has_any_of, has_all_of and has_none_of with 1–32 normalized tokens, or is_empty without a value. Other operators and filters that resolve to more than 20,000 company IDs return 400. ${relationshipHealthFilterDescription}`,
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(companyListItemSchema),
   create: {

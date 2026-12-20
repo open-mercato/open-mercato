@@ -736,3 +736,54 @@ describe('WmsReservationService descendant-org release (M1)', () => {
     expect(reservation.status).toBe('active')
   })
 })
+
+describe('WmsReservationService.listActiveReservationsBySourceType', () => {
+  beforeEach(() => {
+    findWithDecryption.mockReset()
+  })
+
+  it('reads one tenant-wide page of active rows of the source type created before the cutoff, by id', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    const createdBefore = new Date('2026-12-19T10:00:00.000Z')
+    const rows = [makeReservation({ id: RESERVATION_ID, sourceType: 'checkout' })]
+    findWithDecryption.mockResolvedValueOnce(rows)
+
+    const result = await service.listActiveReservationsBySourceType(em as never, {
+      tenantId: TENANT,
+      sourceType: 'checkout',
+      createdBefore,
+      limit: 50,
+    })
+
+    expect(result).toBe(rows)
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
+      InventoryReservation,
+      { tenantId: TENANT, sourceType: 'checkout', status: 'active', createdAt: { $lt: createdBefore }, deletedAt: null },
+      { orderBy: { id: 'asc' }, limit: 50 },
+      { tenantId: TENANT },
+    )
+    const where = findWithDecryption.mock.calls[0][2] as Record<string, unknown>
+    expect(where).not.toHaveProperty('organizationId')
+    expect(where).not.toHaveProperty('id')
+  })
+
+  it('continues after the cursor id', async () => {
+    const service = new WmsReservationService()
+    const em = createEm()
+    findWithDecryption.mockResolvedValueOnce([])
+
+    await service.listActiveReservationsBySourceType(em as never, {
+      tenantId: TENANT,
+      sourceType: 'checkout',
+      createdBefore: new Date(),
+      cursor: RESERVATION_ID,
+      limit: 200,
+    })
+
+    const [, , where, options] = findWithDecryption.mock.calls[0] as [unknown, unknown, Record<string, unknown>, Record<string, unknown>]
+    expect(where.id).toEqual({ $gt: RESERVATION_ID })
+    expect(options).toEqual({ orderBy: { id: 'asc' }, limit: 200 })
+  })
+})

@@ -114,7 +114,7 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
     mockEm.find.mockResolvedValue([])
   })
 
-  it('serializes temperature and renewalQuarter in the company object', async () => {
+  it('serializes temperature, renewal quarter and relationship health on the company without the lookup hash', async () => {
     const createdAt = new Date('2026-04-10T08:00:00.000Z')
 
     mockFindOneWithDecryption
@@ -141,6 +141,8 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
         isActive: true,
         temperature: 'hot',
         renewalQuarter: 'Q3',
+        relationshipHealth: 'at_risk',
+        relationshipHealthHash: 'hidden',
         createdAt,
         updatedAt: createdAt,
       })
@@ -158,6 +160,8 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
     expect(response.status).toBe(200)
     expect(body.company.temperature).toBe('hot')
     expect(body.company.renewalQuarter).toBe('Q3')
+    expect(body.company.relationshipHealth).toBe('at_risk')
+    expect(body.company).not.toHaveProperty('relationshipHealthHash')
   })
 
   it('serializes null temperature and renewalQuarter when unset', async () => {
@@ -204,6 +208,7 @@ describe('GET /api/customers/companies/[id] — company payload fields', () => {
     expect(response.status).toBe(200)
     expect(body.company.temperature).toBeNull()
     expect(body.company.renewalQuarter).toBeNull()
+    expect(body.company.relationshipHealth).toBeNull()
     expect(body.company.createdByName).toBeNull()
   })
 

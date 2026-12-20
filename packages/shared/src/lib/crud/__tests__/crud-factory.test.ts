@@ -2726,6 +2726,46 @@ describe('CRUD Factory', () => {
     expect(db[created.id].deletedAt).toBeInstanceOf(Date)
   })
 
+  it('PUT and DELETE accept v6-v8, nil, and lowercase max UUIDs and reject invalid versions or shapes', async () => {
+    const validIds = [
+      '1ec9414c-232a-6b00-b3c8-9e6bdeced846', // v6
+      '017f22e2-79b0-7cc3-98c4-dc0c0c07398f', // v7
+      '320c3d4d-cc00-875b-8ec9-32363a3c8c4f', // v8
+      '00000000-0000-0000-0000-000000000000', // nil
+      'ffffffff-ffff-ffff-ffff-ffffffffffff', // lowercase max
+    ]
+    for (const id of validIds) {
+      const created = em.create(Todo, { title: 'Before', organizationId: defaultOrganizationId, tenantId: defaultTenantId }) as Rec
+      created.id = id
+      await em.persist(created).flush()
+      const putRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id, title: 'After' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(putRes.status).toBe(200)
+      const deleteRes = await route.DELETE(new Request(`http://x/api/example/todos?id=${id}`, { method: 'DELETE' }))
+      expect(deleteRes.status).toBe(200)
+    }
+
+    const invalidIds = [
+      '123e4567-e89b-02d3-a456-426614174000', // version 0
+      '123e4567-e89b-92d3-a456-426614174000', // version 9
+      'a1b2c3d4-e5f6-0789-0123-456789abcdef', // raw SHA-256 shape
+      'not-a-uuid',
+    ]
+    for (const id of invalidIds) {
+      const putRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id, title: 'After' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(putRes.status).toBe(400)
+      const deleteRes = await route.DELETE(new Request(`http://x/api/example/todos?id=${id}`, { method: 'DELETE' }))
+      expect(deleteRes.status).toBe(400)
+    }
+  })
+
   it('denies mutations instead of falling back from empty filter ids', async () => {
     const created = em.create(Todo, { title: 'Scoped', organizationId: defaultOrganizationId, tenantId: defaultTenantId }) as Rec
     created.id = '123e4567-e89b-12d3-a456-426614174052'
