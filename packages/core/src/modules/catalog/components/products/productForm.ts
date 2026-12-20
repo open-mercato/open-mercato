@@ -5,11 +5,12 @@ import { formatLocaleNumberInput, parseLocaleNumber } from "@open-mercato/shared
 import type { ReferenceUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
 import {
   CATALOG_CONFIGURABLE_PRODUCT_TYPES,
+  CATALOG_SKU_MAX_LENGTH,
+  CATALOG_SKU_PATTERN,
   type CatalogProductOptionSchema,
   type CatalogProductType,
 } from "../../data/types";
 import type { ProductMediaItem } from "./ProductMediaManager";
-import { CATALOG_SKU_MAX_LENGTH, CATALOG_SKU_PATTERN } from "../../lib/sku";
 
 export { slugify };
 

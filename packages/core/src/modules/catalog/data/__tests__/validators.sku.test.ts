@@ -1,5 +1,8 @@
 import { productCreateSchema, productUpdateSchema, variantCreateSchema, variantUpdateSchema } from '../validators'
 import { productFormSchema } from '../../components/products/productForm'
+import { createFallbackTranslator, getZodIssueTranslation } from '@open-mercato/shared/lib/i18n/translate'
+import english from '../../i18n/en.json'
+import polish from '../../i18n/pl.json'
 
 const scope = {
   organizationId: '22222222-2222-4222-8222-222222222222',
@@ -24,16 +27,26 @@ describe('catalog SKU validation (issue #11343)', () => {
     expect(variantUpdateSchema.safeParse({ ...scope, id: variantId, sku }).success).toBe(true)
   })
 
-  it.each(controlCharacterSkus)('rejects control characters in %p with a readable message', (sku) => {
+  it.each(controlCharacterSkus)('rejects control characters in %p with a translated message', (sku) => {
     const product = productCreateSchema.safeParse({ ...scope, title: 'Product', sku })
     const variant = variantCreateSchema.safeParse({ ...scope, productId, name: 'Variant', sku })
     expect(product.success).toBe(false)
     expect(variant.success).toBe(false)
-    if (!product.success) {
-      expect(product.error.issues[0]?.message).toBe('SKU must not contain control characters, tabs, or line breaks')
-    }
-    if (!variant.success) {
-      expect(variant.error.issues[0]?.message).toBe('SKU must not contain control characters, tabs, or line breaks')
+    const translateEnglish = createFallbackTranslator(english)
+    const translatePolish = createFallbackTranslator(polish)
+    for (const result of [product, variant]) {
+      if (result.success) continue
+      const issue = result.error.issues[0]
+      expect(issue?.path).toEqual(['sku'])
+      expect(issue?.message).toBe(english['catalog.products.validation.skuFormat'])
+      const translation = issue ? getZodIssueTranslation(issue) : null
+      expect(translation?.key).toBe('catalog.products.validation.skuFormat')
+      expect(translation && translateEnglish(translation.key, translation.fallback)).toBe(
+        'SKU must not contain control characters, tabs, or line breaks.',
+      )
+      expect(translation && translatePolish(translation.key, translation.fallback)).toBe(
+        polish['catalog.products.validation.skuFormat'],
+      )
     }
   })
 

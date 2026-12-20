@@ -8,9 +8,10 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_SERVICE_WORK_ALLOCATION_MODES,
   CATALOG_SERVICE_WORK_TARGET_TYPES,
+  CATALOG_SKU_MAX_LENGTH,
+  CATALOG_SKU_PATTERN,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
-import { CATALOG_SKU_FORMAT_MESSAGE, CATALOG_SKU_MAX_LENGTH, CATALOG_SKU_PATTERN } from '../lib/sku'
 import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
 import {
   getCatalogPriceAmountValidationMessage,
@@ -60,12 +61,17 @@ const handleSchema = z
   .regex(/^[a-z0-9\-_]+$/, 'handle must contain lowercase letters, digits, hyphen, or underscore')
   .max(150)
 
+const SKU_FORMAT_FALLBACK = 'SKU must not contain control characters, tabs, or line breaks.'
+
 const skuSchema = z
   .string()
   .trim()
   .min(1)
-  .regex(CATALOG_SKU_PATTERN, CATALOG_SKU_FORMAT_MESSAGE)
   .max(CATALOG_SKU_MAX_LENGTH)
+  .refine((value) => CATALOG_SKU_PATTERN.test(value), {
+    message: SKU_FORMAT_FALLBACK,
+    params: { i18nKey: 'catalog.products.validation.skuFormat', i18nFallback: SKU_FORMAT_FALLBACK },
+  })
 
 const variantOptionValuesSchema = z
   .record(
