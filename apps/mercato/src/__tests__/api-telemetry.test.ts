@@ -5,21 +5,27 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ApiRouteManifestEntry, HttpMethod } from '@open-mercato/shared/modules/registry'
 import { registerRequestGate, unregisterRequestGate } from '@open-mercato/shared/lib/runtime/request-gate'
 
-// The default-off runtime bridge is mocked so we can assert dispatcher wiring
-// (5xx + recordHttpDuration on every completed request) without a real backend.
-// The semconv histogram shape recordHttpDuration emits is covered by the
-// telemetry package's own nextjs tests; here we only verify the dispatcher
-// calls it with the right method/route/status.
+// The default-off runtime bridge uses the real `recordTelemetryHttpDuration`
+// fan-out and observer registries backed by a stub OTel runtime so we assert
+// both OTLP forwarding and HTTP observer wiring without a real backend.
 const mockReportError = jest.fn()
 const mockReportTelemetryError = jest.fn()
 const mockRecordHttpDuration = jest.fn()
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({
-    reportError: mockReportError,
-    recordHttpDuration: mockRecordHttpDuration,
-  }),
-  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
-}))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/telemetry/runtime')
+  return {
+    ...actual,
+    reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+  }
+})
+
+import {
+  registerTelemetryHttpObserver,
+  registerTelemetryRuntime,
+  resetTelemetryObserversForTests,
+  resetTelemetryRuntime,
+  type TelemetryHttpEvent,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 
 // The dispatcher bootstraps through the API-only entry point; mocking `@/bootstrap`
 // alone would let the real module graph (and `@open-mercato/ui`'s ESM deps) load here.
@@ -217,6 +223,17 @@ function getMockedApiRoutes(): ApiRouteManifestEntry[] {
       methods: ['GET'],
       load: async () => ({ GET: crudErrorHandler, ...publicMeta }),
     },
+    {
+      moduleId: 'apm',
+      kind: 'route-file',
+      path: '/apm/health',
+      methods: ['GET'],
+      load: async () => ({
+        GET: okHandler,
+        beforeAuth: mockBeforeAuth,
+        metadata: { GET: { requireAuth: false, skipApmTracking: true } },
+      }),
+    },
   ]
 }
 
@@ -250,6 +267,15 @@ beforeEach(() => {
   mockReportError.mockReset()
   mockReportTelemetryError.mockReset()
   mockRecordHttpDuration.mockReset()
+  resetTelemetryObserversForTests()
+  registerTelemetryRuntime({
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, fn) => fn(),
+    recordHttpDuration: mockRecordHttpDuration,
+    reportError: mockReportError,
+    shutdown: async () => {},
+  })
   mockResolveAuthFromRequestDetailed.mockReset()
   mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'unauthenticated' })
   mockUserHasAllFeatures.mockReset()
@@ -285,6 +311,8 @@ beforeEach(() => {
 
 afterEach(() => {
   unregisterRequestGate('telemetry-test-gate')
+  resetTelemetryObserversForTests()
+  resetTelemetryRuntime()
 })
 
 describe('API dispatcher telemetry wiring', () => {
@@ -805,5 +833,80 @@ describe('API dispatcher telemetry wiring', () => {
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it('delivers TelemetryHttpEvent with moduleId and tenantId to httpObserver without leaking tenantId into OTel', async () => {
+    const events: TelemetryHttpEvent[] = []
+    registerTelemetryHttpObserver((event) => events.push(event))
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+      auth: { sub: 'user-1', tenantId: '11111111-1111-4111-8111-111111111111', orgId: null, roles: [] },
+      status: 'authenticated',
+    })
+
+    const res = await GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+    expect(res.status).toBe(200)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/protected', 200, expect.any(Number))
+    expect(events).toEqual([
+      expect.objectContaining({
+        method: 'GET',
+        route: '/tele/protected',
+        moduleId: 'tele',
+        status: 200,
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        durationMs: expect.any(Number),
+        wallStartEpochMs: expect.any(Number),
+      }),
+    ])
+  })
+
+  it('delivers HTTP events to httpObserver in APM-only mode when no OTel runtime is registered', async () => {
+    resetTelemetryRuntime()
+    const events: TelemetryHttpEvent[] = []
+    registerTelemetryHttpObserver((event) => events.push(event))
+
+    const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+    expect(res.status).toBe(200)
+    expect(events).toEqual([
+      expect.objectContaining({
+        method: 'GET',
+        route: '/tele/ok',
+        moduleId: 'tele',
+        status: 200,
+        tenantId: null,
+      }),
+    ])
+  })
+
+  it('suppresses only the HTTP observer on skipApmTracking routes (including beforeAuth early returns) while OTel still records', async () => {
+    const events: TelemetryHttpEvent[] = []
+    registerTelemetryHttpObserver((event) => events.push(event))
+
+    const resOk = await GET(request('/apm/health'), { params: Promise.resolve({ slug: ['apm', 'health'] }) })
+    expect(resOk.status).toBe(200)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/apm/health', 200, expect.any(Number))
+    expect(events).toHaveLength(0)
+
+    mockRecordHttpDuration.mockClear()
+    mockBeforeAuth.mockResolvedValueOnce(NextResponse.json({ error: 'throttled' }, { status: 429 }))
+    const resBeforeAuth = await GET(request('/apm/health'), { params: Promise.resolve({ slug: ['apm', 'health'] }) })
+    expect(resBeforeAuth.status).toBe(429)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/apm/health', 429, expect.any(Number))
+    expect(events).toHaveLength(0)
+  })
+
+  it('isolates a throwing httpObserver without breaking the response or calling reportError', async () => {
+    registerTelemetryHttpObserver(() => {
+      throw new Error('http observer exploded')
+    })
+
+    const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ok')
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockReportError).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
   })
 })
