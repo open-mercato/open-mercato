@@ -356,6 +356,8 @@
   "catalog.priceKinds.table.title": "Tytuł",
   "catalog.priceKinds.title": "Rodzaje cen",
   "catalog.prices.errors.taxClassUnavailable": "Klasy podatkowe są niedostępne.",
+  "catalog.prices.errors.undoRemoved": "Ta cena została już usunięta, więc tej operacji nie można cofnąć.",
+  "catalog.prices.errors.undoStale": "Ta cena została zmieniona po operacji, którą próbujesz cofnąć. Cofnięcie zostało odrzucone.",
   "catalog.prices.flash.created": "Utworzono regułę cenową",
   "catalog.prices.flash.deleted": "Usunięto regułę cenową",
   "catalog.prices.flash.updated": "Zaktualizowano regułę cenową",

@@ -19,6 +19,8 @@ services:
         # when the registry is blocked. Override to pin a different base tag.
         OPENCODE_BASE_IMAGE: ${OPENCODE_BASE_IMAGE:-docker.io/openmercatocom/open-mercato-opencode:1.18.3@sha256:1ccc9d47dd46234dd6a4ad914662a226c96a21413c0d286e61bcc248745917f7}
     image: opencode-mvp
+    user: ${OM_HYBRID_OPENCODE_USER:-opencode}
+    entrypoint: ["/bin/bash", "/home/opencode/entrypoint.sh"]
     container_name: ${MERCATO_STACK:-mercato}-opencode
     restart: unless-stopped
     environment:
@@ -68,6 +70,8 @@ services:
     ports:
       - "${INFRA_BIND_HOST:-127.0.0.1}:${OPENCODE_PORT:-4096}:4096"
     volumes:
+      # Keep the UID-aware startup script current even with a cached local image.
+      - ./docker/opencode/entrypoint.sh:/home/opencode/entrypoint.sh:ro
       # Host-provisioned MCP API key (see scripts/dev-mcp.mjs). Relative to the
       # repo root because every invocation passes --project-directory.
       - ${OM_MCP_SHARED_DIR:-./.mercato/mcp-shared}:/run/mcp-shared:ro
