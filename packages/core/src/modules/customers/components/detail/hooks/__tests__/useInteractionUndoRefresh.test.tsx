@@ -16,11 +16,11 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
-function operation(id: string, resourceKind: string | null) {
+function operation(id: string, resourceKind: string | null, commandId = 'customers.interactions.delete') {
   return {
     id,
     undoToken: `token-${id}`,
-    commandId: 'customers.interactions.delete',
+    commandId,
     actionLabel: null,
     resourceKind,
     resourceId: `record-${id}`,
@@ -113,6 +113,97 @@ describe('useInteractionUndoRefresh', () => {
     })
 
     expect(onRefresh).not.toHaveBeenCalled()
+  })
+
+  it('does not refresh when a later operation on another resource clears the redo history', async () => {
+    const onRefresh = jest.fn()
+    act(() => {
+      pushOperation(operation('log-1', 'customers.interaction'))
+    })
+    renderHook(() => useInteractionUndoRefresh(onRefresh))
+    act(() => {
+      markUndoSuccess('token-log-1')
+    })
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      pushOperation(operation('log-2', 'customers.person', 'customers.people.update'))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a new activity write after an undo to its own refresh', async () => {
+    const onRefresh = jest.fn()
+    act(() => {
+      pushOperation(operation('log-1', 'customers.interaction'))
+    })
+    renderHook(() => useInteractionUndoRefresh(onRefresh))
+    act(() => {
+      markUndoSuccess('token-log-1')
+    })
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      pushOperation(operation('log-2', 'customers.interaction', 'customers.interactions.create'))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes when a redo records the replayed command', async () => {
+    const onRefresh = jest.fn()
+    act(() => {
+      pushOperation(operation('log-1', 'customers.interaction'))
+    })
+    renderHook(() => useInteractionUndoRefresh(onRefresh))
+    act(() => {
+      markUndoSuccess('token-log-1')
+    })
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      pushOperation(operation('log-redo-1', 'customers.interaction'))
+      markRedoConsumed('log-1')
+    })
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2))
+  })
+
+  it('does not refresh when an undone entry ages out of the store', async () => {
+    jest.useFakeTimers()
+    try {
+      const onRefresh = jest.fn()
+      act(() => {
+        pushOperation(operation('log-1', 'customers.interaction'))
+      })
+      const { rerender } = renderHook(() => useInteractionUndoRefresh(onRefresh))
+      act(() => {
+        markUndoSuccess('token-log-1')
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+
+      act(() => {
+        jest.advanceTimersByTime(11 * 60_000)
+      })
+      rerender()
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('reports a failed refresh instead of throwing', async () => {

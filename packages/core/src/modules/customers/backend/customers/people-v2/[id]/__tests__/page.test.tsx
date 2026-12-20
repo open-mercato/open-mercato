@@ -7,6 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { SectionAction } from '../../../../../components/detail/types'
 import PersonDetailV2Page from '../page'
+import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
@@ -204,8 +205,28 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
   ChangelogTab: () => <div>changelog</div>,
 }))
 
+function undoInteractionOperation(id: string) {
+  act(() => {
+    pushOperation({
+      id,
+      undoToken: `token-${id}`,
+      commandId: 'customers.interactions.complete',
+      actionLabel: null,
+      resourceKind: 'customers.interaction',
+      resourceId: 'interaction-1',
+      executedAt: new Date().toISOString(),
+    })
+  })
+  act(() => {
+    markUndoSuccess(`token-${id}`)
+  })
+}
+
 describe('PersonDetailV2Page', () => {
   beforeEach(() => {
+    act(() => {
+      clearAllOperations()
+    })
     activeTabParam = 'changelog'
     mockGrantedFeatures = ['customers.*', 'audit_logs.view_self']
     injectedTabWidgets = []
@@ -309,6 +330,29 @@ describe('PersonDetailV2Page', () => {
       )
     })
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('dealId='))
+  })
+
+  describe('interaction undo', () => {
+    const personReads = () => readApiResultOrThrowMock.mock.calls
+      .filter(([url]) => url === '/api/customers/people/person-123').length
+
+    it('reloads the person when an activity is undone while the activity tab is closed', async () => {
+      renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+      await waitFor(() => expect(screen.getByText('changelog')).toBeInTheDocument())
+      const readsBeforeUndo = personReads()
+      undoInteractionOperation('undo-person-closed-tab')
+      await waitFor(() => expect(personReads()).toBe(readsBeforeUndo + 1))
+    })
+
+    it('leaves the undo refresh to the mounted activity tab', async () => {
+      activeTabParam = 'activities'
+      renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+      await waitFor(() => expect(screen.getByText('activities')).toBeInTheDocument())
+      const readsBeforeUndo = personReads()
+      undoInteractionOperation('undo-person-open-tab')
+      await act(async () => { await Promise.resolve() })
+      expect(personReads()).toBe(readsBeforeUndo)
+    })
   })
 
   it('does not prefetch or display activities without interaction view access', async () => {

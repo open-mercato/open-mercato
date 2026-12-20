@@ -510,6 +510,32 @@ describe('Customer ActivitiesSection wrapper', () => {
       expect(onDataRefresh).not.toHaveBeenCalled()
     })
 
+    it('refreshes the list and its siblings when the conflict UI later retries a rejected completion', async () => {
+      let replayOnSuccess: (() => void | Promise<void>) | undefined
+      const runGuardedMutation = jest.fn(async (
+        _operation: () => Promise<unknown>,
+        _payload?: Record<string, unknown>,
+        onSuccess?: () => void | Promise<void>,
+      ) => {
+        replayOnSuccess = onSuccess
+        throw new Error('[internal] blocked by a mutation guard')
+      })
+      const onDataRefresh = jest.fn(async () => undefined)
+      await renderSection({ runGuardedMutation, onDataRefresh })
+      await act(async () => {
+        await latestOnMarkDone()('activity-1')
+      })
+      expect(onDataRefresh).not.toHaveBeenCalled()
+      readApiResultOrThrowMock.mockClear()
+
+      await act(async () => {
+        await replayOnSuccess?.()
+      })
+
+      expect(readApiResultOrThrowMock).toHaveBeenCalled()
+      expect(onDataRefresh).toHaveBeenCalledTimes(1)
+    })
+
     it('keeps the completed state when the parent refresh fails', async () => {
       const runGuardedMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
       const onDataRefresh = jest.fn(async () => {

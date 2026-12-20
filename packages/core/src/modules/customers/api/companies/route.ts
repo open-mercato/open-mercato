@@ -34,7 +34,12 @@ import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
   defaultOkResponseSchema,
+  lastContactedAtSchema,
+  lastContactedListParametersError,
+  lastContactedListUnavailableError,
+  withListGetErrors,
 } from '../openapi'
+import { applyLastContactedAtToExport, rememberLastContactContext, withListLastContactedAt } from '../../lib/interactionRecencyHttp'
 import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
@@ -501,6 +506,7 @@ const crud = makeCrudRoute({
   },
   hooks: {
     afterList: async (payload, ctx) => {
+      if (!ctx.exportFormat) rememberLastContactContext(ctx)
       const items: unknown[] = Array.isArray(payload?.items) ? payload.items : []
       if (!items.length) return
       const ids = [...new Set(items.flatMap((item) =>
@@ -561,6 +567,7 @@ const crud = makeCrudRoute({
           relationship_type: relationshipTypes.get(id) ?? [],
         }
       })
+      if (ctx.exportFormat) await applyLastContactedAtToExport(payload, ctx, { target: 'entity' })
     },
   },
 })
@@ -568,10 +575,11 @@ const crud = makeCrudRoute({
 const { POST, PUT, DELETE } = crud
 
 export { POST, PUT, DELETE }
-export const GET = crud.GET
+export const GET = withListLastContactedAt(crud.GET, { target: 'entity' })
 
 const companyListItemSchema = z.object({
   id: z.string().uuid(),
+  last_contacted_at: lastContactedAtSchema,
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
@@ -607,7 +615,7 @@ const companyCreateResponseSchema = z.object({
   companyId: z.string().uuid().nullable(),
 })
 
-export const openApi = createCustomersCrudOpenApi({
+export const openApi = withListGetErrors(createCustomersCrudOpenApi({
   resourceName: 'Company',
   pluralName: 'Companies',
   description: 'Returns a paginated collection of companies in the authorized organization scope. Advanced filters on relationship_type accept has_any_of, has_all_of and has_none_of with 1–32 normalized tokens, or is_empty without a value. Other operators and filters that resolve to more than 20,000 company IDs return 400.',
@@ -643,4 +651,4 @@ export const openApi = createCustomersCrudOpenApi({
       },
     ],
   },
-})
+}), [lastContactedListParametersError, lastContactedListUnavailableError])

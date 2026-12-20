@@ -22,6 +22,7 @@ import { DetailFieldsSection, type DetailFieldConfig } from '@open-mercato/ui/ba
 import {
   ActivitiesSection,
 } from '../../../../components/detail/ActivitiesSection'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   NotesSection,
   type CommentSummary,
@@ -72,6 +73,7 @@ type CompanyOverview = {
     status?: string | null
     lifecycleStage?: string | null
     source?: string | null
+    lastContactedAt?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
     nextInteractionRefId?: string | null
@@ -193,10 +195,15 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
     [currentCompanyId, data, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -358,6 +365,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
       if (requestId === loadRequestRef.current) setIsLoading(false)
     }
   }, [id, t])
+  useInteractionUndoRefresh(activeTab === 'activities' ? undefined : loadData, 'customers.companies.detail')
 
   React.useEffect(() => {
     loadData().catch(() => {})

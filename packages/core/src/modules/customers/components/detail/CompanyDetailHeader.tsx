@@ -19,6 +19,7 @@ import type { CompanyOverview } from '../formConfig'
 import type { CustomerDictionaryMap } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { formatFallbackLabel } from './utils'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 const HEADER_ICON_BUTTON_CLASS = 'size-8 rounded-md'
 
@@ -155,6 +156,7 @@ export function CompanyDetailHeader({
 
           <dl className="mt-2 flex flex-wrap gap-x-10 gap-y-3">
             <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} />
+            <LastContactedFact variant="header" value={company.lastContactedAt} />
           </dl>
 
           {/* Status badges + temperature + renewal quarter + inline tags */}

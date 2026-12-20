@@ -2140,6 +2140,7 @@ export type CompanyOverview = {
     status?: string | null
     lifecycleStage?: string | null
     source?: string | null
+    lastContactedAt?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
     nextInteractionRefId?: string | null
@@ -2215,6 +2216,7 @@ export type PersonOverview = {
     source?: string | null
     temperature?: string | null
     renewalQuarter?: string | null
+    lastContactedAt?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
     nextInteractionRefId?: string | null

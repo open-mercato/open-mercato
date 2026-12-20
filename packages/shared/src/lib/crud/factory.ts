@@ -227,7 +227,7 @@ function translateFiltersForOrm(
 
 export type CrudHooks<TCreate, TUpdate, TList> = {
   beforeList?: (q: TList, ctx: CrudCtx) => Promise<void> | void
-  afterList?: (res: any, ctx: CrudCtx & { query: TList }) => Promise<void> | void
+  afterList?: (res: any, ctx: CrudCtx & { query: TList; exportFormat?: CrudExportFormat }) => Promise<void> | void
   aroundCreate?: (request: Request, ctx: CrudCtx, next: () => Promise<Response>) => Promise<Response>
   beforeCreate?: (input: TCreate, ctx: CrudCtx) => Promise<TCreate | void> | TCreate | void
   afterCreate?: (entity: any, ctx: CrudCtx & { input: TCreate }) => Promise<void> | void
@@ -3074,7 +3074,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // Serialize only after `afterList` has run: the hook is the documented place to
           // patch values the base query cannot compute, and an export built before it runs
           // ships a different shape than the JSON list response for the same request (#5969).
-          await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any })
+          await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any, exportFormat: requestedExport })
           profiler.mark('after_list_hook')
           const hookExportItems = Array.isArray(exportPayload.items) ? exportPayload.items : exportItems
           // Re-normalize after the hook: `afterList` can add keys the full-export contract
@@ -3319,7 +3319,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const exportItems = exportFullRequested ? (await projectItems(list as Record<string, unknown>[])).map(normalizeFullRecordForExport) : list
         const exportPayload = { items: exportItems, total: exportItems.length, page: 1, pageSize: exportItems.length, totalPages: 1 }
         // Same ordering contract as the query-engine export path above (#5969).
-        await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any })
+        await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any, exportFormat: requestedExport })
         profiler.mark('after_list_hook')
         const hookExportItems = Array.isArray(exportPayload.items) ? exportPayload.items : exportItems
         // Re-normalize after the hook: same full-export contract as the query-engine path

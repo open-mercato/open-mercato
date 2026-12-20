@@ -789,6 +789,16 @@ export type CustomerInteractionMeetingDetails = {
     `create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null`,
 })
 @Index({
+  name: 'customer_interactions_entity_last_contact_idx',
+  expression:
+    `create index "customer_interactions_entity_last_contact_idx" on "customer_interactions" ("tenant_id", "organization_id", "entity_id", "occurred_at" desc) where "deleted_at" is null and "occurred_at" is not null and "status" in ('done', 'completed') and "interaction_type" in ('call', 'email', 'meeting')`,
+})
+@Index({
+  name: 'customer_interactions_deal_last_contact_idx',
+  expression:
+    `create index "customer_interactions_deal_last_contact_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id", "occurred_at" desc) where "deleted_at" is null and "occurred_at" is not null and "status" in ('done', 'completed') and "interaction_type" in ('call', 'email', 'meeting') and "deal_id" is not null`,
+})
+@Index({
   name: 'customer_interactions_linked_entities_gin_idx',
   expression:
     `create index "customer_interactions_linked_entities_gin_idx" on "customer_interactions" using gin ("linked_entities" jsonb_path_ops)`,

@@ -2028,6 +2028,46 @@ describe('CRUD Factory', () => {
       for (const item of res.items) item.title = `patched:${item.title}`
     }
 
+    it.each(['query engine', 'ORM fallback'])('signals only exports to afterList on the %s path', async (path) => {
+      const afterList = jest.fn()
+      const cacheEnabled = jest.spyOn(crudCacheHelpers, 'isCrudCacheEnabled').mockReturnValue(true)
+      let emptyScope = false
+      const hookedRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+        list: {
+          schema: querySchema,
+          ...(path === 'query engine' ? { entityId: 'example.todo', fields: ['id', 'title'] } : {}),
+        },
+        hooks: {
+          beforeList: (_query, ctx) => {
+            if (emptyScope) ctx.organizationIds = []
+          },
+          afterList,
+        },
+      })
+      const url = 'http://x/api/example/todos'
+      try {
+        for (const format of ['csv', 'json']) {
+          const request = new Request(`${url}?format=${format}`)
+          expect((await hookedRoute.GET(request)).status).toBe(200)
+          expect(afterList).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ request, exportFormat: format }))
+        }
+        afterList.mockClear()
+        for (const cacheStatus of ['miss', 'hit']) {
+          const response = await hookedRoute.GET(new Request(url))
+          expect(response.headers.get('x-om-cache')).toBe(cacheStatus)
+        }
+        emptyScope = true
+        const empty = await hookedRoute.GET(new Request(`${url}?page=2`))
+        expect((await empty.json()).items).toEqual([])
+        expect(afterList).toHaveBeenCalledTimes(3)
+        for (const [, context] of afterList.mock.calls) expect(context).not.toHaveProperty('exportFormat')
+      } finally {
+        cacheEnabled.mockRestore()
+      }
+    })
+
     it('GET applies afterList mutations to the query-engine export, matching the JSON list', async () => {
       const hookedRoute = makeCrudRoute({
         metadata: { GET: { requireAuth: true } },
