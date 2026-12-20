@@ -2,9 +2,9 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render } from '@testing-library/react'
+import { fireEvent, render } from '@testing-library/react'
 import { ProductComplianceSection } from '../ProductComplianceSection'
-import type { ProductFormValues } from '../productForm'
+import { productFormSchema, type ProductFormValues } from '../productForm'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string, fallback?: string) => (fallback ?? key) as string
@@ -198,5 +198,88 @@ describe('ProductComplianceSection a11y error wiring', () => {
     expect(group).toHaveAttribute('aria-invalid', 'true')
     expect(group).toHaveAttribute('aria-describedby', 'catalog-product-compliance-gtu-error')
     expect(error).toHaveTextContent('Pick at least one')
+  })
+
+  it('keeps canonical URL free of native URL validation so zod errors render alongside sibling errors on submit', () => {
+    const handleSubmit = jest.fn()
+
+    function Harness() {
+      const [values, setValues] = React.useState<ProductFormValues>(() =>
+        createDefaultValues({
+          title: 'Canonical URL regression product',
+          canonicalUrl: 'not-a-valid-url',
+          minOrderQty: '10',
+          maxOrderQty: '5',
+        }),
+      )
+      const [errors, setErrors] = React.useState<Record<string, string>>({})
+
+      const setValue = React.useCallback((id: string, value: unknown) => {
+        setValues((prev) => ({ ...prev, [id]: value }))
+      }, [])
+
+      return (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            handleSubmit()
+            const parsed = productFormSchema.safeParse(values)
+            if (parsed.success) {
+              setErrors({})
+              return
+            }
+            const nextErrors: Record<string, string> = {}
+            for (const issue of parsed.error.issues) {
+              const path = issue.path.join('.')
+              if (path && !nextErrors[path]) {
+                nextErrors[path] = issue.message
+              }
+            }
+            setErrors(nextErrors)
+          }}
+        >
+          <ProductComplianceSection values={values} setValue={setValue} errors={errors} />
+          <button type="submit">Submit</button>
+        </form>
+      )
+    }
+
+    const { container, getByRole } = render(<Harness />)
+    const canonicalInput = container.querySelector(
+      '#catalog-product-compliance-canonical-url',
+    ) as HTMLInputElement | null
+    const maxQtyInput = container.querySelector(
+      '#catalog-product-compliance-max-qty',
+    ) as HTMLInputElement | null
+
+    expect(canonicalInput).not.toBeNull()
+    expect(maxQtyInput).not.toBeNull()
+    expect(canonicalInput).toHaveAttribute('type', 'text')
+    expect(canonicalInput).toHaveAttribute('inputmode', 'url')
+    expect(canonicalInput).toHaveAttribute('maxlength', '500')
+    expect(canonicalInput).toHaveAttribute('placeholder', 'https://')
+    expect(canonicalInput?.checkValidity()).toBe(true)
+    expect(canonicalInput?.validationMessage).toBe('')
+
+    fireEvent.click(getByRole('button', { name: 'Submit' }))
+
+    expect(handleSubmit).toHaveBeenCalledTimes(1)
+    expect(canonicalInput).toHaveAttribute('aria-invalid', 'true')
+    expect(canonicalInput).toHaveAttribute(
+      'aria-describedby',
+      'catalog-product-compliance-canonical-url-error',
+    )
+    expect(
+      container.querySelector('#catalog-product-compliance-canonical-url-error'),
+    ).toHaveTextContent('catalog.products.validation.canonicalUrlInvalid')
+
+    expect(maxQtyInput).toHaveAttribute('aria-invalid', 'true')
+    expect(maxQtyInput).toHaveAttribute(
+      'aria-describedby',
+      'catalog-product-compliance-max-qty-error',
+    )
+    expect(container.querySelector('#catalog-product-compliance-max-qty-error')).toHaveTextContent(
+      'catalog.products.validation.orderQtyRange',
+    )
   })
 })
