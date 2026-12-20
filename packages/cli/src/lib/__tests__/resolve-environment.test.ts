@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises'
-import { resolveEnvironment } from '../resolver'
+import { createResolver, resolveEnvironment } from '../resolver'
 
 const normalizePath = (p: string) => p.replace(/\\/g, '/')
 
@@ -223,6 +223,336 @@ describe('resolveEnvironment', () => {
       expect(normalizePath(env.packageRoot('@open-mercato/core'))).toBe(
         normalizePath(path.join(tempRoot, 'packages', 'core')),
       )
+    })
+  })
+
+  describe('monorepo — private module workspaces with installed core', () => {
+    function writeFixture(relativePath: string, contents: string): void {
+      const target = path.join(tempRoot, relativePath)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, contents)
+    }
+
+    function writeRootManifest(workspaces?: unknown): void {
+      const manifest: Record<string, unknown> = { name: 'acme-root', private: true }
+      if (workspaces !== undefined) {
+        manifest.workspaces = workspaces
+      }
+      writeFixture('package.json', JSON.stringify(manifest, null, 2))
+    }
+
+    async function installRealCore(): Promise<void> {
+      await makeDir(tempRoot, 'node_modules', '@open-mercato', 'core')
+      writeFixture(
+        'node_modules/@open-mercato/core/package.json',
+        JSON.stringify({ name: '@open-mercato/core', version: '0.0.0' }),
+      )
+    }
+
+    function writeWebApp(
+      modulesSource = "export const enabledModules = [{ id: 'orders', from: '@acme/orders' }]\n",
+    ): void {
+      writeFixture('apps/web/package.json', JSON.stringify({ name: '@acme/web', private: true }))
+      writeFixture('apps/web/src/modules.ts', modulesSource)
+    }
+
+    function writeWorkspacePackage(
+      packageDir = 'packages/orders',
+      withModules = true,
+      packageName = '@acme/orders',
+    ): void {
+      writeFixture(
+        `${packageDir}/package.json`,
+        JSON.stringify(
+          {
+            name: packageName,
+            version: '1.0.0',
+            exports: { './package.json': './package.json' },
+          },
+          null,
+          2,
+        ),
+      )
+      if (withModules) {
+        writeFixture(`${packageDir}/src/modules/orders/index.ts`, "export const metadata = { name: 'orders' }\n")
+      }
+    }
+
+    async function linkWorkspacePackage(packageDir: string, linkRelativePath: string): Promise<void> {
+      const linkPath = path.join(tempRoot, linkRelativePath)
+      await mkdir(path.dirname(linkPath), { recursive: true })
+      await linkDirectory(path.join(tempRoot, packageDir), linkPath)
+    }
+
+    it('detects a monorepo when an installed core package coexists with a configured workspace module package', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+      await linkWorkspacePackage('packages/orders', 'node_modules/@acme/orders')
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      const env = resolveEnvironment(appDir)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(appDir))
+
+      const resolver = createResolver(appDir)
+      expect(resolver.isMonorepo()).toBe(true)
+      expect(normalizePath(resolver.getPackageRoot('@acme/orders'))).toBe(
+        normalizePath(path.join(tempRoot, 'packages', 'orders')),
+      )
+      expect(normalizePath(resolver.getModulePaths({ id: 'orders', from: '@acme/orders' }).pkgBase)).toBe(
+        normalizePath(path.join(tempRoot, 'packages', 'orders', 'src', 'modules', 'orders')),
+      )
+    })
+
+    it('supports object-form workspaces with a packages list', async () => {
+      writeRootManifest({ packages: ['packages/*'] })
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+    })
+
+    it('uses the invoking app config and keeps generation scoped to that app', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+      writeFixture('apps/app/src/modules.ts', "export const enabledModules = [{ id: 'other', from: '@app' }]\n")
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      const resolver = createResolver(path.join(appDir, 'src'))
+      expect(resolver.isMonorepo()).toBe(true)
+      expect(resolver.getAppDir()).toBe(appDir)
+      expect(resolver.getOutputDir()).toBe(path.join(appDir, '.mercato', 'generated'))
+      expect(resolveEnvironment(tempRoot).mode).toBe('standalone')
+    })
+
+    it('does not use a sibling app config when the invoking app has no config', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeFixture('apps/app/src/modules.ts', "export const enabledModules = [{ id: 'orders', from: '@acme/orders' }]\n")
+      writeFixture('apps/web/package.json', JSON.stringify({ name: '@acme/web' }))
+
+      expect(resolveEnvironment(path.join(tempRoot, 'apps', 'web')).mode).toBe('standalone')
+    })
+
+    it('supports nested workspace package patterns', async () => {
+      const packageDir = 'external/official-modules/packages/orders'
+      writeRootManifest(['apps/*', 'external/official-modules/packages/*'])
+      await installRealCore()
+      writeWorkspacePackage(packageDir)
+      writeWebApp()
+      await linkWorkspacePackage(packageDir, 'node_modules/@acme/orders')
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      const env = resolveEnvironment(appDir)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+
+      const resolver = createResolver(appDir)
+      expect(normalizePath(resolver.getModulePaths({ id: 'orders', from: '@acme/orders' }).pkgBase)).toBe(
+        normalizePath(path.join(tempRoot, 'external', 'official-modules', 'packages', 'orders', 'src', 'modules', 'orders')),
+      )
+    })
+
+    it('stays standalone when the configured workspace package has no src/modules', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage('packages/orders', false)
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('standalone')
+    })
+
+    it('stays standalone when the app modules.ts does not reference the workspace package', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp("export const enabledModules = [{ id: 'customers', from: '@open-mercato/core' }]\n")
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('standalone')
+    })
+
+    it('ignores the @app/empty owner when detecting workspace packages', async () => {
+      writeRootManifest(['packages/*'])
+      await installRealCore()
+      writeWorkspacePackage('packages/empty', true, '@app/empty')
+      writeWebApp("export const enabledModules = [{ id: 'empty', from: '@app/empty' }]\n")
+
+      expect(resolveEnvironment(path.join(tempRoot, 'apps', 'web')).mode).toBe('standalone')
+    })
+
+    it('stays standalone when the configured package is not a declared workspace package', async () => {
+      writeRootManifest(['apps/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('standalone')
+    })
+
+    it('stays standalone when the root package.json has no workspaces field', async () => {
+      writeRootManifest()
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('standalone')
+    })
+
+    it('stays standalone without throwing when the root package.json is malformed', async () => {
+      writeFixture('package.json', '{ "name": "acme-root", "workspaces": [')
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      expect(() => resolveEnvironment(appDir)).not.toThrow()
+      expect(resolveEnvironment(appDir).mode).toBe('standalone')
+    })
+
+    it('detects a monorepo when invoked from the workspace root', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const env = resolveEnvironment(tempRoot)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(path.join(tempRoot, 'apps', 'web')))
+    })
+
+    it('stays standalone without throwing when the root package.json is missing', async () => {
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      expect(() => resolveEnvironment(appDir)).not.toThrow()
+      expect(resolveEnvironment(appDir).mode).toBe('standalone')
+    })
+
+    it('stays standalone when the app has no src/modules.ts', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeFixture('apps/web/package.json', JSON.stringify({ name: '@acme/web', private: true }))
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('standalone')
+    })
+
+    it('stays standalone without throwing when a matched workspace package has no package.json', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeFixture('packages/orders/src/modules/orders/index.ts', "export const metadata = { name: 'orders' }\n")
+      writeWebApp()
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      expect(() => resolveEnvironment(appDir)).not.toThrow()
+      expect(resolveEnvironment(appDir).mode).toBe('standalone')
+    })
+
+    it('stays standalone without throwing when a matched workspace package has malformed package.json', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeFixture('packages/orders/package.json', '{ "name": "@acme/orders",')
+      writeFixture('packages/orders/src/modules/orders/index.ts', "export const metadata = { name: 'orders' }\n")
+      writeWebApp()
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      expect(() => resolveEnvironment(appDir)).not.toThrow()
+      expect(resolveEnvironment(appDir).mode).toBe('standalone')
+    })
+
+    it('stays standalone when only an unrelated workspace package has src/modules', async () => {
+      writeRootManifest(['apps/*', 'packages/*'])
+      await installRealCore()
+      writeWorkspacePackage('packages/other', true, '@other/pkg')
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('standalone')
+    })
+
+    it('supports exact directory workspace entries', async () => {
+      writeRootManifest(['packages/orders'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+    })
+
+    it('supports mid-segment wildcard workspace patterns', async () => {
+      writeRootManifest(['apps/*', 'packages/*-modules'])
+      await installRealCore()
+      writeWorkspacePackage('packages/orders-modules')
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+    })
+
+    it('supports recursive workspace patterns', async () => {
+      writeRootManifest(['apps/*', 'packages/**'])
+      await installRealCore()
+      writeWorkspacePackage('packages/group/orders')
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+    })
+
+    it('stays standalone when a negated workspace pattern excludes the configured package', async () => {
+      writeRootManifest(['packages/*', '!packages/orders'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const env = resolveEnvironment(path.join(tempRoot, 'apps', 'web'))
+
+      expect(env.mode).toBe('standalone')
+    })
+
+    it('stays standalone without throwing for traversal and absolute workspace patterns', async () => {
+      writeRootManifest(['../outside/*', '/abs/*', 'packages/../packages/*'])
+      await installRealCore()
+      writeWorkspacePackage()
+      writeWebApp()
+
+      const appDir = path.join(tempRoot, 'apps', 'web')
+      expect(() => resolveEnvironment(appDir)).not.toThrow()
+      expect(resolveEnvironment(appDir).mode).toBe('standalone')
     })
   })
 

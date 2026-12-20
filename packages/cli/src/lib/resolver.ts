@@ -753,7 +753,203 @@ function findNodeModulesRoot(startDir: string): string | null {
   return null
 }
 
-function detectMonorepoFromNodeModules(appDir: string): { isMonorepo: boolean; monorepoRoot: string | null; nodeModulesRoot: string | null } {
+function readWorkspacePatterns(rootDir: string): string[] {
+  const manifestPath = path.join(rootDir, 'package.json')
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+    if (!manifest || typeof manifest !== 'object') return []
+    const workspaces = (manifest as { workspaces?: unknown }).workspaces
+    const patterns = Array.isArray(workspaces)
+      ? workspaces
+      : workspaces && typeof workspaces === 'object' && Array.isArray((workspaces as { packages?: unknown }).packages)
+        ? (workspaces as { packages: unknown[] }).packages
+        : []
+    return patterns.filter((pattern): pattern is string => typeof pattern === 'string')
+  } catch {
+    return []
+  }
+}
+
+type WorkspacePattern = {
+  negated: boolean
+  segments: string[]
+}
+
+/**
+ * Parses a workspace directory pattern. Supports exact paths, single-segment
+ * globs (`*` and `?`), an exact `**` segment for zero-or-more directory levels,
+ * and leading `!` for exclusion. Recursing through `**` skips dot directories,
+ * `node_modules`, and symlinks. Returns null for unsupported or unsafe patterns
+ * (absolute/drive-prefixed paths, `.`/`..`, empty segments).
+ */
+function parseWorkspacePattern(rawPattern: string): WorkspacePattern | null {
+  let pattern = rawPattern.trim()
+  if (!pattern) return null
+  const negated = pattern.startsWith('!')
+  if (negated) pattern = pattern.slice(1).trim()
+  if (!pattern) return null
+  if (path.isAbsolute(pattern) || /^[A-Za-z]:/.test(pattern)) return null
+
+  pattern = pattern.replace(/\\/g, '/')
+  if (pattern.startsWith('/')) return null
+  if (pattern.startsWith('./')) pattern = pattern.slice(2)
+  if (pattern.endsWith('/')) pattern = pattern.slice(0, -1)
+  if (!pattern || pattern.startsWith('/')) return null
+
+  const segments = pattern.split('/')
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || /^[A-Za-z]:/.test(segment))) return null
+  for (const segment of segments) {
+    if (segment !== '**' && segment.includes('**')) return null
+  }
+
+  return { negated, segments }
+}
+
+function compileWorkspaceGlobSegment(segment: string): RegExp {
+  let expression = '^'
+  for (const character of segment) {
+    if (character === '*') expression += '.*'
+    else if (character === '?') expression += '.'
+    else expression += character.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`${expression}$`)
+}
+
+function isDirectoryPath(targetPath: string): boolean {
+  try {
+    return fs.statSync(targetPath).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function expandWorkspacePattern(rootDir: string, segments: readonly string[]): string[] {
+  const directories = new Set<string>()
+
+  const visit = (currentDir: string, index: number): void => {
+    if (index === segments.length) {
+      if (isDirectoryPath(currentDir)) directories.add(currentDir)
+      return
+    }
+
+    const segment = segments[index]
+    if (segment === '**') {
+      // Zero directory levels.
+      visit(currentDir, index + 1)
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(currentDir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue
+        // Re-enter at the same `**` segment to cover any depth.
+        visit(path.join(currentDir, entry.name), index)
+      }
+      return
+    }
+
+    if (segment.includes('*') || segment.includes('?')) {
+      const matcher = compileWorkspaceGlobSegment(segment)
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(currentDir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue
+        if (!matcher.test(entry.name)) continue
+        visit(path.join(currentDir, entry.name), index + 1)
+      }
+      return
+    }
+
+    visit(path.join(currentDir, segment), index + 1)
+  }
+
+  visit(rootDir, 0)
+  return [...directories]
+}
+
+/**
+ * Expands declared workspace patterns under the workspace root. Negated
+ * patterns remove matching directories from the positive expansion; a list
+ * containing only negations expands to nothing.
+ */
+function expandWorkspacePatterns(rootDir: string, patterns: readonly string[]): string[] {
+  const parsed = patterns
+    .map((pattern) => parseWorkspacePattern(pattern))
+    .filter((pattern): pattern is WorkspacePattern => pattern !== null)
+  if (!parsed.some((pattern) => !pattern.negated)) return []
+
+  const directories = new Set<string>()
+  for (const pattern of parsed) {
+    if (pattern.negated) continue
+    for (const directory of expandWorkspacePattern(rootDir, pattern.segments)) {
+      directories.add(directory)
+    }
+  }
+  for (const pattern of parsed) {
+    if (!pattern.negated) continue
+    for (const directory of expandWorkspacePattern(rootDir, pattern.segments)) {
+      directories.delete(directory)
+    }
+  }
+  return [...directories]
+}
+
+/**
+ * Returns the app that enables a declared workspace package containing
+ * `src/modules`. Resolve the app from cwd, or use the standard app layout
+ * when invoked from the workspace root.
+ */
+function detectInstalledManagedWorkspaceApp(cwd: string, nodeModulesRoot: string): string | null {
+  const patterns = readWorkspacePatterns(nodeModulesRoot)
+  if (patterns.length === 0) return null
+
+  let appDir = cwd
+  if (path.resolve(cwd) === path.resolve(nodeModulesRoot)) {
+    appDir = detectAppDir(nodeModulesRoot, true)
+  } else {
+    while (!fs.existsSync(path.join(appDir, 'src', 'modules.ts'))) {
+      const parent = path.dirname(appDir)
+      if (parent === appDir || path.resolve(parent) === path.resolve(nodeModulesRoot)) {
+        return null
+      }
+      appDir = parent
+    }
+  }
+
+  const entries = parseModulesFromSource(fs.readFileSync(path.join(appDir, 'src', 'modules.ts'), 'utf8'))
+  const configuredPackageNames = new Set(entries.map((entry) => entry.from))
+  configuredPackageNames.delete('@app')
+  configuredPackageNames.delete('@app/empty')
+  if (configuredPackageNames.size === 0) return null
+
+  for (const workspaceDir of expandWorkspacePatterns(nodeModulesRoot, patterns)) {
+    const manifestPath = path.join(workspaceDir, 'package.json')
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      const name = manifest && typeof manifest === 'object' ? (manifest as { name?: unknown }).name : undefined
+      if (typeof name !== 'string' || !configuredPackageNames.has(name)) continue
+      if (isDirectoryPath(path.join(workspaceDir, 'src', 'modules'))) return appDir
+    } catch {
+      // Ignore malformed or unreadable workspace package manifests.
+    }
+  }
+
+  return null
+}
+
+function detectMonorepoFromNodeModules(appDir: string): {
+  isMonorepo: boolean
+  monorepoRoot: string | null
+  nodeModulesRoot: string | null
+  workspaceAppDir?: string
+} {
   // Find where node_modules/@open-mercato/core is located (may be hoisted)
   const nodeModulesRoot = findNodeModulesRoot(appDir)
   if (!nodeModulesRoot) {
@@ -778,6 +974,10 @@ function detectMonorepoFromNodeModules(appDir: string): { isMonorepo: boolean; m
       const monorepoRoot = path.dirname(path.dirname(realPath))
       return { isMonorepo: true, monorepoRoot, nodeModulesRoot }
     }
+    const workspaceAppDir = stat.isDirectory() ? detectInstalledManagedWorkspaceApp(appDir, nodeModulesRoot) : null
+    if (workspaceAppDir !== null) {
+      return { isMonorepo: true, monorepoRoot: nodeModulesRoot, nodeModulesRoot, workspaceAppDir }
+    }
     // It's a real directory - production mode
     return { isMonorepo: false, monorepoRoot: null, nodeModulesRoot }
   } catch {
@@ -788,7 +988,7 @@ function detectMonorepoFromNodeModules(appDir: string): { isMonorepo: boolean; m
 
 export function createResolver(cwd: string = process.cwd()): PackageResolver {
   // First detect if we're in a monorepo by checking if node_modules packages are symlinks
-  const { isMonorepo: _isMonorepo, monorepoRoot, nodeModulesRoot } = detectMonorepoFromNodeModules(cwd)
+  const { isMonorepo: _isMonorepo, monorepoRoot, nodeModulesRoot, workspaceAppDir } = detectMonorepoFromNodeModules(cwd)
   // In workspaces with hoisted real directories, package sources live under the discovered node_modules root.
   const rootDir = monorepoRoot ?? nodeModulesRoot ?? cwd
 
@@ -801,7 +1001,7 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
   // - In monorepo: use detectAppDir to find apps/mercato or similar
   // - When symlinks not detected (e.g. Docker volume node_modules): still use apps/mercato if present at rootDir
   // - Otherwise: app is at cwd
-  const candidateAppDir = shouldResolveAppFromRoot ? detectAppDir(rootDir, true) : rootDir
+  const candidateAppDir = workspaceAppDir ?? (shouldResolveAppFromRoot ? detectAppDir(rootDir, true) : rootDir)
   const appDir =
     _isMonorepo
       ? candidateAppDir
