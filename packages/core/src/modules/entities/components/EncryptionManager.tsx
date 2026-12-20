@@ -17,10 +17,13 @@ import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@ope
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { useInFlightGuard } from '@open-mercato/ui/hooks/useInFlightGuard'
 import { useCustomFieldDefs, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { Plus, Save, Trash2 } from 'lucide-react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getEntityFields } from '#generated/entity-fields-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -275,15 +278,27 @@ export function EncryptionManager() {
         mutationPayload: payload,
       })
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       flash(t('entities.encryption.flash.saved', 'Encryption map saved'), 'success')
-      void refetchMap()
+      await refetchMap()
     },
-    onError: (err: any) => {
-      const message = err?.message || t('entities.encryption.errors.save', 'Failed to save encryption map')
+    onError: (err: unknown) => {
+      if (surfaceRecordConflict(err, t, { onRefresh: () => { void refetchMap() } })) return
+      if (typeof err === 'object' && err !== null && 'code' in err && err.code === ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE) {
+        flash(t('entities.encryption.errors.organizationRequired'), 'error')
+        return
+      }
+      const message = err instanceof Error && err.message
+        ? err.message
+        : t('entities.encryption.errors.save', 'Failed to save encryption map')
       flash(message, 'error')
     },
   })
+
+  const saveGuard = useInFlightGuard()
+  const handleSave = () => {
+    void saveGuard.run(() => mutation.mutateAsync()).catch(() => undefined)
+  }
 
   const addField = () => {
     setHasUserEdited(true)
@@ -485,7 +500,7 @@ export function EncryptionManager() {
         <div className="flex justify-end">
           <Button
             type="button"
-            onClick={() => mutation.mutate()}
+            onClick={handleSave}
             disabled={mutation.isPending || loadingEntities || !!entitiesError || !selectedEntityId}
           >
             <Save className="mr-2 h-4 w-4" />

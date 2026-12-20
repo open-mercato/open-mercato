@@ -1,10 +1,12 @@
+import { isDeepStrictEqual } from 'node:util'
+import { LockMode } from '@mikro-orm/core'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
-import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny, emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny, emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CatalogOffer, CatalogProduct, CatalogProductPrice, CatalogProductVariant, CatalogPriceKind } from '../data/entities'
+import { CatalogOffer, CatalogProduct, CatalogProductPrice, CatalogProductVariant, CatalogPriceKind, CatalogPriceHistoryEntry } from '../data/entities'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -31,7 +33,6 @@ import {
 } from './shared'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
-import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decimalsEqual, parseDecimal, resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
@@ -42,17 +43,7 @@ import {
 } from '../lib/omnibus'
 import { calculatePriceUnitAmounts } from '../lib/priceUnitAmounts'
 import { resolveOmnibusCache } from '../lib/omnibusCache'
-
-const priceCrudEvents: CrudEventsConfig = {
-  module: 'catalog',
-  entity: 'price',
-  persistent: true,
-  buildPayload: (ctx) => ({
-    id: ctx.identifiers.id,
-    organizationId: ctx.identifiers.organizationId,
-    tenantId: ctx.identifiers.tenantId,
-  }),
-}
+import { priceCrudEvents, priceCrudIndexer } from './priceSideEffects'
 
 type PriceSnapshot = {
   id: string
@@ -82,6 +73,7 @@ type PriceSnapshot = {
   createdAt: string
   updatedAt: string
   custom: Record<string, unknown> | null
+  omnibusAnnounced?: false
 }
 
 type PriceUndoPayload = {
@@ -145,6 +137,7 @@ async function loadPriceSnapshot(
   em: EntityManager,
   id: string,
   scopeWhere: Record<string, unknown> = {},
+  captureAnnouncement = false,
 ): Promise<PriceSnapshot | null> {
   const record = await findOneWithDecryption(
     em,
@@ -188,11 +181,25 @@ async function loadPriceSnapshot(
   }
   const priceKindCode =
     typeof priceKind === 'object' && priceKind ? priceKind.code : record.kind
+  const offerId = typeof record.offer === 'string' ? record.offer : record.offer?.id ?? null
+  const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
+  const latestHistory = captureAnnouncement && offerId
+    ? await findOneWithDecryption(
+      em,
+      CatalogPriceHistoryEntry,
+      { priceId: record.id, ...scope },
+      { orderBy: { recordedAt: 'desc', id: 'desc' } },
+      scope,
+    )
+    : null
   return {
     id: record.id,
     variantId,
     productId,
-    offerId: typeof record.offer === 'string' ? record.offer : record.offer ? record.offer.id : null,
+    offerId,
+    ...(latestHistory?.offerId === offerId && latestHistory?.isAnnounced === false
+      ? { omnibusAnnounced: false as const }
+      : {}),
     organizationId: record.organizationId,
     tenantId: record.tenantId,
     currencyCode: record.currencyCode,
@@ -369,6 +376,62 @@ function numericStringToNumber(value: string | null | undefined): number | null 
   return Number.isFinite(numeric) ? numeric : null
 }
 
+async function throwPriceUndoError(key: 'undoRemoved' | 'undoStale'): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const fallback =
+    key === 'undoRemoved'
+      ? 'This price was already removed, so the action cannot be undone.'
+      : 'This price changed since the action you are undoing. Undo was refused.'
+  throw new CrudHttpError(409, {
+    error: translate(`catalog.prices.errors.${key}`, fallback),
+    code: `catalog.prices.errors.${key}`,
+  })
+}
+
+function toPriceContent(snapshot: PriceSnapshot): Record<string, unknown> {
+  const { createdAt: _createdAt, updatedAt: _updatedAt, omnibusAnnounced: _announced, custom, ...content } = snapshot
+  return {
+    ...content,
+    custom: custom && Object.keys(custom).length ? custom : null,
+  }
+}
+
+function priceSnapshotsMatch(current: PriceSnapshot, expected: PriceSnapshot): boolean {
+  const currentContent = toPriceContent(current)
+  const expectedContent = toPriceContent(expected)
+  for (const key of ['unitPriceNet', 'unitPriceGross', 'taxRate', 'taxAmount'] as const) {
+    const left = currentContent[key] as string | null
+    const right = expectedContent[key] as string | null
+    if (left !== right && left != null && right != null) {
+      const leftDecimal = parseDecimal(left)
+      const rightDecimal = parseDecimal(right)
+      if (leftDecimal && rightDecimal && decimalsEqual(leftDecimal, rightDecimal)) {
+        currentContent[key] = right
+      }
+    }
+  }
+  return isDeepStrictEqual(currentContent, expectedContent)
+}
+
+async function lockPriceForUndo(
+  em: EntityManager,
+  expected: PriceSnapshot,
+): Promise<CatalogProductPrice> {
+  const scope = { tenantId: expected.tenantId, organizationId: expected.organizationId }
+  // Lock only the price row (no populate) so PostgreSQL never applies FOR UPDATE to nullable outer joins.
+  const record = await em.findOne(
+    CatalogProductPrice,
+    { id: expected.id, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+  )
+  if (!record) return throwPriceUndoError('undoRemoved')
+  const current = await loadPriceSnapshot(em, expected.id, scope)
+  if (!current || !priceSnapshotsMatch(current, expected)) {
+    return throwPriceUndoError('undoStale')
+  }
+  return record
+}
+
 const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> = {
   id: 'catalog.prices.create',
   async execute(rawInput, ctx) {
@@ -533,21 +596,24 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
     const payload = extractUndoPayload<PriceUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
+    ensureTenantScope(ctx, after.tenantId)
+    ensureOrganizationScope(ctx, after.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(CatalogProductPrice, { id: after.id })
-    if (!record) return
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    em.remove(record)
-    await em.flush()
+    const record = await em.transactional(async (tx) => {
+      const locked = await lockPriceForUndo(tx, after)
+      tx.remove(locked)
+      await tx.flush()
+      return locked
+    })
     await capturePriceHistoryEntry(em, after, 'undo', {
       metadata: { undoneCommand: 'catalog.prices.create' },
       cache: resolveOmnibusCache(ctx.container),
     })
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     const resetValues = buildCustomFieldResetMap(undefined, after.custom ?? undefined)
     if (Object.keys(resetValues).length) {
       await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
+        dataEngine,
         entityId: E.catalog.catalog_product_price,
         recordId: after.id,
         organizationId: after.organizationId,
@@ -555,6 +621,14 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
         values: resetValues,
       })
     }
+    await emitCrudUndoSideEffects({
+      dataEngine,
+      action: 'deleted',
+      entity: record,
+      identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
+      events: priceCrudEvents,
+      indexer: priceCrudIndexer,
+    })
   },
   redo: makeCreateRedo<CatalogProductPrice, PriceSnapshot, PriceCreateInput, { priceId: string }>({
     entityClass: CatalogProductPrice,
@@ -562,6 +636,7 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
     seedFromSnapshot: priceSeedFromSnapshot,
     buildResult: (entity) => ({ priceId: entity.id }),
     events: priceCrudEvents,
+    indexer: priceCrudIndexer,
     afterRestore: async ({ em, ctx, entity, snapshot }) => {
       if (snapshot.custom && Object.keys(snapshot.custom).length) {
         await setCustomFieldsIfAny({
@@ -586,7 +661,7 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadPriceSnapshot(em, id, commandScopeWhere(ctx))
+    const snapshot = await loadPriceSnapshot(em, id, commandScopeWhere(ctx), true)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
@@ -852,6 +927,7 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
     const historyAfter = priceHistoryInputFromRecord(record)
     if (hasPriceHistoryRelevantChange(historyBefore, historyAfter)) {
       await capturePriceHistoryEntry(em, historyAfter, 'update', {
+        announce: parsed.announce === false && targetPriceKind.isPromotion ? undefined : parsed.announce,
         cache: resolveOmnibusCache(ctx.container),
         invalidatePrices: [historyBefore],
         previous: historyBefore,
@@ -894,44 +970,29 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
     const before = payload?.before
     if (!before) return
     const after = payload?.after
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let record = await em.findOne(CatalogProductPrice, { id: before.id })
-    if (!record) {
-      const { variant, product, offer } = await resolveSnapshotAssociations(em, before)
-      record = em.create(CatalogProductPrice, {
-        id: before.id,
-        variant,
-        product,
-        offer,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        currencyCode: before.currencyCode,
-        priceKind: em.getReference(CatalogPriceKind, before.priceKindId),
-        kind: before.priceKindCode || before.kind,
-        minQuantity: before.minQuantity,
-        maxQuantity: before.maxQuantity ?? null,
-        unitPriceNet: before.unitPriceNet ?? null,
-        unitPriceGross: before.unitPriceGross ?? null,
-        taxRate: before.taxRate ?? null,
-        taxAmount: before.taxAmount ?? null,
-        channelId: before.channelId ?? null,
-        userId: before.userId ?? null,
-        userGroupId: before.userGroupId ?? null,
-        customerId: before.customerId ?? null,
-        customerGroupId: before.customerGroupId ?? null,
-        metadata: before.metadata ? cloneJson(before.metadata) : null,
-        startsAt: before.startsAt ? new Date(before.startsAt) : null,
-        endsAt: before.endsAt ? new Date(before.endsAt) : null,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    }
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
-    applyPriceSnapshot(em, record, before)
-    await em.flush()
+    if (
+      after &&
+      (after.id !== before.id || after.tenantId !== before.tenantId || after.organizationId !== before.organizationId)
+    ) {
+      await throwPriceUndoError('undoStale')
+    }
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await em.transactional(async (tx) => {
+      const record = after
+        ? await lockPriceForUndo(tx, after)
+        : await tx.findOne(
+            CatalogProductPrice,
+            { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+          )
+      if (!record) return throwPriceUndoError('undoRemoved')
+      applyPriceSnapshot(tx, record, before)
+      await tx.flush()
+    })
     await capturePriceHistoryEntry(em, before, 'undo', {
+      announce: before.omnibusAnnounced,
       metadata: { undoneCommand: 'catalog.prices.update' },
       cache: resolveOmnibusCache(ctx.container),
       invalidatePrices: [after],
@@ -962,7 +1023,7 @@ const deletePriceCommand: CommandHandler<
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadPriceSnapshot(em, id, commandScopeWhere(ctx))
+    const snapshot = await loadPriceSnapshot(em, id, commandScopeWhere(ctx), true)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
@@ -1009,6 +1070,7 @@ const deletePriceCommand: CommandHandler<
         tenantId: snapshot?.tenantId ?? record.tenantId,
       },
       events: priceCrudEvents,
+      indexer: priceCrudIndexer,
     })
     return { priceId: id }
   },
@@ -1072,12 +1134,14 @@ const deletePriceCommand: CommandHandler<
     applyPriceSnapshot(em, record, before)
     await em.flush()
     await capturePriceHistoryEntry(em, before, 'undo', {
+      announce: before.omnibusAnnounced,
       metadata: { undoneCommand: 'catalog.prices.delete' },
       cache: resolveOmnibusCache(ctx.container),
     })
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     if (before.custom && Object.keys(before.custom).length) {
       await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
+        dataEngine,
         entityId: E.catalog.catalog_product_price,
         recordId: before.id,
         organizationId: before.organizationId,
@@ -1085,6 +1149,14 @@ const deletePriceCommand: CommandHandler<
         values: before.custom,
       })
     }
+    await emitCrudUndoSideEffects({
+      dataEngine,
+      action: 'created',
+      entity: record,
+      identifiers: { id: record.id, organizationId: record.organizationId, tenantId: record.tenantId },
+      events: priceCrudEvents,
+      indexer: priceCrudIndexer,
+    })
   },
 }
 

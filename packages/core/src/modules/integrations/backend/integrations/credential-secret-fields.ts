@@ -57,28 +57,16 @@ export function buildIntegrationCredentialSavePayload(
   fields: readonly IntegrationCredentialField[],
   secretFieldsConfigured: SecretFieldsConfigured,
 ): CredentialSavePayload {
-  const normalizedValues = { ...values }
-  const deliberatelyClearedSecretFields = new Set<string>()
+  if (integrationId !== 'storage_s3') return buildCredentialSavePayload(values, fields, secretFieldsConfigured)
+  const declaredFields = new Set(fields.map((field) => field.key))
+  const normalizedValues = Object.fromEntries(Object.entries(values).filter(([key]) => declaredFields.has(key)))
+  normalizedValues.authMode = 'access_keys'
+  return buildCredentialSavePayload(normalizedValues, fields, secretFieldsConfigured)
+}
 
-  if (integrationId === 'storage_s3') {
-    const authMode = normalizedValues.authMode
-    if (authMode !== 'access_keys' && authMode !== 'ambient') {
-      const hasKeys = Boolean(normalizedValues.accessKeyId || normalizedValues.secretAccessKey)
-      normalizedValues.authMode = hasKeys ? 'access_keys' : 'ambient'
-    }
-    if (normalizedValues.authMode === 'ambient') {
-      delete normalizedValues.accessKeyId
-      delete normalizedValues.secretAccessKey
-      delete normalizedValues.sessionToken
-      deliberatelyClearedSecretFields.add('secretAccessKey')
-      deliberatelyClearedSecretFields.add('sessionToken')
-    }
-  }
-
-  return buildCredentialSavePayload(
-    normalizedValues,
-    fields,
-    secretFieldsConfigured,
-    deliberatelyClearedSecretFields,
-  )
+export function resolveS3AuthMode(
+  _values: Record<string, unknown>,
+  _storedCredentialsUnreadable: boolean,
+): 'access_keys' {
+  return 'access_keys'
 }

@@ -2,10 +2,12 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { ProgressService } from '../../progress/lib/progressService'
 import {
+  CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE,
   CATALOG_PRODUCT_BULK_CREATE_QUEUE,
   createCatalogProductsWithProgress,
   type CatalogProductBulkCreateJobPayload,
 } from '../lib/bulkCreateProducts'
+import { skipJobWithoutProgress } from '../lib/bulkProgress'
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
@@ -13,7 +15,7 @@ type HandlerContext = JobContext & {
 
 export const metadata: WorkerMeta = {
   queue: CATALOG_PRODUCT_BULK_CREATE_QUEUE,
-  id: 'catalog:product-bulk-create',
+  id: CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE,
   concurrency: 1,
 }
 
@@ -22,6 +24,7 @@ export default async function handle(
   _ctx: HandlerContext,
 ): Promise<void> {
   const container = await createRequestContainer()
+  if (skipJobWithoutProgress(container, { worker: metadata.id, progressJobId: job.payload.progressJobId })) return
 
   try {
     await createCatalogProductsWithProgress({

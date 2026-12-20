@@ -23,6 +23,8 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { AwilixContainer } from 'awilix'
 
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+
 type SearchServiceLike = {
   search: (query: string, options: SearchOptions) => Promise<SearchResult[]>
 }
@@ -65,6 +67,11 @@ function authorizeEntityAccess(
   if (denial === 'no-acl-features') {
     throw new SearchToolAuthorizationError(
       `[internal] Entity type "${entityType}" does not declare aclFeatures; access denied`,
+    )
+  }
+  if (denial === 'missing-result-filter') {
+    throw new SearchToolAuthorizationError(
+      `[internal] Entity type "${entityType}" declares aclFeaturesMode "any" without filterResults; access denied`,
     )
   }
   const config = lookup.getEntityConfig(entityType)
@@ -115,19 +122,28 @@ async function resolveActorOrganizationScope(ctx: McpToolContext): Promise<{
  * The caller the search runs for, so entities with a per-record `filterResults`
  * hook (e.g. document sections) apply their own open rule instead of dropping
  * every hit. An API-key caller is the key itself (`api_key:<id>`, no user), so
- * owner checks see the key's own ACL rather than its creator's.
+ * owner checks see the key's own ACL rather than its creator's. A session key is
+ * the key together with its verified user (`principalApiKeyId`, `apiKeyUserId`).
  */
-function buildSearchViewer(ctx: McpToolContext, organizationId: string | null | undefined): SearchViewer | undefined {
+function buildSearchViewer(ctx: McpToolContext): SearchViewer | undefined {
   if (!ctx.userId || !ctx.tenantId) return undefined
-  const apiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
+  const principalApiKeyId = ctx.principalApiKeyId || null
+  const requesterApiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
+  const subjectApiKeyId = ctx.userId.startsWith(API_KEY_SUBJECT_PREFIX)
+    ? ctx.userId.slice(API_KEY_SUBJECT_PREFIX.length)
+    : null
+  const apiKeyId = principalApiKeyId ?? requesterApiKeyId ?? subjectApiKeyId
+  const apiKeyUserId = principalApiKeyId ? ctx.apiKeyUserId ?? null : null
   return {
     auth: {
-      sub: apiKeyId ? `api_key:${apiKeyId}` : ctx.userId,
+      sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
       tenantId: ctx.tenantId,
-      orgId: organizationId ?? null,
+      orgId: ctx.organizationId ?? null,
       features: [...ctx.userFeatures],
       isSuperAdmin: ctx.isSuperAdmin === true,
-      ...(apiKeyId ? { isApiKey: true, keyId: apiKeyId } : { userId: ctx.userId }),
+      ...(apiKeyId
+        ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
+        : { userId: ctx.userId }),
     },
     container: ctx.container,
   }
@@ -175,7 +191,7 @@ const hybridSearchTool = defineAiTool({
     'Run a global fulltext + vector + token search across enabled entities for the current tenant/organization.',
   inputSchema: hybridSearchInput,
   requiredFeatures: ['search.view'],
-  tags: ['read', 'search'],
+  tags: ['read', 'search', 'citations'],
   handler: async (rawInput, ctx) => {
     if (!ctx.tenantId) {
       throw new Error('Tenant context is required for search.hybrid_search')
@@ -196,7 +212,7 @@ const hybridSearchTool = defineAiTool({
         limit,
         strategies: input.strategies as SearchStrategyId[] | undefined,
         entityTypes: input.entityTypes,
-        viewer: buildSearchViewer(ctx, ctx.organizationId),
+        viewer: buildSearchViewer(ctx),
       })
       const timingMs = Date.now() - started
       const strategiesUsed = Array.from(
@@ -242,7 +258,7 @@ const hybridSearchTool = defineAiTool({
       limit,
       strategies: input.strategies as SearchStrategyId[] | undefined,
       entityTypes: readableEntityTypes,
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
     const results = filterSearchResultsByEntityAccess(rawResults, lookup, subject)
     const timingMs = Date.now() - started
@@ -272,7 +288,7 @@ const getRecordContextTool = defineAiTool({
     'Resolve presenter, links, and URL for a specific record by re-querying the search index. Returns { found: false } when no hit matches the recordId.',
   inputSchema: getRecordContextInput,
   requiredFeatures: ['search.view'],
-  tags: ['read', 'search'],
+  tags: ['read', 'search', 'citations'],
   handler: async (rawInput, ctx) => {
     if (!ctx.tenantId) {
       throw new Error('Tenant context is required for search.get_record_context')
@@ -305,7 +321,7 @@ const getRecordContextTool = defineAiTool({
       organizationIds: orgScope.organizationIds,
       limit: 5,
       entityTypes: [input.entityId],
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer: buildSearchViewer(ctx),
     })
     const results = lookup ? filterSearchResultsByEntityAccess(rawResults, lookup, subject) : rawResults
     const match = results.find((result) => result.recordId === input.recordId)

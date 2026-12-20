@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -343,15 +343,35 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         commandCtx,
         translate,
       )
-      const parsed = entityRoleCreateSchema.parse(scoped)
+      let parsed = entityRoleCreateSchema.parse(scoped)
 
       const guardUserId = resolveAuthActorId(auth)
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-        resourceKind, resourceId: entityId, operation: 'custom',
-        requestMethod: request.method, requestHeaders: request.headers, mutationPayload: rawBody,
+      const guardResult = await runRouteMutationGuards({
+        container,
+        req: request,
+        auth: {
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          userId: guardUserId,
+        },
+        input: {
+          resourceKind,
+          resourceId: entityId,
+          operation: 'custom',
+          mutationPayload: rawBody,
+        },
+        legacyOperation: 'custom',
       })
-      if (guardResult && !guardResult.ok) return NextResponse.json(guardResult.body, { status: guardResult.status })
+      if (!guardResult.ok) return guardResult.response
+
+      if (guardResult.modifiedPayload) {
+        parsed = entityRoleCreateSchema.parse({
+          ...guardResult.modifiedPayload,
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          ...getRoleContext(entityType, entityId),
+        })
+      }
 
       const commandBus = container.resolve('commandBus') as CommandBus
       const { result, logEntry } = await commandBus.execute<EntityRoleCreateInput, { roleId: string }>(
@@ -359,13 +379,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         { input: parsed, ctx: commandCtx },
       )
 
-      if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-          resourceKind, resourceId: entityId, operation: 'custom',
-          requestMethod: request.method, requestHeaders: request.headers, metadata: guardResult.metadata ?? null,
-        })
-      }
+      await guardResult.runAfterSuccess()
 
       return withOperationMetadata(
         NextResponse.json({ id: result?.roleId ?? null }, { status: 201 }),
@@ -401,15 +415,35 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         commandCtx,
         translate,
       )
-      const parsed = entityRoleUpdateSchema.parse(scoped)
+      let parsed = entityRoleUpdateSchema.parse(scoped)
 
       const guardUserId = resolveAuthActorId(auth)
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-        resourceKind, resourceId: entityId, operation: 'custom',
-        requestMethod: request.method, requestHeaders: request.headers, mutationPayload: { roleId, ...rawBody },
+      const guardResult = await runRouteMutationGuards({
+        container,
+        req: request,
+        auth: {
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          userId: guardUserId,
+        },
+        input: {
+          resourceKind,
+          resourceId: entityId,
+          operation: 'custom',
+          mutationPayload: { ...rawBody, roleId },
+        },
+        legacyOperation: 'custom',
       })
-      if (guardResult && !guardResult.ok) return NextResponse.json(guardResult.body, { status: guardResult.status })
+      if (!guardResult.ok) return guardResult.response
+
+      if (guardResult.modifiedPayload) {
+        parsed = entityRoleUpdateSchema.parse({
+          ...guardResult.modifiedPayload,
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          id: roleId,
+        })
+      }
 
       const commandBus = container.resolve('commandBus') as CommandBus
       const { logEntry } = await commandBus.execute<EntityRoleUpdateInput, { roleId: string }>(
@@ -417,13 +451,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         { input: parsed, ctx: commandCtx },
       )
 
-      if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-          resourceKind, resourceId: entityId, operation: 'custom',
-          requestMethod: request.method, requestHeaders: request.headers, metadata: guardResult.metadata ?? null,
-        })
-      }
+      await guardResult.runAfterSuccess()
 
       return withOperationMetadata(
         NextResponse.json({ ok: true }),
@@ -460,12 +488,23 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         ),
       )
       const guardUserId = resolveAuthActorId(auth)
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-        resourceKind, resourceId: entityId, operation: 'custom',
-        requestMethod: request.method, requestHeaders: request.headers, mutationPayload: { roleId },
+      const guardResult = await runRouteMutationGuards({
+        container,
+        req: request,
+        auth: {
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          userId: guardUserId,
+        },
+        input: {
+          resourceKind,
+          resourceId: entityId,
+          operation: 'custom',
+          mutationPayload: { roleId },
+        },
+        legacyOperation: 'custom',
       })
-      if (guardResult && !guardResult.ok) return NextResponse.json(guardResult.body, { status: guardResult.status })
+      if (!guardResult.ok) return guardResult.response
 
       const commandBus = container.resolve('commandBus') as CommandBus
       const { logEntry } = await commandBus.execute<EntityRoleDeleteInput, { roleId: string }>(
@@ -473,13 +512,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         { input: parsed, ctx: commandCtx },
       )
 
-      if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-          resourceKind, resourceId: entityId, operation: 'custom',
-          requestMethod: request.method, requestHeaders: request.headers, metadata: guardResult.metadata ?? null,
-        })
-      }
+      await guardResult.runAfterSuccess()
 
       return withOperationMetadata(
         NextResponse.json({ ok: true }),

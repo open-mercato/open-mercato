@@ -8,7 +8,7 @@ Apple Push Notification service provider for the Communications Hub (`communicat
 
 ## Transitive `node-forge` pin
 
-`@parse/node-apn@6.5.0` declares `node-forge` as an **exact** version (`node-forge: "npm:1.3.1"`), not a range, so a normal install can never pick up a patched `node-forge` — even one published to fix a vulnerability. The root `package.json` therefore carries a `resolutions` entry lifting the whole monorepo to `node-forge@1.4.0`, alongside the other security-hygiene pins in that block.
+`@parse/node-apn@6.5.0` declares `node-forge` as an **exact** version (`node-forge: "npm:1.3.1"`), not a range, so a normal install can never pick up a patched `node-forge` — even one published to fix a vulnerability. The root `package.json` therefore carries a `resolutions` entry lifting the whole monorepo to a patched `node-forge` (see that entry for the version), alongside the other security-hygiene pins in that block.
 
 Do not remove the pin while this package depends on `@parse/node-apn`: dropping it silently reverts every workspace to the exact 1.3.1 the SDK hard-codes. It can be dropped once `@parse/node-apn` relaxes the constraint to a caret range, or once this package moves off that transport. `yarn why node-forge` confirms the pin is applied.
 

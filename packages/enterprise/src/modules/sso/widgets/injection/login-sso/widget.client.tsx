@@ -5,6 +5,8 @@ import type { LoginFormWidgetContext } from '@open-mercato/core/modules/auth/fro
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { buildSsoInitiateUrl, type SsoTarget } from '../../../lib/initiate-url'
 
 const SSO_ERROR_CODES = [
   'sso_failed',
@@ -21,7 +23,10 @@ type HrdResponse = {
   hasSso: boolean
   configId?: string
   protocol?: string
+  handoff?: string
 }
+
+
 
 export default function SsoLoginWidget({ context }: InjectionWidgetComponentProps<LoginFormWidgetContext>) {
   const t = useT()
@@ -29,7 +34,7 @@ export default function SsoLoginWidget({ context }: InjectionWidgetComponentProp
     (key: string, fallback: string) => translateWithFallback(t, key, fallback),
     [t],
   )
-  const [ssoActive, setSsoActive] = useState(false)
+  const [ssoTarget, setSsoTarget] = useState<SsoTarget | null>(null)
   const lastCheckedEmail = useRef('')
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -51,25 +56,27 @@ export default function SsoLoginWidget({ context }: InjectionWidgetComponentProp
     }
   }, [context.searchParams, context.setError, translate])
 
-  const checkHrd = useCallback(async (email: string) => {
+  const checkHrd = useCallback(async (email: string, tenantId: string | null) => {
+    const lookupKey = `${tenantId ?? ''}|${email}`
     if (!email || !email.includes('@')) {
       context.setAuthOverridePending?.(false)
       context.setAuthOverride(null)
-      setSsoActive(false)
+      setSsoTarget(null)
       lastCheckedEmail.current = ''
       return
     }
 
-    if (email === lastCheckedEmail.current) {
+    if (lookupKey === lastCheckedEmail.current) {
       context.setAuthOverridePending?.(false)
       return
     }
-    lastCheckedEmail.current = email
+    lastCheckedEmail.current = lookupKey
+    setSsoTarget(null)
 
     try {
       const body: Record<string, string> = { email }
-      if (context.tenantId) {
-        body.tenantId = context.tenantId
+      if (tenantId) {
+        body.tenantId = tenantId
       }
 
       const res = await apiCall<HrdResponse>(
@@ -77,48 +84,41 @@ export default function SsoLoginWidget({ context }: InjectionWidgetComponentProp
         { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } },
       )
 
+      if (lastCheckedEmail.current !== lookupKey) return
       if (res.result?.hasSso && res.result.configId) {
-        const configId = res.result.configId
-        setSsoActive(true)
-        context.setAuthOverride({
-          providerId: 'sso',
-          providerLabel: translate('sso.login.continueWithSso', 'Continue with SSO'),
-          onSubmit: () => {
-            const returnUrl = context.searchParams.get('returnUrl') || '/backend'
-            window.location.href = `/api/sso/initiate?configId=${encodeURIComponent(configId)}&returnUrl=${encodeURIComponent(returnUrl)}`
-          },
-          hidePassword: true,
-          hideRememberMe: true,
-          hideForgotPassword: true,
-        })
+        setSsoTarget({ configId: res.result.configId, handoff: res.result.handoff ?? null })
       } else {
-        setSsoActive(false)
-        context.setAuthOverride(null)
+        setSsoTarget(null)
       }
     } catch {
-      setSsoActive(false)
-      context.setAuthOverride(null)
+      setSsoTarget(null)
     } finally {
+      context.setAuthOverride(null)
       context.setAuthOverridePending?.(false)
     }
-  }, [context, translate])
+  }, [context])
+
+  const startSso = useCallback(() => {
+    if (!ssoTarget) return
+    const returnUrl = context.searchParams.get('returnUrl') || '/backend'
+    window.location.href = buildSsoInitiateUrl(ssoTarget, returnUrl)
+  }, [context.searchParams, ssoTarget])
 
   useEffect(() => {
     if (debounceTimer.current) {
       clearTimeout(debounceTimer.current)
     }
 
+    if (`${context.tenantId ?? ''}|${context.email}` !== lastCheckedEmail.current) setSsoTarget(null)
     if (!context.email) {
       context.setAuthOverridePending?.(false)
-      setSsoActive(false)
       context.setAuthOverride(null)
       lastCheckedEmail.current = ''
       return
     }
 
     debounceTimer.current = setTimeout(() => {
-      context.setAuthOverridePending?.(true)
-      void checkHrd(context.email)
+      void checkHrd(context.email, context.tenantId)
     }, HRD_DEBOUNCE_MS)
 
     return () => {
@@ -126,17 +126,22 @@ export default function SsoLoginWidget({ context }: InjectionWidgetComponentProp
         clearTimeout(debounceTimer.current)
       }
     }
-  }, [context.email, checkHrd])
+  }, [context.email, context.tenantId, checkHrd])
 
   useEffect(() => () => {
     context.setAuthOverridePending?.(false)
   }, [context])
 
-  if (!ssoActive) return null
+  if (!ssoTarget) return null
 
   return (
-    <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-center text-xs text-blue-800">
-      {translate('sso.login.ssoEnabled', 'SSO is enabled for this account')}
+    <div className="flex flex-col gap-2 rounded-md border border-status-info-border bg-status-info-bg px-3 py-2" data-testid="sso-login-option">
+      <p className="text-center text-xs text-status-info-text">
+        {translate('sso.login.ssoAvailable', 'Single sign-on is available for this email domain.')}
+      </p>
+      <Button type="button" variant="outline" className="w-full" onClick={startSso} data-testid="sso-login-continue">
+        {translate('sso.login.continueWithSso', 'Continue with SSO')}
+      </Button>
     </div>
   )
 }

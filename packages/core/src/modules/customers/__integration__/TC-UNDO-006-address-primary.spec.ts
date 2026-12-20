@@ -20,6 +20,8 @@ import {
   type Operation,
 } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-UNDO-006 customers.addresses primary flag.
  *

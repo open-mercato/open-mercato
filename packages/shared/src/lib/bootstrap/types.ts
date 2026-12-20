@@ -1,13 +1,17 @@
+import type { CrudFormSectionServerModule } from '../../modules/form-sections'
 import type { AppDiRegistrar, DiRegistrar } from '../di/container'
 import type { EntityIds } from '../encryption/entityIds'
 import type { EntityFieldsRegistry } from '../encryption/entityFields'
-import type { Module, ModuleDashboardWidgetEntry, ModuleInjectionWidgetEntry } from '../../modules/registry'
+import type { ApiRouteManifestEntry, Module, ModuleDashboardWidgetEntry, ModuleInjectionWidgetEntry } from '../../modules/registry'
 import type { ModuleInjectionTable } from '../../modules/widgets/injection'
 import type { SearchModuleConfig } from '../../modules/search'
 import type { AnalyticsModuleConfig } from '../../modules/analytics'
+import type { EventModuleConfig } from '../../modules/events'
 import type { EntityClass, EntitySchema } from '@mikro-orm/core'
+import type { OrmEntityOwnershipEntry } from '../db/entityOwnership'
 
 export type OrmEntity = EntityClass<unknown> | EntitySchema<unknown>
+export type { OrmEntityOwnershipEntry, OrmEntityOwnershipSource } from '../db/entityOwnership'
 
 export interface InjectionTableEntry {
   moduleId: string
@@ -47,8 +51,11 @@ export interface NotificationHandlerBootstrapEntry {
 export type CommandLoaderBootstrapEntry = import('../commands/registry').CommandLoader
 
 export interface BootstrapData {
+  crudFormSectionServerModules?: readonly CrudFormSectionServerModule[]
   modules: Module[]
+  apiRoutes?: ApiRouteManifestEntry[]
   entities: OrmEntity[]
+  entityOwnershipEntries?: readonly OrmEntityOwnershipEntry[]
   diRegistrars: (DiRegistrar | undefined)[]
   entityIds: EntityIds
   entityFieldsRegistry?: EntityFieldsRegistry
@@ -57,6 +64,7 @@ export interface BootstrapData {
   injectionTables: InjectionTableEntry[]
   searchModuleConfigs: SearchModuleConfig[]
   analyticsModuleConfigs?: AnalyticsModuleConfig[]
+  eventModuleConfigs?: EventModuleConfig[]
   enricherEntries?: EnricherBootstrapEntry[]
   interceptorEntries?: InterceptorBootstrapEntry[]
   componentOverrideEntries?: ComponentOverrideBootstrapEntry[]

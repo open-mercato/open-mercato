@@ -159,12 +159,15 @@ export async function POST(req: Request) {
       operation: 'create',
       request: req,
       payload: { distributionId, recipientCount: input.recipients.length },
-      run: async () => {
+      run: async (modifiedPayload) => {
+        const commandInput = modifiedPayload
+          ? invitationCreateCommandSchema.parse({ ...input, ...modifiedPayload, distributionId, organizationId, tenantId })
+          : input
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         const { result, logEntry } = await commandBus.execute<
           FormInvitationCreateCommandInput,
           { invitations: Array<{ id: string; rawToken: string | null }> }
-        >('forms.invitation.create', { input, ctx })
+        >('forms.invitation.create', { input: commandInput, ctx })
         const response = NextResponse.json(
           { invitations: result?.invitations ?? [] },
           { status: 201 },

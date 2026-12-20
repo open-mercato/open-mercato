@@ -54,6 +54,7 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CustomerActivity, CustomerEntity, CustomerInteraction } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ensureCanonicalActivityBridge } from '../../lib/legacyActivityBridge'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../../lib/interactionCompatibility'
 import { listGrantsForViewerOnPerson, listSharedChannelIds } from '../../lib/conversationShares'
@@ -125,6 +126,7 @@ function createHarness(interaction = createInteraction(), authOverrides: Record<
   ]
   const em = {
     findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>) => {
+      if (entity === Organization) return { id: filters.id }
       if (entity === User) {
         const user = users.find((candidate) => candidate.id === filters.id && candidate.tenantId === filters.tenantId && (filters.organizationId === undefined || candidate.organizationId === filters.organizationId) && (filters.deletedAt === undefined || candidate.deletedAt === filters.deletedAt))
         return user ?? null
@@ -264,7 +266,7 @@ describe('interaction user reference scope (#7531)', () => {
       return {
         id: INTERACTION_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID,
         entity: { id: PERSON_ID }, authorUserId, activityType: 'note', subject: 'Legacy history',
-        body: null, occurredAt: null, deal: null,
+        body: null, occurredAt: null, deal: null, updatedAt: new Date('2026-10-19T12:34:56.789Z'),
       } as CustomerActivity
     }
 
@@ -278,6 +280,7 @@ describe('interaction user reference scope (#7531)', () => {
       await ensureCanonicalActivityBridge(em as unknown as Parameters<typeof ensureCanonicalActivityBridge>[0], commandBus, ctx, activity)
       expect(em.findOne).toHaveBeenCalledWith(CustomerActivity, { id: INTERACTION_ID, entity: PERSON_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID })
       expect(interaction.authorUserId).toBe(DELETED_USER_ID)
+      expect(interaction.updatedAt).toEqual(activity.updatedAt)
       await handler('interactions.update').execute({ id: INTERACTION_ID, title: 'Updated history', authorUserId: DELETED_USER_ID }, ctx)
       expect(interaction).toMatchObject({ title: 'Updated history', authorUserId: DELETED_USER_ID })
       await handler('interactions.delete').execute({ id: INTERACTION_ID }, ctx)

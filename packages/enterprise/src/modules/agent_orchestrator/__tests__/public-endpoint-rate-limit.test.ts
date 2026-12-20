@@ -265,6 +265,19 @@ describe('enforcePublicEndpointRateLimit', () => {
     expect(consume).toHaveBeenCalledWith(RATE_LIMIT_FALLBACK_KEY, config)
   })
 
+  it('uses the principal fallback only when a trusted client address is unavailable', async () => {
+    const { service, consume } = limiterStub({
+      allowed: true, remainingPoints: 4, msBeforeNext: 0, consumedPoints: 1,
+    })
+    const resolveFallbackKey = jest.fn(() => 'principal:verified')
+    const container = containerFor(service)
+
+    await enforcePublicEndpointRateLimit(container, request('203.0.113.11'), config, { resolveFallbackKey })
+    expect(resolveFallbackKey).not.toHaveBeenCalled()
+    await enforcePublicEndpointRateLimit(container, new Request('http://test'), config, { resolveFallbackKey })
+    expect(consume).toHaveBeenLastCalledWith('principal:verified', config)
+  })
+
   it('fails CLOSED with 503 when the limiter could not produce a real decision', async () => {
     const { service } = limiterStub({
       allowed: true,

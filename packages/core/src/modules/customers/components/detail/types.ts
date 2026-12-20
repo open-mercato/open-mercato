@@ -1,5 +1,7 @@
 "use client"
 
+import type { InteractionBodyFormat } from '../../data/validators'
+
 export type Translator = (
   key: string,
   fallback?: string,
@@ -50,8 +52,10 @@ export type ActivitySummary = {
   activityType: string
   subject?: string | null
   body?: string | null
+  bodyFormat?: InteractionBodyFormat | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null
@@ -123,6 +127,7 @@ export type InteractionSummary = {
   interactionType: string
   title?: string | null
   body?: string | null
+  bodyFormat?: InteractionBodyFormat | null
   status: string
   scheduledAt?: string | null
   occurredAt?: string | null
@@ -133,6 +138,19 @@ export type InteractionSummary = {
   appearanceColor?: string | null
   source?: string | null
   location?: string | null
+  meetingUrl?: string | null
+  meetingProvider?: string | null
+  meetingDetails?: {
+    conferenceId?: string
+    entryPoints?: Array<{
+      type: 'video' | 'phone' | 'sip' | 'more'
+      uri: string
+      label?: string
+      pin?: string
+      regionCode?: string
+    }>
+    notes?: string
+  } | null
   allDay?: boolean | null
   recurrenceRule?: string | null
   recurrenceEnd?: string | null

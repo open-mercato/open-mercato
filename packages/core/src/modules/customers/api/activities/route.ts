@@ -9,20 +9,28 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { guardWriteBody, withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerActivity, CustomerDeal, CustomerInteraction } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
-import { activityCreateSchema, activityUpdateSchema } from '../../data/validators'
+import {
+  activityCreateSchema,
+  activityUpdateSchema,
+  interactionBodyFormatSchema,
+  interactionUpdateSchema,
+  type InteractionBodyFormat,
+} from '../../data/validators'
+import { calendarDayStartInstant, calendarWallTimeToInstant, defaultCalendarTimezone } from '../../lib/calendar/timezone'
 import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from '../openapi'
 import {
   mapInteractionRecordToActivitySummary,
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
+  LEGACY_ACTIVITY_WRITE,
+  CUSTOMER_INTERACTION_ENTITY_ID,
 } from '../../lib/interactionCompatibility'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
@@ -33,6 +41,8 @@ import { buildEmailVisibilityMikroFilter } from '../../lib/visibilityFilter'
 import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { applyRecordReadOrmScope, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const logger = createLogger('customers')
@@ -66,6 +76,40 @@ const activityUpdateBodySchema = activityUpdateSchema.omit({
   tenantId: true,
 }).passthrough()
 
+function assertActivitySchedule(
+  input: { id: string; date?: string | null; time?: string | null },
+  translate: (key: string, fallback?: string) => string,
+): void {
+  if (input.date !== undefined && input.date !== null && !calendarDayStartInstant(input.date, 'UTC')) {
+    throw new CrudHttpError(400, {
+      error: translate('customers.errors.validationFailed', 'Validation failed'),
+      fieldErrors: {
+        date: translate('customers.people.detail.activities.invalidDate', 'Enter a valid date and time'),
+      },
+    })
+  }
+  const invalidClock = Boolean(input.date && input.time && !calendarWallTimeToInstant(input.date, input.time, defaultCalendarTimezone()))
+  if (input.time && (invalidClock || !interactionUpdateSchema.parse(input).scheduledAt)) {
+    throw new CrudHttpError(400, {
+      error: translate('customers.errors.validationFailed', 'Validation failed'),
+      fieldErrors: {
+        time: invalidClock
+          ? translate('customers.people.detail.activities.invalidDate', 'Enter a valid date and time')
+          : translate('customers.activities.errors.timeRequiresDate', 'Provide a valid date when changing the time.'),
+      },
+    })
+  }
+}
+
+// This handler predates `makeCrudRoute`, so it does not inherit the factory's
+// write guard. It applies the same one directly.
+//
+// `entityId` is immutable: `interactionUpdateSchema` declares no such field and
+// `customers.interactions.update` reads the owning entity off the stored record,
+// so there is no re-parent path. It used to be accepted and ignored, which
+// reported success for a move that never happened.
+const ACTIVITY_WRITE_GUARD = { immutableFields: ['entityId'] } as const
+
 const activityDeleteBodySchema = z.object({
   id: z.string().uuid(),
 })
@@ -93,8 +137,10 @@ type ActivityItem = {
   activityType: string
   subject?: string | null
   body?: string | null
+  bodyFormat?: InteractionBodyFormat | null
   occurredAt?: string | null
   createdAt: string
+  updatedAt?: string | null
   appearanceIcon?: string | null
   appearanceColor?: string | null
   entityId?: string | null
@@ -274,6 +320,7 @@ function mapLegacyActivity(activity: CustomerActivity): ActivityItem {
     body: activity.body ?? null,
     occurredAt: activity.occurredAt ? activity.occurredAt.toISOString() : null,
     createdAt: activity.createdAt.toISOString(),
+    updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
     appearanceIcon: activity.appearanceIcon ?? null,
     appearanceColor: activity.appearanceColor ?? null,
     entityId: typeof activity.entity === 'string' ? activity.entity : activity.entity.id,
@@ -291,7 +338,7 @@ async function listCanonicalActivities(
   tenantId: string,
   organizationIds: string[] | null,
   query: z.infer<typeof listSchema>,
-  options?: { includeDeleted?: boolean; source?: string | string[] | null; paginate?: boolean },
+  options?: { includeDeleted?: boolean; source?: string | string[] | null; paginate?: boolean; accessScope?: RecordReadOrmScope },
   isUnrestricted?: boolean,
 ): Promise<CanonicalActivityListResult> {
   if (organizationIds && organizationIds.length === 0 && !isUnrestricted) {
@@ -323,6 +370,13 @@ async function listCanonicalActivities(
   if (query.activityType) where.interactionType = query.activityType
   if (options?.source) {
     where.source = Array.isArray(options.source) ? { $in: options.source } : options.source
+  }
+  if (options?.accessScope && !applyRecordReadOrmScope(where, options.accessScope)) {
+    return {
+      items: [],
+      total: 0,
+      bridgeIds: new Set(),
+    }
   }
 
   // Per-user email privacy: exclude other users' private email interactions from
@@ -476,9 +530,12 @@ export async function GET(request: Request): Promise<Response> {
     }
 
     const sortDir = query.sortDir ?? 'desc'
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const interactionAccessScope = await recordAccess.ormScope(CUSTOMER_INTERACTION_ENTITY_ID, em, CustomerInteraction)
 
     const result = flags.unified
-      ? await listCanonicalActivities(
+      ? await (async () => {
+        const canonical = await listCanonicalActivities(
           em,
           container,
           auth,
@@ -486,9 +543,18 @@ export async function GET(request: Request): Promise<Response> {
           auth.tenantId,
           organizationIds,
           query,
-          undefined,
+          { accessScope: interactionAccessScope },
           isUnrestricted,
         )
+        const items = await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          CUSTOMER_INTERACTION_ENTITY_ID,
+          canonical.items,
+          (item) => item.id,
+        )
+        return { items, total: canonical.total - (canonical.items.length - items.length) }
+      })()
       : await (async () => {
         const windowSize = Math.min(
           MERGED_ACTIVITY_FETCH_CAP,
@@ -521,10 +587,15 @@ export async function GET(request: Request): Promise<Response> {
             isUnrestricted,
           ),
         ])
+        const readableCanonicalItems = await recordAccess.filterRows(
+          CUSTOMER_INTERACTION_ENTITY_ID,
+          canonical.items,
+          (item) => item.id,
+        )
         const merged = sortActivityItems(
           [
             ...legacy.items.filter((item) => !canonical.bridgeIds.has(item.id)),
-            ...canonical.items,
+            ...readableCanonicalItems,
           ],
           query.sortField,
           sortDir,
@@ -536,13 +607,20 @@ export async function GET(request: Request): Promise<Response> {
         }
       })()
 
+    const readableItems = await filterRowsByCustomerParents(
+      recordAccess,
+      result.items,
+      (item) => ({ entityId: item.entityId ?? null, dealId: item.dealId ?? null }),
+    )
+    const total = result.total - (result.items.length - readableItems.length)
+
     return withAdapterHeaders(
       NextResponse.json({
-        items: result.items,
-        total: result.total,
+        items: readableItems,
+        total,
         page: query.page,
         pageSize: query.pageSize,
-        totalPages: Math.max(1, Math.ceil(result.total / query.pageSize)),
+        totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
       }),
     )
   } catch (err) {
@@ -569,23 +647,35 @@ export async function POST(request: Request): Promise<Response> {
       return await legacyAdaptersDisabledResponse()
     }
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
-    const parsed = activityCreateBodySchema.parse(body)
+    let parsed = activityCreateBodySchema.parse(body)
+    const { translate } = await resolveTranslations()
+    assertActivitySchedule({ id: parsed.entityId, date: parsed.date, time: parsed.time }, translate)
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.activity',
-      resourceId: parsed.entityId,
-      operation: 'create',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: parsed,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.activity',
+        resourceId: parsed.entityId,
+        operation: 'create',
+        mutationPayload: parsed,
+      },
+      legacyOperation: 'create',
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      parsed = activityCreateBodySchema.parse({ ...guardResult.modifiedPayload, entityId: parsed.entityId })
+      assertActivitySchedule({ id: parsed.entityId, date: parsed.date, time: parsed.time }, translate)
     }
     const commandBus = container.resolve('commandBus') as CommandBus
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { result, logEntry } = await commandBus.execute('customers.interactions.create', {
       input: {
         tenantId: auth.tenantId,
@@ -595,6 +685,9 @@ export async function POST(request: Request): Promise<Response> {
         title: parsed.subject ?? null,
         body: parsed.body ?? null,
         occurredAt: parsed.occurredAt ?? null,
+        date: parsed.date,
+        time: parsed.time,
+        phoneNumber: parsed.phoneNumber,
         status: parsed.occurredAt ? 'done' : 'planned',
         dealId: parsed.dealId ?? null,
         authorUserId: parsed.authorUserId ?? null,
@@ -604,21 +697,9 @@ export async function POST(request: Request): Promise<Response> {
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.activity',
-        resourceId: parsed.entityId,
-        operation: 'create',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const createdId =
       result && typeof result === 'object' && 'interactionId' in result && typeof result.interactionId === 'string'
@@ -662,61 +743,81 @@ export async function PUT(request: Request): Promise<Response> {
       return await legacyAdaptersDisabledResponse()
     }
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
-    const parsed = activityUpdateBodySchema.parse(body)
+    // Guard before parsing: the schema is `.passthrough()` and the command input
+    // below is hand-built from a fixed field list, so a key that is neither
+    // writable nor rejected would vanish behind a `200 {"ok":true}`. Custom-field
+    // keys are split out first so the guard never sees them.
+    const { base: guardBase } = splitCustomFieldPayload(body)
+    const { translate } = await resolveTranslations()
+    const guarded = guardWriteBody(activityUpdateBodySchema, guardBase, { ...ACTIVITY_WRITE_GUARD, translate })
+    const ignoredFields = guarded.ignoredFields
+    // Apply the renames onto the ORIGINAL body rather than parsing the guard's
+    // copy: the guard never saw the custom-field keys, and `customFields` and
+    // `customValues` must reach the command exactly as the caller sent them.
+    const guardedBody: Record<string, unknown> = { ...body }
+    for (const alias of guarded.aliased) {
+      guardedBody[alias.to] = guardedBody[alias.from]
+      delete guardedBody[alias.from]
+    }
+    let parsed = activityUpdateBodySchema.parse(guardedBody)
+    assertActivitySchedule({ id: parsed.id, date: parsed.date, time: parsed.time }, translate)
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.activity',
-      resourceId: parsed.id,
-      operation: 'update',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: parsed,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.activity',
+        resourceId: parsed.id,
+        operation: 'update',
+        mutationPayload: parsed,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
+    }
+    if (guardResult.modifiedPayload) {
+      parsed = activityUpdateBodySchema.parse({ ...guardResult.modifiedPayload, id: parsed.id })
+      assertActivitySchedule({ id: parsed.id, date: parsed.date, time: parsed.time }, translate)
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     const interactionId = flags.unified
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
 
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
       input: {
         id: interactionId,
         interactionType: parsed.activityType,
         title: parsed.subject ?? undefined,
         body: parsed.body ?? undefined,
-        occurredAt: parsed.occurredAt ?? undefined,
-        status: parsed.occurredAt ? 'done' : undefined,
+        occurredAt: parsed.occurredAt,
+        status: parsed.occurredAt === null ? 'planned' : parsed.occurredAt ? 'done' : undefined,
+        // Forwarded because `activityUpdateSchema` declares all three and the
+        // canonical interaction update accepts them, deriving `scheduledAt` from
+        // `date`+`time`. They were validated here and then left out of this input.
+        date: parsed.date,
+        time: parsed.time ?? undefined,
+        phoneNumber: parsed.phoneNumber,
         dealId: parsed.dealId ?? undefined,
         authorUserId: parsed.authorUserId ?? undefined,
-        appearanceIcon: parsed.appearanceIcon ?? undefined,
-        appearanceColor: parsed.appearanceColor ?? undefined,
+        appearanceIcon: parsed.appearanceIcon,
+        appearanceColor: parsed.appearanceColor,
         customFields: (parsed as Record<string, unknown>).customFields,
         customValues: (parsed as Record<string, unknown>).customValues,
       },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.activity',
-        resourceId: parsed.id,
-        operation: 'update',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return withAdapterHeaders(
       withOperationMetadata(
-        NextResponse.json({ ok: true }),
+        NextResponse.json(withIgnoredFieldsReport({ ok: true }, { ignoredFields })),
         logEntry,
         { resourceKind: 'customers.activity', resourceId: parsed.id },
       ),
@@ -751,41 +852,34 @@ export async function DELETE(request: Request): Promise<Response> {
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
     const parsed = activityDeleteBodySchema.parse(body)
     const guardUserId = resolveGuardUserId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.activity',
-      resourceId: parsed.id,
-      operation: 'delete',
-      requestMethod: request.method,
-      requestHeaders: request.headers,
-      mutationPayload: parsed,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: request,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.activity',
+        resourceId: parsed.id,
+        operation: 'delete',
+        mutationPayload: parsed,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return withAdapterHeaders(NextResponse.json(guardResult.body, { status: guardResult.status }))
+    if (!guardResult.ok) {
+      return withAdapterHeaders(guardResult.response)
     }
     const commandBus = container.resolve('commandBus') as CommandBus
     const interactionId = flags.unified
       ? parsed.id
       : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
+    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.delete', {
       input: { id: interactionId },
-      ctx: commandContext,
+      ctx: adapterContext,
     })
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.activity',
-        resourceId: parsed.id,
-        operation: 'delete',
-        requestMethod: request.method,
-        requestHeaders: request.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return withAdapterHeaders(
       withOperationMetadata(
         NextResponse.json({ ok: true }),
@@ -819,8 +913,10 @@ const activityListItemSchema = z
     activityType: z.string(),
     subject: z.string().nullable().optional(),
     body: z.string().nullable().optional(),
+    bodyFormat: interactionBodyFormatSchema.nullish(),
     occurredAt: z.string().nullable().optional(),
     createdAt: z.string(),
+    updatedAt: z.string().nullable().optional(),
     appearanceIcon: z.string().nullable().optional(),
     appearanceColor: z.string().nullable().optional(),
     entityId: z.string().uuid().nullable().optional(),

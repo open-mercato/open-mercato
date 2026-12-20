@@ -1,8 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn as nativeSpawn } from 'node:child_process'
+import { once } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
-import { inspectProcessTree, killProcessTree, signalProcessTree } from '../dev-shutdown-utils.mjs'
+import { acquireDevSession } from '../dev-session-guard.mjs'
+import { inspectProcessTree, killProcessTree, shutdownProcessTrees, signalProcessTree } from '../dev-shutdown-utils.mjs'
 
 function makeFakeSpawn() {
   const calls = []
@@ -209,6 +214,102 @@ test('signalProcessTree does not signal reused PIDs or rows missing identity', (
   })
   assert.equal(result, true)
   assert.deepEqual(signals, [[42, 'SIGTERM']])
+})
+
+test('shutdown never adopts descendants of an exited child whose PID was reused', () => {
+  const child = { ...makeFakeChild(41), exitCode: 0 }
+  const processes = [
+    { pid: 41, parentPid: 1, startedAt: 'reused' },
+    { pid: 42, parentPid: 41, startedAt: 'unrelated' },
+  ]
+  const signals = []
+  assert.equal(killProcessTree(child, 'SIGKILL', {
+    readProcessTable: () => processes,
+    kill: (pid) => signals.push(pid),
+  }), false)
+  assert.deepEqual(signals, [])
+  assert.deepEqual(child.killCalls, [])
+})
+
+test('shutdown retains an untagged descendant created during the TERM grace period', {
+  skip: !['darwin', 'linux'].includes(process.platform),
+  timeout: 10_000,
+}, async () => {
+  const wrapper = nativeSpawn(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process')
+    process.on('SIGTERM', () => {
+      const leaf = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        env: {}, stdio: 'ignore',
+      })
+      process.send(leaf.pid)
+      process.once('message', () => process.exit(0))
+      setTimeout(() => process.exit(0), 1_500)
+    })
+    process.send('ready')
+    setInterval(() => {}, 1000)
+  `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+  let leafPid
+  const retained = new Set()
+  try {
+    await once(wrapper, 'message')
+    wrapper.on('message', (pid) => {
+      leafPid = pid
+      if (retained.has(pid) && wrapper.connected) wrapper.send('retained', () => {})
+    })
+    const session = {
+      retainProcess(pid) {
+        if (retained.has(pid)) return
+        retained.add(pid)
+        if (pid === leafPid && wrapper.connected) wrapper.send('retained', () => {})
+      },
+    }
+
+    assert.equal(await shutdownProcessTrees([wrapper], session, { graceMs: 2500, confirmationMs: 1500 }), true)
+    assert.equal(retained.has(leafPid), true, 'the descendant was not recorded before its wrapper exited')
+    assert.equal(isRunning(leafPid), false, 'the untagged descendant survived shutdown')
+  } finally {
+    if (leafPid && isRunning(leafPid)) process.kill(leafPid, 'SIGKILL')
+    if (wrapper.exitCode == null && wrapper.signalCode == null) wrapper.kill('SIGKILL')
+  }
+})
+
+test('shutdown waits for a resistant session orphan and leaves unrelated processes running', {
+  skip: !['darwin', 'linux'].includes(process.platform),
+  timeout: 8000,
+}, async () => {
+  const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'om-shutdown-'))
+  const session = acquireDevSession({ workspaceRoot })
+  const program = `
+    const { spawn } = require('node:child_process')
+    const worker = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.send('ready'); process.disconnect(); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    })
+    worker.on('message', () => process.send(worker.pid, () => process.exit(0)))
+  `
+  const wrapper = nativeSpawn(process.execPath, ['-e', program], {
+    cwd: workspaceRoot,
+    env: { ...process.env, ...session.childEnv, OM_DEV_PROCESS_OWNER_PID: String(process.pid) },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  })
+  const unrelated = nativeSpawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  const wrapperExit = once(wrapper, 'exit')
+  let workerPid
+  try {
+    const [pid] = await once(wrapper, 'message')
+    workerPid = pid
+    await wrapperExit
+    assert.equal(isRunning(workerPid), true)
+    assert.equal(await shutdownProcessTrees([], session, { graceMs: 100 }), true)
+    assert.equal(isRunning(workerPid), false)
+    assert.equal(isRunning(unrelated.pid), true)
+  } finally {
+    for (const pid of [workerPid, wrapper.pid, unrelated.pid]) {
+      if (pid && isRunning(pid)) process.kill(pid, 'SIGKILL')
+    }
+    session.release()
+    fs.rmSync(workspaceRoot, { recursive: true, force: true })
+  }
 })
 
 test('signalProcessTree terminates deepest descendants before the wrapper', () => {

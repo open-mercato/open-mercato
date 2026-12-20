@@ -7,13 +7,14 @@ import {
   markRedoConsumed,
   markUndoSuccess,
   pushOperation,
+  setOperationOwner,
 } from '@open-mercato/ui/backend/operations/store'
 import { useInteractionUndoRefresh } from '../useInteractionUndoRefresh'
 
 const reportErrorMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
+  reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
 function operation(id: string, resourceKind: string | null) {
@@ -32,6 +33,7 @@ describe('useInteractionUndoRefresh', () => {
   beforeEach(() => {
     reportErrorMock.mockClear()
     act(() => {
+      setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
       clearAllOperations()
     })
   })

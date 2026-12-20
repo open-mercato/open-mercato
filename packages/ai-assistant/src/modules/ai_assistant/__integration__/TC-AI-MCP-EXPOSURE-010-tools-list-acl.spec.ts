@@ -14,6 +14,8 @@ import {
   uniqueStamp,
 } from './helpers/mcpFixtures';
 
+export const integrationMeta = { dependsOnModules: ['customers'] };
+
 /**
  * TC-AI-MCP-EXPOSURE-010 — Tool listing is filtered per caller.
  * Source: spec `.ai/specs/2026-10-21-mcp-tool-exposure-parity-and-audit.md`.

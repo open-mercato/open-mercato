@@ -33,6 +33,7 @@ const mockTranslate = (
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
 
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/backend',
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }))
@@ -152,7 +153,7 @@ describe('projects portfolio management affordances', () => {
     await waitFor(() => {
       expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
         expect.stringContaining('/projects/kpis'),
-        undefined,
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
         expect.anything(),
       )
     })

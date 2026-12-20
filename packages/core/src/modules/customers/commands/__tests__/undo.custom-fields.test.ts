@@ -1,6 +1,12 @@
+jest.mock('../../lib/companyHierarchy', () => ({
+  ...jest.requireActual('../../lib/companyHierarchy'),
+  lockCompanyHierarchy: jest.fn(async () => undefined),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (_key: string, fallback?: string) => _key === 'customers.deals.reopen.notFound'
+      ? '[translated] Missing deal'
+      : fallback ?? _key,
   }),
 }))
 
@@ -16,6 +22,7 @@ import { commandRegistry, registerCommand } from '@open-mercato/shared/lib/comma
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import {
   CustomerEntity,
   CustomerPersonProfile,
@@ -107,6 +114,8 @@ function createMockContext(deps: {
           return em
         case 'dataEngine':
           return engine
+        case 'moduleConfigService':
+          return undefined
         case 'organizationHierarchyService':
           return { resolveAncestorIds: async () => [] }
         default:
@@ -318,6 +327,17 @@ describe('customers commands undo custom fields', () => {
       })
     )
     expect(existingEntity.displayName).toBe('Before Name')
+    const lockCallIndex = em.findOne.mock.calls.findIndex(
+      ([ctor, , opts]: unknown[]) =>
+        ctor === CustomerEntity && (opts as { lockMode?: LockMode } | undefined)?.lockMode === LockMode.PESSIMISTIC_WRITE,
+    )
+    const profileCallIndex = em.findOne.mock.calls.findIndex(([ctor]: unknown[]) => ctor === CustomerPersonProfile)
+    expect(lockCallIndex).toBeGreaterThanOrEqual(0)
+    const lockWhere = em.findOne.mock.calls[lockCallIndex][1] as Record<string, unknown>
+    expect(lockWhere).toEqual({ id: 'person-1', tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(lockWhere).not.toHaveProperty('deletedAt')
+    expect(profileCallIndex).toBeGreaterThan(lockCallIndex)
+    expect(em.findOne.mock.invocationCallOrder[lockCallIndex]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
   })
 
   it('companies.update undo restores custom fields', async () => {
@@ -485,7 +505,13 @@ describe('customers commands undo custom fields', () => {
     expect(existingEntity.displayName).toBe('Before Co')
   })
 
-  it('deals.update undo restores custom fields', async () => {
+  it.each([
+    { scenario: 'authorized scope', denied: false, foreignTenant: false, foreignOrganization: false, canReopen: true, missingAfterLock: false },
+    { scenario: 'foreign tenant', denied: true, foreignTenant: true, foreignOrganization: false, canReopen: true, missingAfterLock: false },
+    { scenario: 'foreign organization', denied: true, foreignTenant: false, foreignOrganization: true, canReopen: true, missingAfterLock: false },
+    { scenario: 'missing reopen permission', denied: true, foreignTenant: false, foreignOrganization: false, canReopen: false, missingAfterLock: false },
+    { scenario: 'deleted before lock', denied: false, foreignTenant: false, foreignOrganization: false, canReopen: true, missingAfterLock: true },
+  ])('deals.update undo restores custom fields ($scenario)', async ({ denied, foreignTenant, foreignOrganization, canReopen, missingAfterLock }) => {
     const handler = commandRegistry.get('customers.deals.update') as CommandHandler
     expect(handler).toBeDefined()
     const tenantId = TEST_TENANT_ID
@@ -556,8 +582,11 @@ describe('customers commands undo custom fields', () => {
 
     const em = {
       fork: () => em,
-      findOne: jest.fn(async (ctor, where: any) => {
-        if (ctor === CustomerDeal && where.id === existingDeal.id) return existingDeal
+      findOne: jest.fn(async (ctor, where: any, options?: { lockMode?: LockMode }) => {
+        if (ctor === CustomerDeal && where.id === existingDeal.id) {
+          if (missingAfterLock && options?.lockMode === LockMode.PESSIMISTIC_WRITE) return null
+          return existingDeal
+        }
         if (ctor === CustomerEntity) {
           if (where.id === personEntity.id) return personEntity
           if (where.id === companyEntity.id) return companyEntity
@@ -589,14 +618,28 @@ describe('customers commands undo custom fields', () => {
     ctx.auth.orgId = organizationId
     ctx.selectedOrganizationId = organizationId
 
+    if (foreignTenant) ctx.auth.tenantId = 'foreign-tenant'
+    if (foreignOrganization) {
+      ctx.auth.orgId = 'foreign-org'
+      ctx.selectedOrganizationId = 'foreign-org'
+    }
+    const userHasAllFeaturesWithEntityManager = jest.fn(async () => canReopen)
+    const emitEvent = jest.fn(async () => {})
+    const resolve = ctx.container.resolve.bind(ctx.container)
+    ctx.container.resolve = ((token: string) => {
+      if (token === 'rbacService') return { userHasAllFeaturesWithEntityManager }
+      if (token === 'eventBus') return { emitEvent }
+      return resolve(token)
+    }) as typeof ctx.container.resolve
+
     const logEntry = {
       commandPayload: {
         undo: {
           before: {
             deal: {
               id: 'deal-1',
-              organizationId: 'org-1',
-              tenantId: 'tenant-1',
+              organizationId,
+              tenantId,
               title: 'Before Deal',
               description: 'Initial deal',
               status: 'open',
@@ -616,8 +659,8 @@ describe('customers commands undo custom fields', () => {
           after: {
             deal: {
               id: 'deal-1',
-              organizationId: 'org-1',
-              tenantId: 'tenant-1',
+              organizationId,
+              tenantId,
               title: 'After Deal',
               description: null,
               status: 'won',
@@ -637,7 +680,39 @@ describe('customers commands undo custom fields', () => {
       },
     }
 
-    await handler.undo!({ input: undefined, logEntry, ctx })
+    const undo = () => handler.undo!({ input: undefined, logEntry, ctx })
+    if (denied || missingAfterLock) {
+      const unchangedDeal = { ...existingDeal }
+      await expect(undo()).rejects.toMatchObject(missingAfterLock
+        ? { status: 404, body: { error: '[translated] Missing deal' } }
+        : { status: 403 })
+      expect(existingDeal).toEqual(unchangedDeal)
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(em.nativeDelete).not.toHaveBeenCalled()
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(setCustomFields).not.toHaveBeenCalled()
+      expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
+      expect(emitEvent).not.toHaveBeenCalled()
+      if (foreignTenant || foreignOrganization || missingAfterLock) {
+        expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+      } else {
+        expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+          em, ctx.auth.sub, ['customers.deals.manage', 'sales.reopen'], { tenantId, organizationId },
+        )
+        expect(em.rollback).toHaveBeenCalled()
+      }
+      return
+    }
+    await undo()
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+      em, ctx.auth.sub, ['customers.deals.manage', 'sales.reopen'], { tenantId, organizationId },
+    )
+    expect(em.findOne).toHaveBeenCalledWith(
+      CustomerDeal, { id: existingDeal.id, tenantId, organizationId },
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
+    )
 
     expect(setCustomFields).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1218,6 +1293,7 @@ describe('customers commands undo custom fields', () => {
     const em = {
       fork: () => em,
       findOne: jest.fn(async (ctor, where: any) => {
+        if (ctor === Organization) return { id: where.id }
         if (ctor === CustomerEntity && where.id === entityId) {
           return {
             id: entityId,
@@ -1472,6 +1548,7 @@ describe('customers commands undo custom fields', () => {
 
     const em = {
       fork: () => em,
+      findOne: jest.fn(async (entity: unknown) => entity === Organization ? { id: TEST_ORG_ID } : null),
       create: jest.fn((ctor, data) => {
         if (ctor === CustomerEntity) {
           return {
@@ -1669,6 +1746,8 @@ describe('customers commands undo custom fields', () => {
         if (ctor === CustomerCompanyProfile && where.entity === entity) return profile
         return null
       }),
+      find: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
       nativeDelete: jest.fn(async () => 1),
       remove: jest.fn(() => {}),
       flush: jest.fn(async () => {}),
@@ -1747,6 +1826,8 @@ describe('customers commands undo custom fields', () => {
         if (ctor === CustomerPersonProfile && where.entity === entity) return profile
         return null
       }),
+      find: jest.fn(async () => []),
+      count: jest.fn(async () => 0),
       nativeDelete: jest.fn(async () => 1),
       remove: jest.fn(() => em),
       flush: jest.fn(async () => {}),

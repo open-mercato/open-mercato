@@ -248,3 +248,157 @@ describe('Tabs source menus and keyboard access', () => {
     expect(tabs.every(tab => document.getElementById(tab.getAttribute('aria-controls') ?? '') !== null)).toBe(true)
   })
 })
+
+// A tab's `aria-controls` must reference an element that exists. Pages that
+// use the tab strip as a section switcher and render the content themselves
+// have no `TabsContent`, so the selected tab used to point at a missing id.
+describe('Tabs panel relationship', () => {
+  const VARIANTS = ['pill', 'underline', 'card', 'list'] as const
+
+  it.each(VARIANTS)('%s leaves aria-controls off when the page renders the content itself', (variant) => {
+    const { getByRole, queryByRole } = render(
+      <Tabs defaultValue="a" variant={variant}>
+        <TabsList aria-label="Sections">
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b">Beta</TabsTrigger>
+        </TabsList>
+        <div>Content rendered by the page</div>
+      </Tabs>,
+    )
+
+    expect(queryByRole('tabpanel')).toBeNull()
+    expect(getByRole('tab', { name: 'Alpha' })).toHaveAttribute('aria-selected', 'true')
+    expect(getByRole('tab', { name: 'Alpha' })).not.toHaveAttribute('aria-controls')
+  })
+
+  it.each(VARIANTS)('%s points the selected tab at its rendered panel', (variant) => {
+    const { getByRole } = render(
+      <Tabs defaultValue="a" variant={variant}>
+        <TabsList aria-label="Sections">
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b">Beta</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a">Alpha panel</TabsContent>
+        <TabsContent value="b">Beta panel</TabsContent>
+      </Tabs>,
+    )
+
+    expect(getByRole('tab', { name: 'Alpha' })).toHaveAttribute('aria-controls', getByRole('tabpanel').id)
+    expect(getByRole('tab', { name: 'Beta' })).not.toHaveAttribute('aria-controls')
+  })
+
+  it('follows the selection when only some tabs have a panel', () => {
+    const { getByRole, queryByRole } = render(
+      <Tabs defaultValue="a">
+        <TabsList aria-label="Sections">
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b">Beta</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a">Alpha panel</TabsContent>
+      </Tabs>,
+    )
+    const alpha = getByRole('tab', { name: 'Alpha' })
+    const beta = getByRole('tab', { name: 'Beta' })
+
+    fireEvent.click(beta)
+    expect(queryByRole('tabpanel')).toBeNull()
+    expect(beta).not.toHaveAttribute('aria-controls')
+    expect(alpha).not.toHaveAttribute('aria-controls')
+
+    fireEvent.click(alpha)
+    expect(alpha).toHaveAttribute('aria-controls', getByRole('tabpanel').id)
+  })
+})
+
+// Tab parts used to destructure a fixed prop list and drop everything else,
+// so `data-testid`, `title` or handlers passed by a page never reached the DOM.
+describe('Tabs forward remaining HTML props', () => {
+  const VARIANTS = ['pill', 'underline', 'card', 'list'] as const
+
+  it.each(VARIANTS)('%s passes data-* and title to the tablist, trigger and panel', (variant) => {
+    const { getByTestId } = render(
+      <Tabs defaultValue="a" variant={variant}>
+        <TabsList data-testid="strip" title="Sections">
+          <TabsTrigger value="a" data-testid="tab-a" title="Alpha tab">Alpha</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a" data-testid="panel-a" title="Alpha panel">Alpha content</TabsContent>
+      </Tabs>,
+    )
+
+    expect(getByTestId('strip')).toHaveAttribute('role', 'tablist')
+    expect(getByTestId('strip')).toHaveAttribute('title', 'Sections')
+    expect(getByTestId('tab-a')).toHaveAttribute('role', 'tab')
+    expect(getByTestId('tab-a')).toHaveAttribute('title', 'Alpha tab')
+    expect(getByTestId('panel-a')).toHaveAttribute('role', 'tabpanel')
+    expect(getByTestId('panel-a')).toHaveAttribute('title', 'Alpha panel')
+  })
+
+  it.each(VARIANTS)('%s keeps its own role, id and tab wiring over passed attributes', (variant) => {
+    const override = { role: 'presentation', id: 'custom-id', tabIndex: 5, 'aria-selected': false } as Record<string, unknown>
+    const { getByRole } = render(
+      <Tabs defaultValue="a" variant={variant}>
+        <TabsList aria-label="Sections" {...override}>
+          <TabsTrigger value="a" {...override}>Alpha</TabsTrigger>
+        </TabsList>
+        <TabsContent value="a" {...override}>Alpha content</TabsContent>
+      </Tabs>,
+    )
+
+    const tab = getByRole('tab', { name: 'Alpha' })
+    const panel = getByRole('tabpanel')
+    expect(getByRole('tablist')).toBeInTheDocument()
+    expect(tab.id).not.toBe('custom-id')
+    expect(tab).toHaveAttribute('aria-selected', 'true')
+    expect(tab).toHaveAttribute('tabindex', '0')
+    expect(tab).toHaveAttribute('aria-controls', panel.id)
+    expect(panel.id).not.toBe('custom-id')
+    expect(panel).toHaveAttribute('aria-labelledby', tab.id)
+    expect(panel).toHaveAttribute('tabindex', '0')
+  })
+
+  it('runs passed onClick and onKeyDown before the built-in behaviour', () => {
+    const onClick = jest.fn()
+    const onKeyDown = jest.fn()
+    const { getByRole } = render(
+      <Tabs defaultValue="a">
+        <TabsList aria-label="Sections" onKeyDown={onKeyDown}>
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b" onClick={onClick}>Beta</TabsTrigger>
+        </TabsList>
+      </Tabs>,
+    )
+    const alpha = getByRole('tab', { name: 'Alpha' })
+    const beta = getByRole('tab', { name: 'Beta' })
+
+    fireEvent.click(beta)
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(beta).toHaveAttribute('aria-selected', 'true')
+
+    beta.focus()
+    fireEvent.keyDown(beta, { key: 'ArrowLeft' })
+    expect(onKeyDown).toHaveBeenCalledTimes(1)
+    expect(alpha).toHaveFocus()
+    expect(alpha).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('lets a passed handler skip the built-in behaviour with preventDefault', () => {
+    const { getByRole } = render(
+      <Tabs defaultValue="a">
+        <TabsList aria-label="Sections" onKeyDown={(event) => event.preventDefault()}>
+          <TabsTrigger value="a">Alpha</TabsTrigger>
+          <TabsTrigger value="b" onClick={(event) => event.preventDefault()}>Beta</TabsTrigger>
+        </TabsList>
+      </Tabs>,
+    )
+    const alpha = getByRole('tab', { name: 'Alpha' })
+    const beta = getByRole('tab', { name: 'Beta' })
+
+    fireEvent.click(beta)
+    expect(alpha).toHaveAttribute('aria-selected', 'true')
+
+    alpha.focus()
+    fireEvent.keyDown(alpha, { key: 'ArrowRight' })
+    expect(alpha).toHaveFocus()
+    expect(alpha).toHaveAttribute('aria-selected', 'true')
+  })
+})

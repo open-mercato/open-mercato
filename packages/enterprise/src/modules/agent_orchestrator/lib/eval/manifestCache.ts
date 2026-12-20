@@ -7,13 +7,14 @@ type CacheEntry = { manifest: EvalSetManifest; bytes: number }
 export type EvalSetManifestCache = {
   get: (key: string) => EvalSetManifest | undefined
   set: (key: string, manifest: EvalSetManifest) => void
+  delete: (key: string) => void
   clear: () => void
   totalBytes: () => number
   size: () => number
 }
 
-export function evalSetManifestCacheKey(scope: ManifestScope, version: string): string {
-  return `${scope.tenantId}:${scope.organizationId}:${version}`
+export function evalSetManifestCacheKey(scope: ManifestScope, snapshotId: string): string {
+  return `${scope.tenantId}:${scope.organizationId}:${snapshotId}`
 }
 
 export function approximateManifestBytes(manifest: EvalSetManifest): number {
@@ -40,6 +41,7 @@ export function createEvalSetManifestCache(
   }
 
   return {
+    delete: remove,
     get(key) {
       const entry = entries.get(key)
       if (!entry) return undefined

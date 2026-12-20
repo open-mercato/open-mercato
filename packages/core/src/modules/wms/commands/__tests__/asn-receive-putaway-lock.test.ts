@@ -166,6 +166,7 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
         return null
       }
       if (entity === InventoryBalance) {
+        expect(where).toMatchObject({ tenantId: TENANT, organizationId: ORG })
         balanceLocks.push(options?.lockMode ?? null)
         if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) await acquire(trx)
         return {
@@ -178,8 +179,9 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
       }
       return null
     })
-    findWithDecryption.mockImplementation(async (_trx, entity: unknown) => {
+    findWithDecryption.mockImplementation(async (_trx, entity: unknown, where: Record<string, unknown>) => {
       if (entity !== PutawayTask) return []
+      expect(where).toMatchObject({ tenantId: TENANT, organizationId: ORG })
       const snapshot = openTasks.map((task) => ({ ...task }))
       await new Promise((resolve) => setTimeout(resolve, 100))
       return snapshot
@@ -190,6 +192,7 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
         resolve: (name: string) => {
           if (name === 'em') return em
           if (name === 'dataEngine') return {}
+          if (name === 'rbacService') return { userHasAllFeatures: async () => true }
           throw new Error(`Unexpected resolve: ${name}`)
         },
       },
@@ -233,5 +236,13 @@ describe('cancelled-receipt putaway recreate shares the source balance lock', ()
     expect(maxWaiters).toBeGreaterThanOrEqual(1)
     expect(balanceLocks.length).toBeGreaterThanOrEqual(2)
     expect(balanceLocks.every((mode) => mode === LockMode.PESSIMISTIC_WRITE)).toBe(true)
+
+    const balanceLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+    const openTaskLookups = findWithDecryption.mock.calls.filter((call) => call[1] === PutawayTask)
+    expect(balanceLookups.length).toBeGreaterThanOrEqual(2)
+    expect(openTaskLookups.length).toBeGreaterThanOrEqual(2)
+    for (const call of [...balanceLookups, ...openTaskLookups]) {
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
+    }
   })
 })

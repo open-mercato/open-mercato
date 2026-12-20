@@ -7,6 +7,7 @@ import { getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { GET, openApi } from '../[id]/route'
 import { integrationDetailResponseSchema } from '../openapi'
+import { CredentialsEncryptionUnavailableError } from '../../lib/credentials-service'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -143,5 +144,47 @@ describe('GET /api/integrations/:id — oauthGrant', () => {
     expect(responses.find((entry) => entry.status === 200)?.schema).toBe(integrationDetailResponseSchema)
     expect(integrationDetailResponseSchema.shape.oauthGrant.safeParse(null).success).toBe(true)
     expect(integrationDetailResponseSchema.shape.oauthGrant.safeParse({ status: 'revoked' }).success).toBe(false)
+  })
+})
+
+describe('GET /api/integrations/:id — credentialsStatus', () => {
+  it.each([
+    ['no-dek', 'unavailable'],
+    ['undecryptable', 'unreadable'],
+    ['sealed-while-disabled', 'unreadable'],
+  ] as const)('reports %s credentials as %s', async (reason, credentialsStatus) => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: SCOPE.tenantId, orgId: SCOPE.organizationId })
+    ;(getIntegration as jest.Mock).mockReturnValue(INTEGRATION)
+    const unreadable = async () => {
+      throw new CredentialsEncryptionUnavailableError(SCOPE.tenantId, reason)
+    }
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') return { resolve: unreadable, resolveUpdatedAt: async () => null }
+        if (key === 'integrationStateService') {
+          return {
+            resolveState: async () => ({
+              isEnabled: false,
+              apiVersion: null,
+              reauthRequired: false,
+              lastHealthStatus: null,
+              lastHealthCheckedAt: null,
+              lastHealthLatencyMs: null,
+              enabledAt: null,
+              updatedAt: null,
+            }),
+          }
+        }
+        if (key === 'integrationLogService') return { aggregateAnalytics: async () => new Map() }
+        if (key === 'integrationOAuthGrantService') return { readGrantStatus: async () => null }
+        throw new Error(`unexpected resolve(${key})`)
+      },
+    })
+
+    const response = await GET(buildRequest(), { params: { id: INTEGRATION.id } })
+    const body = await response.json()
+
+    expect(body).toMatchObject({ credentialsStatus, hasCredentials: false, healthStatus: 'unconfigured' })
+    expect(integrationDetailResponseSchema.shape.credentialsStatus.parse(body.credentialsStatus)).toBe(credentialsStatus)
   })
 })

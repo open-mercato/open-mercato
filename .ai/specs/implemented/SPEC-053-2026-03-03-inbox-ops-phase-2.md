@@ -249,6 +249,8 @@ Error responses (same as HTTP endpoint):
 
 The handler delegates to the same `executionEngine.executeAction()` used by the HTTP endpoint — no parallel permission or locking logic.
 
+Contact creation checks the permission for the normalized contact type. The engine reads the claimed action and checks again if its required permission changed before the claim. A denied claim restores the status it replaced and preserves the previous error. Contact action edits persist the normalized type, including after a mutation guard rewrites the payload. This uses the existing permission IDs and needs no data migration. `TC-INBOX-017-execution-permissions.spec.ts` covers execution and editing through the API. The execution engine unit tests cover claim restoration and retries.
+
 #### inbox_ops_categorize_email
 
 Classify an email thread into a category. Requires `inbox_ops.proposals.view`.

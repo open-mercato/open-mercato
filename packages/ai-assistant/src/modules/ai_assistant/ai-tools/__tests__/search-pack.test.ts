@@ -1,3 +1,4 @@
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 /**
  * Step 3.8 — `search.*` tool pack unit tests.
  *
@@ -6,6 +7,11 @@
  * issue #5211 (legacy pack must not leak records the caller cannot view).
  */
 import searchAiTools from '../search-pack'
+
+const HOME_ORG_ID = '10000000-0000-4000-8000-000000000001'
+const ALLOWED_ORG_ID = '10000000-0000-4000-8000-000000000002'
+const OTHER_ALLOWED_ORG_ID = '10000000-0000-4000-8000-000000000003'
+const TENANT_A_ORG_ID = '10000000-0000-4000-8000-000000000004'
 
 type SearchCall = {
   query: string
@@ -33,7 +39,7 @@ function makeCtx(overrides: Partial<ToolContext> = {}): ToolContext {
   }
   return {
     tenantId: 'tenant-1',
-    organizationId: 'org-1',
+    organizationId: HOME_ORG_ID,
     userId: 'user-1',
     container,
     userFeatures: ['search.view'],
@@ -59,7 +65,7 @@ function makeOrgScopeResolver(options: {
   const em = {
     find: jest.fn(async (_entity: unknown, filter: { id?: { $in: string[] } }) => {
       const ids = filter?.id?.$in ?? []
-      const known = new Set(options.knownOrgIds ?? ['org-1', 'org-2', 'org-3'])
+      const known = new Set(options.knownOrgIds ?? [HOME_ORG_ID, ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
       return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: [] }))
     }),
   }
@@ -130,7 +136,7 @@ describe('search.hybrid_search', () => {
     expect(calls[0].query).toBe('widget')
     expect(calls[0].options).toMatchObject({
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationId: HOME_ORG_ID,
       limit: 10,
       strategies: ['fulltext', 'vector'],
       entityTypes: ['catalog:product'],
@@ -291,7 +297,7 @@ describe('search.get_record_context', () => {
     expect(calls[0].query).toBe('rec-42')
     expect(calls[0].options).toMatchObject({
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationId: HOME_ORG_ID,
       limit: 5,
       entityTypes: ['catalog:product'],
     })
@@ -323,7 +329,7 @@ describe('search.get_record_context', () => {
 
   it('passes the caller tenant/org and never leaks another tenant', async () => {
     const { service, calls } = makeSearchService([])
-    const ctx = makeCtx({ tenantId: 'tenant-A', organizationId: 'org-A' })
+    const ctx = makeCtx({ tenantId: 'tenant-A', organizationId: TENANT_A_ORG_ID })
     const lookup = permissiveLookup(['x:y'])
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
@@ -333,7 +339,7 @@ describe('search.get_record_context', () => {
     await tool.handler({ entityId: 'x:y', recordId: 'z' }, ctx as any)
     expect(calls[0].options).toMatchObject({
       tenantId: 'tenant-A',
-      organizationId: 'org-A',
+      organizationId: TENANT_A_ORG_ID,
     })
     expect(calls[0].options).not.toHaveProperty('bypassTenantScope')
   })
@@ -427,7 +433,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
     const { service, calls } = makeSearchService([
       { entityId: 'catalog:product', recordId: 'c1', score: 0.8, source: 'fulltext' },
     ])
-    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: ['org-2', 'org-3'] })
+    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] })
     const ctx = makeCtx({ organizationId: null })
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
@@ -438,7 +444,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
     })
     const result = (await hybridTool.handler({ q: 'widget' }, ctx as any)) as Record<string, unknown>
     expect(calls).toHaveLength(1)
-    expect(calls[0].options.organizationIds).toEqual(['org-2', 'org-3'])
+    expect(calls[0].options.organizationIds).toEqual([ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
     expect(result.totalResults).toBe(1)
   })
 
@@ -487,7 +493,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
     const { service, calls } = makeSearchService([
       { entityId: 'catalog:product', recordId: 'rec-42', score: 1, source: 'fulltext', presenter: { title: 'Widget' } },
     ])
-    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: ['org-2', 'org-3'] })
+    const { em, rbacService } = makeOrgScopeResolver({ aclOrganizations: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] })
     const ctx = makeCtx({ organizationId: null })
     ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
       if (name === 'searchService') return service
@@ -501,7 +507,7 @@ describe('org-allowlist enforcement (issue #7808)', () => {
       ctx as any,
     )) as Record<string, unknown>
     expect(calls).toHaveLength(1)
-    expect(calls[0].options.organizationIds).toEqual(['org-2', 'org-3'])
+    expect(calls[0].options.organizationIds).toEqual([ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
     expect(result.found).toBe(true)
   })
 
@@ -633,7 +639,7 @@ describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
         sub: 'user-1',
         userId: 'user-1',
         tenantId: 'tenant-1',
-        orgId: 'org-1',
+        orgId: HOME_ORG_ID,
         features: ['search.view'],
         isSuperAdmin: false,
       },
@@ -662,6 +668,40 @@ describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
     expect(auth).not.toHaveProperty('userId')
   })
 
+  it('runs a session-key caller as the key together with its verified user', async () => {
+    const { service, calls } = makeSearchService([])
+    const ctx = { ...makeCtx(), principalApiKeyId: 'session-key-1', apiKeyUserId: 'session-user-1' }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, permissiveLookup()))
+    await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
+    const auth = (calls[0].options.viewer as { auth: Record<string, unknown> }).auth
+    expect(auth).toMatchObject({
+      sub: 'api_key:session-key-1',
+      isApiKey: true,
+      keyId: 'session-key-1',
+      userId: 'session-user-1',
+    })
+  })
+
+  it('runs a principal key without a verified user as the key alone', async () => {
+    const { service, calls } = makeSearchService([])
+    const ctx = { ...makeCtx(), principalApiKeyId: 'key-2' }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, permissiveLookup()))
+    await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
+    const auth = (calls[0].options.viewer as { auth: Record<string, unknown> }).auth
+    expect(auth).toMatchObject({ sub: 'api_key:key-2', isApiKey: true, keyId: 'key-2' })
+    expect(auth).not.toHaveProperty('userId')
+  })
+
+  it('runs a caller whose subject is an API key as that key', async () => {
+    const { service, calls } = makeSearchService([])
+    const ctx = { ...makeCtx(), userId: 'api_key:key-3' }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, permissiveLookup()))
+    await findTool('search.hybrid_search').handler({ q: 'clause' }, ctx as any)
+    const auth = (calls[0].options.viewer as { auth: Record<string, unknown> }).auth
+    expect(auth).toMatchObject({ sub: 'api_key:key-3', isApiKey: true, keyId: 'key-3' })
+    expect(auth).not.toHaveProperty('userId')
+  })
+
   it('search.get_record_context passes the viewer', async () => {
     const { service, calls } = makeSearchService([])
     const ctx = makeCtx()
@@ -669,4 +709,61 @@ describe('search viewer for per-record visibility (PR #9648 B-8)', () => {
     await findTool('search.get_record_context').handler({ entityId: 'catalog:product', recordId: 'rec-1' }, ctx as any)
     expect((calls[0].options.viewer as { auth: Record<string, unknown> }).auth).toMatchObject({ sub: 'user-1', tenantId: 'tenant-1' })
   })
+
+  it('search.get_record_context rejects aclFeaturesMode "any" without filterResults and allows it with filterResults', async () => {
+    const { service } = makeSearchService([])
+    const unsafeLookup = {
+      getEntityConfig: () => ({
+        entityId: 'sales:sales_note',
+        aclFeatures: ['sales.orders.view', 'sales.quotes.view'],
+        aclFeaturesMode: 'any' as const,
+      }),
+      getAllEntityConfigs: () => [],
+    }
+    const ctx = makeCtx({ userFeatures: ['search.view', 'sales.quotes.view'] })
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, unsafeLookup as any))
+    await expect(
+      findTool('search.get_record_context').handler({ entityId: 'sales:sales_note', recordId: 'rec-1' }, ctx as any),
+    ).rejects.toThrow(/aclFeaturesMode "any" without filterResults/)
+
+    const safeLookup = {
+      getEntityConfig: () => ({
+        entityId: 'sales:sales_note',
+        aclFeatures: ['sales.orders.view', 'sales.quotes.view'],
+        aclFeaturesMode: 'any' as const,
+        filterResults: ({ results }: { results: unknown[] }) => results,
+      }),
+      getAllEntityConfigs: () => [],
+    }
+    ;(ctx.container.resolve as jest.Mock).mockImplementation(resolverFor(service, safeLookup as any))
+    const result = await findTool('search.get_record_context').handler(
+      { entityId: 'sales:sales_note', recordId: 'rec-1' },
+      ctx as any,
+    )
+    expect(result).toEqual({ found: false, entityId: 'sales:sales_note', recordId: 'rec-1' })
+  })
+})
+
+
+it.each([HOME_ORG_ID, null])('legacy search tools retain actor org %s when requested scope differs', async (actorOrg) => {
+  const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+    tenantId: 'tenant-1', selectedId: ALLOWED_ORG_ID, filterIds: [ALLOWED_ORG_ID], allowedIds: [ALLOWED_ORG_ID],
+  } as never)
+  try {
+    const { service, calls } = makeSearchService([])
+    const ctx = makeCtx({ organizationId: actorOrg })
+    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
+      if (name === 'searchService') return service
+      if (name === 'searchIndexer') return permissiveLookup()
+      return undefined
+    })
+    await findTool('search.hybrid_search').handler({ q: 'example' }, ctx as never)
+    await findTool('search.get_record_context').handler({ entityId: 'catalog:product', recordId: 'record-1' }, ctx as never)
+    expect(calls).toHaveLength(2)
+    for (const call of calls) {
+      expect(call.options).toMatchObject({ organizationId: ALLOWED_ORG_ID, viewer: { auth: { orgId: actorOrg } } })
+    }
+  } finally {
+    scopeSpy.mockRestore()
+  }
 })

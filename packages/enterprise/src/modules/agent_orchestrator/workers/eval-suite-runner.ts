@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { AgentEvalSuiteRun } from '../data/entities'
-import { replaySuiteRun } from '../lib/eval/evalReplayService'
+import { markAbandonedCaseRuns, replaySuiteRun } from '../lib/eval/evalReplayService'
 import { AGENT_ORCHESTRATOR_EVAL_SUITE_QUEUE, type EvalSuiteRunJobPayload } from '../lib/queue'
 import type { CompleteEvalRunCommandInput, CompleteEvalRunCommandResult } from '../commands/evalRuns'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -19,7 +19,9 @@ const logger = createLogger('agent_orchestrator').child({ worker: 'eval-suite-ru
  *
  * Idempotent per packages/queue/AGENTS.md: a retried job skips terminal rows, and
  * `replaySuiteRun` only picks up case runs still in `pending`, so cases already
- * executed by a previous attempt are not re-run (and not re-billed).
+ * executed by a previous attempt are not re-run (and not re-billed). A case a
+ * dead worker left `running` past the stale limit is marked `error` first, so
+ * the suite can still complete.
  *
  * Concurrency 1 on a DEDICATED queue: eval replays must not compete with the
  * production dispatch lane, and a suite's cases are sequential so a cancellation
@@ -57,6 +59,8 @@ export default async function handle(
     // No HTTP request behind a queue job; optimistic-lock headers do not apply.
     request: undefined,
   }
+
+  await markAbandonedCaseRuns(container, suiteRunId, scope)
 
   try {
     await replaySuiteRun(container, suiteRunId, scope, triggeredBy)

@@ -22,7 +22,18 @@ import {
 import type { AiChatRequestContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/attachment-bridge-types'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { AttachmentTargetAccessService } from '@open-mercato/core/modules/attachments/lib/target-access-service'
+import { buildAttachmentAccessAuth } from '@open-mercato/core/modules/attachments'
 import { buildWarrantyClaimTriageSuggestion } from './lib/triage'
+import {
+  emitCitations,
+  toRecordCitation,
+  type AiCitationCandidateCollector,
+} from '@open-mercato/shared/lib/ai/citations'
+import {
+  WARRANTY_CLAIM_ENTITY_ID,
+  buildWarrantyClaimCitationLabel,
+  buildWarrantyClaimHref,
+} from './lib/recordLinks'
 
 export interface WarrantyClaimsToolContext {
   tenantId: string | null
@@ -32,8 +43,11 @@ export interface WarrantyClaimsToolContext {
   userFeatures: string[]
   isSuperAdmin: boolean
   apiKeySecret?: string
+  principalApiKeyId?: string | null
+  apiKeyUserId?: string | null
   sessionId?: string
   approvedPendingActionId?: string
+  citationCandidates?: AiCitationCandidateCollector
 }
 
 export interface WarrantyClaimsToolLoadBeforeSingleRecord {
@@ -110,6 +124,8 @@ function buildAttachmentAuthContext(ctx: WarrantyClaimsToolContext, scope: Scope
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     userId: ctx.userId,
+    principalApiKeyId: ctx.principalApiKeyId ?? null,
+    apiKeyUserId: ctx.apiKeyUserId ?? null,
     features: ctx.userFeatures,
     isSuperAdmin: ctx.isSuperAdmin,
   }
@@ -119,16 +135,18 @@ function buildAttachmentRecordAuthContext(
   ctx: WarrantyClaimsToolContext,
   scope: Scope,
 ): Exclude<AuthContext, null> {
-  if (!ctx.userId) {
+  const auth = buildAttachmentAccessAuth({
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    userId: ctx.userId,
+    apiKeyId: ctx.principalApiKeyId,
+    apiKeyUserId: ctx.apiKeyUserId,
+    isSuperAdmin: ctx.isSuperAdmin,
+  })
+  if (!auth) {
     throw new Error('[internal] User context is required for warranty_claims attachment-aware tools.')
   }
-  return {
-    sub: ctx.userId,
-    userId: ctx.userId,
-    tenantId: scope.tenantId,
-    orgId: scope.organizationId,
-    isSuperAdmin: ctx.isSuperAdmin,
-  }
+  return auth
 }
 
 async function assertAttachmentLinkedToClaim(
@@ -234,6 +252,23 @@ function serializeTimelineEvent(event: WarrantyClaimEvent): Record<string, unkno
   }
 }
 
+type CitableClaim = { id: string; claimNumber: string }
+
+function toClaimCitation(claim: CitableClaim) {
+  return toRecordCitation({
+    entityId: WARRANTY_CLAIM_ENTITY_ID,
+    recordId: claim.id,
+    label: buildWarrantyClaimCitationLabel({ claimNumber: claim.claimNumber }),
+    href: buildWarrantyClaimHref(claim.id),
+    aliases: [claim.claimNumber],
+  })
+}
+
+function emitClaimCitations(ctx: WarrantyClaimsToolContext, claims: readonly CitableClaim[]): void {
+  if (!ctx.citationCandidates) return
+  emitCitations(ctx, claims.map(toClaimCitation))
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 async function resolveClaimId(em: EntityManager, scope: Scope, ref: string): Promise<string | null> {
@@ -298,7 +333,7 @@ const listClaimsTool: WarrantyClaimsAiToolDefinition = {
   description: 'Search and list warranty/RMA claims for the current tenant and organization. Supports status, type, customer, order, and text filters.',
   inputSchema: listClaimsInput as z.ZodType<unknown>,
   requiredFeatures: ['warranty_claims.claim.view'],
-  tags: ['read', 'warranty_claims'],
+  tags: ['read', 'warranty_claims', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = assertScope(ctx)
     const input = listClaimsInput.parse(rawInput)
@@ -335,6 +370,7 @@ const listClaimsTool: WarrantyClaimsAiToolDefinition = {
       ),
       em.count(WarrantyClaim, filters as FilterQuery<WarrantyClaim>),
     ])
+    emitClaimCitations(ctx, claims)
     return {
       items: claims.map(serializeClaimSummary),
       total,
@@ -363,7 +399,7 @@ const getClaimTool: WarrantyClaimsAiToolDefinition = {
   description: 'Fetch one claim with header fields, lines, and optional timeline summary. Accepts a claim UUID or the human-readable claim number (e.g. WTY-000123). Returns { found: false } when outside scope.',
   inputSchema: getClaimInput as z.ZodType<unknown>,
   requiredFeatures: ['warranty_claims.claim.view'],
-  tags: ['read', 'warranty_claims'],
+  tags: ['read', 'warranty_claims', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = assertScope(ctx)
     const input = getClaimInput.parse(rawInput)
@@ -375,6 +411,7 @@ const getClaimTool: WarrantyClaimsAiToolDefinition = {
       loadLines(em, scope, claim.id),
       input.includeTimeline ? loadTimeline(em, scope, claim.id) : Promise.resolve([]),
     ])
+    emitClaimCitations(ctx, [claim])
     return {
       found: true,
       claim: {
@@ -417,18 +454,20 @@ const suggestTriageTool: WarrantyClaimsAiToolDefinition = {
   description: 'Read-only deterministic triage heuristics: warranty eligibility, line disposition suggestions, and priority/SLA recommendation. Accepts a claim UUID or the human-readable claim number (e.g. WTY-000123).',
   inputSchema: suggestTriageInput as z.ZodType<unknown>,
   requiredFeatures: ['warranty_claims.claim.view'],
-  tags: ['read', 'warranty_claims'],
+  tags: ['read', 'warranty_claims', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = assertScope(ctx)
     const input = suggestTriageInput.parse(rawInput)
     const em = resolveEm(ctx)
     const claimId = await resolveClaimId(em, scope, input.claimId)
     if (!claimId) return { found: false, claimId: input.claimId }
-    return buildWarrantyClaimTriageSuggestion({
+    const suggestion = await buildWarrantyClaimTriageSuggestion({
       em,
       claimId,
       scope,
     })
+    emitClaimCitations(ctx, [suggestion.claim])
+    return suggestion
   },
 }
 
@@ -443,21 +482,25 @@ const draftCustomerReplyTool: WarrantyClaimsAiToolDefinition = {
   description: 'Generate a suggested customer-facing warranty claim reply for the operator to review, edit, and send manually. Accepts a claim UUID or the human-readable claim number (e.g. WTY-000123).',
   inputSchema: draftCustomerReplyInput as z.ZodType<unknown>,
   requiredFeatures: ['warranty_claims.claim.manage'],
-  tags: ['read', 'warranty_claims'],
+  tags: ['read', 'warranty_claims', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = assertScope(ctx)
     const input = draftCustomerReplyInput.parse(rawInput)
     const em = resolveEm(ctx)
     const claimId = await resolveClaimId(em, scope, input.claimId)
     if (!claimId) return { found: false, claimId: input.claimId }
+    const loadedClaims: CitableClaim[] = []
     try {
-      return await buildClaimReplyDraft({
+      const result = await buildClaimReplyDraft({
         em,
         container: ctx.container,
         scope,
         claimId,
         tone: input.tone,
+        onClaimLoaded: (claim) => { loadedClaims.push(claim) },
       })
+      emitClaimCitations(ctx, loadedClaims)
+      return result
     } catch (err) {
       if (isWarrantyAiNotConfiguredError(err)) {
         return { notConfigured: true }
@@ -480,20 +523,24 @@ const summarizeClaimTool: WarrantyClaimsAiToolDefinition = {
   description: 'Generate a concise internal summary of a warranty claim, including timeline history and open questions. Accepts a claim UUID or the human-readable claim number (e.g. WTY-000123).',
   inputSchema: summarizeClaimInput as z.ZodType<unknown>,
   requiredFeatures: ['warranty_claims.claim.view'],
-  tags: ['read', 'warranty_claims'],
+  tags: ['read', 'warranty_claims', 'citations'],
   handler: async (rawInput, ctx) => {
     const scope = assertScope(ctx)
     const input = summarizeClaimInput.parse(rawInput)
     const em = resolveEm(ctx)
     const claimId = await resolveClaimId(em, scope, input.claimId)
     if (!claimId) return { found: false, claimId: input.claimId }
+    const loadedClaims: CitableClaim[] = []
     try {
-      return await buildClaimSummary({
+      const result = await buildClaimSummary({
         em,
         container: ctx.container,
         scope,
         claimId,
+        onClaimLoaded: (claim) => { loadedClaims.push(claim) },
       })
+      emitClaimCitations(ctx, loadedClaims)
+      return result
     } catch (err) {
       if (isWarrantyAiNotConfiguredError(err)) {
         return { notConfigured: true }
@@ -518,7 +565,7 @@ const assessDamagePhotoTool: WarrantyClaimsAiToolDefinition = {
   description: 'Assess a warranty claim line damage photo and return structured facts without mutating amounts.',
   inputSchema: assessDamagePhotoInput as z.ZodType<unknown>,
   requiredFeatures: ['warranty_claims.claim.manage'],
-  tags: ['read', 'warranty_claims', 'attachments'],
+  tags: ['read', 'warranty_claims', 'attachments', 'citations'],
   isMutation: false,
   supportsAttachments: true,
   handler: async (rawInput, ctx) => {
@@ -526,8 +573,9 @@ const assessDamagePhotoTool: WarrantyClaimsAiToolDefinition = {
     const input = assessDamagePhotoInput.parse(rawInput)
     const em = resolveEm(ctx)
     await assertAttachmentLinkedToClaim(ctx, scope, input)
+    const loadedClaims: CitableClaim[] = []
     try {
-      return await assessDamagePhoto({
+      const result = await assessDamagePhoto({
         em,
         container: ctx.container,
         scope,
@@ -535,7 +583,10 @@ const assessDamagePhotoTool: WarrantyClaimsAiToolDefinition = {
         lineId: input.lineId,
         attachmentId: input.attachmentId,
         authContext: buildAttachmentAuthContext(ctx, scope),
+        onClaimLoaded: (claim) => { loadedClaims.push(claim) },
       })
+      emitClaimCitations(ctx, loadedClaims)
+      return result
     } catch (err) {
       if (isWarrantyAiNotConfiguredError(err)) {
         return { notConfigured: true }
@@ -559,7 +610,7 @@ const extractProofOfPurchaseTool: WarrantyClaimsAiToolDefinition = {
   description: 'Extract purchase date, serial, amount string, currency, and merchant facts from a receipt image or PDF.',
   inputSchema: extractProofOfPurchaseInput as z.ZodType<unknown>,
   requiredFeatures: ['warranty_claims.claim.manage'],
-  tags: ['read', 'warranty_claims', 'attachments'],
+  tags: ['read', 'warranty_claims', 'attachments', 'citations'],
   isMutation: false,
   supportsAttachments: true,
   handler: async (rawInput, ctx) => {
@@ -572,13 +623,15 @@ const extractProofOfPurchaseTool: WarrantyClaimsAiToolDefinition = {
     }
     await assertAttachmentLinkedToClaim(ctx, scope, input)
     try {
-      return await extractProofOfPurchase({
+      const result = await extractProofOfPurchase({
         em,
         container: ctx.container,
         scope,
         attachmentId: input.attachmentId,
         authContext: buildAttachmentAuthContext(ctx, scope),
       })
+      emitClaimCitations(ctx, [claim])
+      return result
     } catch (err) {
       if (isWarrantyAiNotConfiguredError(err)) {
         return { notConfigured: true }

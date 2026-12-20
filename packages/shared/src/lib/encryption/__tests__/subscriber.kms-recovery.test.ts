@@ -37,12 +37,19 @@ function makeEm() {
   return { getComparator: () => undefined, getMetadata: () => undefined }
 }
 
-// Mirrors the production service: `isEnabled()` ANDs the static config toggle
-// with the volatile KMS health flag, so it flips as Vault goes down and recovers.
+// Mirrors the production write decision: a key is available only while the KMS is healthy, and
+// without one the plaintext policy hands back no key (the reject policy is covered elsewhere).
 function makeService(kms: { healthy: boolean }): TenantDataEncryptionService {
   return {
     isEnabled: () => kms.healthy,
-    async encryptEntityPayload(_entityId: string, target: Record<string, unknown>) {
+    async resolveWriteDecision() {
+      return {
+        fields: ['secret'],
+        keyId: 't1',
+        writeDek: kms.healthy ? { tenantId: 't1', key: 'k', fetchedAt: Date.now() } : null,
+      }
+    },
+    async sealWithWriteDecision(_entityId: string, target: Record<string, unknown>) {
       return { secret: `enc:${String(target.secret)}` }
     },
     async decryptEntityPayload() {
@@ -85,18 +92,6 @@ describe('TenantEncryptionSubscriber KMS recovery (issue #5948)', () => {
     const afterRecovery: Record<string, unknown> = { tenantId: 't1', secret: 'plain' }
     await create(subscriber, afterRecovery)
     expect(afterRecovery.secret).toBe('enc:plain')
-  })
-
-  it('warns while writes are failing open to plaintext, throttled to one line per window', async () => {
-    const subscriber = new TenantEncryptionSubscriber(makeService({ healthy: false }))
-
-    await create(subscriber, { tenantId: 't1', secret: 'a' })
-    await create(subscriber, { tenantId: 't1', secret: 'b' })
-    await create(subscriber, { tenantId: 't1', secret: 'c' })
-
-    expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls[0][0]).toMatch(/KMS is unavailable/)
-    expect(warn.mock.calls[0][1]).toEqual({ entity: 'Thing' })
   })
 
   it('stays silent when encryption is deliberately disabled by config', async () => {

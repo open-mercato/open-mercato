@@ -59,6 +59,11 @@ export const actionLogListSchema = z.object({
   after: z.date().optional(),
 })
 
+export const actionLogListQuerySchema = actionLogListSchema.extend({
+  page: z.number().int().positive().optional(),
+  pageSize: z.number().int().positive().max(200).optional(),
+})
+
 export const accessLogCreateSchema = baseScopeSchema.extend({
   resourceKind: z.string().min(1),
   resourceId: z.string().min(1),
@@ -85,3 +90,5 @@ export type ActionLogCreateInput = z.infer<typeof actionLogCreateSchema>
 export type ActionLogListQuery = z.infer<typeof actionLogListSchema>
 export type AccessLogCreateInput = z.infer<typeof accessLogCreateSchema>
 export type AccessLogListQuery = z.infer<typeof accessLogListSchema>
+export type AccessLogScopedFilters = Omit<z.input<typeof accessLogListSchema>, 'tenantId' | 'organizationId' | 'organizationIds'>
+export type ActionLogScopedFilters = Omit<z.input<typeof actionLogListQuerySchema>, 'tenantId' | 'organizationId'>

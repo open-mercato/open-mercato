@@ -79,6 +79,9 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
 
 jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
   assertActorCanGrantAcl: jest.fn(async () => undefined),
+  createCurrentGrantChecks: jest.fn(() => ({
+    assertAcl: jest.fn(async () => undefined),
+  })),
   assertActorCanModifySuperAdminRoleTarget: jest.fn(async () => undefined),
   normalizeGrantFeatureList: (value: unknown) =>
     Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [],

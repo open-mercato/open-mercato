@@ -1180,6 +1180,15 @@
           "keyName": "forms_form_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "forms_form_retention_scope_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"forms_form_retention_scope_idx\" on \"forms_form\" (\"tenant_id\", \"organization_id\") where \"retention_days\" > 0"
         }
       ],
       "checks": [],
@@ -1336,6 +1345,16 @@
         }
       },
       "indexes": [
+        {
+          "columnNames": [
+            "accessed_at"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "forms_access_audit_accessed_at_idx",
+          "primary": false,
+          "unique": false
+        },
         {
           "columnNames": [
             "organization_id",
@@ -1692,6 +1711,22 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "erased_at": {
+          "name": "erased_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
         "first_saved_at": {
           "name": "first_saved_at",
           "type": "timestamptz(6)",
@@ -1973,6 +2008,15 @@
           "keyName": "forms_form_submission_subject_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "forms_form_submission_retention_candidates_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"forms_form_submission_retention_candidates_idx\" on \"forms_form_submission\" (\"organization_id\", \"tenant_id\", \"form_version_id\", \"id\") where \"erased_at\" is null"
         }
       ],
       "checks": [],

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mockup — Backups with Cloudflare R2 Provider</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #ffffff;
+      --muted-bg: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #0f172a;
+      --success-bg: #ecfdf5;
+      --success-border: #a7f3d0;
+      --success-text: #047857;
+      --info-bg: #eff6ff;
+      --info-border: #bfdbfe;
+      --info-text: #1d4ed8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      background: #f8fafc;
+      color: var(--text);
+      padding: 28px 36px;
+    }
+    .badge-proposal {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--info-text);
+      background: var(--info-bg);
+      border: 1px solid var(--info-border);
+      padding: 3px 8px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .page { max-width: 1140px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    h1 { margin: 0 0 4px; font-size: 24px; font-weight: 700; }
+    .subtitle { margin: 0; font-size: 14px; color: var(--muted); }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .card.highlight { border-color: #93c5fd; box-shadow: 0 0 0 2px rgba(59,130,246,0.12); }
+    .kpi-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .kpi-label { font-size: 13px; color: var(--muted); font-weight: 500; }
+    .kpi-val { font-size: 24px; font-weight: 700; margin-bottom: 6px; line-height: 1.2; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    .pill-success {
+      font-size: 12px; font-weight: 600;
+      background: var(--success-bg); color: var(--success-text);
+      border: 1px solid var(--success-border); border-radius: 999px; padding: 2px 9px;
+    }
+    .pill-provider {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; font-weight: 600;
+      background: var(--info-bg); color: var(--info-text);
+      border: 1px solid var(--info-border); border-radius: 6px; padding: 2px 7px;
+      margin-bottom: 6px;
+    }
+    .history-title { font-size: 16px; font-weight: 600; margin: 0 0 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; color: var(--muted); font-weight: 500; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    td { padding: 12px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .restore-box {
+      margin-top: 14px;
+      background: var(--muted-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 12px;
+      color: #334155;
+    }
+    .restore-box code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: #e2e8f0;
+      padding: 2px 5px;
+      border-radius: 4px;
+      color: #0f172a;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div>
+      <span class="badge-proposal">Illustrative Proposal Mockup — Configured Pluggable Storage Provider (Cloudflare R2)</span>
+      <div class="header">
+        <div>
+          <h1>Backups</h1>
+          <p class="subtitle">Whole-database encrypted backups for this instance. Restore stays a command-line operation for operators.</p>
+        </div>
+        <button class="btn-primary">Back up now</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="card">
+        <div class="kpi-top">
+          <span class="kpi-label">Freshness</span>
+          <span class="pill-success">● Fresh</span>
+        </div>
+        <div class="kpi-val">Fresh</div>
+        <div class="kpi-sub">Last backup 2 h ago (threshold 26 h)</div>
+      </div>
+
+      <div class="card">
+        <div class="kpi-top"><span class="kpi-label">Encryption</span></div>
+        <div class="kpi-val">2 recipients</div>
+        <div class="kpi-sub mono">age · 5040ee50…9c28</div>
+      </div>
+
+      <div class="card">
+        <div class="kpi-top"><span class="kpi-label">Retention</span></div>
+        <div class="kpi-val">35 days</div>
+        <div class="kpi-sub">12 archives · 1.4 GB</div>
+      </div>
+
+      <div class="card highlight">
+        <div class="kpi-top">
+          <span class="kpi-label">Target</span>
+          <span class="pill-success">Remote</span>
+        </div>
+        <span class="pill-provider">open-mercato/cloudflare-r2</span>
+        <div class="kpi-val" style="font-size:19px;">Cloudflare R2 · acme-prod</div>
+        <div class="kpi-sub">Streaming chunks · Multipart · Verified upload</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="history-title">History</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Started</th>
+            <th>Trigger</th>
+            <th>Provider</th>
+            <th>Status</th>
+            <th>Size</th>
+            <th>Verified</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>08 Dec 2026, 02:00 UTC</strong><br/><span class="kpi-sub">Nightly schedule</span></td>
+            <td>Schedule</td>
+            <td><span class="pill-provider" style="margin:0;">open-mercato/cloudflare-r2</span></td>
+            <td><span class="pill-success">● Completed</span></td>
+            <td>124.6 MB</td>
+            <td><span class="pill-success">Passed</span></td>
+          </tr>
+          <tr>
+            <td><strong>07 Dec 2026, 18:15 UTC</strong><br/><span class="kpi-sub">Pre-upgrade 0.10</span></td>
+            <td>Manual</td>
+            <td><span class="pill-provider" style="margin:0;">open-mercato/cloudflare-r2</span></td>
+            <td><span class="pill-success">● Completed</span></td>
+            <td>122.1 MB</td>
+            <td><span class="pill-success">Passed</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="restore-box">
+        <strong>CLI Restore (provider-aware):</strong>
+        <code>OM_BACKUP_STORAGE_PROVIDER=open-mercato/cloudflare-r2 mercato-backup restore --artifact-id &lt;BACKUP_ID&gt; --trusted-manifest-sha256 &lt;DIGEST&gt; --target-service scratch --confirm-target &lt;CHALLENGE&gt;</code>
+        — No restore over HTTP.
+      </div>
+    </div>
+  </div>
+</body>
+</html>

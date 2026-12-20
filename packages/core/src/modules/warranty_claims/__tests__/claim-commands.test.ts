@@ -7,6 +7,7 @@ import type { ClaimLineUpdateInput, ClaimUpdateInput, WarrantyClaimStatus } from
 import type { WarrantyClaimEffectiveSettings } from '../lib/settings'
 import type { ClaimRiskAssessment } from '../lib/risk'
 import { createWarrantyAdjudicationEvaluator } from '../services/adjudicationEvaluator'
+import { buildWarrantyClaimTriageSuggestion } from '../lib/triage'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -115,6 +116,7 @@ import {
   updateClaimCommand,
   createVendorRecoveryCommand,
   assignClaimCommand,
+  setReturnLabelCommand,
   commentClaimCommand,
 } from '../commands/claims'
 import {
@@ -283,6 +285,8 @@ function persistEntity(entity: unknown): void {
   }
 }
 
+let mockSalesOrderCustomerId = CUSTOMER_ID
+let mockSalesOrdersMissing = false
 let mockSalesTablesAbsent = false
 let mockSoldQuantity: string | null = null
 
@@ -306,8 +310,11 @@ function makeUsersKysely() {
           return customerWhere && customerWhere[2] === CUSTOMER_ID ? [{ id: PORTAL_USER_ID }] : []
         }
         if (table === 'sales_orders') {
-          return idWhere && (idWhere[2] === ORDER_ID || idWhere[2] === OTHER_ORDER_ID)
-            ? [{ id: idWhere[2], order_number: 'SO-1042', customer_entity_id: CUSTOMER_ID }]
+          if (mockSalesOrdersMissing) return []
+          const requestedIds = idWhere?.[1] === 'in' ? idWhere[2] : [idWhere?.[2]]
+          return Array.isArray(requestedIds)
+            ? requestedIds.filter((id) => id === ORDER_ID || id === OTHER_ORDER_ID)
+              .map((id) => ({ id, order_number: 'SO-1042', customer_entity_id: mockSalesOrderCustomerId }))
             : []
         }
         if (table === 'sales_order_lines') {
@@ -503,6 +510,8 @@ async function executeAndCaptureUndo<Input, Result>(
 }
 
 beforeEach(() => {
+  mockSalesOrderCustomerId = CUSTOMER_ID
+  mockSalesOrdersMissing = false
   mockSalesTablesAbsent = false
   mockSoldQuantity = null
   mockClaims = []
@@ -522,6 +531,64 @@ beforeEach(() => {
 })
 
 describe('warranty claim commands', () => {
+  test('retains historical line editability when its unchanged parent order is missing', async () => {
+    mockSalesOrdersMissing = true
+    const { ctx } = makeContext()
+    const claim = makeClaim('draft')
+    mockClaims.push(claim)
+    const line = makeLine(claim, { orderLineId: ORDER_LINE_ID })
+    mockLines.push(line)
+    await expect(updateClaimLineCommand.execute({ id: LINE_ID, faultDescription: 'Updated historical fault' }, ctx))
+      .resolves.toHaveProperty('lineId', LINE_ID)
+    expect(line.faultDescription).toBe('Updated historical fault')
+  })
+  test.each(['create', 'update'] as const)('rejects cross-customer imported references on line %s without a header order', async (operation) => {
+    mockSalesOrderCustomerId = PREVIOUS_CUSTOMER_ID
+    const { ctx } = makeContext()
+    const claim = makeClaim('draft')
+    mockClaims.push(claim)
+    if (operation === 'update') mockLines.push(makeLine(claim, { orderLineId: ORDER_LINE_ID }))
+    const mutation = operation === 'create'
+      ? createClaimLineCommand.execute({ tenantId: TENANT_ID, organizationId: ORG_ID, claimId: CLAIM_ID, orderLineId: ORDER_LINE_ID, qtyClaimed: 1 }, ctx)
+      : updateClaimLineCommand.execute({ id: LINE_ID, faultDescription: 'Must not persist' }, ctx)
+    await expect(mutation).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.customerOrderMismatch' } })
+    expect(emitWarrantyClaimsEventMock).not.toHaveBeenCalled()
+  })
+
+  test('rejects another customer order line even when the create header has no order', async () => {
+    mockSalesOrderCustomerId = PREVIOUS_CUSTOMER_ID
+    const { ctx } = makeContext()
+    await expect(createClaimCommand.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, claimType: 'warranty', customerId: CUSTOMER_ID,
+      lines: [{ orderLineId: ORDER_LINE_ID, productName: 'Private previous customer item', qtyClaimed: 1 }],
+    }, ctx)).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.customerOrderMismatch' } })
+    expect(mockClaims).toHaveLength(0)
+    expect(mockLines).toHaveLength(0)
+    expect(emitWarrantyClaimsEventMock).not.toHaveBeenCalled()
+  })
+
+  test('preserves same-customer order line intake without a header order', async () => {
+    const { ctx } = makeContext()
+    await expect(createClaimCommand.execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, claimType: 'warranty', customerId: CUSTOMER_ID,
+      lines: [{ orderLineId: ORDER_LINE_ID, productName: 'Customer item', qtyClaimed: 1 }],
+    }, ctx)).resolves.toHaveProperty('claimId')
+    expect(mockLines[0].orderLineId).toBe(ORDER_LINE_ID)
+  })
+
+  test('rejects moving a headerless claim with retained imported lines to another customer', async () => {
+    mockSalesOrderCustomerId = PREVIOUS_CUSTOMER_ID
+    const { ctx } = makeContext()
+    const claim = makeClaim('draft', { customerId: PREVIOUS_CUSTOMER_ID, customerName: 'Previous customer' })
+    mockClaims.push(claim)
+    mockLines.push(makeLine(claim, { orderLineId: ORDER_LINE_ID }))
+    const beforeClaim = { ...claim }
+    await expect(updateClaimCommand.execute({ id: CLAIM_ID, customerId: CUSTOMER_ID }, ctx))
+      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.customerOrderMismatch' } })
+    expect(claim).toEqual(beforeClaim)
+    expect(emitWarrantyClaimsEventMock).not.toHaveBeenCalled()
+  })
+
   test('create generates a number, snapshots customer name, and creates initial lines', async () => {
     const { ctx, numberGenerator } = makeContext()
 
@@ -848,7 +915,7 @@ describe('warranty claim commands', () => {
     }
   })
 
-  test('transition clears closedAt when a closed claim is reopened and stamps a fresh one on re-close', async () => {
+  test('reopening clears both timestamps and resolving and closing again stamps fresh ones', async () => {
     jest.useFakeTimers()
     try {
       const { ctx } = makeContext()
@@ -863,10 +930,12 @@ describe('warranty claim commands', () => {
 
       expect(claim.status).toBe('in_review')
       expect(claim.closedAt).toBeNull()
-      expect(claim.resolvedAt?.toISOString()).toBe('2026-07-04T10:00:00.000Z')
+      expect(claim.resolvedAt).toBeNull()
 
       jest.setSystemTime(new Date('2026-07-09T10:00:00.000Z'))
-      await transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'rejected', rejectionReasonCode: 'out_of_warranty' }, ctx)
+      await transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'approved' }, ctx)
+      await transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'resolved' }, ctx)
+      expect(claim.resolvedAt?.toISOString()).toBe('2026-07-09T10:00:00.000Z')
       expect(claim.closedAt).toBeNull()
 
       jest.setSystemTime(new Date('2026-07-10T10:00:00.000Z'))
@@ -878,7 +947,7 @@ describe('warranty claim commands', () => {
     }
   })
 
-  test('undoing a reopen restores the original closedAt', async () => {
+  test('undoing a reopen restores the original resolution and closure timestamps', async () => {
     const { ctx } = makeContext()
     const claim = makeClaim('closed', {
       resolvedAt: new Date('2026-07-04T10:00:00.000Z'),
@@ -888,10 +957,12 @@ describe('warranty claim commands', () => {
 
     const undo = await executeAndCaptureUndo(transitionClaimCommand, { id: CLAIM_ID, toStatus: 'in_review' }, ctx)
     expect(claim.closedAt).toBeNull()
+    expect(claim.resolvedAt).toBeNull()
 
     await undo()
     expect(claim.status).toBe('closed')
     expect(claim.closedAt?.toISOString()).toBe('2026-07-06T10:00:00.000Z')
+    expect(claim.resolvedAt?.toISOString()).toBe('2026-07-04T10:00:00.000Z')
   })
 
   test('transition rejects illegal moves, rejected without a reason, and unresolved lines on resolve', async () => {
@@ -1384,7 +1455,13 @@ describe('warranty claim commands', () => {
     expect(claim.totalClaimedAmount).toBe(lineCount === 1 ? '1' : '4')
     dataEngine.markOrmEntityChange.mockClear()
 
-    await expect(undo()).rejects.toMatchObject({ status: 409, body: { code: 'warranty_claims.errors.duplicateLineNo' } })
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: {
+        code: 'warranty_claims.errors.duplicateLineNo',
+        error: 'Another line on this claim already uses that line number. Remove the line that uses this number, then retry.',
+      },
+    })
 
     expect(deletedLine).toEqual(deletedBeforeUndo)
     expect(deletedLine.deletedAt).toBeInstanceOf(Date)
@@ -1545,7 +1622,13 @@ describe('warranty claim commands', () => {
     const claimBeforeUndo = { ...claim }
     dataEngine.markOrmEntityChange.mockClear()
 
-    await expect(undo()).rejects.toMatchObject({ status: 409, body: { code: 'warranty_claims.errors.duplicateLineNo' } })
+    await expect(undo()).rejects.toMatchObject({
+      status: 409,
+      body: {
+        code: 'warranty_claims.errors.duplicateLineNo',
+        error: 'This deleted claim contains duplicate line numbers. Ask an administrator to repair the saved line numbers, then retry undo.',
+      },
+    })
 
     expect(claim).toEqual(claimBeforeUndo)
     expect(first.deletedAt).toBeInstanceOf(Date)
@@ -2112,6 +2195,223 @@ const lineReplayScenarios = [
   }, { assessmentPayload: { recommendation: 'repair', confidence: 0.9 } }),
 ]
 
+const atomicLineActions = [
+  {
+    name: 'receive',
+    execute: (ctx: CommandRuntimeContext, updatedAt: string) => receiveClaimLineCommand.execute({
+      ...replayInput,
+      updatedAt,
+      conditionGrade: 'B',
+      inspectionNotes: 'New inspection',
+    }, ctx),
+  },
+  {
+    name: 'release quarantine',
+    execute: (ctx: CommandRuntimeContext, updatedAt: string) => releaseClaimLineQuarantineCommand.execute({
+      ...replayInput,
+      updatedAt,
+    }, ctx),
+  },
+]
+
+const mutableLineActions = [
+  {
+    name: 'update', eventCount: 0,
+    execute: (ctx: CommandRuntimeContext) => updateClaimLineCommand.execute({ id: LINE_ID, tenantId: TENANT_ID, organizationId: ORG_ID, productName: 'Updated product' }, ctx),
+  },
+  {
+    name: 'delete', eventCount: 0,
+    execute: (ctx: CommandRuntimeContext) => deleteClaimLineCommand.execute({ id: LINE_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, ctx),
+  },
+  {
+    name: 'assessment', eventCount: 1,
+    execute: (ctx: CommandRuntimeContext) => setClaimLineAssessmentCommand.execute({ id: LINE_ID, tenantId: TENANT_ID, organizationId: ORG_ID, assessmentPayload: { recommendation: 'repair' } }, ctx),
+  },
+]
+
+describe('action version arbitration at the write boundary', () => {
+  beforeEach(() => {
+    const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/crud/optimistic-lock-command')>(
+      '@open-mercato/shared/lib/crud/optimistic-lock-command',
+    )
+    enforceWithGuardsMock.mockImplementation(async (_container, input) => {
+      actual.enforceCommandOptimisticLock({
+        ...input,
+        envValue: 'all',
+      } as Parameters<typeof actual.enforceCommandOptimisticLock>[0])
+    })
+  })
+
+  test.each(mutableLineActions)('$name rejects an intervening line version and accepts a refreshed retry', async (action) => {
+    const { ctx, dataEngine } = makeContext()
+    const claim = makeClaim('received')
+    const line = makeLine(claim, { creditAmount: '9' })
+    mockClaims.push(claim)
+    mockLines.push(line)
+    const version = line.updatedAt!.toISOString()
+    const currentVersion = '2026-07-01T00:00:00.001Z'
+    const execute = (updatedAt: string) => {
+      ctx.request = new Request('http://localhost/api/warranty_claims/lines', {
+        headers: { 'x-om-ext-optimistic-lock-expected-updated-at': updatedAt },
+      })
+      return action.execute(ctx)
+    }
+    let peerState: WarrantyClaimLine | undefined
+    mockBeforeClaimLock = () => {
+      line.inspectionNotes = 'Peer inspection'
+      line.updatedAt = new Date(currentVersion)
+      peerState = { ...line }
+    }
+
+    await expect(execute(version)).rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(peerState).toBeDefined()
+    expect(line).toEqual(peerState)
+    expect(mockEvents).toHaveLength(0)
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+
+    await expect(execute(currentVersion)).resolves.toEqual({ lineId: LINE_ID, claimId: CLAIM_ID })
+    expect(line.creditAmount).toBe('9')
+    expect(line.inspectionNotes).toBe('Peer inspection')
+    expect(mockEvents).toHaveLength(action.eventCount)
+  })
+
+  test.each(mutableLineActions)('$name refuses a parent closed while waiting and locks refreshed scoped rows parent-first', async (action) => {
+    const { ctx, dataEngine } = makeContext()
+    const claim = makeClaim('received')
+    const line = makeLine(claim)
+    mockClaims.push(claim)
+    mockLines.push(line)
+    const before = { ...line }
+    mockBeforeClaimLock = () => { claim.status = 'closed' }
+
+    await expect(action.execute(ctx))
+      .rejects.toMatchObject({ status: 400 })
+    expect(line).toEqual(before)
+    expect(mockEvents).toHaveLength(0)
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+    const locks = mockFindOneCalls.filter((call) => call.options.lockMode === LockMode.PESSIMISTIC_WRITE)
+    expect(locks.slice(0, 2).map((call) => call.entity)).toEqual(['WarrantyClaim', 'WarrantyClaimLine'])
+    for (const call of locks.slice(0, 2)) {
+      expect(call.where).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null })
+      expect(call.options.refresh).toBe(true)
+    }
+  })
+
+  test('update checks disposition against the refreshed line grade', async () => {
+    const { ctx, dataEngine } = makeContext()
+    const claim = makeClaim('received')
+    const line = makeLine(claim, { conditionGrade: 'A' })
+    mockClaims.push(claim)
+    mockLines.push(line)
+    const refreshedLine = makeLine(claim, { conditionGrade: 'D' })
+    mockBeforeClaimLock = () => { mockLines[0] = refreshedLine }
+
+    await expect(updateClaimLineCommand.execute({ id: LINE_ID, disposition: 'restock' }, ctx))
+      .rejects.toMatchObject({ status: 400 })
+    expect(refreshedLine.disposition).toBeNull()
+    expect(line.disposition).toBeNull()
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  test('update validates the refreshed line reference before applying unrelated fields', async () => {
+    const { ctx, dataEngine } = makeContext()
+    const claim = makeClaim('received', { orderId: OTHER_ORDER_ID })
+    const line = makeLine(claim, { orderLineId: null })
+    mockClaims.push(claim)
+    mockLines.push(line)
+    const refreshedLine = makeLine(claim, { orderLineId: ORDER_LINE_ID })
+    mockBeforeClaimLock = () => { mockLines[0] = refreshedLine }
+
+    await expect(updateClaimLineCommand.execute({ id: LINE_ID, productName: 'Losing edit' }, ctx))
+      .rejects.toMatchObject({ status: 400 })
+    expect(refreshedLine.productName).toBe(line.productName)
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+  })
+
+  test.each(atomicLineActions)('$name refuses an intervening write without changing peer data, then accepts a refreshed retry', async (action) => {
+    const { ctx, dataEngine } = makeContext()
+    const claim = makeClaim('received')
+    const line = makeLine(claim, { quarantineStatus: 'held', creditAmount: '9' })
+    mockClaims.push(claim)
+    mockLines.push(line)
+    const currentVersion = '2026-07-01T00:00:00.001Z'
+    let peerState: WarrantyClaimLine | undefined
+    mockBeforeClaimLock = () => {
+      line.conditionGrade = 'C'
+      line.inspectionNotes = 'Peer inspection'
+      line.updatedAt = new Date(currentVersion)
+      peerState = { ...line }
+    }
+
+    await expect(action.execute(ctx, replayInput.updatedAt)).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict' },
+    })
+    expect(peerState).toBeDefined()
+    expect(line).toEqual(peerState)
+    expect(mockEvents).toHaveLength(0)
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+
+    await expect(action.execute(ctx, currentVersion)).resolves.toEqual({ lineId: LINE_ID, claimId: CLAIM_ID })
+    expect(line.creditAmount).toBe('9')
+    expect(mockEvents).toHaveLength(1)
+  })
+
+  test.each(atomicLineActions)('$name rejects a parent that left receiving while waiting for the lock', async (action) => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('received')
+    const line = makeLine(claim, { quarantineStatus: 'held' })
+    mockClaims.push(claim)
+    mockLines.push(line)
+    const before = { ...line }
+    mockBeforeClaimLock = () => { claim.status = 'resolved' }
+
+    await expect(action.execute(ctx, replayInput.updatedAt)).rejects.toMatchObject({ status: 400 })
+    expect(line).toEqual(before)
+    expect(mockEvents).toHaveLength(0)
+  })
+
+  test.each(atomicLineActions)('$name refreshes the scoped parent and target in parent-first lock order', async (action) => {
+    const { ctx } = makeContext()
+    const claim = makeClaim('received')
+    mockClaims.push(claim)
+    mockLines.push(makeLine(claim, { quarantineStatus: 'held' }))
+
+    await action.execute(ctx, replayInput.updatedAt)
+
+    const locks = mockFindOneCalls.filter((call) => call.options.lockMode === LockMode.PESSIMISTIC_WRITE)
+    expect(locks.slice(0, 2).map((call) => call.entity)).toEqual(['WarrantyClaim', 'WarrantyClaimLine'])
+    for (const call of locks.slice(0, 2)) {
+      expect(call.where).toMatchObject({ tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null })
+      expect(call.options.refresh).toBe(true)
+    }
+  })
+
+  test('manual label recording refuses an intervening claim write and preserves the peer label', async () => {
+    const { ctx, dataEngine } = makeContext()
+    const claim = makeClaim('approved')
+    mockClaims.push(claim)
+    const version = claim.updatedAt!.toISOString()
+    mockBeforeClaimLock = () => {
+      claim.returnLabelUrl = 'https://example.test/peer-label'
+      claim.returnTrackingNumber = 'peer-tracking'
+      claim.updatedAt = new Date(claim.updatedAt!.getTime() + 1)
+    }
+
+    await expect(setReturnLabelCommand.execute({
+      id: CLAIM_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      updatedAt: version,
+      labelUrl: 'https://example.test/losing-label',
+    }, ctx)).rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(claim.returnLabelUrl).toBe('https://example.test/peer-label')
+    expect(claim.returnTrackingNumber).toBe('peer-tracking')
+    expect(mockEvents).toHaveLength(0)
+    expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
+  })
+})
+
 describe.each(lineReplayScenarios)('$name redo version handling', (scenario) => {
   beforeEach(() => {
     const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/crud/optimistic-lock-command')>(
@@ -2660,5 +2960,340 @@ describe('warranty claim line undo staleness guard', () => {
     })).rejects.toMatchObject(CONFLICT_REFUSAL)
 
     expect(line).toEqual(lineBeforeUndo)
+  })
+})
+
+describe('unified warranty coverage decisions across claim commands and triage (#11113)', () => {
+  const autoApproveSettings: WarrantyClaimEffectiveSettings = {
+    ...defaultSettings,
+    autoApproveEnabled: true,
+    autoApproveMaxAmount: 100,
+    autoApproveCurrencyCode: 'USD',
+    autoApproveRequireInWarranty: true,
+  }
+
+  test('claim create, line create, and line update align intake status with explicit expiry', async () => {
+    jest.useFakeTimers()
+    try {
+      jest.setSystemTime(new Date('2026-03-01T12:00:00.000Z'))
+      const { ctx } = makeContext()
+
+      const createdClaim = await createClaimCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimType: 'warranty',
+        currencyCode: 'USD',
+        lines: [
+          {
+            lineNo: 1,
+            purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+            warrantyMonths: 1,
+            warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+            creditAmount: 50,
+            qtyClaimed: 1,
+          },
+          {
+            lineNo: 2,
+            purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+            warrantyMonths: 24,
+            warrantyExpiresAt: new Date('2025-06-15T00:00:00.000Z'),
+            creditAmount: 50,
+            qtyClaimed: 1,
+          },
+          {
+            lineNo: 3,
+            purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+            warrantyMonths: null,
+            warrantyExpiresAt: new Date('2027-06-30T00:00:00.000Z'),
+            creditAmount: 50,
+            qtyClaimed: 1,
+          },
+        ],
+      }, ctx)
+
+      const claimLines = mockLines.filter((line) => line.claim.id === createdClaim.claimId)
+      expect(claimLines.find((line) => line.lineNo === 1)?.warrantyStatus).toBe('in_warranty')
+      expect(claimLines.find((line) => line.lineNo === 2)?.warrantyStatus).toBe('out_of_warranty')
+      expect(claimLines.find((line) => line.lineNo === 3)?.warrantyStatus).toBe('in_warranty')
+
+      const addedExtended = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 1,
+        warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+        qtyClaimed: 1,
+      }, ctx)
+      const addedShortened = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 24,
+        warrantyExpiresAt: new Date('2025-06-15T00:00:00.000Z'),
+        qtyClaimed: 1,
+      }, ctx)
+      const addedMissingTerm = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: null,
+        qtyClaimed: 1,
+      }, ctx)
+
+      const extendedLine = mockLines.find((line) => line.id === addedExtended.lineId)!
+      expect(extendedLine.warrantyStatus).toBe('in_warranty')
+      expect(mockLines.find((line) => line.id === addedShortened.lineId)?.warrantyStatus).toBe('out_of_warranty')
+      expect(mockLines.find((line) => line.id === addedMissingTerm.lineId)?.warrantyStatus).toBe('unknown')
+
+      await updateClaimLineCommand.execute({
+        id: addedExtended.lineId,
+        warrantyExpiresAt: new Date('2025-06-15T00:00:00.000Z'),
+      }, ctx)
+      expect(extendedLine.warrantyExpiresAt?.toISOString()).toBe('2025-06-15T00:00:00.000Z')
+      expect(extendedLine.warrantyStatus).toBe('out_of_warranty')
+
+      await updateClaimLineCommand.execute({
+        id: addedShortened.lineId,
+        warrantyExpiresAt: null,
+      }, ctx)
+      const shortenedLine = mockLines.find((line) => line.id === addedShortened.lineId)!
+      expect(shortenedLine.warrantyExpiresAt).toBeNull()
+      expect(shortenedLine.warrantyStatus).toBe('in_warranty')
+
+      // Editing purchaseDate on a line with a non-derived explicit expiry keeps that expiry intact.
+      const explicitOnlyLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: null,
+        warrantyMonths: null,
+        warrantyExpiresAt: new Date('2027-06-30T00:00:00.000Z'),
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: explicitOnlyLine.lineId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      }, ctx)
+      const explicitOnlyRecord = mockLines.find((line) => line.id === explicitOnlyLine.lineId)!
+      expect(explicitOnlyRecord.warrantyExpiresAt?.toISOString()).toBe('2027-06-30T00:00:00.000Z')
+      expect(explicitOnlyRecord.warrantyStatus).toBe('in_warranty')
+
+      // Editing warrantyMonths on a line with an extended explicit expiry keeps that expiry intact.
+      await updateClaimLineCommand.execute({
+        id: explicitOnlyLine.lineId,
+        warrantyMonths: 6,
+      }, ctx)
+      expect(explicitOnlyRecord.warrantyExpiresAt?.toISOString()).toBe('2027-06-30T00:00:00.000Z')
+      expect(explicitOnlyRecord.warrantyStatus).toBe('in_warranty')
+
+      // Adding purchaseDate alone on a status-only manual line keeps its manual status.
+      const manualOnlyLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: null,
+        warrantyMonths: null,
+        warrantyExpiresAt: null,
+        warrantyStatus: 'in_warranty',
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: manualOnlyLine.lineId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      }, ctx)
+      const manualOnlyRecord = mockLines.find((line) => line.id === manualOnlyLine.lineId)!
+      expect(manualOnlyRecord.warrantyExpiresAt).toBeNull()
+      expect(manualOnlyRecord.warrantyStatus).toBe('in_warranty')
+
+      // Explicit undefined purchaseDate/warrantyMonths keys are treated as omitted, not cleared.
+      const untouchedDerivedLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 24,
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: untouchedDerivedLine.lineId,
+        purchaseDate: undefined,
+        warrantyMonths: undefined,
+      }, ctx)
+      const untouchedDerivedRecord = mockLines.find((line) => line.id === untouchedDerivedLine.lineId)!
+      expect(untouchedDerivedRecord.purchaseDate?.toISOString()).toBe('2025-01-15T00:00:00.000Z')
+      expect(untouchedDerivedRecord.warrantyMonths).toBe(24)
+      expect(untouchedDerivedRecord.warrantyExpiresAt?.toISOString()).toBe('2027-01-15T00:00:00.000Z')
+      expect(untouchedDerivedRecord.warrantyStatus).toBe('in_warranty')
+
+      // Clearing purchaseDate on a normal derived line still clears its derived expiry and status.
+      const derivedLine = await createClaimLineCommand.execute({
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        claimId: createdClaim.claimId,
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 24,
+        qtyClaimed: 1,
+      }, ctx)
+      await updateClaimLineCommand.execute({
+        id: derivedLine.lineId,
+        purchaseDate: null,
+      }, ctx)
+      const derivedRecord = mockLines.find((line) => line.id === derivedLine.lineId)!
+      expect(derivedRecord.warrantyExpiresAt).toBeNull()
+      expect(derivedRecord.warrantyStatus).toBe('unknown')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test.each([
+    {
+      name: 'extended expiry with stale out_of_warranty status',
+      line: {
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 1,
+        warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+        warrantyStatus: 'out_of_warranty' as const,
+      },
+      expectedCoverage: 'in_warranty' as const,
+      expectedStatusAfterSubmit: 'approved' as WarrantyClaimStatus,
+    },
+    {
+      name: 'shortened expiry with stale in_warranty status',
+      line: {
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 24,
+        warrantyExpiresAt: new Date('2025-06-15T00:00:00.000Z'),
+        warrantyStatus: 'in_warranty' as const,
+      },
+      expectedCoverage: 'out_of_warranty' as const,
+      expectedStatusAfterSubmit: 'submitted' as WarrantyClaimStatus,
+    },
+    {
+      name: 'missing term with no expiry and manual in_warranty status',
+      line: {
+        purchaseDate: null,
+        warrantyMonths: null,
+        warrantyExpiresAt: null,
+        warrantyStatus: 'in_warranty' as const,
+      },
+      expectedCoverage: 'in_warranty' as const,
+      expectedStatusAfterSubmit: 'approved' as WarrantyClaimStatus,
+    },
+    {
+      name: 'missing term and no manual status',
+      line: {
+        purchaseDate: null,
+        warrantyMonths: null,
+        warrantyExpiresAt: null,
+        warrantyStatus: 'unknown' as const,
+      },
+      expectedCoverage: 'unknown' as const,
+      expectedStatusAfterSubmit: 'submitted' as WarrantyClaimStatus,
+    },
+    {
+      name: 'exact expiry timestamp stays in warranty',
+      line: {
+        purchaseDate: new Date('2025-03-01T12:00:00.000Z'),
+        warrantyMonths: 12,
+        warrantyExpiresAt: new Date('2026-03-01T12:00:00.000Z'),
+        warrantyStatus: 'out_of_warranty' as const,
+      },
+      expectedCoverage: 'in_warranty' as const,
+      expectedStatusAfterSubmit: 'approved' as WarrantyClaimStatus,
+    },
+    {
+      name: 'covered high-risk claim stays in manual review',
+      line: {
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 1,
+        warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+        warrantyStatus: 'in_warranty' as const,
+      },
+      risk: {
+        level: 'high' as const,
+        signals: [{ id: 'duplicate_serial' as const, level: 'high' as const, messageKey: 'warranty_claims.risk.duplicateSerial' }],
+      },
+      expectedCoverage: 'in_warranty' as const,
+      expectedStatusAfterSubmit: 'submitted' as WarrantyClaimStatus,
+    },
+  ])('triage suggestion and claim submission agree: $name', async (fixture) => {
+    jest.useFakeTimers()
+    try {
+      const fixedNow = new Date('2026-03-01T12:00:00.000Z')
+      jest.setSystemTime(fixedNow)
+      mockClaims = []
+      mockLines = []
+      mockEvents = []
+      resolveEffectiveWarrantyClaimSettingsMock.mockResolvedValueOnce(autoApproveSettings)
+      evaluateClaimRiskMock.mockResolvedValueOnce(fixture.risk ?? noRisk)
+
+      const { ctx } = makeContext()
+      const claim = makeClaim('draft', { totalClaimedAmount: '50', currencyCode: 'USD' })
+      const line = makeLine(claim, { creditAmount: '50', qtyClaimed: '1', ...fixture.line })
+      mockClaims.push(claim)
+      mockLines.push(line)
+
+      const em = ctx.container.resolve('em') as EntityManager
+      const suggestion = await buildWarrantyClaimTriageSuggestion({
+        em,
+        claimId: CLAIM_ID,
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        now: fixedNow,
+        risk: fixture.risk ?? noRisk,
+      })
+      await submitClaimCommand.execute({ id: CLAIM_ID }, ctx)
+
+      expect(suggestion.lines[0]?.eligibility.status).toBe(fixture.expectedCoverage)
+      expect(claim.status).toBe(fixture.expectedStatusAfterSubmit)
+      if (fixture.risk?.level === 'high') {
+        expect(suggestion.eligibility.status).toBe('review_required')
+      }
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test('reevaluating after expiry flips triage and submit while preserving the intake snapshot', async () => {
+    jest.useFakeTimers()
+    try {
+      const { ctx } = makeContext()
+      const claim = makeClaim('draft', { totalClaimedAmount: '50', currencyCode: 'USD' })
+      const line = makeLine(claim, {
+        creditAmount: '50',
+        qtyClaimed: '1',
+        purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+        warrantyMonths: 1,
+        warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+        warrantyStatus: 'in_warranty',
+      })
+      mockClaims.push(claim)
+      mockLines.push(line)
+
+      const afterExpiry = new Date('2027-01-15T00:00:00.001Z')
+      jest.setSystemTime(afterExpiry)
+      resolveEffectiveWarrantyClaimSettingsMock.mockResolvedValueOnce(autoApproveSettings)
+      evaluateClaimRiskMock.mockResolvedValueOnce(noRisk)
+
+      const em = ctx.container.resolve('em') as EntityManager
+      const suggestion = await buildWarrantyClaimTriageSuggestion({
+        em,
+        claimId: CLAIM_ID,
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        now: afterExpiry,
+        risk: noRisk,
+      })
+      await submitClaimCommand.execute({ id: CLAIM_ID }, ctx)
+
+      expect(suggestion.lines[0]?.eligibility.status).toBe('out_of_warranty')
+      expect(claim.status).toBe('submitted')
+      expect(line.warrantyStatus).toBe('in_warranty')
+      expect(line.warrantyExpiresAt?.toISOString()).toBe('2027-01-15T00:00:00.000Z')
+    } finally {
+      jest.useRealTimers()
+    }
   })
 })

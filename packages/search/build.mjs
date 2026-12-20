@@ -6,5 +6,6 @@ const packageDir = dirname(fileURLToPath(import.meta.url))
 
 await buildPackage(packageDir, {
   name: 'search',
+  target: 'node22',
   copyJson: true,
 })

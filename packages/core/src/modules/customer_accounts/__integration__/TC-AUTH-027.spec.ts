@@ -74,6 +74,7 @@ test.describe('TC-AUTH-027: password-reset confirm verifies the email (bug_004 r
       expect(resetLinkRes.ok(), 'admin send-reset-link should succeed').toBeTruthy()
       const resetLinkBody = (await resetLinkRes.json()) as { ok: boolean; resetLink: string }
       expect(resetLinkBody.ok).toBe(true)
+      expect(resetLinkBody.resetLink).toMatch(/^\/portal\/reset-password\?token=/)
       const tokenMatch = resetLinkBody.resetLink.match(/[?&]token=([^&]+)/)
       expect(tokenMatch, 'resetLink must include a raw token query parameter').toBeTruthy()
       const rawResetToken = decodeURIComponent(tokenMatch![1])

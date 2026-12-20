@@ -333,4 +333,46 @@ describe('url-safety — safeOutboundFetch', () => {
       expect.objectContaining({ dispatcher: expect.any(Object), redirect: 'manual' }),
     )
   })
+
+  it('defers connector lookup callbacks and supplies all validated addresses for family selection', async () => {
+    const undici = jest.requireActual<typeof import('undici')>('undici')
+    const OriginalAgent = undici.Agent
+    const agent = jest.spyOn(undici, 'Agent').mockImplementation((options) => new OriginalAgent(options))
+    const addresses = [
+      { address: '2606:4700:4700::1111', family: 6 },
+      { address: '1.1.1.1', family: 4 },
+    ]
+    const lookupHost = jest.fn(async () => addresses)
+    const pinnedFetchImpl = jest.fn(async () => new Response('ok'))
+
+    try {
+      await safeOutboundFetch('https://good.example/hook', {}, { lookupHost, pinnedFetchImpl })
+
+      const options = agent.mock.calls[0]?.[0]
+      const connect = options?.connect
+      if (!connect || typeof connect === 'function' || !('lookup' in connect) || !connect.lookup) {
+        throw new Error('Expected the DNS-pinned connector lookup')
+      }
+
+      const all = jest.fn()
+      const first = jest.fn()
+      const rejected = jest.fn()
+      connect.lookup('good.example', { all: true }, all)
+      connect.lookup('good.example', {}, first)
+      connect.lookup('other.example', { all: true }, rejected)
+      expect(all).not.toHaveBeenCalled()
+      expect(first).not.toHaveBeenCalled()
+      expect(rejected).not.toHaveBeenCalled()
+
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      expect(all).toHaveBeenCalledWith(null, addresses)
+      expect(first).toHaveBeenCalledWith(null, addresses[0].address, addresses[0].family)
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: 'EREFUSED' }), '', 0)
+      expect(options?.autoSelectFamily).toBe(true)
+      expect(lookupHost).toHaveBeenCalledTimes(1)
+    } finally {
+      agent.mockRestore()
+    }
+  })
 })

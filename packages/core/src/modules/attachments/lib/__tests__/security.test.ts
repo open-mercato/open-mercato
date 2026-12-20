@@ -3,6 +3,7 @@ import {
   buildAttachmentContentDisposition,
   getAttachmentExtension,
   hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
   sanitizeAttachmentDisplayName,
   sanitizeUploadedFileName,
 } from '@open-mercato/core/modules/attachments/lib/security'
@@ -78,6 +79,23 @@ describe('hasDangerousExecutableExtension', () => {
     expect(hasDangerousExecutableExtension(raw)).toBe(true)
     expect(sanitizeUploadedFileName(raw)).toBe('evil_exe.png')
   })
+})
+
+describe('hasDangerousExecutableUploadName', () => {
+  const pdfHeader = Buffer.from('%PDF-1.7\n')
+
+  it.each(['shop.com.pdf', 'offer.shop.COM.PDF', 'pitch.app.pdf'])('recognizes the domain in %s for PDF uploads', (fileName) => {
+    expect(hasDangerousExecutableUploadName(fileName, pdfHeader)).toBe(false)
+    expect(hasDangerousExecutableExtension(fileName)).toBe(true)
+    expect(hasDangerousExecutableUploadName(fileName, Buffer.from('Plain text'))).toBe(true)
+  })
+
+  it.each(['faktura.pdf.exe', 'installer.msi', 'report.exe.pdf', `evil.e${TAB}xe.png`])(
+    'retains the executable-name check for %s',
+    (fileName) => {
+      expect(hasDangerousExecutableUploadName(fileName, Buffer.alloc(0))).toBe(true)
+    },
+  )
 })
 
 describe('sanitizeAttachmentDisplayName (#8727)', () => {

@@ -4,8 +4,9 @@ import { CustomerLabel, CustomerLabelAssignment } from '../../data/entities'
 import { labelCreateCommandSchema, labelCreateSchema, type LabelCreateCommandInput } from '../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveWriteOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -17,10 +18,7 @@ import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decry
 import { resolveEncryptedSortMaxRows, sortRowsInMemory } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import { resolveLabelActorUserId } from './auth'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   createMissingCustomerLabelTablesError,
   isMissingCustomerLabelTable,
@@ -198,35 +196,47 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: translate('customers.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
 
-    const body = createLabelRequestSchema.parse(await readJsonSafe(req, {}))
+    let body = createLabelRequestSchema.parse(await readJsonSafe(req, {}))
     const scope = await resolveOrganizationScopeForRequest({
       container,
       auth,
       request: req,
       selectedId: body.organizationId ?? undefined,
     })
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = resolveWriteOrganizationIdOrDeny(scope, auth, {
+      requestedOrganizationId: body.organizationId ?? getSelectedOrganizationFromRequest(req),
+      translate,
+    })
     if (!organizationId) {
       throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
     }
-    const slug = body.slug || slugifyLabel(body.label)
-    if (!slug) {
-      throw new CrudHttpError(400, { error: translate('customers.errors.label_slug_invalid', 'Label must contain at least one letter or number') })
+    function resolveSlug(label: string, requestedSlug?: string | null) {
+      const slug = requestedSlug || slugifyLabel(label)
+      if (!slug) {
+        throw new CrudHttpError(400, { error: translate('customers.errors.label_slug_invalid', 'Label must contain at least one letter or number') })
+      }
+      return slug
     }
+    let slug = resolveSlug(body.label, body.slug)
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: actorUserId,
-      resourceKind: 'customers.label',
-      resourceId: organizationId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: body,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: { tenantId: auth.tenantId, organizationId, userId: actorUserId, featurePrincipalId: auth.sub },
+      input: {
+        resourceKind: 'customers.label',
+        resourceId: organizationId,
+        operation: 'create',
+        mutationPayload: body,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      body = createLabelRequestSchema.parse(guardResult.modifiedPayload)
+      slug = resolveSlug(body.label, body.slug)
     }
 
     const commandInput = labelCreateCommandSchema.parse({
@@ -253,19 +263,7 @@ export async function POST(req: Request) {
       },
     )
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId,
-        userId: actorUserId,
-        resourceKind: 'customers.label',
-        resourceId: organizationId,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(result.labelId, organizationId)
 
     const response = NextResponse.json({
       id: result.labelId,
@@ -322,7 +320,7 @@ const labelsListSchema = z.object({
   totalPages: z.number().int().min(1),
 })
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Customers',
@@ -347,6 +345,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 409, description: 'Duplicate slug', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },
       ],
     },
   },
