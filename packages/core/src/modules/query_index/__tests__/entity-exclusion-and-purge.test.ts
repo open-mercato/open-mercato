@@ -181,9 +181,7 @@ describe('query_index upsert_one & delete_one exclusion handling', () => {
     jest.doMock('@open-mercato/shared/lib/indexers/error-log', () => ({
       recordIndexerError: jest.fn(async () => undefined),
     }))
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const upsertOne = require('../subscribers/upsert_one').default as (payload: any, ctx: any) => Promise<void>
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const deleteOne = require('../subscribers/delete_one').default as (payload: any, ctx: any) => Promise<void>
     return { upsertOne, deleteOne }
   }
