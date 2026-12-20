@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export type NativeLifecycleEvent = Readonly<{
@@ -73,13 +74,17 @@ export function createNativeLifecycle(options: {
     const additional = failures.filter((entry) => entry.error !== primary)
     return additional.length ? new NativeLifecycleError(primary, failures) : primary
   }
+  const recordChildExit = (phase: string, child: { pid?: number; exitCode: number | null; signalCode: string | null }): void => {
+    events.push(Object.freeze({ sequence: events.length + 1, phase, outcome: 'OBSERVED', childExit: Object.freeze({ pid: child.pid ?? null, exitCode: child.exitCode, signal: child.signalCode }) }))
+  }
   return {
     snapshot(): NativeLifecycleSnapshot {
       return Object.freeze({ events: Object.freeze([...events]), failureCount: failures.length, fullNativeCoverage: false })
     },
     failure,
-    recordChildExit(phase: string, child: { pid?: number; exitCode: number | null; signalCode: string | null }): void {
-      events.push(Object.freeze({ sequence: events.length + 1, phase, outcome: 'OBSERVED', childExit: Object.freeze({ pid: child.pid ?? null, exitCode: child.exitCode, signal: child.signalCode }) }))
+    recordChildExit,
+    trackChildExit(phase: string, child: Pick<ChildProcess, 'once' | 'pid' | 'exitCode' | 'signalCode'>): void {
+      child.once('exit', () => recordChildExit(phase, child))
     },
     async observe(phase: string, resourceId: string): Promise<void> {
       await notify(record(phase, 'OBSERVED', resourceId))

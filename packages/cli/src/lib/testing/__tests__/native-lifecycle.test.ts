@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+import type { ChildProcess } from 'node:child_process'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { assertStrictNativeLifecycleUnavailable, cleanupNativeEnvironment, finalizeNativeSetup, createNativeLifecycle, executeEphemeralBootPipeline, NativeLifecycleError } from '../native-lifecycle'
 
@@ -224,6 +226,21 @@ describe('native lifecycle without native resources', () => {
     expect(stop).not.toHaveBeenCalled()
     expect((failure as NativeLifecycleError).cause).toBe(startup)
     expect((failure as NativeLifecycleError).failures.map((entry) => entry.error)).toEqual([release])
+  })
+
+
+  it('does not fabricate a child exit from a spawn error or duplicate exit event', () => {
+    const child = Object.assign(new EventEmitter(), { pid: undefined as number | undefined, exitCode: null as number | null, signalCode: null as NodeJS.Signals | null })
+    child.on('error', () => undefined)
+    const lifecycle = createNativeLifecycle()
+    lifecycle.trackChildExit('boot-child-exit', child as unknown as ChildProcess)
+    child.emit('error', new Error('spawn failed without child'))
+    expect(lifecycle.snapshot().events).toEqual([])
+    child.pid = 73
+    child.exitCode = 1
+    child.emit('exit', 1, null)
+    child.emit('exit', 1, null)
+    expect(lifecycle.snapshot().events).toEqual([{ sequence: 1, phase: 'boot-child-exit', outcome: 'OBSERVED', childExit: { pid: 73, exitCode: 1, signal: null } }])
   })
 
 })

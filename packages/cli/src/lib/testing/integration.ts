@@ -5123,9 +5123,9 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           signal,
           onSpawn: (child) => {
             activeBootProcesses.add(child)
+            lifecycle.trackChildExit('boot-child-exit', child)
           },
           onExit: (child) => {
-            lifecycle.recordChildExit('boot-child-exit', child)
             activeBootProcesses.delete(child)
           },
         }
@@ -5254,7 +5254,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         assertNotStopping()
         const child = startYarnCommand(['start'], commandEnvironment, { silent: !options.verbose, detached: true }, appDirectory)
         applicationProcess = child
-        child.on('exit', () => lifecycle.recordChildExit('app-child-exit', child))
+        lifecycle.trackChildExit('app-child-exit', child)
         return child
       })
 
