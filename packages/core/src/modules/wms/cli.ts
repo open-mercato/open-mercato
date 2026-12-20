@@ -62,7 +62,7 @@ const verifyBalancesCommand: ModuleCli = {
 
       const missing = driftRows.filter((row) => row.balanceId === null).length
       if (missing > 0) {
-        console.log(`⚠️  ${missing} bucket(s) have ledger stock but no balance row. --repair does not create balance rows, so review them manually.`)
+        console.log(`⚠️  ${missing} bucket(s) have ledger stock but no live balance row. --repair does not create balance rows, so review them manually.`)
       }
       const repairable = driftRows.length - missing
       if (repairable === 0) return
