@@ -378,10 +378,30 @@ describe('interaction user reference scope (#7531)', () => {
     expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ authorUserId: null }))
   })
 
-  it('preserves omitted references and allows explicit null clearing on update', async () => {
+  it('preserves omitted references on update', async () => {
     const { interaction, ctx } = createHarness()
     await handler('interactions.update').execute({ id: INTERACTION_ID, title: 'Edited' }, ctx)
     expect(interaction).toMatchObject({ authorUserId: AUTHOR_ID, ownerUserId: AUTHOR_ID })
+  })
+
+  it.each([
+    ['ordinary user', {}],
+    ['API key', { isApiKey: true }],
+    ['API key with superadmin privileges', { isApiKey: true, isSuperAdmin: true }],
+  ] as const)('preserves attribution while a %s edits a non-email interaction', async (_actor, auth) => {
+    const { interaction, ctx } = createHarness(undefined, auth)
+    const update = handler('interactions.update')
+    await expect(update.execute({
+      id: INTERACTION_ID, title: 'Edited', authorUserId: VIEWER_ID, ownerUserId: VIEWER_ID,
+    }, ctx)).resolves.toEqual({ interactionId: INTERACTION_ID })
+    expect(interaction).toMatchObject({ title: 'Edited', authorUserId: AUTHOR_ID, ownerUserId: VIEWER_ID })
+
+    await update.execute({ id: INTERACTION_ID, authorUserId: null, ownerUserId: null }, ctx)
+    expect(interaction).toMatchObject({ authorUserId: AUTHOR_ID, ownerUserId: null })
+  })
+
+  it('allows explicit null clearing by a non-key superadmin', async () => {
+    const { interaction, ctx } = createHarness(undefined, { isSuperAdmin: true })
     await handler('interactions.update').execute({ id: INTERACTION_ID, authorUserId: null, ownerUserId: null }, ctx)
     expect(interaction).toMatchObject({ authorUserId: null, ownerUserId: null })
   })
