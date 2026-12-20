@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -118,7 +119,7 @@ export async function GET(request: Request) {
     } catch (error) {
       if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
       getTelemetryRuntime()?.reportError(error, { module: 'sync_excel', code: 'sync_excel.preview_stream_failed' })
-      return NextResponse.json({ error: 'Failed to load positional preview rows.' }, { status: 500 })
+      return NextResponse.json({ error: (await resolveTranslations()).translate('sync_excel.errors.positionalPreview', 'Failed to load positional preview rows.') }, { status: 500 })
     } finally {
       await source?.release().catch((error: unknown) => {
         getTelemetryRuntime()?.reportError(error, { module: 'sync_excel', code: 'sync_excel.upload_cleanup_failed' })

@@ -1,4 +1,11 @@
 {
+  "sync_excel.errors.mapping.ambiguous_header": "\"{field}\"의 열 매핑이 모호합니다(열 {positions}). 가져오기 전에 특정 열 위치를 선택하세요.",
+  "sync_excel.errors.mapping.blank_column": "빈 열을 매핑하려면 가져오기 전에 명시적인 열 위치를 지정해야 합니다.",
+  "sync_excel.errors.mapping.duplicate_column_index": "열 {positions}(\"{field}\")이 여러 번 매핑되었습니다. 원본 열당 하나의 매핑만 유지하세요.",
+  "sync_excel.errors.mapping.duplicate_target_field": "여러 CSV 열이 \"{target}\"에 매핑됩니다(열 {positions}). 가져오기 전에 대상 필드마다 하나의 열만 매핑하세요.",
+  "sync_excel.errors.mapping.header_mismatch": "열 {positions}의 헤더가 더 이상 \"{field}\"와 일치하지 않습니다. 가져오기 전에 열 위치를 다시 선택하세요.",
+  "sync_excel.errors.mapping.invalid_column_index": "\"{field}\"의 열 위치 {positions}이 유효하지 않습니다. 가져오기 전에 유효한 열 위치를 선택하세요.",
+  "sync_excel.errors.positionalPreview": "열 위치 미리보기를 불러오지 못했습니다.",
   "sync_excel.import.errors.missingSubject": "로그인한 세션에서 이 CSV 가져오기를 시작하세요.",
   "sync_excel.integration.description": "CSV 파일을 업로드하고, 매핑을 미리 보고, Data Sync를 통해 파일 기반 가져오기를 실행하세요.",
   "sync_excel.integration.title": "Excel / CSV 가져오기",

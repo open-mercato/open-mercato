@@ -11,7 +11,7 @@
 
 import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/di/container'),
@@ -73,6 +73,7 @@ import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_
 import { eventScopeProvenanceVersion, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { POST as submitPayLink } from '@open-mercato/checkout/modules/checkout/api/pay/[slug]/submit/route'
 import '@open-mercato/checkout/modules/checkout/commands/transactions'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { emitOrderLifecycleEventsForTransition } from '@open-mercato/core/modules/sales/lib/orderLifecycleEvents'
@@ -491,14 +492,19 @@ describe('outbound dispatch through a real producer', () => {
     ['portal', deletePortalUser],
   ] as const)('delivers customer deletion from the %s route only in the deleted account scope', async (_role, remove) => {
     const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
-    const user = { ...scope, id: 'user', email: 'user@example.test' }
+    const user = { ...scope, id: '33333333-3333-4333-8333-333333333333', email: 'user@example.test' }
     const identity = { tenantId: scope.tenantId, orgId: scope.organizationId, sub: 'admin', customerEntityId: 'company' }
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(getCustomerAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(user)
     const services = {
+      commandBus: new CommandBus(),
+      actionLogService: { log: jest.fn(async () => null) },
       em: { findOne: jest.fn(async () => user) },
-      rbacService: { userHasAllFeatures: jest.fn(async () => true) },
+      rbacService: {
+        userHasAllFeatures: jest.fn(async () => true),
+        getGrantedFeatures: jest.fn(async () => ['customer_accounts.*']),
+      },
       customerRbacService: {
         loadAcl: jest.fn(async () => ({ isPortalAdmin: true })),
         invalidateUserCache: jest.fn(),

@@ -40,6 +40,7 @@
   "availability.optionalRequires.catalog": "Wyszukiwalne listy wyboru produktów i wariantów na ekranach polityk i sprawdzania dostępności",
   "availability.optionalRequires.notifications": "Alerty, gdy zamówienie traci zarezerwowany zapas przed przekazaniem",
   "availability.optionalRequires.sales": "Linki z alertów o utracie zapasu do zamówienia, którego dotyczą",
+  "availability.optionalRequires.scheduler": "Wygaszanie blokad zapasu z porzuconych zamówień w kasie i cogodzinne sprawdzanie zgodności blokad",
   "availability.policies.create.title": "Utwórz politykę dostępności",
   "availability.policies.edit.notFound": "Nie znaleziono polityki dostępności",
   "availability.policies.edit.readOnly": "Ta polityka jest tylko do odczytu. Nie masz uprawnień do jej zmiany.",
@@ -112,5 +113,9 @@
   "availability.states.not_tracked": "Nie śledzony",
   "availability.states.out_of_stock": "Niedostępny",
   "availability.states.preorder": "Przedsprzedaż",
+  "availability.upgradeActions.reservationSweepSchedules.cta": "Zaplanuj porządkowanie blokad zapasu",
+  "availability.upgradeActions.reservationSweepSchedules.loading": "Planowanie porządkowania blokad zapasu…",
+  "availability.upgradeActions.reservationSweepSchedules.message": "Zarejestruj harmonogramy, które co minutę zwalniają blokady zapasu z porzuconych zamówień w kasie i co godzinę porównują blokady z rezerwacjami magazynowymi.",
+  "availability.upgradeActions.reservationSweepSchedules.success": "Porządkowanie blokad zapasu jest zaplanowane.",
   "notifications.categories.availability": "Dostępność"
 }

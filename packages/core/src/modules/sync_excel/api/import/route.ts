@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { translateMappingConflicts } from '../../lib/mapping-errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -141,8 +143,9 @@ export async function POST(request: Request) {
 
     const resolvedMapping = resolveSyncExcelMapping(upload.headers, input.mapping)
     if (!resolvedMapping.ok) {
+      const { translate } = await resolveTranslations()
       return NextResponse.json(
-        { error: resolvedMapping.error, conflicts: resolvedMapping.conflicts },
+        { error: translateMappingConflicts(resolvedMapping.conflicts, translate), conflicts: resolvedMapping.conflicts },
         { status: 422 },
       )
     }

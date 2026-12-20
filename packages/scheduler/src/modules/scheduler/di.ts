@@ -123,6 +123,7 @@ function registerLegacy(container: AppContainer) {
         bullmqService: queueStrategy === 'async' 
           ? container.resolve('bullmqSchedulerService')
           : undefined,
+        container,
       })),
   })
 }
@@ -162,6 +163,7 @@ export const register = defineProcessDiRegistrar((container: AppContainer) => {
     schedulerService: asScopedService((scope) => new SchedulerService(
       () => scope.resolve<EntityManager>('em'),
       queueStrategy === 'async' ? scope.resolve<BullMQSchedulerService>('bullmqSchedulerService') : undefined,
+      scope,
     )),
   })
 }, { legacy: registerLegacy })

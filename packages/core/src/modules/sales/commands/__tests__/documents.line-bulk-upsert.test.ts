@@ -540,7 +540,11 @@ describe('sales.orders.lines.upsert_many', () => {
     const harness = makeHarness(world)
     const input = { body: { ...body, ...(mode === 'batch' ? { lines: batchLines } : newLineBody(1)) } }
     const log = await handler.buildLog!({ input, ctx: harness.ctx, result: { ...body, lineId: created?.[0], lineIds: created }, snapshots: { before, after } } as never)
-    const replayed = await handler.redo!({ input, ctx: harness.ctx, logEntry: { commandPayload: log?.payload } } as never) as { lineIds?: string[] }
+    const replayed = await handler.redo!({ input, ctx: harness.ctx, logEntry: {
+      commandPayload: log?.payload,
+      snapshotBefore: log?.snapshotBefore,
+      snapshotAfter: log?.snapshotAfter,
+    } } as never) as { lineIds?: string[] }
     if (mode === 'batch') expect(replayed.lineIds).toEqual(created)
     for (const id of created ?? []) {
       expect(world.lines.find((line) => line.id === id)).toMatchObject({ ...frozen, omnibusPromotionAnchorAt: new Date(frozen.omnibusPromotionAnchorAt) })
@@ -562,7 +566,11 @@ describe('sales.orders.lines.upsert_many', () => {
     const log = await handler.buildLog!({ input, ctx, result, snapshots: { before, after } } as never)
     Object.assign(world.order, before[kind])
     world.lines = []
-    await handler.redo!({ input, ctx, logEntry: { commandPayload: log?.payload } } as never)
+    await handler.redo!({ input, ctx, logEntry: {
+      commandPayload: log?.payload,
+      snapshotBefore: log?.snapshotBefore,
+      snapshotAfter: log?.snapshotAfter,
+    } } as never)
     expect(world.order.currencyCode).toBe('EUR')
     expect(world.lines.map((line) => line.id)).toEqual(after.lines.map((line) => line.id))
   })

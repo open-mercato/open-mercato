@@ -1,4 +1,13 @@
 /** @jest-environment node */
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import english from '../../../../i18n/en.json'
+import polish from '../../../../i18n/pl.json'
+
+let mockLocale: 'en' | 'pl' = 'en'
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: createFallbackTranslator(mockLocale === 'pl' ? polish : english) }),
+}))
+
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { POST } from '../validate/route'
 
@@ -30,10 +39,12 @@ const userId = '33333333-3333-4333-8333-333333333333'
 describe('WMS inventory import validate route duplicate headers', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockLocale = 'en'
     jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
   })
 
-  it('returns 400 with conflicting column positions for duplicate CSV headers before validation service runs', async () => {
+  it.each(['en', 'pl'] as const)('returns %s conflicts before validation service runs', async (locale) => {
+    mockLocale = locale
     const response = await POST(new Request('https://example.test/api/wms/inventory/import/validate', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -46,7 +57,7 @@ describe('WMS inventory import validate route duplicate headers', () => {
 
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toMatchObject({
-      error: expect.stringContaining('columns 4, 5'),
+      error: locale === 'pl' ? 'Wiele kolumn CSV jest mapowanych na „quantity” (kolumny 4, 5). Przed importem przypisz tylko jedną kolumnę do każdego pola docelowego.' : expect.stringContaining('columns 4, 5'),
       conflicts: [
         expect.objectContaining({
           targetField: 'quantity',

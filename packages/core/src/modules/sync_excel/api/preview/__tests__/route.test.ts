@@ -1,5 +1,14 @@
 /** @jest-environment node */
 
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import english from '../../../i18n/en.json'
+import polish from '../../../i18n/pl.json'
+
+let mockLocale: 'en' | 'pl' = 'en'
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: createFallbackTranslator(mockLocale === 'pl' ? polish : english) }),
+}))
+
 import { Readable } from 'stream'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -42,6 +51,7 @@ beforeAll(async () => {
 describe('sync_excel preview route scope', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockLocale = 'en'
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
       tenantId: '22222222-2222-4222-8222-222222222222',
@@ -173,7 +183,8 @@ describe('sync_excel preview route scope', () => {
     expect(mockOpenScoped).not.toHaveBeenCalled()
   })
 
-  it('returns 500 without leaking internals when streaming duplicate-header preview fails', async () => {
+  it.each(['en', 'pl'] as const)('returns a %s preview failure without leaking internals', async (locale) => {
+    mockLocale = locale
     mockFindOneWithDecryption.mockResolvedValueOnce({
       id: '11111111-1111-4111-8111-111111111111',
       attachmentId: '22222222-2222-4222-8222-222222222222',
@@ -195,7 +206,7 @@ describe('sync_excel preview route scope', () => {
 
     expect(response.status).toBe(500)
     const body = await response.json()
-    expect(body).toEqual({ error: 'Failed to load positional preview rows.' })
+    expect(body).toEqual({ error: locale === 'pl' ? 'Nie udało się wczytać podglądu pozycji kolumn.' : 'Failed to load positional preview rows.' })
     expect(JSON.stringify(body)).not.toContain('/secret/storage/path')
   })
 })

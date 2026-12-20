@@ -1,4 +1,13 @@
 /** @jest-environment node */
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import english from '../../../i18n/en.json'
+import polish from '../../../i18n/pl.json'
+
+let mockLocale: 'en' | 'pl' = 'en'
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: createFallbackTranslator(mockLocale === 'pl' ? polish : english) }),
+}))
+
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { SyncRunOverlapError } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 
@@ -122,6 +131,7 @@ beforeAll(async () => {
 describe('sync_excel import route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockLocale = 'en'
     transactionEvents.length = 0
     mockIntegrationStateService.upsert.mockResolvedValue(undefined)
     mockUpload.status = 'uploaded'
@@ -474,7 +484,8 @@ describe('sync_excel import route', () => {
     }))
   })
 
-  it('rejects ambiguous legacy name-based mappings with 422 before persisting mapping or starting a run', async () => {
+  it.each(['en', 'pl'] as const)('rejects %s ambiguous mappings before persisting or starting a run', async (locale) => {
+    mockLocale = locale
     mockUpload.headers = ['Id', 'Email', 'Email']
     mockReadJsonSafe.mockResolvedValueOnce({
       uploadId: mockUpload.id,
@@ -498,7 +509,7 @@ describe('sync_excel import route', () => {
 
     expect(response.status).toBe(422)
     await expect(response.json()).resolves.toMatchObject({
-      error: expect.stringContaining('columns 2, 3'),
+      error: locale === 'pl' ? 'Niejednoznaczne mapowanie kolumny „Email” (kolumny 2, 3). Przed importem wybierz konkretną pozycję kolumny.' : expect.stringContaining('columns 2, 3'),
       conflicts: [{ externalField: 'Email', positions: [2, 3], columnIndices: [1, 2], reason: 'ambiguous_header' }],
     })
     expect(mockStartDataSyncRun).not.toHaveBeenCalled()

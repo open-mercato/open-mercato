@@ -1163,7 +1163,7 @@ export default function SyncExcelUploadConfigWidget({
                               </div>
                             ) : row.sourceColumn}
                           </TableCell>
-                          <TableCell className="max-w-[260px] truncate text-muted-foreground">
+                          <TableCell className="max-w-64 truncate text-muted-foreground">
                             {sampleValue ?? '—'}
                           </TableCell>
                           <TableCell>
