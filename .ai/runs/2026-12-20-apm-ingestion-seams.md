@@ -42,11 +42,11 @@ Add zero-dependency MIT OSS observer seams in `@open-mercato/shared`, `@open-mer
 
 ### Phase 1: Runtime Observer Seams, Bridges & Emitter Gating Parity
 
-- [ ] 1.1 Add runtime observer seams, worker starters, and tracing suppression bridge in `packages/shared/src/lib/telemetry/runtime.ts`
-- [ ] 1.2 Add optional `withTracingSuppressed` on `TelemetryProvider`, `init.ts`, and `OtlpProvider`
-- [ ] 1.3 Update the 5 runtime-gated `om.*` emitters for APM-only and dual-mode parity
-- [ ] 1.4 Wire queue job `tenantId` forwarding in 3 callers and `startWorkerTelemetryObservers()` in `worker/runner.ts`
-- [ ] 1.5 Add unit tests for runtime seams, emitter parity, pull ownership, worker starters, job observer, and OTLP tracing suppression
+- [x] 1.1 Add runtime observer seams, worker starters, and tracing suppression bridge in `packages/shared/src/lib/telemetry/runtime.ts` — 503cb3b3827
+- [x] 1.2 Add optional `withTracingSuppressed` on `TelemetryProvider`, `init.ts`, and `OtlpProvider` — ec46958b1b6
+- [x] 1.3 Update the 5 runtime-gated `om.*` emitters for APM-only and dual-mode parity — 5b9f86b7487
+- [x] 1.4 Wire queue job `tenantId` forwarding in 3 callers and `startWorkerTelemetryObservers()` in `worker/runner.ts` — 779ed9e2ca5
+- [x] 1.5 Add unit tests for runtime seams, emitter parity, pull ownership, worker starters, job observer, and OTLP tracing suppression — 908d2d7e0a4
 
 ### Phase 2: Core API Dispatcher Wiring, Existing Test Mocks & Documentation
 
