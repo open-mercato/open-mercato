@@ -1,4 +1,4 @@
-import { Pool, type PoolClient, type QueryResultRow } from 'pg'
+import { Pool } from 'pg'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError, withTelemetryTracingSuppressed } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -33,6 +33,22 @@ import {
   type ApmWindowPayload,
   type ApmWriteWindowResult,
 } from './types'
+
+type PgQueryResultLike = {
+  rows: Record<string, unknown>[]
+  rowCount?: number | null
+}
+
+type PgClientLike = {
+  query(sql: string, params?: unknown[]): Promise<PgQueryResultLike>
+  release(): void
+}
+
+type PgPoolLike = {
+  connect(): Promise<PgClientLike>
+  on(event: 'error', listener: (err: unknown) => void): unknown
+  end(): Promise<void>
+}
 
 const logger = createLogger('apm').child({ component: 'storage-postgres' })
 
@@ -237,7 +253,7 @@ export class PostgresApmStorage implements ApmStorage {
   private readonly config: ApmConfig
   private readonly env: NodeJS.ProcessEnv
   private readonly readMainFingerprint?: () => Promise<PgIdentityFingerprint | null>
-  private readonly pool: Pool | null
+  private readonly pool: PgPoolLike | null
   private isolationState: ApmIsolationState
   private sharedClusterWarning = false
   private readonly ensuredPartitionKeys = new Set<string>()
@@ -258,8 +274,8 @@ export class PostgresApmStorage implements ApmStorage {
         connectionTimeoutMillis: 3_000,
         query_timeout: options.queryTimeoutMs ?? 3_000,
         ...getPgSessionConfig(this.env),
-      })
-      this.pool.on('error', (err) => {
+      }) as unknown as PgPoolLike
+      this.pool.on('error', (err: unknown) => {
         logger.warn('APM PostgreSQL idle client error', {
           err: sanitizeApmError(err, 'pg_pool_idle_error'),
         })
@@ -277,14 +293,14 @@ export class PostgresApmStorage implements ApmStorage {
     return this.sharedClusterWarning
   }
 
-  private assertPool(): Pool {
+  private assertPool(): PgPoolLike {
     if (!this.pool || this.closed) {
       throw new Error('[internal] APM PostgreSQL pool is not available')
     }
     return this.pool
   }
 
-  private async withClient<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  private async withClient<T>(fn: (client: PgClientLike) => Promise<T>): Promise<T> {
     const pool = this.assertPool()
     return withTelemetryTracingSuppressed(async () => {
       const client = await pool.connect()
@@ -316,7 +332,7 @@ export class PostgresApmStorage implements ApmStorage {
         env: this.env,
         readApmFingerprint: () =>
           this.withClient((client) =>
-            queryFingerprintWithClient((sql) => client.query<Record<string, unknown>>(sql)),
+            queryFingerprintWithClient((sql) => client.query(sql)),
           ),
         readMainFingerprint: this.readMainFingerprint,
       })
@@ -347,7 +363,7 @@ export class PostgresApmStorage implements ApmStorage {
     }
   }
 
-  private async ensureDailyPartition(client: PoolClient, tableName: string, dayStartMs: number): Promise<boolean> {
+  private async ensureDailyPartition(client: PgClientLike, tableName: string, dayStartMs: number): Promise<boolean> {
     const suffix = formatUtcDaySuffix(dayStartMs)
     const cacheKey = `${tableName}:${suffix}`
     if (this.ensuredPartitionKeys.has(cacheKey)) {
@@ -371,7 +387,7 @@ $$`
     return true
   }
 
-  private async ensurePartitionsForDays(client: PoolClient, dayStartsMs: readonly number[], tables: readonly PartitionedTableSpec[] = PARTITIONED_TABLES): Promise<number> {
+  private async ensurePartitionsForDays(client: PgClientLike, dayStartsMs: readonly number[], tables: readonly PartitionedTableSpec[] = PARTITIONED_TABLES): Promise<number> {
     let created = 0
     for (const dayStart of dayStartsMs) {
       for (const table of tables) {
@@ -396,10 +412,10 @@ $$`
             applied_at timestamptz NOT NULL DEFAULT now()
           )
         `)
-        const existingRes = await client.query<{ version: string }>(
+        const existingRes = await client.query(
           'SELECT version FROM apm_schema_migrations',
         )
-        const existing = new Set(existingRes.rows.map((r) => r.version))
+        const existing = new Set(existingRes.rows.map((r) => String(r.version ?? '')))
         const appliedVersions: string[] = []
 
         for (const migration of APM_SQL_MIGRATIONS) {
@@ -583,7 +599,7 @@ $$`
     })
   }
 
-  private async upsertHeartbeatOnClient(client: PoolClient, heartbeat: ApmInstanceHeartbeatInput): Promise<void> {
+  private async upsertHeartbeatOnClient(client: PgClientLike, heartbeat: ApmInstanceHeartbeatInput): Promise<void> {
     await client.query(
       `INSERT INTO apm_instance_heartbeats (
          instance_id, role, hostname, pid, app_version, started_at, last_seen_at, stopped_at
@@ -632,7 +648,7 @@ $$`
     }
 
     return this.withClient(async (client) => {
-      const lockRes = await client.query<{ locked: boolean }>(
+      const lockRes = await client.query(
         'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
         [ROLLUP_LOCK_KEY],
       )
@@ -944,12 +960,12 @@ $$`
     })
   }
 
-  private async dropExpiredPartitions(client: PoolClient, todayStartMs: number): Promise<number> {
+  private async dropExpiredPartitions(client: PgClientLike, todayStartMs: number): Promise<number> {
     let dropped = 0
     for (const spec of PARTITIONED_TABLES) {
       const retentionDays = spec.retentionDays(this.config)
       const cutoffDayStartMs = todayStartMs - retentionDays * DAY_MS
-      const res = await client.query<{ part_name: string }>(
+      const res = await client.query(
         `SELECT c.relname AS part_name
          FROM pg_inherits i
          JOIN pg_class p ON p.oid = i.inhparent
@@ -959,12 +975,13 @@ $$`
         [spec.name],
       )
       for (const row of res.rows) {
-        const match = /_p_(\d{4})(\d{2})(\d{2})$/.exec(row.part_name)
+        const partName = String(row.part_name ?? '')
+        const match = /_p_(\d{4})(\d{2})(\d{2})$/.exec(partName)
         if (!match) continue
         const partDayMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
         if (partDayMs < cutoffDayStartMs) {
-          if (/^[a-z0-9_]+$/.test(row.part_name)) {
-            await client.query(`DROP TABLE IF EXISTS ${row.part_name}`)
+          if (/^[a-z0-9_]+$/.test(partName)) {
+            await client.query(`DROP TABLE IF EXISTS ${partName}`)
             this.ensuredPartitionKeys.delete(`${spec.name}:${match[1]}${match[2]}${match[3]}`)
             dropped += 1
           }
@@ -1000,15 +1017,16 @@ $$`
     try {
       if (this.isolationState === 'unverified_pending_probe') {
         await this.verifyIsolation({ deferOnUnavailable: true })
-        if (this.isolationState !== 'verified') {
+        const nextState = this.getIsolationState()
+        if (nextState !== 'verified') {
           return {
             configured: true,
             ok: false,
             latencyMs: Date.now() - startedAt,
-            isolationState: this.isolationState,
+            isolationState: nextState,
             partitionHorizonDays: null,
             detail:
-              this.isolationState === 'permanently_disabled_isolation_violation'
+              nextState === 'permanently_disabled_isolation_violation'
                 ? 'APM storage disabled due to database isolation violation'
                 : 'APM database isolation check pending',
           }
@@ -1017,7 +1035,7 @@ $$`
 
       const partitionHorizonDays = await this.withClient(async (client) => {
         await client.query('SELECT 1')
-        const res = await client.query<{ part_name: string }>(
+        const res = await client.query(
           `SELECT c.relname AS part_name
            FROM pg_inherits i
            JOIN pg_class p ON p.oid = i.inhparent
@@ -1028,7 +1046,7 @@ $$`
         const todayStart = startOfUtcDayMs(Date.now())
         let maxDayMs: number | null = null
         for (const row of res.rows) {
-          const match = /_p_(\d{4})(\d{2})(\d{2})$/.exec(row.part_name)
+          const match = /_p_(\d{4})(\d{2})(\d{2})$/.exec(String(row.part_name ?? ''))
           if (!match) continue
           const partDayMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
           if (maxDayMs === null || partDayMs > maxDayMs) {
@@ -1099,7 +1117,7 @@ $$`
       const windowSignals = await this.querySignalSummary(client, signalTable, windowStartIso, windowEndIso)
       const runtimeSeries = await this.queryRuntimeSeries(client, signalTable, windowStartIso, windowEndIso)
       const tenantHealthPrimary = await this.queryTenantHealth(client, primaryTenantTable, windowStartIso, windowEndIso)
-      const instancesRes = await client.query<QueryResultRow>(
+      const instancesRes = await client.query(
         `SELECT instance_id, role, hostname, pid, app_version, started_at, last_seen_at, stopped_at
          FROM apm_instance_heartbeats
          WHERE last_seen_at >= $1::timestamptz
@@ -1146,12 +1164,12 @@ $$`
   }
 
   private async queryHttpSeries(
-    client: PoolClient,
+    client: PgClientLike,
     table: string,
     fromIso: string,
     toIso: string,
   ): Promise<ApmNormalizedHttpSeriesRow[]> {
-    const res = await client.query<QueryResultRow>(
+    const res = await client.query(
       `SELECT
          bucket_ts,
          SUM(req_count) AS req_count,
@@ -1175,12 +1193,12 @@ $$`
   }
 
   private async queryTopEndpoints(
-    client: PoolClient,
+    client: PgClientLike,
     table: string,
     fromIso: string,
     toIso: string,
   ): Promise<ApmNormalizedEndpointRow[]> {
-    const res = await client.query<QueryResultRow>(
+    const res = await client.query(
       `SELECT
          route_key,
          MAX(module_id) AS module_id,
@@ -1201,12 +1219,12 @@ $$`
   }
 
   private async querySignalSummary(
-    client: PoolClient,
+    client: PgClientLike,
     table: string,
     fromIso: string,
     toIso: string,
   ): Promise<ApmNormalizedSignalSummaryRow[]> {
-    const res = await client.query<QueryResultRow>(
+    const res = await client.query(
       `SELECT
          signal_type,
          metric_name,
@@ -1226,12 +1244,12 @@ $$`
   }
 
   private async queryRuntimeSeries(
-    client: PoolClient,
+    client: PgClientLike,
     table: string,
     fromIso: string,
     toIso: string,
   ): Promise<ApmNormalizedRuntimePointRow[]> {
-    const res = await client.query<QueryResultRow>(
+    const res = await client.query(
       `SELECT
          bucket_ts,
          metric_name,
@@ -1258,12 +1276,12 @@ $$`
   }
 
   private async queryTenantHealth(
-    client: PoolClient,
+    client: PgClientLike,
     table: string,
     fromIso: string,
     toIso: string,
   ): Promise<ApmNormalizedTenantRow[]> {
-    const res = await client.query<QueryResultRow>(
+    const res = await client.query(
       `SELECT
          tenant_id,
          SUM(req_count) AS req_count,
@@ -1286,12 +1304,12 @@ $$`
   }
 
   private async queryCompleteness(
-    client: PoolClient,
+    client: PgClientLike,
     table: string,
     fromIso: string,
     toIso: string,
   ): Promise<ApmNormalizedCompletenessTotals> {
-    const res = await client.query<QueryResultRow>(
+    const res = await client.query(
       `SELECT
          COALESCE(SUM(dropped_events), 0) AS dropped_events,
          COALESCE(SUM(flush_failures), 0) AS flush_failures,

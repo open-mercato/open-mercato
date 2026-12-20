@@ -1,10 +1,12 @@
-import { Client, type ClientConfig } from 'pg'
+import { Client } from 'pg'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withTelemetryTracingSuppressed } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ApmConfig } from '../config'
 import { sanitizeApmError } from '../redact'
 import { ApmStartupFatalError, type ApmIsolationCheckResult } from './types'
+
+export type ApmPgSslOption = { rejectUnauthorized: boolean } | undefined
 
 const logger = createLogger('apm').child({ component: 'storage-guard' })
 
@@ -33,7 +35,7 @@ SELECT
   ) AS has_app_tables
 `
 
-export function buildApmPgSslOption(config: Pick<ApmConfig, 'databaseSsl' | 'databaseSslRejectUnauthorized'>): ClientConfig['ssl'] {
+export function buildApmPgSslOption(config: Pick<ApmConfig, 'databaseSsl' | 'databaseSslRejectUnauthorized'>): ApmPgSslOption {
   if (!config.databaseSsl) return undefined
   return {
     rejectUnauthorized: config.databaseSslRejectUnauthorized,
@@ -54,7 +56,7 @@ function normalizeFingerprintRow(row: Record<string, unknown>): PgIdentityFinger
 
 async function queryFingerprintFromUrl(
   connectionString: string,
-  ssl: ClientConfig['ssl'],
+  ssl: ApmPgSslOption,
   env: NodeJS.ProcessEnv,
 ): Promise<PgIdentityFingerprint> {
   return withTelemetryTracingSuppressed(async () => {
@@ -67,7 +69,7 @@ async function queryFingerprintFromUrl(
     })
     try {
       await client.connect()
-      const res = await client.query<Record<string, unknown>>(IDENTITY_SQL)
+      const res = (await client.query(IDENTITY_SQL)) as { rows: Record<string, unknown>[] }
       const row = res.rows[0]
       if (!row) {
         throw new Error('[internal] Failed to read PostgreSQL identity fingerprint')

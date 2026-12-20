@@ -155,7 +155,7 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
 
   if (cache) {
     try {
-      const cached = await runWithCacheTenant(null, () => cache.get<ApmOverviewResponse>(cacheKey))
+      const cached = (await runWithCacheTenant(null, () => cache.get(cacheKey))) as ApmOverviewResponse | null
       if (cached && typeof cached === 'object' && cached.configured === true) {
         return cached
       }

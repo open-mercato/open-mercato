@@ -124,7 +124,7 @@ export async function authorizeApmRequest(
   }
 
   // Reuse request-scope container at most once per handler
-  const container = getRequestScopeContainer() ?? (await createRequestContainer())
+  const container = (getRequestScopeContainer() as AppContainer | null) ?? (await createRequestContainer())
   return authorizeApmPrincipal({ auth, container, env })
 }
 
@@ -140,7 +140,7 @@ export async function authorizeApmServerPage(
     return { ok: false, status: 401, reason: 'unauthenticated' }
   }
 
-  const container = getRequestScopeContainer() ?? (await createRequestContainer())
+  const container = (getRequestScopeContainer() as AppContainer | null) ?? (await createRequestContainer())
   return authorizeApmPrincipal({ auth, container, env })
 }
 

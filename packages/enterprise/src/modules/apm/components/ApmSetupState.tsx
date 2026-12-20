@@ -93,7 +93,7 @@ export function ApmSetupState({ mode, errorDetail, onRetry }: ApmSetupStateProps
                   'The application continues serving traffic normally in fail-open mode. Verify connectivity to OM_APM_DATABASE_URL and retry.',
                 )
           }
-          action={
+          actions={
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Button type="button" variant="outline" onClick={handleProbe} disabled={probing}>
                 {probing ? (
