@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { raw, type EntityName } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { SafeCommandPreconditionError } from '@open-mercato/shared/lib/commands/safe-recovery-contract'
 import type { ChannelAdapter, SendMessageResult } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import { DEVICE_UNREGISTERED, supportsReceiptChecking } from '@open-mercato/core/modules/communication_channels/lib/push-adapter'
 import { refreshCredentialsIfNeeded } from '@open-mercato/core/modules/communication_channels/lib/credential-refresh'
@@ -230,7 +231,7 @@ async function handleRetryableFailure(
 // consistent) rather than mutating its table directly. Dispatched by command id with a trusted
 // system context — no business-logic import, no authenticated actor.
 export async function softDeleteUnregisteredDevice(
-  resolve: Resolve,
+  _resolve: Resolve,
   input: {
     id: string
     tenantId: string
@@ -238,13 +239,15 @@ export async function softDeleteUnregisteredDevice(
     organizationId: string | null
     expectedPushToken?: { hash: string; updatedAt: Date | null }
   },
+  container: CommandRuntimeContext['container'] | undefined = undefined,
 ): Promise<void> {
   try {
-    const commandBus = resolve('commandBus') as CommandBus
+    if (!container) throw new SafeCommandPreconditionError('unsupported_host')
+    const commandBus = container.resolve<CommandBus>('commandBus')
     await commandBus.execute('devices.user_devices.deactivate', {
       input,
       ctx: {
-        container: { resolve } as never,
+        container,
         auth: null,
         tenantId: input.tenantId,
         organizationScope: null,
@@ -301,6 +304,7 @@ export async function processPushDeliveryJob(
   em: EntityManager,
   job: PushDeliveryJob,
   resolve: Resolve,
+  container: CommandRuntimeContext['container'] | undefined = undefined,
 ): Promise<ProcessResult> {
   // Atomically claim the row (`pending` → `sending`) so a redelivered/duplicated job — inherent to
   // at-least-once queues — is processed by exactly one worker. Only the worker whose update wins the
@@ -469,7 +473,7 @@ export async function processPushDeliveryJob(
           hash: createHash('sha256').update(sentToken ?? '').digest('hex'),
           updatedAt: sentTokenUpdatedAt,
         },
-      })
+      }, container)
       return outcome
     }
 
