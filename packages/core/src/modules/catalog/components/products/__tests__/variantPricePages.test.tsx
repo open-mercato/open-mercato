@@ -69,38 +69,7 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
     return mockForm!
   }
 
-<<<<<<< HEAD
-=======
   if (mode === 'edit') {
-    it.each([
-      ['en', '19.99'], ['pl', '19.99'], ['pl', '0.000000000000000001'],
-    ])('reopens the exact stored decimal string in the %s text input (%s)', async (locale, exact) => {
-      const previousLanguage = document.documentElement.lang
-      document.documentElement.lang = locale
-      mockStoredPrice = exact
-      try {
-        const form = await loadForm()
-        const pricesGroup = form.groups.find((group) => group.id === 'prices')!
-        render(<>{pricesGroup.component!({ values: form.initialValues, setValue: jest.fn(), errors: {} })}</>)
-        const amount = screen.getByLabelText('Retail')
-        expect(amount).toHaveAttribute('type', 'text')
-        expect(amount).toHaveAttribute('inputmode', 'decimal')
-        expect(amount).toHaveValue(exact)
-      } finally {
-        document.documentElement.lang = previousLanguage
-      }
-    })
-
-    it('omits historical tax fields when saving a variant without a tax lookup provider', async () => {
-      const form = await loadForm()
-      expect(form.initialValues.taxRateId).toBe('archived-tax')
-      await act(async () => form.onSubmit({ ...form.initialValues, name: 'Renamed variant' }))
-      const savedVariant = jest.mocked(updateCrud).mock.calls.find(([entity]) => entity === 'catalog/variants')?.[1]
-      expect(savedVariant).toMatchObject({ id: 'variant-1', name: 'Renamed variant' })
-      expect(savedVariant).not.toHaveProperty('taxRateId')
-      expect(savedVariant).not.toHaveProperty('taxRate')
-    })
-
     it('ignores bulk and customer-scoped prices when loading and saving the variant base price (#6418)', async () => {
       jest.mocked(apiCall).mockImplementation(async (url) => {
         const path = String(url)
@@ -116,26 +85,24 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
         return { ok: true, result: { items } } as never
       })
       const form = await loadForm()
-      expect(form.initialValues.prices.retail).toMatchObject({ priceId: 'price-public', amount: '199.0000' })
+      expect(form.initialValues.prices?.retail).toMatchObject({ priceId: 'price-public', amount: '199.0000' })
       await act(async () => form.onSubmit({
         ...form.initialValues,
         name: 'Variant',
         prices: {
           ...form.initialValues.prices,
-          retail: { ...form.initialValues.prices.retail, amount: '189.00' },
+          retail: { ...form.initialValues.prices?.retail, amount: '189' },
         },
       }))
       expect(updateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
         id: 'price-public',
         unitPriceGross: '189',
-        announce: false,
       }))
       expect(updateCrud).not.toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price-bulk' }))
       expect(updateCrud).not.toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price-customer' }))
     })
   }
 
->>>>>>> 8030d4aa66 (fix(catalog): keep public Omnibus promotion price when bulk or customer rules exist (#13346))
   it.each([
     ['149,99', '149.99'], ['149.99', '149.99'], ['0', '0'],
     ['12345678901234,123456789', '12345678901234.123456789'],

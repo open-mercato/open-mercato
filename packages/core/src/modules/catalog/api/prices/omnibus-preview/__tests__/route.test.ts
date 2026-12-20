@@ -247,7 +247,7 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', variantId }))
     expect(response.status).toBe(200)
     expect(presentedEntriesMock).toHaveBeenCalledWith(em, [publicPrice])
-    expect(resolveOmnibusBlocksMock.mock.calls[0][1][0].presentedEntry).toEqual(presentedEntry)
+    expect(resolveOmnibusBlockMock.mock.calls[0][2]).toEqual(presentedEntry)
   })
 
   it('derives the product from a variant', async () => {
