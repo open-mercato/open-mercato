@@ -281,7 +281,7 @@ async function requireScopedWarehouse(
     em,
     Warehouse,
     { id: warehouseId, ...scopePredicate(scope), deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
@@ -939,7 +939,7 @@ export class WmsReservationService {
   ): Promise<ReserveInTransactionResult | null> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
-      await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
+      const warehouse = await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
       await innerTrx.execute(RESERVATION_DEMAND_LOCK_SQL, [reservationDemandLockKey(scope, input)])
       const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
       const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
@@ -1001,7 +1001,7 @@ export class WmsReservationService {
         effectiveQuantity = Math.min(input.quantity, remainingDemand)
         if (effectiveQuantity <= 0.000001) return null
       }
-      if (!(await lockCatalogVariantForStockWrite(innerTrx, scope, input.catalogVariantId))) {
+      if (warehouse.isActive === false || !(await lockCatalogVariantForStockWrite(innerTrx, scope, input.catalogVariantId))) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)

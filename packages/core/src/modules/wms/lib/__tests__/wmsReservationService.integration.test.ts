@@ -614,6 +614,41 @@ describeWithPostgres('wmsReservationService inside a caller transaction (Postgre
     expect(state.reservations[0].status).toBe('active')
   }, 30_000)
 
+  it('preserves replay and release after warehouse deactivation while refusing a new reservation', async () => {
+    const fixture = await seedFixture('10')
+    const input = buildReserveInput(fixture, 4)
+    const ctx = buildContext(fixture)
+    const reserve = (reservationInput: typeof input) => activeOrm().em.fork().transactional((trx) =>
+      service.reserveInTransaction(trx as EntityManager, ctx, reservationInput),
+    )
+    const existing = await reserve(input)
+
+    const em = activeOrm().em.fork()
+    const warehouse = await em.findOneOrFail(Warehouse, { id: fixture.warehouseId })
+    warehouse.isActive = false
+    await em.flush()
+
+    await expect(reserve(input)).resolves.toMatchObject({
+      reservationId: existing.reservationId,
+      idempotentReplay: true,
+      touchedBalances: [],
+    })
+    await expect(reserve(buildReserveInput(fixture, 3)))
+      .rejects.toMatchObject({ status: 409, body: { error: 'insufficient_stock' } })
+    const beforeRelease = await readState(fixture)
+    expect(beforeRelease.quantityReserved).toBe(4)
+    expect(beforeRelease.reservations.map(({ id, status }) => ({ id, status })))
+      .toEqual([{ id: existing.reservationId, status: 'active' }])
+
+    await em.transactional((trx) => service.releaseInTransaction(
+      trx as EntityManager, ctx, buildReleaseInput(fixture, existing.reservationId, 'manual release'),
+    ))
+    const afterRelease = await readState(fixture)
+    expect(afterRelease.quantityReserved).toBe(0)
+    expect(afterRelease.reservations.map(({ id, status }) => ({ id, status })))
+      .toEqual([{ id: existing.reservationId, status: 'released' }])
+  })
+
   it('replays the winning row from the savepoint when a row rewritten to the same active key commits after the pre-check, leaving no balance change behind', async () => {
     const fixture = await seedFixture('10')
     const input = buildReserveInput(fixture, 4)
