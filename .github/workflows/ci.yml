@@ -60,6 +60,7 @@ env:
   OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_APM: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true'
   # turbo 2.x defaults to `envMode: "strict"`, and turbo.json declares only
   # `globalEnv: ["NODE_ENV"]`. Both `yarn generate` and `yarn build:app` run
