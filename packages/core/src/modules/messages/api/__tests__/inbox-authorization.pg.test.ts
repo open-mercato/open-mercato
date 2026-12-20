@@ -242,11 +242,11 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     expect(await saved()).toBe('unread')
     expect((await call(archive, 'PUT')).status).toBe(200)
 
-    for (const [action, method, status] of actions) {
-      setOperatorContext(userId)
-      expect((await call(action, method)).status).toBe(200)
-      expect((await client.query('select * from message_recipients where message_id=$1', [widenedId])).rowCount).toBe(0)
+    for (const [action, method] of actions) {
       for (const revoke of ['assignment', 'mailbox', 'feature']) {
+        setOperatorContext(userId)
+        expect((await call(action, method)).status).toBe(200)
+        expect((await client.query('select * from message_recipients where message_id=$1', [widenedId])).rowCount).toBe(0)
         if (revoke === 'assignment') await client.query('update channel_thread_mappings set assigned_user_id=$1', [second])
         if (revoke === 'mailbox') await client.query('update communication_channels set user_id=$1', [second])
         if (revoke === 'feature') featuresGranted = false
@@ -257,24 +257,22 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
         await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 1 })
         for (const [denied, verb] of actions) expect((await call(denied, verb)).status).toBe(403)
         expect((await openMessage(request('inbox&skipMarkRead=1'), { params: { id: recipientId } })).status).toBe(200)
-        if (revoke === 'assignment') {
-          setOperatorContext(userId)
-          const direct = await call(openMessage, 'GET')
-          expect(direct.status).toBe(200)
-          expect(await direct.json()).toMatchObject({ canArchive: false, isArchived: false, recipients: [] })
-        }
         await expect(undoLast()).rejects.toThrow('Channel state unavailable')
         featuresGranted = true
         await client.query('update channel_thread_mappings set assigned_user_id=null; update communication_channels set user_id=null')
         setOperatorContext(second)
         expect(await saved()).toBe('archived')
         setOperatorContext(userId)
-        expect(await saved()).toBe(status === 'deleted' ? undefined : status)
-        expect((await items('archived')).map(item => item.id)).toEqual(status === 'archived' ? [widenedId] : [])
-        await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: status === 'unread' ? 2 : 1 })
-        expect((await items('inbox')).some(item => item.id === widenedId)).toBe(!['archived', 'deleted'].includes(status))
+        expect(await saved()).toBe('unread')
+        expect((await items('archived')).map(item => item.id)).toEqual([])
+        await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 2 })
+        expect((await items('inbox')).some(item => item.id === widenedId)).toBe(true)
+        await expect(undoLast()).rejects.toThrow('Channel state unavailable')
       }
     }
+    setOperatorContext(userId)
+    expect((await call(openMessage, 'GET')).status).toBe(200)
+    expect((await call(deleteMessage, 'DELETE')).status).toBe(200)
     expect(await (await preview()).json()).toMatchObject({ canArchive: false, isArchived: false })
     expect(await saved()).toBeUndefined()
     await undoLast()
@@ -450,8 +448,12 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     featuresGranted = false
     expect((await archived()).items).toMatchObject([{ id: recipientId, status: 'read' }])
     featuresGranted = true
-    expect(await archived()).toEqual(mixed)
-    await client.query('update message_channel_inbox_states set deleted_at=now() where message_id=$1', [widenedId])
+    expect(await archived()).toEqual(cold)
+    await client.query(`insert into message_channel_inbox_states
+      (message_id, recipient_user_id, tenant_id, organization_id, status, archived_at, deleted_at, created_at, updated_at)
+      values ($1,$2,$3,$4,'deleted',now(),now(),now(),now())`, [widenedId, userId, tenantId, organizationId])
+    cacheGet.mockClear()
+    cacheSet.mockClear()
     expect((await archived()).items).toMatchObject([{ id: recipientId, status: 'read' }])
     expect(cacheGet).not.toHaveBeenCalled()
     expect(cacheSet).not.toHaveBeenCalled()
@@ -464,6 +466,11 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     const records = [{ id: widenedId }, { id: recipientId }]
     const allowed = await enricher.enrichMany(records, ctx)
     expect(allowed.every(row => Array.isArray(row._reactions) && row._reactions.length === 1)).toBe(true)
+    await client.query('update channel_thread_mappings set assigned_user_id=$1', [randomUUID()])
+    const reassigned = await enricher.enrichMany(records, ctx)
+    expect(reassigned.find(row => row.id === widenedId)?._reactions).toEqual([])
+    expect(reassigned.find(row => row.id === recipientId)?._reactions).toHaveLength(1)
+    await client.query('update channel_thread_mappings set assigned_user_id=null')
     featuresGranted = false
     const denied = await enricher.enrichMany(records, ctx)
     expect(denied.find(row => row.id === widenedId)?._reactions).toEqual([])

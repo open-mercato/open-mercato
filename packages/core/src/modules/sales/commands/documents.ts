@@ -1,5 +1,7 @@
 // @ts-nocheck
 
+import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
+
 import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -71,7 +73,7 @@ import type {
   CatalogUnitConversion,
 } from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
 import { moneyFromColumns, moneyToColumns } from "@open-mercato/shared/lib/db/moneyColumns";
-import { createMoney, resolveCurrency, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
+import { createMoney, resolveCurrency, resolveMoney, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
 import {
   applyOmnibusSnapshotsToLines,
   type OmnibusSnapshotTarget,
@@ -108,6 +110,8 @@ import {
   customerSnapshotSchema,
   recurrenceInputSchema,
   type QuoteCreateInput,
+  type QuoteCreateCommandInput,
+  type QuoteApprovalClaim,
   type QuoteLineCreateInput,
   type QuoteAdjustmentCreateInput,
   type OrderCreateInput,
@@ -134,12 +138,12 @@ import {
   SALES_RESOURCE_KIND_QUOTE,
 } from "./shared";
 import {
-  loadShipmentSnapshot,
+  buildShipmentSnapshots,
   restoreShipmentSnapshot,
   type ShipmentSnapshot,
 } from "./shipments";
 import {
-  loadPaymentSnapshot,
+  buildPaymentSnapshots,
   restorePaymentSnapshot,
   type PaymentSnapshot,
 } from "./payments";
@@ -189,6 +193,7 @@ import {
   decimalToString,
   decimalsEqual,
   divideDecimals,
+  isZeroDecimal,
   maxDecimal,
   multiplyDecimals,
   parseDecimal,
@@ -245,7 +250,7 @@ import {
   refuseOnExternalOrder,
   requireOrderTotalsForExternalWrite,
 } from "../lib/externalAmounts";
-import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
+import { deriveGrossUnitPriceForDiscountedLine, EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
 import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
@@ -276,13 +281,19 @@ import {
 import { readAddressCustomValues, sealAddressCustomValues } from "@open-mercato/core/modules/entities/lib/addressCustomFields";
 import { notificationTypes } from "../notifications";
 import {
-  REFERENCE_UNIT_CODES,
+  isValidReferenceUnitCode,
+  type ReferenceUnitCode,
   canonicalizeUnitCode,
   toUnitLookupKey,
 } from "@open-mercato/shared/lib/units/unitCodes";
 import type { AuthContext } from "@open-mercato/shared/lib/auth/server";
 import type { TranslateWithFallbackFn } from "@open-mercato/shared/lib/i18n/translate";
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  buildQuoteApprovalRequirement,
+  createQuoteApprovalLookup,
+  readTrustedQuoteApprovalClaim,
+} from "../lib/publicQuoteTenantScope";
 
 const logger = createLogger('sales')
 const documentCreateReplay = Symbol('sales.documentCreateReplay');
@@ -293,6 +304,7 @@ type DocumentCreateReplay = {
   tenantId: string;
   organizationId: string;
   lines: Array<{ id: string; snapshot: OmnibusSnapshotTarget }>;
+  approvalRequirement?: Record<string, unknown> | null;
 };
 type DocumentCreateReplayContext = CommandRuntimeContext & {
   [documentCreateReplay]?: DocumentCreateReplay;
@@ -644,6 +656,7 @@ type QuoteGraphSnapshot = {
     deliveryWindowSnapshot: Record<string, unknown> | null;
     paymentMethodSnapshot: Record<string, unknown> | null;
     metadata: Record<string, unknown> | null;
+    approvalRequirement?: Record<string, unknown> | null;
     customFieldSetId: string | null;
     customFields: Record<string, unknown> | null;
     subtotalNetAmount: string;
@@ -2194,6 +2207,9 @@ async function loadQuoteSnapshot(
         ? cloneJson(quote.paymentMethodSnapshot)
         : null,
       metadata: quote.metadata ? cloneJson(quote.metadata) : null,
+      approvalRequirement: quote.approvalRequirement
+        ? cloneJson(quote.approvalRequirement)
+        : null,
       customFieldSetId: quote.customFieldSetId ?? null,
       customFields: quoteCustomFields[quote.id]
         ? cloneJson(quoteCustomFields[quote.id])
@@ -2339,8 +2355,10 @@ async function loadOrderSnapshot(
       { populate: ["tag"] },
       { tenantId: order.tenantId, organizationId: order.organizationId },
     ),
-    em.find(SalesShipment, { order: order }),
-    em.find(SalesPayment, { order: order }),
+    findWithDecryption(em, SalesShipment, { order, ...decryptionScope },
+      { populate: ["order", "items", "items.orderLine"] }, decryptionScope),
+    findWithDecryption(em, SalesPayment, { order, ...decryptionScope },
+      { populate: ["order", "allocations", "allocations.order", "allocations.invoice"] }, decryptionScope),
     loadCustomFieldValues({
       em,
       entityId: E.sales.sales_order,
@@ -2375,16 +2393,8 @@ async function loadOrderSnapshot(
         })
       : Promise.resolve({}),
   ]);
-  const shipmentSnapshots = (
-    await Promise.all(
-      shipments.map((entry) => loadShipmentSnapshot(em, entry.id)),
-    )
-  ).filter((entry): entry is ShipmentSnapshot => !!entry);
-  const paymentSnapshots = (
-    await Promise.all(
-      payments.map((entry) => loadPaymentSnapshot(em, entry.id)),
-    )
-  ).filter((entry): entry is PaymentSnapshot => !!entry);
+  const shipmentSnapshots = await buildShipmentSnapshots(em, shipments);
+  const paymentSnapshots = await buildPaymentSnapshots(em, payments);
   const addressSnapshots: DocumentAddressSnapshot[] = addresses.map(
     (entry) => ({
       id: entry.id,
@@ -2814,7 +2824,6 @@ function toNumeric(value: string | number | null | undefined): number {
 }
 
 const UNIT_DICTIONARY_KEYS = ["unit", "units", "measurement_units"] as const;
-const UOM_REFERENCE_UNITS = new Set<string>(REFERENCE_UNIT_CODES);
 const UOM_NORMALIZED_SCALE = 6;
 const UOM_NORMALIZED_MAX = 1_000_000_000_000;
 const UNIT_PRICE_AUTOCONVERT_SCALE = 4;
@@ -2824,7 +2833,7 @@ type ProductUomState = {
   baseUnitCode: string | null;
   defaultSalesUnit: string | null;
   unitPriceEnabled: boolean;
-  unitPriceReferenceUnit: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  unitPriceReferenceUnit: ReferenceUnitCode | null;
   unitPriceBaseQuantity: string | null;
   conversionsByUnitKey: Map<string, CatalogUnitConversion>;
 };
@@ -3048,11 +3057,11 @@ export function convertLineUnitPricesOnUnitChange(params: {
 
 function resolveReferenceUnit(
   value: unknown,
-): "kg" | "l" | "m2" | "m3" | "pc" | null {
+): ReferenceUnitCode | null {
   const normalized = toUnitLookupKey(value);
   if (!normalized) return null;
-  if (!UOM_REFERENCE_UNITS.has(normalized)) return null;
-  return normalized as "kg" | "l" | "m2" | "m3" | "pc";
+  if (!isValidReferenceUnitCode(normalized)) return null;
+  return normalized;
 }
 
 async function resolveUnitDictionaryScoped(
@@ -3784,9 +3793,12 @@ function convertLineCalculationToEntityInput(
   index: number,
 ) {
   const line = lineResult.line;
+  const unitPriceNet = exactAmountString(line.unitPriceNetExact, line.unitPriceNet);
+  const unitPriceGross = exactAmountString(line.unitPriceGrossExact, line.unitPriceGross);
+  const amountsAreExternal = isExternalAmountsMode(line.amountsMode);
   // The gross-derived net repair heals core-owned rows; on an external line a
   // zero net is the caller's figure, not a defect to correct.
-  const persistTotals = isExternalAmountsMode(line.amountsMode)
+  const persistTotals = amountsAreExternal
     ? <T,>(payload: T): T => payload
     : reconcileLinePersistedTotals;
   return persistTotals({
@@ -3813,17 +3825,18 @@ function convertLineCalculationToEntityInput(
         : null,
     currencyCode: line.currencyCode,
     unitPriceNet:
-      exactAmountString(line.unitPriceNetExact, line.unitPriceNet) ??
+      unitPriceNet ??
       (line.unitPriceGross !== null && line.unitPriceGross !== undefined
         ? deriveExactLineNetFromGross(
             null,
-            exactAmountString(line.unitPriceGrossExact, line.unitPriceGross),
+            unitPriceGross,
             line.taxRate,
             lineResult.amountDecimalPlaces,
           )
         : deriveUnitAmount(lineResult.netAmountExact, lineResult.netAmount, line.quantity, lineResult.amountDecimalPlaces)),
     unitPriceGross:
-      exactAmountString(line.unitPriceGrossExact, line.unitPriceGross) ??
+      unitPriceGross ??
+      (unitPriceNet !== null && !amountsAreExternal ? deriveGrossUnitPriceForDiscountedLine(unitPriceNet, lineResult) : null) ??
       deriveUnitAmount(lineResult.grossAmountExact, lineResult.grossAmount, line.quantity, lineResult.amountDecimalPlaces),
     discountAmount: exactAmountString(lineResult.discountAmountExact, lineResult.discountAmount) ?? "0",
     discountPercent: toNumericString(line.discountPercent) ?? "0",
@@ -4794,6 +4807,11 @@ function applyQuoteSnapshot(
     ? cloneJson(snapshot.paymentMethodSnapshot)
     : null;
   quote.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
+  if (snapshot.approvalRequirement !== undefined) {
+    quote.approvalRequirement = snapshot.approvalRequirement
+      ? cloneJson(snapshot.approvalRequirement)
+      : null;
+  }
   quote.channelId = snapshot.channelId ?? null;
   quote.customFieldSetId = snapshot.customFieldSetId ?? null;
   quote.subtotalNetAmount = snapshot.subtotalNetAmount;
@@ -6064,15 +6082,43 @@ async function restoreOrderGraph(
 
 type CreateQuoteResult = { quoteId: string; recurrence?: QuoteRecurrenceSnapshot; duplicate?: true };
 
+/**
+ * The approval verdict is honoured only from a trusted system caller's `approvalClaim`; a redo
+ * replays the recorded verdict verbatim. Anyone else's claim is ignored.
+ */
+async function resolveCreatedQuoteApprovalRequirement(
+  ctx: CommandRuntimeContext,
+  parsed: QuoteCreateInput,
+  claim: QuoteApprovalClaim | null,
+  replay: DocumentCreateReplay | undefined,
+  totals: SalesDocumentCalculationResult["totals"],
+): Promise<Record<string, unknown> | null> {
+  if (replay) return replay.approvalRequirement ? cloneJson(replay.approvalRequirement) : null;
+  if (!claim) return null;
+  const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId };
+  const shippingGross = resolveExactDecimal(totals.shippingGrossAmountExact, totals.shippingGrossAmount);
+  const quotedShippingGross = shippingGross && !isZeroDecimal(shippingGross)
+    ? snapshotMoney(await resolveMoney(ctx.container, scope, { amount: shippingGross, currencyCode: parsed.currencyCode }))
+    : null;
+  const requirement = await buildQuoteApprovalRequirement({
+    claim,
+    buyerCustomerEntityId: parsed.customerEntityId ?? null,
+    quotedShippingGross,
+    lookupApproval: createQuoteApprovalLookup(ctx.container, scope),
+  });
+  return requirement;
+}
+
 const createQuoteCommand = {
   id: "sales.quotes.create",
   async execute(
-    rawInput: QuoteCreateInput,
+    rawInput: QuoteCreateCommandInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
     redoLogEntry?: CommandUndoLogEntry,
   ): Promise<CreateQuoteResult> {
     const initial = quoteCreateSchema.parse(rawInput ?? {});
+    const approvalClaim = readTrustedQuoteApprovalClaim(rawInput, ctx);
     if (initial.recurrence) {
       ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
       await ensureRecurrenceWritePermission(ctx, "quote", {
@@ -6316,12 +6362,13 @@ const createQuoteCommand = {
       shippingMethodCode: quote.shippingMethodCode ?? null,
       paymentMethodCode: quote.paymentMethodCode ?? null,
     });
-    const calculation = await salesCalculationService.calculateDocumentTotals({
+    const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
       documentKind: "quote",
       lines: lineSnapshots,
       adjustments: adjustmentDrafts,
       context: calculationContext,
     });
+    quote.approvalRequirement = await resolveCreatedQuoteApprovalRequirement(ctx, parsed, approvalClaim, replay, calculation.totals);
 
     let eventBus: EventBus | null = null;
     try {
@@ -6541,11 +6588,14 @@ const createQuoteCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: {
+        ...buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
+        approvalRequirement: after.quote.approvalRequirement ?? null,
+      },
     };
     return createQuoteCommand.execute(input, replayCtx, true, logEntry);
   },
-} satisfies CommandHandler<QuoteCreateInput, CreateQuoteResult>;
+} satisfies CommandHandler<QuoteCreateCommandInput, CreateQuoteResult>;
 
 const deleteQuoteCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
@@ -6670,11 +6720,6 @@ const deleteQuoteCommand: CommandHandler<
       tenantId: before.quote.tenantId,
       organizationId: before.quote.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: {
-          before,
-        } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -7090,7 +7135,7 @@ const updateQuoteCommand = {
               paymentMethodCode: quote.paymentMethodCode ?? null,
             });
             const calculation =
-              await salesCalculationService.calculateDocumentTotals({
+              await calculateDocumentTotalsInCurrency(salesCalculationService, {
                 documentKind: "quote",
                 lines: calcLines,
                 adjustments: adjustmentDrafts,
@@ -7197,12 +7242,6 @@ const updateQuoteCommand = {
       snapshotBefore: before ?? null,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: {
-          before,
-          after,
-        } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -7514,7 +7553,7 @@ const updateOrderCommand = {
               paymentMethodCode: order.paymentMethodCode ?? null,
             });
             const calculation =
-              await salesCalculationService.calculateDocumentTotals({
+              await calculateDocumentTotalsInCurrency(salesCalculationService, {
                 documentKind: "order",
                 lines: calcLines,
                 adjustments: adjustmentDrafts,
@@ -7677,12 +7716,6 @@ const updateOrderCommand = {
       snapshotBefore: before ?? null,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: {
-          before,
-          after,
-        } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -7702,6 +7735,92 @@ type CreateOrderResult = {
   recurrence?: OrderRecurrenceSnapshot;
   duplicate?: true;
 };
+
+type OrderGraphRows = {
+  lines: SalesOrderLine[];
+  adjustments: SalesOrderAdjustment[];
+  shipments: SalesShipment[];
+  shipmentItems: SalesShipmentItem[];
+  payments: SalesPayment[];
+  paymentAllocations: SalesPaymentAllocation[];
+  addresses: SalesDocumentAddress[];
+  notes: SalesNote[];
+  tags: SalesDocumentTagAssignment[];
+};
+
+async function loadOrderGraphRows(em: EntityManager, order: SalesOrder): Promise<OrderGraphRows> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId };
+  const shipments = await em.find(SalesShipment, { order: order.id });
+  const shipmentIds = shipments.map((entry) => entry.id);
+  const [shipmentItems, payments, paymentAllocations, addresses, notes, tags, adjustments, lines] = await Promise.all([
+    shipmentIds.length
+      ? em.find(SalesShipmentItem, { shipment: { $in: shipmentIds } })
+      : Promise.resolve([]),
+    em.find(SalesPayment, { order: order.id }),
+    em.find(SalesPaymentAllocation, { order: order.id }),
+    findWithDecryption(em, SalesDocumentAddress, { documentId: order.id, documentKind: "order" }, undefined, scope),
+    findWithDecryption(em, SalesNote, { contextType: "order", contextId: order.id }, undefined, scope),
+    em.find(SalesDocumentTagAssignment, { documentId: order.id, documentKind: "order" }),
+    em.find(SalesOrderAdjustment, { order: order.id }),
+    em.find(SalesOrderLine, { order: order.id }),
+  ]);
+  return { lines, adjustments, shipments, shipmentItems, payments, paymentAllocations, addresses, notes, tags };
+}
+
+/**
+ * The order's child rows removed by `sales.orders.delete` and by the undo of the create or
+ * quote conversion that made the order, in that order; the caller removes the order row.
+ */
+async function deleteOrderGraphRows(
+  em: EntityManager,
+  order: SalesOrder,
+  rows: Pick<OrderGraphRows, "shipments">,
+): Promise<void> {
+  const shipmentIds = rows.shipments.map((entry) => entry.id);
+  if (shipmentIds.length) {
+    await em.nativeDelete(SalesShipmentItem, { shipment: { $in: shipmentIds } });
+    await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
+  }
+  await retireOrderPaymentOperationKeys(em, {
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+    orderId: order.id,
+  });
+  await em.nativeDelete(SalesPaymentAllocation, { order: order.id });
+  await em.nativeDelete(SalesPayment, { order: order.id });
+  await em.nativeDelete(SalesDocumentAddress, { documentId: order.id, documentKind: "order" });
+  await em.nativeDelete(SalesNote, { contextType: "order", contextId: order.id });
+  await em.nativeDelete(SalesDocumentTagAssignment, { documentId: order.id, documentKind: "order" });
+  await retireOrderRecurrence(em, order);
+  await em.nativeDelete(SalesOrderAdjustment, { order: order.id });
+  await em.nativeDelete(SalesOrderLine, { order: order.id });
+  await markDocumentCreationKeysRemoved(em, {
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+    documentKind: "order",
+    documentIds: [order.id],
+  });
+}
+
+async function queueOrderGraphDeletionSideEffects(
+  ctx: CommandRuntimeContext,
+  order: SalesOrder,
+  rows: OrderGraphRows,
+): Promise<void> {
+  const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
+  await Promise.all([
+    queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),
+    queueDeletionSideEffects(dataEngine, rows.lines, E.sales.sales_order_line),
+    queueDeletionSideEffects(dataEngine, rows.adjustments, E.sales.sales_order_adjustment),
+    queueDeletionSideEffects(dataEngine, rows.shipments, E.sales.sales_shipment),
+    queueDeletionSideEffects(dataEngine, rows.shipmentItems, E.sales.sales_shipment_item),
+    queueDeletionSideEffects(dataEngine, rows.payments, E.sales.sales_payment),
+    queueDeletionSideEffects(dataEngine, rows.paymentAllocations, E.sales.sales_payment_allocation),
+    queueDeletionSideEffects(dataEngine, rows.addresses, E.sales.sales_document_address),
+    queueDeletionSideEffects(dataEngine, rows.notes, E.sales.sales_note),
+    queueDeletionSideEffects(dataEngine, rows.tags, E.sales.sales_document_tag_assignment),
+  ]);
+}
 
 const createOrderCommand = {
   id: "sales.orders.create",
@@ -8026,7 +8145,7 @@ const createOrderCommand = {
       shippingMethodCode: order.shippingMethodCode ?? null,
       paymentMethodCode: order.paymentMethodCode ?? null,
     });
-    const calculation = await salesCalculationService.calculateDocumentTotals({
+    const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
       documentKind: "order",
       lines: lineSnapshots,
       adjustments: adjustmentDrafts,
@@ -8112,7 +8231,7 @@ const createOrderCommand = {
     ));
     if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
 
-    if (!order.staffNotificationDeferred) await notifyStaffOfCreatedOrder(ctx, order);
+    if (!replayingCreate && !order.staffNotificationDeferred) await notifyStaffOfCreatedOrder(ctx, order);
 
     // Emit CRUD side effects to trigger workflow event listeners
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
@@ -8126,7 +8245,7 @@ const createOrderCommand = {
         organizationId: order.organizationId,
         tenantId: order.tenantId,
       },
-      events: orderCrudEvents,
+      ...(replayingCreate ? {} : { events: orderCrudEvents }),
       indexer: { entityType: E.sales.sales_order },
       actorUserId: ctx.auth?.sub ?? null,
     });
@@ -8149,6 +8268,7 @@ const createOrderCommand = {
     await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
+      restoredFromDeletion: replayingCreate,
     });
 
     const result: CreateOrderResult = {
@@ -8196,6 +8316,7 @@ const createOrderCommand = {
     const after = payload?.after;
     if (!after) return;
     ensureOrderScope(ctx, after.order.organizationId, after.order.tenantId);
+    let removed: { order: SalesOrder; rows: OrderGraphRows } | undefined;
     await withVerifiedOrderGraph(
       ctx,
       after,
@@ -8217,19 +8338,16 @@ const createOrderCommand = {
           },
         );
         if (!order) return;
-        await retireOrderRecurrence(tx, order);
-        await tx.nativeDelete(SalesOrderAdjustment, { order: order.id });
-        await tx.nativeDelete(SalesOrderLine, { order: order.id });
-        await markDocumentCreationKeysRemoved(tx, {
-          tenantId: order.tenantId,
-          organizationId: order.organizationId,
-          documentKind: "order",
-          documentIds: [order.id],
-        });
+        const rows = await loadOrderGraphRows(tx, order);
+        await deleteOrderGraphRows(tx, order, rows);
         tx.remove(order);
         await tx.flush();
+        removed = { order, rows };
       },
     );
+    if (!removed) return;
+    await emitOrderDeletedEvent(removed.order);
+    await queueOrderGraphDeletionSideEffects(ctx, removed.order, removed.rows);
   },
   async redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
     const payload = extractUndoPayload<OrderCreateUndoPayload>(logEntry);
@@ -8273,47 +8391,7 @@ const deleteOrderCommand: CommandHandler<
     if (!order)
       throw notFound("Sales order not found");
     ensureOrderScope(ctx, order.organizationId, order.tenantId);
-    const shipments = await em.find(SalesShipment, { order: order.id });
-    const shipmentIds = shipments.map((entry) => entry.id);
-    const [
-      shipmentItems,
-      payments,
-      paymentAllocations,
-      addresses,
-      notes,
-      tags,
-      adjustments,
-      lines,
-    ] = await Promise.all([
-      shipmentIds.length
-        ? em.find(SalesShipmentItem, { shipment: { $in: shipmentIds } })
-        : Promise.resolve([]),
-      em.find(SalesPayment, { order: order.id }),
-      em.find(SalesPaymentAllocation, { order: order.id }),
-      findWithDecryption(
-        em,
-        SalesDocumentAddress,
-        {
-          documentId: order.id,
-          documentKind: "order",
-        },
-        undefined,
-        { tenantId: order.tenantId, organizationId: order.organizationId },
-      ),
-      findWithDecryption(
-        em,
-        SalesNote,
-        { contextType: "order", contextId: order.id },
-        undefined,
-        { tenantId: order.tenantId, organizationId: order.organizationId },
-      ),
-      em.find(SalesDocumentTagAssignment, {
-        documentId: order.id,
-        documentKind: "order",
-      }),
-      em.find(SalesOrderAdjustment, { order: order.id }),
-      em.find(SalesOrderLine, { order: order.id }),
-    ]);
+    const graphRows = await loadOrderGraphRows(em, order);
     // Delete the order and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted order committed (#2336).
     await withAtomicFlush(
@@ -8334,79 +8412,14 @@ const deleteOrderCommand: CommandHandler<
           await enforceSalesDocumentOptimisticLock(ctx, lockedOrder, SALES_RESOURCE_KIND_ORDER);
           await assertRecurringOrderDeletable(em, lockedOrder);
           await ctx.beforeTransactionalWrite?.(em, input);
-          if (shipmentIds.length) {
-            await em.nativeDelete(SalesShipmentItem, {
-              shipment: { $in: shipmentIds },
-            });
-            await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
-          }
-          await retireOrderPaymentOperationKeys(em, {
-            tenantId: lockedOrder.tenantId,
-            organizationId: lockedOrder.organizationId,
-            orderId: order.id,
-          });
-          await em.nativeDelete(SalesPaymentAllocation, { order: order.id });
-          await em.nativeDelete(SalesPayment, { order: order.id });
-          await em.nativeDelete(SalesDocumentAddress, {
-            documentId: order.id,
-            documentKind: "order",
-          });
-          await em.nativeDelete(SalesNote, {
-            contextType: "order",
-            contextId: order.id,
-          });
-          await em.nativeDelete(SalesDocumentTagAssignment, {
-            documentId: order.id,
-            documentKind: "order",
-          });
-          await retireOrderRecurrence(em, lockedOrder);
-          await em.nativeDelete(SalesOrderAdjustment, { order: order.id });
-          await em.nativeDelete(SalesOrderLine, { order: order.id });
-          await markDocumentCreationKeysRemoved(em, {
-            tenantId: lockedOrder.tenantId,
-            organizationId: lockedOrder.organizationId,
-            documentKind: "order",
-            documentIds: [lockedOrder.id],
-          });
+          await deleteOrderGraphRows(em, lockedOrder, graphRows);
           em.remove(lockedOrder);
         },
       ],
       { transaction: true },
     );
     await emitOrderDeletedEvent(order);
-    const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
-    await Promise.all([
-      queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),
-      queueDeletionSideEffects(dataEngine, lines, E.sales.sales_order_line),
-      queueDeletionSideEffects(
-        dataEngine,
-        adjustments,
-        E.sales.sales_order_adjustment,
-      ),
-      queueDeletionSideEffects(dataEngine, shipments, E.sales.sales_shipment),
-      queueDeletionSideEffects(
-        dataEngine,
-        shipmentItems,
-        E.sales.sales_shipment_item,
-      ),
-      queueDeletionSideEffects(dataEngine, payments, E.sales.sales_payment),
-      queueDeletionSideEffects(
-        dataEngine,
-        paymentAllocations,
-        E.sales.sales_payment_allocation,
-      ),
-      queueDeletionSideEffects(
-        dataEngine,
-        addresses,
-        E.sales.sales_document_address,
-      ),
-      queueDeletionSideEffects(dataEngine, notes, E.sales.sales_note),
-      queueDeletionSideEffects(
-        dataEngine,
-        tags,
-        E.sales.sales_document_tag_assignment,
-      ),
-    ]);
+    await queueOrderGraphDeletionSideEffects(ctx, order, graphRows);
     return { orderId: id };
   },
   buildLog: async ({ snapshots }) => {
@@ -8420,11 +8433,6 @@ const deleteOrderCommand: CommandHandler<
       tenantId: before.order.tenantId,
       organizationId: before.order.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: {
-          before,
-        } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -8692,6 +8700,7 @@ const convertQuoteToOrderCommand: CommandHandler<
         createdAt: new Date(),
         updatedAt: new Date(),
       });
+      applyOrderStatusTransitionState(order, { previousStatus: null, nextStatus: order.status });
       em.persist(order);
 
       const orderLineMap = new Map<string, SalesOrderLine>();
@@ -8901,12 +8910,14 @@ const convertQuoteToOrderCommand: CommandHandler<
         const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
+      await deferAfterTransactionCommit(callerEm, () => emitOrderLifecycleEventsForTransition({ order, previousStatus: null }));
       return result;
     }
     const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
     await queueConvertedOrderIndex(ctx, "created", order);
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus: null });
     return result;
   },
   captureAfter: async (_input, result, ctx) => {
@@ -8962,32 +8973,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           ? await findOneWithDecryption(em, SalesOrder, { id: orderId }, undefined, { tenantId: quoteSnapshot.quote.tenantId, organizationId: quoteSnapshot.quote.organizationId })
           : null;
         if (existingOrder) {
-          const shipments = await em.find(SalesShipment, { order: orderId });
-          const shipmentIds = shipments.map((entry) => entry.id);
-          if (shipmentIds.length) {
-            await em.nativeDelete(SalesShipmentItem, {
-              shipment: { $in: shipmentIds },
-            });
-            await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
-          }
-          await retireOrderPaymentOperationKeys(em, {
-            tenantId: existingOrder.tenantId,
-            organizationId: existingOrder.organizationId,
-            orderId,
-          });
-          await em.nativeDelete(SalesPaymentAllocation, { order: orderId });
-          await em.nativeDelete(SalesPayment, { order: orderId });
-          await em.nativeDelete(SalesDocumentAddress, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await em.nativeDelete(SalesDocumentTagAssignment, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await retireOrderRecurrence(em, existingOrder);
-          await em.nativeDelete(SalesOrderAdjustment, { order: orderId });
-          await em.nativeDelete(SalesOrderLine, { order: orderId });
+          await deleteOrderGraphRows(em, existingOrder, { shipments: await em.find(SalesShipment, { order: orderId }) });
           em.remove(existingOrder);
           removedOrder = existingOrder;
         }
@@ -9026,7 +9012,10 @@ const convertQuoteToOrderCommand: CommandHandler<
         },
         revertConversion,
       );
-      if (removedOrder) await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      if (removedOrder) {
+        await emitOrderDeletedEvent(removedOrder);
+        await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      }
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
@@ -9888,19 +9877,6 @@ const orderLineUpsertCommand: CommandHandler<
         existingSnapshot?.lineNumber ?? null,
       );
 
-      const firstLineCurrency =
-        typeof updatedSnapshot.currencyCode === "string"
-          ? updatedSnapshot.currencyCode.trim().toUpperCase()
-          : null;
-      if (
-        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
-        lineSnapshots.length === 0 &&
-        firstLineCurrency &&
-        firstLineCurrency !== order.currencyCode
-      ) {
-        order.currencyCode = firstLineCurrency;
-      }
-
       const sourceInputs = nextLines.map((line, index) => ({
         ...line,
         statusEntryId: (line as any).statusEntryId ?? null,
@@ -9928,7 +9904,7 @@ const orderLineUpsertCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -9968,9 +9944,6 @@ const orderLineUpsertCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -10092,7 +10065,7 @@ const orderLineDeleteCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -10130,9 +10103,6 @@ const orderLineDeleteCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -10359,7 +10329,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -10731,19 +10701,6 @@ const quoteLineUpsertCommand: CommandHandler<
         existingSnapshot?.lineNumber ?? null,
       );
 
-      const firstLineCurrency =
-        typeof updatedSnapshot.currencyCode === "string"
-          ? updatedSnapshot.currencyCode.trim().toUpperCase()
-          : null;
-      if (
-        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
-        lineSnapshots.length === 0 &&
-        firstLineCurrency &&
-        firstLineCurrency !== quote.currencyCode
-      ) {
-        quote.currencyCode = firstLineCurrency;
-      }
-
       const sourceInputs = nextLines.map((line, index) => ({
         ...line,
         statusEntryId: (line as any).statusEntryId ?? null,
@@ -10771,7 +10728,7 @@ const quoteLineUpsertCommand: CommandHandler<
         shippingMethodCode: quote.shippingMethodCode ?? null,
         paymentMethodCode: quote.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -10808,9 +10765,6 @@ const quoteLineUpsertCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -10895,7 +10849,7 @@ const quoteLineDeleteCommand: CommandHandler<
         shippingMethodCode: quote.shippingMethodCode ?? null,
         paymentMethodCode: quote.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -10930,9 +10884,6 @@ const quoteLineDeleteCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11094,7 +11045,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
           (adj) => adj.id !== adjustmentId,
         );
         const baselineCalculation =
-          await salesCalculationService.calculateDocumentTotals({
+          await calculateDocumentTotalsInCurrency(salesCalculationService, {
             documentKind: "order",
             lines: calcLines,
             adjustments: baselineAdjustments,
@@ -11158,7 +11109,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
           });
         }
       }
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: nextAdjustments,
@@ -11207,9 +11158,6 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11277,7 +11225,7 @@ const orderAdjustmentDeleteCommand: CommandHandler<
         shippingMethodCode: order.shippingMethodCode ?? null,
         paymentMethodCode: order.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "order",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -11325,9 +11273,6 @@ const orderAdjustmentDeleteCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies OrderUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11487,7 +11432,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
           (adj) => adj.id !== adjustmentId,
         );
         const baselineCalculation =
-          await salesCalculationService.calculateDocumentTotals({
+          await calculateDocumentTotalsInCurrency(salesCalculationService, {
             documentKind: "quote",
             lines: calcLines,
             adjustments: baselineAdjustments,
@@ -11550,7 +11495,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
           });
         }
       }
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: nextAdjustments,
@@ -11598,9 +11543,6 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11666,7 +11608,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
         shippingMethodCode: quote.shippingMethodCode ?? null,
         paymentMethodCode: quote.paymentMethodCode ?? null,
       });
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
         documentKind: "quote",
         lines: calcLines,
         adjustments: adjustmentDrafts,
@@ -11713,9 +11655,6 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
-      payload: {
-        undo: { before, after } satisfies QuoteUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11938,9 +11877,6 @@ const createInvoiceCommand: CommandHandler<
       tenantId: after.invoice.tenantId,
       organizationId: after.invoice.organizationId,
       snapshotAfter: after,
-      payload: {
-        undo: { after } satisfies InvoiceUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12144,9 +12080,6 @@ const updateInvoiceCommand: CommandHandler<
       snapshotBefore: before,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: { before, after } satisfies InvoiceUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12264,9 +12197,6 @@ const deleteInvoiceCommand: CommandHandler<
       tenantId: before.invoice.tenantId,
       organizationId: before.invoice.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: { before } satisfies InvoiceUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12520,9 +12450,6 @@ const createCreditMemoCommand: CommandHandler<
       tenantId: after.creditMemo.tenantId,
       organizationId: after.creditMemo.organizationId,
       snapshotAfter: after,
-      payload: {
-        undo: { after } satisfies CreditMemoUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12755,9 +12682,6 @@ const updateCreditMemoCommand: CommandHandler<
       snapshotBefore: before,
       snapshotAfter: after,
       changes: Object.keys(changes).length ? changes : null,
-      payload: {
-        undo: { before, after } satisfies CreditMemoUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -12891,9 +12815,6 @@ const deleteCreditMemoCommand: CommandHandler<
       tenantId: before.creditMemo.tenantId,
       organizationId: before.creditMemo.organizationId,
       snapshotBefore: before,
-      payload: {
-        undo: { before } satisfies CreditMemoUndoPayload,
-      },
     };
   },
   undo: async ({ logEntry, ctx }) => {

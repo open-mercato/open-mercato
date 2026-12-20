@@ -196,7 +196,8 @@ async function canUseChannelThreadFallbackForEnricher(
  * user may read under the canonical Messages channel-thread rule (#10388):
  * `messages.view` + explicitly `public` external-conversation message + every
  * mapped channel live (`deletedAt: null`) and accessible via
- * `assertCanAccessChannel` (mirroring `resolveChannelThreadAccess`).
+ * `assertCanAccessChannel` and not assigned to another operator (mirroring
+ * `resolveChannelThreadAccess`).
  *
  * Batched across the page (`$in` queries only) to prevent N+1 lookups.
  */
@@ -252,9 +253,14 @@ async function loadChannelReadableMessageIds(
   )
   if (mappings.length === 0) return new Set()
 
+  const actorUserId = userId.toLowerCase()
   const channelIdsByThreadId = new Map<string, Set<string>>()
+  const assignedToOtherThreadIds = new Set<string>()
   const allChannelIds = new Set<string>()
   for (const mapping of mappings) {
+    if (mapping.assignedUserId != null && mapping.assignedUserId.toLowerCase() !== actorUserId) {
+      assignedToOtherThreadIds.add(mapping.messageThreadId)
+    }
     const mappedSet = channelIdsByThreadId.get(mapping.messageThreadId) ?? new Set<string>()
     mappedSet.add(mapping.channelId)
     channelIdsByThreadId.set(mapping.messageThreadId, mappedSet)
@@ -277,7 +283,7 @@ async function loadChannelReadableMessageIds(
 
   const accessibleThreadIds = new Set<string>()
   for (const [threadId, mappedChannelIds] of channelIdsByThreadId.entries()) {
-    if (mappedChannelIds.size === 0) continue
+    if (mappedChannelIds.size === 0 || assignedToOtherThreadIds.has(threadId)) continue
     let allAccessible = true
     for (const channelId of mappedChannelIds) {
       const channel = channelsById.get(channelId)
