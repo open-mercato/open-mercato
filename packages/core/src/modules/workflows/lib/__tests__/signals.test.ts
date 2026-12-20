@@ -190,6 +190,12 @@ describe('Workflow Signals - Phase 9.1', () => {
       mockEm.findOne.mockResolvedValueOnce(mockStepInstance)
     })
 
+    const transactionEm = { branchSignalTransaction: true }
+
+    beforeEach(() => {
+      mockEm.transactional = jest.fn((work: (manager: typeof transactionEm) => Promise<void>) => work(transactionEm))
+    })
+
     it('refuses a declined resume without logging a receipt or executing the workflow', async () => {
       jest.mocked(resumeBranch).mockResolvedValueOnce(false)
 
@@ -206,7 +212,7 @@ describe('Workflow Signals - Phase 9.1', () => {
 
       await sendSignal(mockEm, mockContainer, options)
 
-      expect(mockResumeBranch).toHaveBeenCalledWith(mockEm, {
+      expect(mockResumeBranch).toHaveBeenCalledWith(transactionEm, {
         instanceId,
         branchInstanceId,
         tenantId,
@@ -216,7 +222,7 @@ describe('Workflow Signals - Phase 9.1', () => {
         exitOutput: { signalName: options.signalName, payload: options.payload },
       })
       expect(mockLogWorkflowEvent).toHaveBeenCalledTimes(1)
-      expect(mockLogWorkflowEvent).toHaveBeenCalledWith(mockEm, {
+      expect(mockLogWorkflowEvent).toHaveBeenCalledWith(transactionEm, {
         workflowInstanceId: instanceId,
         stepInstanceId: mockStepInstance.id,
         branchInstanceId,
@@ -229,6 +235,17 @@ describe('Workflow Signals - Phase 9.1', () => {
       expect(mockExecuteWorkflow).toHaveBeenCalledWith(mockEm, mockContainer, instanceId, { userId })
       expect(mockResumeBranch.mock.invocationCallOrder[0]).toBeLessThan(mockLogWorkflowEvent.mock.invocationCallOrder[0])
       expect(mockLogWorkflowEvent.mock.invocationCallOrder[0]).toBeLessThan(mockExecuteWorkflow.mock.invocationCallOrder[0])
+    })
+
+
+    it('stops execution when the receipt write fails inside the branch transaction', async () => {
+      const receiptError = new Error('test receipt write failure')
+      jest.mocked(resumeBranch).mockResolvedValueOnce(true)
+      mockLogWorkflowEvent.mockRejectedValueOnce(receiptError)
+
+      await expect(sendSignal(mockEm, mockContainer, options)).rejects.toBe(receiptError)
+      expect(mockEm.transactional).toHaveBeenCalledTimes(1)
+      expect(mockExecuteWorkflow).not.toHaveBeenCalled()
     })
   })
 
