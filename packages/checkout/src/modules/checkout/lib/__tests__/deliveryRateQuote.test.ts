@@ -51,11 +51,14 @@ function makeContainer(options: ContainerOptions = {}) {
   const getPrimaryWarehouseAddress = jest.fn(async () => warehouseAddress)
   const enabled = new Set(options.enabledIntegrations ?? ['carrier_inpost', 'carrier_mock'])
   const isEnabled = jest.fn(async (integrationId: string) => enabled.has(integrationId))
+  const resolveEnabledStates = jest.fn(async (integrationIds: readonly string[]) =>
+    new Map(integrationIds.map((integrationId) => [integrationId, enabled.has(integrationId)])),
+  )
   const registrations: Record<string, unknown> = {
     shippingCarrierService: 'shippingCarrierService' in options ? options.shippingCarrierService : { calculateRates },
     wmsWarehouseLookupService:
       'wmsWarehouseLookupService' in options ? options.wmsWarehouseLookupService : { getPrimaryWarehouseAddress },
-    integrationStateService: 'integrationStateService' in options ? options.integrationStateService : { isEnabled },
+    integrationStateService: 'integrationStateService' in options ? options.integrationStateService : { isEnabled, resolveEnabledStates },
     currencyPrecisionService:
       'currencyPrecisionService' in options
         ? options.currencyPrecisionService
@@ -69,6 +72,7 @@ function makeContainer(options: ContainerOptions = {}) {
     calculateRates,
     getPrimaryWarehouseAddress,
     isEnabled,
+    resolveEnabledStates,
     container: {
       resolve: jest.fn((name: string) => {
         if (registrations[name] === undefined) {
@@ -207,6 +211,59 @@ describe('computeDeliveryOptions (§5.3)', () => {
 
     expect(calculateRates).not.toHaveBeenCalled()
     expect(options.map((option) => option.source)).toEqual(['flat_rate'])
+  })
+
+  it('reads every shipping integration state in one scoped batch, never one read per integration', async () => {
+    const { container, isEnabled, resolveEnabledStates } = makeContainer({
+      carrierRates: { inpost: [rate()], mock_carrier: [rate({ serviceCode: 'standard' })] },
+    })
+
+    await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(resolveEnabledStates).toHaveBeenCalledTimes(1)
+    expect(resolveEnabledStates).toHaveBeenCalledWith(['carrier_inpost', 'carrier_mock'], { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(isEnabled).not.toHaveBeenCalled()
+  })
+
+  it('offers one provider once when two enabled integrations share its provider key', async () => {
+    mockGetAllIntegrations.mockReturnValue([
+      { id: 'carrier_inpost', title: 'InPost', hub: 'shipping_carriers', providerKey: 'inpost' },
+      { id: 'carrier_inpost_v2', title: 'InPost v2', hub: 'shipping_carriers', providerKey: 'inpost' },
+    ])
+    const { container, calculateRates } = makeContainer({
+      enabledIntegrations: ['carrier_inpost', 'carrier_inpost_v2'],
+      carrierRates: { inpost: [rate()] },
+    })
+
+    const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(calculateRates).toHaveBeenCalledTimes(1)
+    expect(options.map((option) => option.deliveryMethodCode)).toEqual(['inpost:locker'])
+  })
+
+  it('reports a failed batched state read once and offers the flat rate', async () => {
+    const resolveEnabledStates = jest.fn(async () => {
+      throw new Error('state read failed')
+    })
+    const isEnabled = jest.fn(async () => true)
+    const { container, calculateRates } = makeContainer({
+      integrationStateService: { isEnabled, resolveEnabledStates },
+      carrierRates: { inpost: [rate()] },
+    })
+
+    const options = await computeDeliveryOptions(container, { session: makeSession(), storeContext: plnFlatRate })
+
+    expect(calculateRates).not.toHaveBeenCalled()
+    expect(isEnabled).not.toHaveBeenCalled()
+    expect(options.map((option) => option.source)).toEqual(['flat_rate'])
+    expect(mockReportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        code: 'checkout.delivery_integration_state_failed',
+        attributes: expect.objectContaining({ integrationId: 'carrier_inpost,carrier_mock' }),
+      }),
+    )
   })
 
   it('skips and reports a provider whose integration state cannot be read', async () => {

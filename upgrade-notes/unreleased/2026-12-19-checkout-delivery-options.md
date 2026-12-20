@@ -26,6 +26,7 @@ Adds the delivery-rate quote of the checkout session (Release 5, Phase B.3, step
 - Each cart is sent as one default parcel: 1 kg, 30×20×10 cm.
 - A rate in another currency than the session is dropped. Without carriers, or when every carrier fails, the store flat rate is offered.
 - New DI key `wmsWarehouseLookupService` (`getPrimaryWarehouseAddress({ tenantId, organizationId })`) in `wms`.
+- `integrationStateService` gains `resolveEnabledStates(integrationIds, { tenantId, organizationId })`, which returns a `Map<integrationId, boolean>` from one scoped query, with the integration's default state when no row is stored. Checkout reads every shipping integration's state through it in one statement per quote. A replacement `integrationStateService` without the method still works: checkout then reads the states concurrently through `isEnabled`.
 
 ### Store setting
 

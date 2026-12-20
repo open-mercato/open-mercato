@@ -94,6 +94,10 @@ type WarehouseLookupService = {
 
 type IntegrationStateReader = {
   isEnabled(integrationId: string, scope: { tenantId: string; organizationId: string }): Promise<boolean>
+  resolveEnabledStates?(
+    integrationIds: readonly string[],
+    scope: { tenantId: string; organizationId: string },
+  ): Promise<Map<string, boolean>>
 }
 
 type QuoteScope = { tenantId: string; organizationId: string }
@@ -166,26 +170,60 @@ async function resolveOrigin(container: SoftResolver, session: DeliveryQuoteSess
   }
 }
 
+function reportIntegrationStateFailure(error: unknown, integrationIds: string[], session: DeliveryQuoteSession): void {
+  const integrationId = integrationIds.join(',')
+  reportTelemetryError(error, {
+    module: 'checkout',
+    code: 'checkout.delivery_integration_state_failed',
+    attributes: { integrationId, sessionId: session.id },
+  })
+  logger.warn('[internal] the shipping integration state could not be read; the provider is skipped', {
+    err: error,
+    integrationId,
+    sessionId: session.id,
+  })
+}
+
+async function readEnabledStates(
+  stateService: IntegrationStateReader,
+  integrationIds: string[],
+  session: DeliveryQuoteSession,
+  scope: QuoteScope,
+): Promise<Map<string, boolean>> {
+  if (typeof stateService.resolveEnabledStates === 'function') {
+    try {
+      return await stateService.resolveEnabledStates(integrationIds, scope)
+    } catch (error) {
+      reportIntegrationStateFailure(error, integrationIds, session)
+      return new Map()
+    }
+  }
+  const entries = await Promise.all(
+    integrationIds.map(async (integrationId): Promise<[string, boolean]> => {
+      try {
+        return [integrationId, await stateService.isEnabled(integrationId, scope)]
+      } catch (error) {
+        reportIntegrationStateFailure(error, [integrationId], session)
+        return [integrationId, false]
+      }
+    }),
+  )
+  return new Map(entries)
+}
+
 async function listEnabledShippingProviders(container: SoftResolver, session: DeliveryQuoteSession, scope: QuoteScope): Promise<string[]> {
   const stateService = tryResolve<IntegrationStateReader>(container, 'integrationStateService')
   if (!stateService || typeof stateService.isEnabled !== 'function') return []
+  const candidates = getAllIntegrations().filter(
+    (definition): definition is typeof definition & { providerKey: string } =>
+      definition.hub === SHIPPING_CARRIERS_HUB && Boolean(definition.providerKey),
+  )
+  if (candidates.length === 0) return []
+  const enabledById = await readEnabledStates(stateService, candidates.map((definition) => definition.id), session, scope)
   const providerKeys: string[] = []
-  for (const definition of getAllIntegrations()) {
-    if (definition.hub !== SHIPPING_CARRIERS_HUB || !definition.providerKey) continue
-    if (providerKeys.includes(definition.providerKey)) continue
-    try {
-      if (await stateService.isEnabled(definition.id, scope)) providerKeys.push(definition.providerKey)
-    } catch (error) {
-      reportTelemetryError(error, {
-        module: 'checkout',
-        code: 'checkout.delivery_integration_state_failed',
-        attributes: { integrationId: definition.id, sessionId: session.id },
-      })
-      logger.warn('[internal] the shipping integration state could not be read; the provider is skipped', {
-        err: error,
-        integrationId: definition.id,
-        sessionId: session.id,
-      })
+  for (const definition of candidates) {
+    if (enabledById.get(definition.id) === true && !providerKeys.includes(definition.providerKey)) {
+      providerKeys.push(definition.providerKey)
     }
   }
   return providerKeys
