@@ -1,4 +1,6 @@
 import { GET, POST, metadata, openApi } from '../route'
+import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -48,7 +50,54 @@ const signed = {
   lines: [{ lineNumber: 1, name: line.name, quantity: '2', unitPrice: money('42.1'), discount: money('0') }],
 }
 
-const findOne = jest.fn()
+type StoredLog = {
+  id: string
+  tenantId: string
+  organizationId: string
+  resourceKind: string
+  resourceId: string
+  commandId: string
+  executionState: string
+  deletedAt: null
+  createdAt: Date
+}
+
+const dek = generateDek()
+const sealed = (value: string) => encryptWithAesGcm(value, dek).value
+const storedLog = (id: string, commandId: string, minute: number): StoredLog => ({
+  id,
+  tenantId,
+  organizationId,
+  resourceKind: 'sales.order',
+  resourceId: orderId,
+  commandId: sealed(commandId),
+  executionState: 'done',
+  deletedAt: null,
+  createdAt: new Date(Date.UTC(2026, 11, 1, 10, minute)),
+})
+let actionLogs: StoredLog[] = []
+
+function matchesStored(row: Record<string, unknown>, where: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([key, expected]) => {
+    if (key === '$or') return (expected as Record<string, unknown>[]).some((branch) => matchesStored(row, branch))
+    const actual = row[key]
+    if (expected && typeof expected === 'object' && !(expected instanceof Date) && '$gt' in expected) {
+      const bound = (expected as { $gt: Date | string }).$gt
+      return bound instanceof Date ? (actual as Date).getTime() > bound.getTime() : String(actual) > bound
+    }
+    if (expected instanceof Date) return actual instanceof Date && actual.getTime() === expected.getTime()
+    return actual === expected
+  })
+}
+
+function queryStoredLogs(where: Record<string, unknown>, limit?: number) {
+  return actionLogs
+    .filter((row) => matchesStored(row, where))
+    .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id))
+    .slice(0, limit)
+}
+
+const findOne = jest.fn(async (_entity: unknown, where: Record<string, unknown>) => queryStoredLogs(where, 1)[0] ?? null)
 const findResourceHistoryById = jest.fn()
 const canRead = jest.fn()
 const readRows = jest.fn()
@@ -65,9 +114,16 @@ beforeEach(() => {
     selectedId: organizationId, filterIds: [organizationId],
   } as never)
   jest.mocked(findOneWithDecryption).mockResolvedValue(order as never)
-  jest.mocked(findWithDecryption).mockResolvedValue([{ ...line, quantity: '3' }] as never)
+  actionLogs = [
+    storedLog('11111111-1111-4111-8111-111111111111', 'sales.orders.update', 5),
+    storedLog(logId, 'sales.quotes.convert_to_order', 0),
+  ]
+  jest.mocked(findWithDecryption).mockImplementation((async (_em: unknown, entity: unknown, where: Record<string, unknown>, options?: { limit?: number }) => {
+    if (entity !== ActionLog) return [{ ...line, quantity: '3' }]
+    return queryStoredLogs(where, options?.limit).map((row) => ({ ...row, commandId: decryptWithAesGcm(row.commandId, dek) }))
+  }) as never)
   jest.mocked(findOrderRecurrence).mockResolvedValue(null)
-  findOne.mockResolvedValue({ id: logId })
+  findOne.mockImplementation(async (_entity, where) => queryStoredLogs(where, 1)[0] ?? null)
   findResourceHistoryById.mockResolvedValue({ snapshotBefore: audit })
   canRead.mockResolvedValue(true)
   readRows.mockImplementation(async (_entity, records) => records)
@@ -101,10 +157,9 @@ it('reads the exact scoped conversion and compares the three quantities without 
   expect(findOneWithDecryption).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
     id: orderId, tenantId, organizationId: { $in: [organizationId] }, deletedAt: null,
   }, expect.anything(), expect.anything())
-  expect(findOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-    tenantId, organizationId, resourceKind: 'sales.order', resourceId: orderId,
-    commandId: 'sales.quotes.convert_to_order', executionState: 'done',
-  }), expect.anything())
+  expect(findWithDecryption).toHaveBeenCalledWith(expect.anything(), ActionLog, expect.objectContaining({
+    tenantId, organizationId, resourceKind: 'sales.order', resourceId: orderId, executionState: 'done',
+  }), expect.anything(), { tenantId, organizationId })
   expect(findResourceHistoryById).toHaveBeenCalledWith({
     tenantId, organization: { mode: 'exact', organizationId }, resourceKind: 'sales.order', resourceId: orderId,
   }, logId)
@@ -112,6 +167,26 @@ it('reads the exact scoped conversion and compares the three quantities without 
     [E.sales.sales_order, orderId, { tenantId, organizationId }],
     [E.sales.sales_quote, quoteId, { tenantId, organizationId }],
   ])
+})
+
+it('finds the conversion when the audit command id is encrypted at rest', async () => {
+  expect(actionLogs.every((row) => !row.commandId.includes('sales.'))).toBe(true)
+  const response = await POST(request())
+  expect(await response.json()).toMatchObject({ status: 'compared' })
+  expect(findResourceHistoryById).toHaveBeenCalledWith(expect.anything(), logId)
+  const actionLogQueries = jest.mocked(findWithDecryption).mock.calls.filter(([, entity]) => entity === ActionLog)
+  expect(actionLogQueries.every(([, , where]) => !('commandId' in (where as object)))).toBe(true)
+})
+
+it('pages past later audit entries to the conversion', async () => {
+  actionLogs = [
+    ...Array.from({ length: 60 }, (_, index) => storedLog(
+      `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, 'sales.orders.update', index,
+    )),
+    storedLog(logId, 'sales.quotes.convert_to_order', 61),
+  ]
+  expect(await (await POST(request())).json()).toMatchObject({ status: 'compared' })
+  expect(findResourceHistoryById).toHaveBeenCalledWith(expect.anything(), logId)
 })
 
 it('does not read audit history without both sales permissions or access to the order', async () => {
@@ -125,8 +200,9 @@ it('does not read audit history without both sales permissions or access to the 
 it('reports denied, missing, and scope-mismatched quotes as unavailable', async () => {
   canRead.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
   expect(await (await POST(request())).json()).toEqual({ status: 'quote_unavailable' })
-  findOne.mockResolvedValueOnce(null)
+  actionLogs = actionLogs.filter((row) => row.id !== logId)
   expect(await (await POST(request())).json()).toEqual({ status: 'quote_unavailable' })
+  actionLogs = [storedLog(logId, 'sales.quotes.convert_to_order', 0)]
   findResourceHistoryById.mockResolvedValueOnce({ snapshotBefore: { ...audit, quote: { ...audit.quote, organizationId: orderId } } })
   expect(await (await POST(request())).json()).toEqual({ status: 'quote_unavailable' })
 })

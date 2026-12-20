@@ -2,7 +2,6 @@ import { IsolationLevel } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -23,6 +22,7 @@ import {
   compareBillingTerms,
   signedBillingTermsSchema,
 } from '../../lib/billingComparison'
+import { findQuoteConversionLogId } from '../../lib/quoteConversionLog'
 import { findOrderRecurrence, snapshotOrderRecurrence } from '../../lib/recurrenceStore'
 
 const features = ['sales.orders.view', 'sales.quotes.view']
@@ -85,22 +85,15 @@ async function loadSources(req: Request, orderId: string) {
     }, { organizationScope: { allowedOrganizationIds: organizationIds ?? null } })
     if (!(await access.canRead(E.sales.sales_order, order.id, documentScope))) return error('not_found', 404)
 
-    const conversion = await em.findOne(ActionLog, {
-      ...documentScope,
-      resourceKind: 'sales.order',
-      resourceId: order.id,
-      commandId: 'sales.quotes.convert_to_order',
-      executionState: 'done',
-      deletedAt: null,
-    }, { fields: ['id'], orderBy: { createdAt: 'desc', id: 'desc' } })
-    if (!conversion) return reply({ status: 'quote_unavailable' })
+    const conversionId = await findQuoteConversionLogId(em, documentScope, order.id)
+    if (!conversionId) return reply({ status: 'quote_unavailable' })
 
     const history = await container.resolve<ActionLogService>('actionLogService').findResourceHistoryById({
       tenantId: documentScope.tenantId,
       organization: { mode: 'exact', organizationId: documentScope.organizationId },
       resourceKind: 'sales.order',
       resourceId: order.id,
-    }, conversion.id)
+    }, conversionId)
     const quoteSnapshot = billingComparisonQuote.safeParse(history?.snapshotBefore)
     if (!quoteSnapshot.success) return reply({ status: 'quote_unavailable' })
     const { quote, lines: quoteLines, recurrence: quoteRecurrence } = quoteSnapshot.data
