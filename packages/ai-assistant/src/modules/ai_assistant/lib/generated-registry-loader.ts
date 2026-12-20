@@ -652,8 +652,6 @@ export async function ensureApiRouteManifestsRegistered(): Promise<number> {
   if (!tsPath) return 0
   try {
     const mod = await compileAndImportGenerated(tsPath)
-    const registeredWhileLoading = registry.getApiRouteManifests()
-    if (registeredWhileLoading.length > 0) return registeredWhileLoading.length
     const apiRoutes = (mod as { apiRoutes?: unknown }).apiRoutes
     if (!Array.isArray(apiRoutes)) return 0
     registry.registerApiRouteManifests(
