@@ -180,4 +180,23 @@ describe('DefaultOrganizationScopeService.resolveAuthorizedOrganizationIdForRequ
       expect(error.headers?.['set-cookie']).toContain('om_selected_org=')
     }
   })
+
+  it('preserves superadmin organization and tenant-wide selection when allowAllOrganizations is true', async () => {
+    const { service } = makeService({ allowedOrganizations: null })
+    await expect(
+      service.resolveAuthorizedOrganizationIdForRequest({
+        auth: { sub: 'superadmin-1', tenantId: 'tenant-1', orgId: null, isSuperAdmin: true },
+        request: new Request('http://internal.local/api/currencies/currencies'),
+        allowAllOrganizations: true,
+      }),
+    ).resolves.toBeNull()
+
+    await expect(
+      service.resolveAuthorizedOrganizationIdForRequest({
+        auth: { sub: 'superadmin-1', tenantId: 'tenant-1', orgId: ORG_B, isSuperAdmin: true },
+        request: new Request('http://internal.local/api/currencies/currencies'),
+        allowAllOrganizations: true,
+      }),
+    ).resolves.toBe(ORG_B)
+  })
 })

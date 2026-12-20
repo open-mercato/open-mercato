@@ -10,10 +10,23 @@ const em = {
   findAndCount: jest.fn(),
 } as { findAndCount: jest.Mock }
 
-const organizationScopeService = {
-  resolveForRequest: jest.fn(),
-  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => orgId as string | null),
+const resolveForRequestMock = jest.fn()
+const resolveAuthorizedOrganizationIdForRequestMock = jest.fn(async () => orgId as string | null)
+
+const organizationScopeService: {
+  resolveForRequest: jest.Mock
+  resolveAuthorizedOrganizationIdForRequest?: jest.Mock
+} = {
+  resolveForRequest: resolveForRequestMock,
+  resolveAuthorizedOrganizationIdForRequest: resolveAuthorizedOrganizationIdForRequestMock,
 }
+
+const getAuthFromRequestMock = jest.fn(async () => ({
+  sub: 'user-1',
+  tenantId,
+  orgId: orgId as string | null,
+  isSuperAdmin: false,
+}))
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -28,11 +41,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: jest.fn(async () => ({
-    sub: 'user-1',
-    tenantId,
-    orgId,
-  })),
+  getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
 }))
 
 import { GET } from '../route'
@@ -56,7 +65,14 @@ const makeRow = (i: number) => ({
 describe('GET /api/currencies/currencies pagination', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    organizationScopeService.resolveAuthorizedOrganizationIdForRequest.mockResolvedValue(orgId)
+    organizationScopeService.resolveAuthorizedOrganizationIdForRequest = resolveAuthorizedOrganizationIdForRequestMock
+    resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValue(orgId)
+    getAuthFromRequestMock.mockResolvedValue({
+      sub: 'user-1',
+      tenantId,
+      orgId,
+      isSuperAdmin: false,
+    })
   })
 
   it('pushes limit and offset to findAndCount instead of slicing in memory', async () => {
@@ -108,13 +124,13 @@ describe('GET /api/currencies/currencies pagination', () => {
   })
 
   it('uses the authorized organization returned by organizationScopeService', async () => {
-    organizationScopeService.resolveAuthorizedOrganizationIdForRequest.mockResolvedValue(otherOrgId)
+    resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValue(otherOrgId)
     em.findAndCount.mockResolvedValue([[], 0])
     const res = await GET(
       new Request('http://localhost/api/currencies/currencies?page=1&pageSize=50'),
     )
     expect(res.status).toBe(200)
-    expect(organizationScopeService.resolveAuthorizedOrganizationIdForRequest).toHaveBeenCalledWith(
+    expect(resolveAuthorizedOrganizationIdForRequestMock).toHaveBeenCalledWith(
       expect.objectContaining({
         auth: expect.objectContaining({ tenantId, orgId }),
         request: expect.any(Request),
@@ -129,7 +145,7 @@ describe('GET /api/currencies/currencies pagination', () => {
   })
 
   it('surfaces CrudHttpError status, body, and headers from organizationScopeService', async () => {
-    organizationScopeService.resolveAuthorizedOrganizationIdForRequest.mockRejectedValue(
+    resolveAuthorizedOrganizationIdForRequestMock.mockRejectedValue(
       new CrudHttpError(
         422,
         { error: 'Invalid organization selection', code: 'organization_selection_invalid' },
@@ -146,5 +162,88 @@ describe('GET /api/currencies/currencies pagination', () => {
       code: 'organization_selection_invalid',
     })
     expect(em.findAndCount).not.toHaveBeenCalled()
+  })
+
+  it('falls back to resolveForRequest when resolveAuthorizedOrganizationIdForRequest is absent', async () => {
+    organizationScopeService.resolveAuthorizedOrganizationIdForRequest = undefined
+    resolveForRequestMock.mockResolvedValue({
+      selectedId: otherOrgId,
+      filterIds: [otherOrgId],
+      allowedIds: [orgId, otherOrgId],
+      tenantId,
+    })
+    em.findAndCount.mockResolvedValue([[], 0])
+
+    const res = await GET(
+      new Request('http://localhost/api/currencies/currencies?page=1&pageSize=50'),
+    )
+    expect(res.status).toBe(200)
+    expect(resolveForRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({ tenantId, orgId }),
+        request: expect.any(Request),
+      }),
+    )
+    expect(em.findAndCount).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId, organizationId: otherOrgId, deletedAt: null }),
+      expect.anything(),
+    )
+  })
+
+  it('returns 403 on empty scope and 422 with cookie clear on rejected selection in the fallback path', async () => {
+    organizationScopeService.resolveAuthorizedOrganizationIdForRequest = undefined
+    resolveForRequestMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId,
+    })
+
+    const forbiddenRes = await GET(
+      new Request('http://localhost/api/currencies/currencies?page=1&pageSize=50'),
+    )
+    expect(forbiddenRes.status).toBe(403)
+    expect(em.findAndCount).not.toHaveBeenCalled()
+
+    resolveForRequestMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [orgId],
+      allowedIds: [orgId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const invalidRes = await GET(
+      new Request('http://localhost/api/currencies/currencies?page=1&pageSize=50'),
+    )
+    expect(invalidRes.status).toBe(422)
+    expect(invalidRes.headers.get('set-cookie')).toContain('om_selected_org=;')
+    await expect(invalidRes.json()).resolves.toEqual(
+      expect.objectContaining({ code: 'organization_selection_invalid' }),
+    )
+    expect(em.findAndCount).not.toHaveBeenCalled()
+  })
+
+  it('allows tenant-wide superadmin reads in the fallback path when orgId is null', async () => {
+    organizationScopeService.resolveAuthorizedOrganizationIdForRequest = undefined
+    getAuthFromRequestMock.mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId,
+      orgId: null,
+      isSuperAdmin: true,
+    })
+    em.findAndCount.mockResolvedValue([[], 0])
+
+    const res = await GET(
+      new Request('http://localhost/api/currencies/currencies?page=1&pageSize=50'),
+    )
+    expect(res.status).toBe(200)
+    expect(resolveForRequestMock).not.toHaveBeenCalled()
+    expect(em.findAndCount).toHaveBeenCalledWith(
+      expect.anything(),
+      { tenantId, deletedAt: null },
+      expect.anything(),
+    )
   })
 })

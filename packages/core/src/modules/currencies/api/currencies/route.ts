@@ -6,6 +6,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import type { OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
 import { Currency } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -177,7 +178,12 @@ export async function GET(req: Request) {
             ),
             code: 'organization_selection_invalid',
           },
-          { status: 422 },
+          {
+            status: 422,
+            headers: {
+              'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`,
+            },
+          },
         )
       }
       const allowedIds = scope.allowedIds ?? null
