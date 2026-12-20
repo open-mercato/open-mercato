@@ -1808,7 +1808,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           line.rejectionReason =
             normalizeOptionalString(input.rejectionReason) ?? line.rejectionReason ?? null
           if (input.lotNumber !== undefined) {
-            line.lotNumber = normalizeOptionalString(input.lotNumber) ?? line.lotNumber ?? null
+            line.lotNumber = normalizeOptionalString(input.lotNumber)
           }
           recordReceivedSerials(line, serialNumbers, priorReceivedQty)
           if (asn.status === 'draft') asn.status = 'in_transit'
@@ -2160,7 +2160,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         line.targetStagingLocationId = input.targetStagingLocationId
         line.rejectionReason = null
         if (input.lotNumber !== undefined) {
-          line.lotNumber = normalizeOptionalString(input.lotNumber) ?? line.lotNumber ?? null
+          line.lotNumber = normalizeOptionalString(input.lotNumber)
         }
         recordReceivedSerials(line, serialNumbers, priorReceivedQty)
         if (asn.status === 'draft') asn.status = 'in_transit'
