@@ -16,6 +16,7 @@ import {
   readTenantAutoApprovalPolicy,
 } from '../lib/disposition/tenantAutoApprovalPolicy'
 import { ACTION_RISK_TIERS, DEFAULT_TENANT_AUTO_APPROVAL_POLICY } from '../lib/disposition/autoApprovalPolicy'
+import { fakeOrganizationsConnection, fakeResolveFeatureOrganizationAccess } from './support/tenantWideRbac'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -41,6 +42,7 @@ const { createRequestContainer } = jest.requireMock('@open-mercato/shared/lib/di
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '99999999-9999-4999-8999-999999999999'
 const ORG = '22222222-2222-4222-8222-222222222222'
+const ORG_B = '66666666-6666-4666-8666-666666666666'
 const USER = '33333333-3333-4333-8333-333333333333'
 const MANAGE = ['agent_orchestrator.agents.manage']
 const PERMISSIVE = { enabled: true, maxAutoApproveRisk: 'high' as const }
@@ -89,17 +91,30 @@ function makeConfigStore(initial?: unknown) {
 function makeContainer(options: {
   store?: ReturnType<typeof makeConfigStore>
   features?: string[]
+  isSuperAdmin?: boolean
+  grantedOrganizationIds?: string[]
   execute?: jest.Mock
 }) {
   const store = options.store ?? makeConfigStore()
   const loadAcl = jest.fn(async () => ({ isSuperAdmin: false, features: options.features ?? [], organizations: null }))
+  const resolveFeatureOrganizationAccess = fakeResolveFeatureOrganizationAccess({
+    features: options.features ?? ['*'],
+    isSuperAdmin: options.isSuperAdmin,
+    organizationIds: options.grantedOrganizationIds ?? null,
+  })
   const execute = options.execute ?? jest.fn()
   const container = {
     resolve: (token: string) => {
       if (token === 'moduleConfigService') {
         return store
       }
-      if (token === 'rbacService') return { loadAcl }
+      if (token === 'rbacService') return { loadAcl, resolveFeatureOrganizationAccess }
+      if (token === 'em') {
+        return {
+          find: async () => [{ id: ORG, parentId: null, isActive: true }],
+          getConnection: () => fakeOrganizationsConnection([ORG, ORG_B]),
+        }
+      }
       if (token === 'commandBus') return { execute }
       throw new Error(`Unexpected DI token in test: ${token}`)
     },
@@ -175,7 +190,19 @@ describe('GET /auto-approval/settings', () => {
       source: 'default',
       riskTiers: [...ACTION_RISK_TIERS],
       updatedAt: null,
+      canWrite: true,
     })
+  })
+
+  test('reports canWrite false to an admin limited to some organizations of the tenant', async () => {
+    const { container } = makeContainer({ features: MANAGE, grantedOrganizationIds: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    const response = await GET(new Request('http://localhost/x'))
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).canWrite).toBe(false)
   })
 
   test('returns the tenant row and its version', async () => {
@@ -222,6 +249,30 @@ describe('PUT /auto-approval/settings', () => {
 
     expect((await PUT(putRequest(PERMISSIVE))).status).toBe(403)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('403 for an admin holding agents.manage in only some organizations of the tenant', async () => {
+    const { container, execute } = makeContainer({ features: MANAGE, grantedOrganizationIds: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    expect((await PUT(putRequest(PERMISSIVE))).status).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('saves for an admin holding agents.manage in every organization, or a super admin', async () => {
+    for (const grant of [
+      { features: MANAGE, grantedOrganizationIds: [ORG, ORG_B] },
+      { features: [], isSuperAdmin: true },
+    ]) {
+      const execute = jest.fn(async () => ({ result: { policy: PERMISSIVE, source: 'tenant', updatedAt: null } }))
+      const { container } = makeContainer({ ...grant, execute })
+      createRequestContainer.mockResolvedValue(container)
+      getAuthFromRequest.mockResolvedValue(authOf())
+
+      expect((await PUT(putRequest(PERMISSIVE))).status).toBe(200)
+      expect(execute).toHaveBeenCalledTimes(1)
+    }
   })
 
   test('400 on a partial, invalid or malformed body', async () => {
@@ -409,6 +460,16 @@ describe('agent_orchestrator.autoApprovalPolicy.update', () => {
     expect(store.rows.get(TENANT)?.value).toEqual(PERMISSIVE)
   })
 
+  test('the command refuses an admin limited to some organizations of the tenant', async () => {
+    const store = makeConfigStore(STRICT)
+    const { container } = makeContainer({ store, features: MANAGE, grantedOrganizationIds: [ORG] })
+
+    await expect(
+      updateAutoApprovalPolicyCommand.execute({ tenantId: TENANT, policy: PERMISSIVE }, commandCtx(container)),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(store.rows.get(TENANT)?.value).toEqual(STRICT)
+  })
+
   test('refuses to write another tenant', async () => {
     const { container } = makeContainer({})
     const ctx = commandCtx(container, { auth: authOf({ tenantId: OTHER_TENANT }) as CommandRuntimeContext['auth'] })
@@ -421,7 +482,7 @@ describe('agent_orchestrator.autoApprovalPolicy.update', () => {
   test('replay requires agents.manage', async () => {
     const store = makeConfigStore(STRICT)
     const denied = makeContainer({ store, features: ['agent_orchestrator.agents.view'] })
-    const { input, logEntry } = await runUpdate(denied.container, PERMISSIVE)
+    const { input, logEntry } = await runUpdate(makeContainer({ store }).container, PERMISSIVE)
 
     await expect(
       updateAutoApprovalPolicyCommand.authorizeReplay!({

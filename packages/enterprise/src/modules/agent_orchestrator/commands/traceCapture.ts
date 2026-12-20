@@ -5,10 +5,8 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { traceCapturePolicySchema, type TraceCapturePolicy } from '../data/validators'
-import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
-import { invokerFromAuth } from '../lib/access/invokeDenial'
+import { hasTenantWideFeatures } from '../lib/access/tenantWideAuthority'
 import {
   attachTenantConfigBeforeSnapshot,
   readTenantConfigBeforeSnapshot,
@@ -50,20 +48,22 @@ type TraceCapturePolicyUndoPayload = {
 
 /**
  * Whether the actor may change the tenant's trace capture policy: it decides
- * whether prompts and responses are retained, so it needs both
- * `agents.manage` and `trace.view_content`. Fails closed on any ACL failure.
+ * whether prompts and responses are retained for every organization of the
+ * tenant, so it needs both `agents.manage` and `trace.view_content` across the
+ * whole tenant, not only in the selected organization. Fails closed.
  */
 export async function hasTraceCaptureWriteAccess(
   container: AwilixContainer,
   auth: CommandRuntimeContext['auth'],
-  scope: { tenantId: string | null; organizationId: string | null },
+  tenantId: string | null,
 ): Promise<boolean> {
-  if (!auth) return false
-  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), scope)
-  return authorizeFeatures(TRACE_CAPTURE_WRITE_FEATURES, {
-    grantedFeatures: acl.features,
-    unrestricted: acl.isSuperAdmin,
-  })
+  return hasTenantWideFeatures(container, auth, tenantId, TRACE_CAPTURE_WRITE_FEATURES)
+}
+
+async function assertTraceCaptureWriteAccess(ctx: CommandRuntimeContext, tenantId: string): Promise<void> {
+  if (!(await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, tenantId))) {
+    throw new CrudHttpError(403, { error: '[internal] trace capture policy needs tenant-wide write features' })
+  }
 }
 
 function assertTenantMatchesActor(ctx: CommandRuntimeContext, tenantId: string): void {
@@ -97,6 +97,7 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
   async execute(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
+    await assertTraceCaptureWriteAccess(ctx, input.tenantId)
     const saved = await writeTenantConfigAtomically({
       container: ctx.container,
       moduleId: TRACE_CAPTURE_CONFIG_MODULE,
@@ -141,13 +142,7 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
       throw new CrudHttpError(400, { error: '[internal] trace capture policy undo payload is missing' })
     }
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const allowed = await hasTraceCaptureWriteAccess(ctx.container, ctx.auth, {
-      tenantId: payload.tenantId,
-      organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
-    })
-    if (!allowed) {
-      throw new CrudHttpError(403, { error: '[internal] missing trace capture write features' })
-    }
+    await assertTraceCaptureWriteAccess(ctx, payload.tenantId)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<TraceCapturePolicyUndoPayload>(logEntry)

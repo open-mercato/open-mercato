@@ -33,7 +33,9 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { hasFeature } from '@open-mercato/shared/security/features'
+import { TenantWideReadOnlyNotice, readCanWrite } from '../../../components/TenantWideReadOnlyNotice'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { formatDateTime } from '../../../components/types'
 import { describeOtelDeliveryError, destinationErrorMessage } from '../../../components/otelExportErrorMessage'
 import {
@@ -90,6 +92,7 @@ function FactBadge({ label, value, variant }: { label: string; value: string; va
 export default function OtelExportSettingsPage() {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [form, setForm] = React.useState<OtelExportSettingsForm | null>(null)
   const [baselineSignature, setBaselineSignature] = React.useState<string>('')
   const [source, setSource] = React.useState<OtelExportSettingsResponse['source']>('default')
@@ -103,14 +106,18 @@ export default function OtelExportSettingsPage() {
   const [isTesting, setIsTesting] = React.useState(false)
   const [testOutcome, setTestOutcome] = React.useState<TestOutcome | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [canWrite, setCanWrite] = React.useState<boolean | null>(null)
+  const [canWriteContent, setCanWriteContent] = React.useState<boolean | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: CONTEXT_ID,
   })
 
   const { payload: chromePayload } = useBackendChrome()
   const granted = chromePayload?.grantedFeatures
-  const canManage = hasFeature(granted, 'agent_orchestrator.agents.manage')
-  const canViewContent = hasFeature(granted, 'agent_orchestrator.trace.view_content')
+  const canTestSpan = hasFeature(granted, 'agent_orchestrator.agents.manage')
+  const lacksTenantWideAuthority = canTestSpan && canWrite === false
+  const canManage = canTestSpan && !lacksTenantWideAuthority
+  const canViewContent = hasFeature(granted, 'agent_orchestrator.trace.view_content') && canWriteContent !== false
 
   const applyResponse = React.useCallback((value: unknown): boolean => {
     const parsed = parseOtelExportSettingsResponse(value)
@@ -123,6 +130,9 @@ export default function OtelExportSettingsPage() {
     setHealth(parsed.health)
     setIntegration(parsed.integration)
     setUpdatedAt(parsed.updatedAt)
+    setCanWrite(readCanWrite(value))
+    const contentFlag = (value as { canWriteContent?: unknown }).canWriteContent
+    setCanWriteContent(typeof contentFlag === 'boolean' ? contentFlag : null)
     return true
   }, [])
 
@@ -273,8 +283,8 @@ export default function OtelExportSettingsPage() {
   const options = withMissingAgentOptions(agentOptions, form.agentAllowlist)
   const optionLabel = new Map(options.map((option) => [option.id, option.label]))
   const selectableAgents = options.filter((option) => !form.agentAllowlist.includes(option.id))
-  const lastSuccess = formatDateTime(health.lastSuccessAt, locale)
-  const lastError = formatDateTime(health.lastErrorAt, locale)
+  const lastSuccess = formatDateTime(health.lastSuccessAt, locale, dateLocaleSettings)
+  const lastError = formatDateTime(health.lastErrorAt, locale, dateLocaleSettings)
   const neverLabel = t('agent_orchestrator.settings.otelExport.health.never', 'Never')
   const contentEditable = canEditContentMode({
     canManage,
@@ -318,6 +328,7 @@ export default function OtelExportSettingsPage() {
 
       <PageBody>
         <div className="space-y-4">
+          {lacksTenantWideAuthority ? <TenantWideReadOnlyNotice /> : null}
           {!deployment.switchOn ? (
             <Alert status="information" style="light">
               <AlertTitle>
@@ -680,7 +691,7 @@ export default function OtelExportSettingsPage() {
                 />
               </div>
 
-              {canManage ? (
+              {canTestSpan ? (
                 <div className="space-y-2">
                   <Button
                     type="button"
@@ -737,7 +748,7 @@ export default function OtelExportSettingsPage() {
                 {t('agent_orchestrator.settings.otelExport.save', 'Save')}
               </Button>
             </div>
-          ) : (
+          ) : lacksTenantWideAuthority ? null : (
             <p className="text-xs text-muted-foreground">
               {t(
                 'agent_orchestrator.settings.otelExport.readOnly',

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { RotateCw, Smile, Meh, Frown, Clock, ArrowUpDown, ChevronDown, CheckCircle2, Gauge, TriangleAlert } from 'lucide-react'
@@ -14,6 +14,7 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
+import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -22,6 +23,8 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import { mapRun, mapOverviewMetrics, mapAgent, formatCost, formatDateTime, formatNumber, formatDurationMs, formatRelativeAge, type RunView, type TracesKpiView } from '../../components/types'
 import { runStatusLabelKey } from '../../components/cockpitStatus'
@@ -33,7 +36,8 @@ import {
   type ServerSort,
 } from '../../components/serverSort'
 import { normalizeRunIdPrefix } from '../../data/validators'
-import { readTracesUrlFilters, type TracesFacetKey, type TracesSourceKey } from '../../components/tracesUrlFilters'
+import { buildTracesIncludeReviewedQuery, readTracesUrlFilters, type TracesFacetKey, type TracesSourceKey } from '../../components/tracesUrlFilters'
+import { REVIEW_DISPOSITION_VARIANT } from '../../components/trace/ReviewAcknowledgementDialog'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
 import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
 
@@ -110,7 +114,10 @@ export default function AgentTracesPage() {
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const pathname = usePathname()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const urlFilters = readTracesUrlFilters(searchParams)
   const [runs, setRuns] = React.useState<RunView[]>([])
   const [total, setTotal] = React.useState(0)
@@ -130,15 +137,24 @@ export default function AgentTracesPage() {
   const [window, setWindow] = React.useState<WindowKey>('7d')
   const [facet, setFacet] = React.useState<FacetKey>(urlFilters.facet ?? 'all')
   const [sourceFilter, setSourceFilter] = React.useState<TracesSourceKey>(urlFilters.source ?? 'all')
+  const includeReviewed = urlFilters.includeReviewed ?? false
   const [search, setSearch] = React.useState('')
   // Debounced run-id prefix pushed down to the server (full-history search).
   const [idPrefix, setIdPrefix] = React.useState<string | null>(null)
   const [agentFilters, setAgentFilters] = React.useState<string[]>(urlFilters.agent ? [urlFilters.agent] : [])
   React.useEffect(() => {
     if (urlFilters.facet) setFacet(urlFilters.facet)
+  }, [urlFilters.facet])
+  React.useEffect(() => {
     if (urlFilters.agent) setAgentFilters([urlFilters.agent])
+  }, [urlFilters.agent])
+  React.useEffect(() => {
     if (urlFilters.source) setSourceFilter(urlFilters.source)
-  }, [urlFilters.facet, urlFilters.agent, urlFilters.source])
+  }, [urlFilters.source])
+  const handleIncludeReviewedChange = React.useCallback((next: boolean) => {
+    const query = buildTracesIncludeReviewedQuery(searchParams, next)
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
+  }, [router, pathname, searchParams])
   // One canonical sort state — the toolbar Select and the column headers both
   // read and write it, so the two controls can never diverge.
   const [sort, setSort] = React.useState<ServerSort>(TRACES_DEFAULT_SORT)
@@ -159,6 +175,23 @@ export default function AgentTracesPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRuns([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setCounts({ all: 0, errors: 0, needsReview: 0, notApplicable: 0 })
+      setKpis(null)
+      setKpisForbidden(false)
+      setAgentOptions([])
+      setAgentLabels(new Map())
+      setAgentFilters([])
+      if (page !== 1 || agentFilter !== null) {
+        setPage(1)
+        return () => { cancelled = true }
+      }
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -166,9 +199,11 @@ export default function AgentTracesPage() {
       if (sourceFilter !== 'all') scoped.source = sourceFilter
       if (agentFilter) scoped.agentId = agentFilter
       if (idPrefix) scoped.idPrefix = idPrefix
+      const isReviewQueueFacet = facet === 'needs-review' || facet === 'not-applicable'
       const listParams = new URLSearchParams({
         ...scoped,
         ...facetParams(facet),
+        ...(includeReviewed && isReviewQueueFacet ? { includeReviewed: 'true' } : {}),
         page: String(page),
         pageSize: String(pageSize),
         sortField: sort.field,
@@ -176,7 +211,15 @@ export default function AgentTracesPage() {
       })
       const countProbe = (probeFacet: FacetKey) =>
         apiCall<RunsResponse>(
-          `/api/agent_orchestrator/runs?${new URLSearchParams({ ...scoped, ...facetParams(probeFacet), page: '1', pageSize: '1' }).toString()}`,
+          `/api/agent_orchestrator/runs?${new URLSearchParams({
+            ...scoped,
+            ...facetParams(probeFacet),
+            ...(includeReviewed && (probeFacet === 'needs-review' || probeFacet === 'not-applicable')
+              ? { includeReviewed: 'true' }
+              : {}),
+            page: '1',
+            pageSize: '1',
+          }).toString()}`,
           undefined,
           { fallback: { items: [], total: 0 } },
         )
@@ -236,17 +279,20 @@ export default function AgentTracesPage() {
     }
     void load()
     return () => { cancelled = true }
-  }, [t, window, facet, sourceFilter, agentFilter, idPrefix, sort, page, pageSize, reloadToken])
+  }, [t, window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, page, pageSize, reloadToken, scopeVersion])
 
-  // Live refresh: run completions and trace ingests refetch the current page
-  // (DOM Event Bridge, org-scoped server-side), coalesced so an event burst
-  // triggers at most one refetch per interval. The manual refresh button stays.
+  // Live refresh: run completions, trace ingests, and review acknowledgements
+  // refetch the current page (DOM Event Bridge, org-scoped server-side),
+  // coalesced so an event burst triggers at most one refetch per interval.
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
   const coalescedReload = useCoalescedReload(reload)
   useAppEvent('agent_orchestrator.run.completed', () => {
     coalescedReload()
   })
   useAppEvent('agent_orchestrator.run.ingested', () => {
+    coalescedReload()
+  })
+  useAppEvent('agent_orchestrator.run.review_acknowledged', () => {
     coalescedReload()
   })
 
@@ -257,7 +303,7 @@ export default function AgentTracesPage() {
   )
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, agentFilter, idPrefix, sort])
+  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, agentFilter, idPrefix, sort, scopeVersion])
 
   // Toolbar Select ↔ header sort sync: derive the Select value from the
   // canonical sort; header-only sorts (e.g. status) show the custom placeholder.
@@ -415,9 +461,18 @@ export default function AgentTracesPage() {
       accessorKey: 'status',
       header: t('agent_orchestrator.traces.col.status', 'Status'),
       cell: ({ row }) => (
-        <StatusBadge variant={TRACE_STATUS_VARIANT[row.original.status ?? 'ok'] ?? 'neutral'}>
-          {t(runStatusLabelKey(row.original.status))}
-        </StatusBadge>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusBadge variant={TRACE_STATUS_VARIANT[row.original.status ?? 'ok'] ?? 'neutral'}>
+            {t(runStatusLabelKey(row.original.status))}
+          </StatusBadge>
+          {row.original.review ? (
+            <span data-testid="trace-row-reviewed-badge">
+              <StatusBadge variant={REVIEW_DISPOSITION_VARIANT[row.original.review.disposition]} dot>
+                {t('agent_orchestrator.traces.badge.reviewed')}
+              </StatusBadge>
+            </span>
+          ) : null}
+        </div>
       ),
     },
   ], [t, locale, agentIcons, agentLabels])
@@ -505,7 +560,14 @@ export default function AgentTracesPage() {
 
             <KpiStrip kpis={kpis} forbidden={kpisForbidden} />
 
-            <FacetTabs facet={facet} counts={{ errors: counts.errors, needsReview: counts.needsReview, notApplicable: counts.notApplicable }} total={counts.all} onFacetChange={setFacet} />
+            <FacetTabs
+              facet={facet}
+              counts={{ errors: counts.errors, needsReview: counts.needsReview, notApplicable: counts.notApplicable }}
+              total={counts.all}
+              onFacetChange={setFacet}
+              includeReviewed={includeReviewed}
+              onIncludeReviewedChange={handleIncludeReviewedChange}
+            />
 
             <DataTable<RunView>
               columns={columns}
@@ -537,8 +599,9 @@ export default function AgentTracesPage() {
 // "7d" alone reads as a mystery number — the clock icon + the exact timestamp in
 // the tooltip make it unmistakably "when this run happened".
 function WhenLabel({ createdAt, locale }: { createdAt: string | null; locale: string }) {
+  const dateLocaleSettings = useDateLocaleSettings()
   return (
-    <span className="inline-flex items-center gap-1 tabular-nums text-sm text-muted-foreground" title={formatDateTime(createdAt, locale) ?? '—'}>
+    <span className="inline-flex items-center gap-1 tabular-nums text-sm text-muted-foreground" title={formatDateTime(createdAt, locale, dateLocaleSettings) ?? '—'}>
       <Clock className="size-3 shrink-0 opacity-70" />
       {formatRelativeAge(createdAt) ?? '—'}
     </span>
@@ -599,13 +662,18 @@ function FacetTabs({
   counts,
   total,
   onFacetChange,
+  includeReviewed,
+  onIncludeReviewedChange,
 }: {
   facet: FacetKey
   counts: { errors: number; needsReview: number; notApplicable: number }
   total: number
   onFacetChange: (facet: FacetKey) => void
+  includeReviewed: boolean
+  onIncludeReviewedChange: (next: boolean) => void
 }) {
   const t = useT()
+  const showReviewedToggle = facet === 'needs-review' || facet === 'not-applicable'
   const tabs: Array<{ key: FacetKey; label: string; count: number }> = [
     { key: 'all', label: t('agent_orchestrator.traces.facet.all'), count: total },
     { key: 'errors', label: t('agent_orchestrator.traces.facet.errors'), count: counts.errors },
@@ -613,33 +681,46 @@ function FacetTabs({
     { key: 'not-applicable', label: t('agent_orchestrator.traces.facet.notApplicable'), count: counts.notApplicable },
   ]
   return (
-    <div role="tablist" className="flex flex-nowrap items-center gap-4 overflow-x-auto border-b border-border">
-      {tabs.map((tab) => {
-        const active = facet === tab.key
-        return (
-          <button
-            key={tab.key}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => onFacetChange(tab.key)}
-            className={cn(
-              '-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 text-sm transition-colors',
-              active ? 'border-brand-violet font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
-            )}
-          >
-            {tab.label}
-            <span
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border">
+      <div role="tablist" className="flex flex-nowrap items-center gap-4 overflow-x-auto">
+        {tabs.map((tab) => {
+          const active = facet === tab.key
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onFacetChange(tab.key)}
               className={cn(
-                'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums',
-                active ? 'bg-brand-violet/10 text-brand-violet' : 'bg-muted text-muted-foreground',
+                '-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 text-sm transition-colors',
+                active ? 'border-brand-violet font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
               )}
             >
-              {tab.count}
-            </span>
-          </button>
-        )
-      })}
+              {tab.label}
+              <span
+                className={cn(
+                  'inline-flex min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-medium tabular-nums',
+                  active ? 'bg-brand-violet/10 text-brand-violet' : 'bg-muted text-muted-foreground',
+                )}
+              >
+                {tab.count}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      {showReviewedToggle ? (
+        <div className="py-1.5">
+          <SwitchField
+            checked={includeReviewed}
+            onCheckedChange={onIncludeReviewedChange}
+            label={t('agent_orchestrator.traces.filter.includeReviewed')}
+            flip
+            data-testid="traces-include-reviewed-toggle"
+          />
+        </div>
+      ) : null}
     </div>
   )
 }

@@ -8,6 +8,7 @@ import type { VectorIndexService } from '@open-mercato/search/vector'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { CRUD_QUERY_INDEX_MANAGED_PAYLOAD_KEY } from '@open-mercato/shared/lib/crud/types'
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -80,7 +81,29 @@ async function resolveBridgeRecordScope(
     hasPayloadTenantId: tenant.present,
     sourceScope,
   })
-  return { ...resolvedScope, sourceValidated: true }
+  return { ...resolvedScope, sourceValidated: sourceScope.kind !== 'missing' }
+}
+
+function resolveAuthoritativeDeleteScope(
+  ctx: unknown,
+  resolved: { tenantId: string | null; organizationId: string | null; sourceValidated: boolean },
+): { tenantId: string | null; organizationId: string | null } | undefined {
+  if (resolved.sourceValidated) {
+    return { tenantId: resolved.tenantId, organizationId: resolved.organizationId }
+  }
+  const eventScope = (ctx as { eventScope?: { tenantId?: string | null; organizationId?: string | null; allowAllTenants?: boolean } } | null)?.eventScope
+  if (
+    eventScope
+    && !hasDatabaseInferredTenant(ctx)
+    && !eventScope.allowAllTenants
+    && eventScope.tenantId !== undefined
+    && eventScope.organizationId !== undefined
+    && eventScope.tenantId === resolved.tenantId
+    && eventScope.organizationId === resolved.organizationId
+  ) {
+    return { tenantId: eventScope.tenantId, organizationId: eventScope.organizationId }
+  }
+  return undefined
 }
 
 async function recordBridgeError(input: {
@@ -233,15 +256,28 @@ const makeDeleteHandler = (entityType: string) => async (payload: any, ctx: any)
     em = ctx.resolve('em') as EntityManager
     id = String(payload?.id || payload?.recordId || '')
     if (!id) return
-    const { organizationId: orgId, tenantId } = await resolveBridgeRecordScope(
+    const { organizationId: orgId, tenantId, sourceValidated } = await resolveBridgeRecordScope(
       em,
       entityType,
       id,
       payload,
       'delete',
     )
+    const trustedScope = resolveAuthoritativeDeleteScope(ctx, {
+      tenantId,
+      organizationId: orgId,
+      sourceValidated,
+    })
     const bus = ctx.resolve('eventBus') as any
-    await bus.emitEvent('query_index.delete_one', { entityType, recordId: id, organizationId: orgId, tenantId })
+    if (trustedScope) {
+      await bus.emitEvent(
+        'query_index.delete_one',
+        { entityType, recordId: id, organizationId: orgId, tenantId },
+        trustedScope,
+      )
+    } else {
+      await bus.emitEvent('query_index.delete_one', { entityType, recordId: id, organizationId: orgId, tenantId })
+    }
   } catch (error) {
     await recordBridgeError({ em, handler: 'delete', error, entityType, recordId: id, payload })
   }

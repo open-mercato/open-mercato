@@ -150,8 +150,18 @@ describe('Deals list — the Created column', () => {
 
     expect(findCreatedHeaderButton()).toBeInTheDocument()
 
-    const expectedCreatedLabel = new Date(CREATED_AT).toLocaleDateString()
+    const expectedCreatedLabel = new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(CREATED_AT))
     const cell = screen.getByText(expectedCreatedLabel)
+    expect(cell.closest('td')).toBeTruthy()
+  })
+
+  it('formats the creation date using the active UI locale', async () => {
+    renderWithProviders(<CustomersDealsPage />, { locale: 'pl', dict })
+
+    await screen.findByText('Acme renewal')
+
+    const expectedPlLabel = new Intl.DateTimeFormat('pl', { dateStyle: 'medium' }).format(new Date(CREATED_AT))
+    const cell = screen.getByText(expectedPlLabel)
     expect(cell.closest('td')).toBeTruthy()
   })
 

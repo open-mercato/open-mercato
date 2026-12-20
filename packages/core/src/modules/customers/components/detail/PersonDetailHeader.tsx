@@ -19,6 +19,8 @@ import type { TagsSectionController } from '@open-mercato/ui/backend/detail'
 import type { PersonOverview } from '../formConfig'
 import type { CustomerDictionaryMap } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { formatFallbackLabel } from './utils'
+import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../lib/relationshipHealthConstants'
+import { RelationshipHealthBadge } from './RelationshipHealthLegacyAlert'
 import { CreatedByFact } from './CreatedByFact'
 
 const HEADER_ICON_BUTTON_CLASS = 'size-8 rounded-md'
@@ -39,6 +41,7 @@ type PersonDetailHeaderProps = {
   canViewHistory?: boolean
   actions?: React.ReactNode
   createdByUserId?: string | null
+  createdByName?: string | null
   /** Callback to focus a specific field in the Zone 1 CrudForm by field name. */
   onFocusField?: (fieldName: string) => void
   /**
@@ -91,6 +94,7 @@ export function PersonDetailHeader({
   canViewHistory = true,
   actions,
   createdByUserId,
+  createdByName,
   onFocusField,
   onOpenCompaniesTab,
   onDataReload,
@@ -109,6 +113,8 @@ export function PersonDetailHeader({
     source: person.source,
     temperature: person.temperature,
     renewalQuarter: person.renewalQuarter,
+    relationshipHealth: person.relationshipHealth,
+    updatedAt: person.updatedAt,
     jobTitle,
     customFields: data.customFields,
     tags: data.tags,
@@ -118,6 +124,8 @@ export function PersonDetailHeader({
     person.source,
     person.temperature,
     person.renewalQuarter,
+    person.relationshipHealth,
+    person.updatedAt,
     jobTitle,
     data.customFields,
     data.tags,
@@ -190,7 +198,7 @@ export function PersonDetailHeader({
                   <a href={`mailto:${person.primaryEmail}`} className="hover:underline">{person.primaryEmail}</a>
                 </HeaderFact>
               ) : null}
-              <CreatedByFact createdByUserId={createdByUserId} />
+              <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} />
             </dl>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -199,6 +207,7 @@ export function PersonDetailHeader({
               {person.source ? <DictionaryBadge value={person.source} map={sourceDict?.map} /> : null}
               {person.temperature ? <DictionaryBadge value={person.temperature} map={temperatureDict?.map} /> : null}
               {person.renewalQuarter ? <DictionaryBadge value={person.renewalQuarter} map={renewalQuarterDict?.map} /> : null}
+              <RelationshipHealthBadge native={person.relationshipHealth} organizationId={personOrgId} />
               {visibleTags.map((tag) => (
                 <TagBadge key={tag.id ?? tag.label} tag={tag} />
               ))}
@@ -291,6 +300,7 @@ export function PersonDetailHeader({
             void invalidateCustomerDictionary(queryClient, 'sources')
             void invalidateCustomerDictionary(queryClient, 'temperature')
             void invalidateCustomerDictionary(queryClient, 'renewal-quarters')
+            void invalidateCustomerDictionary(queryClient, RELATIONSHIP_HEALTH_ROUTE_KIND)
             onDataReload?.()
           }}
         />

@@ -199,6 +199,8 @@ type SalesDocumentItemsSectionProps = {
   kind: "order" | "quote";
   currencyCode: string | null | undefined;
   documentUpdatedAt?: string | null;
+  customerId?: string | null;
+  channelId?: string | null;
   organizationId?: string | null;
   tenantId?: string | null;
   onActionChange?: (action: SectionAction | null) => void;
@@ -212,6 +214,8 @@ export function SalesDocumentItemsSection({
   kind,
   currencyCode,
   documentUpdatedAt,
+  customerId,
+  channelId,
   organizationId: orgFromProps,
   tenantId: tenantFromProps,
   onActionChange,
@@ -1121,6 +1125,8 @@ export function SalesDocumentItemsSection({
         documentId={documentId}
         currencyCode={currencyCode}
         documentUpdatedAt={documentUpdatedAt}
+        customerId={customerId}
+        channelId={channelId}
         organizationId={resolvedOrganizationId}
         tenantId={resolvedTenantId}
         initialLine={lineForEdit}

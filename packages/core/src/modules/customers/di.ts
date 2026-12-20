@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { readAttachmentParentFeature } from './lib/attachment-parent-feature'
 import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
@@ -8,6 +9,8 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
+import { registerOutboundPolicy } from '../messages/lib/outboundPolicy'
+import { crmOutreachOutboundPolicy } from './lib/outreachSuppression'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
@@ -17,6 +20,10 @@ import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from 
 import type { AttachmentService } from '../attachments/lib/attachment-service'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { createCustomerPersonEmailMatcher } from './lib/personEmailMatcher'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { CUSTOMER_INTERACTION_ENTITY_ID } from './lib/interactionCompatibility'
+import { createCustomerInteractionAccess } from './lib/interactionAccess'
 import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
@@ -93,11 +100,13 @@ registerOptimisticLockReaders({
 })
 
 registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
 
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
   registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+  if (!hasEnabledModulesRegistry() || isModuleEnabled('messages')) registerOutboundPolicy(crmOutreachOutboundPolicy)
   container.register({
     'attachmentParentFeature.customers': asValue(readAttachmentParentFeature),
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
@@ -111,6 +120,24 @@ export function register(container: AppContainer) {
       createInboundEmailContactLookup(
         container.resolve<EntityManager>('em'),
         container.resolve<TenantDataEncryptionService>('tenantEncryptionService', { allowUnregistered: true }),
+      ),
+    ),
+    customerPersonEmailMatcher: asScopedService((container) =>
+      createCustomerPersonEmailMatcher(container.resolve<EntityManager>('em')),
+    ),
+    customerInteractionAccess: asScopedService((container) =>
+      createCustomerInteractionAccess(
+        container.resolve<EntityManager>('em'),
+        container.resolve<OrganizationHierarchyService>('organizationHierarchyService', { allowUnregistered: true }) ?? null,
+        async ({ tenantId, organizationId, userId, interactionId }) => {
+          if (!userId) return false
+          const guard = resolveRouteRecordReadGuard(container, {
+            auth: { sub: userId, tenantId, orgId: organizationId },
+            requiredFeatures: ['customers.interactions.view'],
+            effectiveOrganizationId: organizationId,
+          })
+          return guard.canRead(CUSTOMER_INTERACTION_ENTITY_ID, interactionId)
+        },
       ),
     ),
     calendarEventTypeRegistry: asValue(calendarEventTypeRegistry),

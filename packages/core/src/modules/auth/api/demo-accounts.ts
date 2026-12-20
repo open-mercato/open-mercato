@@ -36,6 +36,10 @@ function buildLocalDevContext(request?: Request): LocalDevContextOptions {
   return {
     host: request?.headers?.get('host') ?? undefined,
     forwardedHost: request?.headers?.get('x-forwarded-host') ?? undefined,
+    forwardedFor: request?.headers?.get('x-forwarded-for') ?? undefined,
+    realIp: request?.headers?.get('x-real-ip') ?? undefined,
+    cfConnectingIp: request?.headers?.get('cf-connecting-ip') ?? undefined,
+    forwarded: request?.headers?.get('forwarded') ?? undefined,
     requestUrl: request?.url ?? undefined,
   }
 }

@@ -1,3 +1,4 @@
+import type { FulltextProviderCapabilities } from '../fulltext/provider'
 import { SearchIndexer } from '../indexer/search-indexer'
 import { SearchService } from '../service'
 import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
@@ -114,10 +115,11 @@ function makeQueryEngine(rows: Record<string, SourceRow[]>): QueryEngine {
 async function setup(
   fulltextQueue?: SearchIndexerOptions['fulltextQueue'],
   buildDriver: (fake: ReturnType<typeof createTenantIndexDriver>) => FullTextSearchDriver = (fake) => fake.driver,
+  capabilities?: FulltextProviderCapabilities,
 ) {
   const fake = createTenantIndexDriver()
   const driver = buildDriver(fake)
-  const searchService = new SearchService({ strategies: [new FullTextSearchStrategy(driver)] })
+  const searchService = new SearchService({ strategies: [new FullTextSearchStrategy(driver, undefined, capabilities)] })
   await fake.upsert(seedDoc('test:product', 'p-a-stale', ORG_A))
   await fake.upsert(seedDoc('test:product', 'p-b-1', ORG_B))
   await fake.upsert(seedDoc('test:customer', 'c-a-1', ORG_A))
@@ -320,6 +322,37 @@ describe('SearchIndexer fulltext reindex keeps other entities and organizations 
     expect(driver.recreateIndex).toHaveBeenCalledTimes(1)
     expect(driver.recreateIndex).toHaveBeenCalledWith(TENANT)
     expect(driver.purge).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('uses the supported tenant reset with supportsClearIndex=%s', async (supportsClearIndex) => {
+    const { indexer, driver, upsert, keys } = await setup(
+      undefined,
+      (fake) => ({
+        ...fake.driver,
+        clearIndex: jest.fn(async (tenantId) => { fake.tenantIndex(tenantId).clear() }),
+      }),
+      {
+        supportsClearIndex,
+        supportsPurge: true,
+        supportsRecreateIndex: false,
+        supportsListDocumentIds: false,
+        supportsListDocumentIdsPage: false,
+        supportsGetDocuments: false,
+        supportsIndexStats: false,
+        supportsEntityCounts: false,
+        tenancyModes: ['shared-index'],
+      },
+    )
+    await upsert({ ...seedDoc('test:product', 'other-tenant', ORG_A), tenantId: 'other' })
+
+    const result = await indexer.reindexAllToFulltext({ tenantId: TENANT })
+
+    expect(result.success).toBe(true)
+    expect(driver.recreateIndex).not.toHaveBeenCalled()
+    expect(driver.clearIndex).toHaveBeenCalledTimes(supportsClearIndex ? 1 : 0)
+    expect(driver.purge).toHaveBeenCalledTimes(supportsClearIndex ? 0 : 2)
+    expect(keys(TENANT)).not.toContain('test:product:p-a-stale')
+    expect(keys('other')).toEqual(['test:product:other-tenant'])
   })
 
   it('reindexEntityToFulltext in queue mode clears the scoped documents before enqueueing and indexes nothing directly', async () => {

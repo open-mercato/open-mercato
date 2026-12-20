@@ -8,6 +8,7 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -47,6 +48,51 @@ type SalesReturnsSectionProps = {
 // One date formatter for this page rather than three with incompatible semantics.
 export { formatDisplayDate }
 
+const RETURNS_SECTION_PAGE_SIZE = 100
+const RETURNS_SECTION_MAX_PAGES = 50
+
+type PaginatedRecordsResponse = {
+  items?: Array<Record<string, unknown>>
+  pageSize?: number
+  totalPages?: number
+  totalIsCapped?: boolean
+}
+
+export async function collectCompleteSalesPages(
+  fetchPage: (url: string) => Promise<{ ok: boolean; result?: PaginatedRecordsResponse | null }>,
+  basePath: string,
+  orderId: string,
+  errorMessage: string,
+  options: { pageSize?: number; maxPages?: number } = {},
+): Promise<Array<Record<string, unknown>>> {
+  const pageSize = options.pageSize ?? RETURNS_SECTION_PAGE_SIZE
+  const maxPages = options.maxPages ?? RETURNS_SECTION_MAX_PAGES
+  const collected = await collectPaginatedPages<Record<string, unknown>>(
+    async (page) => {
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: String(pageSize),
+        orderId,
+      })
+      const response = await fetchPage(`${basePath}?${params.toString()}`)
+      if (!response.ok) {
+        throw new Error(errorMessage)
+      }
+      return {
+        items: Array.isArray(response.result?.items) ? response.result.items : [],
+        pageSize: typeof response.result?.pageSize === 'number' ? response.result.pageSize : null,
+        totalPages: typeof response.result?.totalPages === 'number' ? response.result.totalPages : null,
+        totalIsCapped: response.result?.totalIsCapped === true,
+      }
+    },
+    { pageSize, maxPages },
+  )
+  if (!collected.complete) {
+    throw new Error(errorMessage)
+  }
+  return collected.items
+}
+
 export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, recurrenceLocked = false }: SalesReturnsSectionProps) {
   const t = useT()
   const locale = useLocale()
@@ -60,24 +106,14 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
   const [editRecord, setEditRecord] = React.useState<ReturnEditRecord | null>(null)
 
   const loadLines = React.useCallback(async () => {
-    const params = new URLSearchParams({ page: '1', pageSize: '100', orderId })
-    const shipmentParams = new URLSearchParams({ page: '1', pageSize: '200', orderId })
-    const [response, shipmentsResponse] = await Promise.all([
-      apiCall<{ items?: Array<Record<string, unknown>> }>(
-        `/api/sales/order-lines?${params.toString()}`,
-        undefined,
-        { fallback: { items: [] } },
-      ),
-      apiCall<{ items?: Array<Record<string, unknown>> }>(
-        `/api/sales/shipments?${shipmentParams.toString()}`,
-        undefined,
-        { fallback: { items: [] } },
-      ),
+    const loadErrorMessage = t('sales.returns.errors.load', 'Failed to load returns.')
+    const fetchPage = (url: string) =>
+      apiCall<PaginatedRecordsResponse>(url, undefined, { fallback: { items: [] } })
+    const [items, shipmentItems] = await Promise.all([
+      collectCompleteSalesPages(fetchPage, '/api/sales/order-lines', orderId, loadErrorMessage),
+      collectCompleteSalesPages(fetchPage, '/api/sales/shipments', orderId, loadErrorMessage),
     ])
-    const shippedByLine = sumShippedQuantityByLine(
-      Array.isArray(shipmentsResponse.result?.items) ? shipmentsResponse.result?.items : [],
-    )
-    const items = Array.isArray(response.result?.items) ? response.result?.items ?? [] : []
+    const shippedByLine = sumShippedQuantityByLine(shipmentItems)
     const mapped: ReturnOrderLine[] = items
       .map((item): ReturnOrderLine | null => {
         const map = item as Record<string, unknown>
@@ -133,13 +169,10 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
     setLoading(true)
     setError(null)
     try {
-      const params = new URLSearchParams({ page: '1', pageSize: '100', orderId })
-      const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
-        `/api/sales/returns?${params.toString()}`,
-        undefined,
-        { fallback: { items: [] } },
-      )
-      const items = Array.isArray(response.result?.items) ? response.result?.items ?? [] : []
+      const loadErrorMessage = t('sales.returns.errors.load', 'Failed to load returns.')
+      const fetchPage = (url: string) =>
+        apiCall<PaginatedRecordsResponse>(url, undefined, { fallback: { items: [] } })
+      const items = await collectCompleteSalesPages(fetchPage, '/api/sales/returns', orderId, loadErrorMessage)
       const mapped: ReturnRow[] = items
         .map((item) => {
           const map = item as Record<string, unknown>
@@ -277,7 +310,18 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
   )
 
   if (loading) return <LoadingMessage label={t('sales.returns.loading', 'Loading returns…')} />
-  if (error) return <ErrorMessage label={error} />
+  if (error) {
+    return (
+      <ErrorMessage
+        label={error}
+        action={(
+          <Button type="button" variant="outline" size="sm" onClick={() => void loadReturns()}>
+            {t('common.retry', 'Retry')}
+          </Button>
+        )}
+      />
+    )
+  }
 
   if (!rows.length) {
     return (

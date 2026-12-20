@@ -38,6 +38,7 @@ export type DealDetailPayload = {
     expectedCloseAt: string | null
     ownerUserId: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     source: string | null
     closureOutcome: 'won' | 'lost' | null
     lossReasonId: string | null

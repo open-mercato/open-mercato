@@ -15,6 +15,7 @@ import {
 } from '../commands/traceCapture'
 import { TRACE_CAPTURE_CONFIG_MODULE, TRACE_CAPTURE_CONFIG_NAME } from '../lib/trace/capturePolicy'
 import { traceCapturePolicySchema } from '../data/validators'
+import { fakeOrganizationsConnection, fakeResolveFeatureOrganizationAccess } from './support/tenantWideRbac'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -40,6 +41,7 @@ const { createRequestContainer } = jest.requireMock('@open-mercato/shared/lib/di
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '99999999-9999-4999-8999-999999999999'
 const ORG = '22222222-2222-4222-8222-222222222222'
+const ORG_B = '66666666-6666-4666-8666-666666666666'
 const USER = '33333333-3333-4333-8333-333333333333'
 const FULL_FEATURES = ['agent_orchestrator.agents.manage', 'agent_orchestrator.trace.view_content']
 
@@ -248,6 +250,7 @@ function makeContainer(options: {
   store?: ReturnType<typeof makeConfigStore>
   features?: string[]
   isSuperAdmin?: boolean
+  grantedOrganizationIds?: string[]
   execute?: jest.Mock
   commandOptimisticLockGuardService?: { enforce: jest.Mock }
 }) {
@@ -257,6 +260,11 @@ function makeContainer(options: {
     features: options.features ?? [],
     organizations: null,
   }))
+  const resolveFeatureOrganizationAccess = fakeResolveFeatureOrganizationAccess({
+    features: options.features ?? ['*'],
+    isSuperAdmin: options.isSuperAdmin,
+    organizationIds: options.grantedOrganizationIds ?? null,
+  })
   const execute = options.execute ?? jest.fn()
   const realModuleConfigService = createModuleConfigService({
     resolve: (token: string) => {
@@ -267,7 +275,7 @@ function makeContainer(options: {
   } as unknown as AppContainer)
   const container = {
     resolve: (token: string) => {
-      if (token === 'em') return store.em
+      if (token === 'em') return { ...store.em, getConnection: () => fakeOrganizationsConnection([ORG, ORG_B]) }
       if (token === 'moduleConfigService') {
         return {
           getRecord: store.getRecord,
@@ -277,7 +285,7 @@ function makeContainer(options: {
           mutateScopedRecord: realModuleConfigService.mutateScopedRecord,
         }
       }
-      if (token === 'rbacService') return { loadAcl }
+      if (token === 'rbacService') return { loadAcl, resolveFeatureOrganizationAccess }
       if (token === 'commandBus') return { execute }
       if (token === 'commandOptimisticLockGuardService' && options.commandOptimisticLockGuardService) {
         return options.commandOptimisticLockGuardService
@@ -362,7 +370,19 @@ describe('GET /trace-capture/settings', () => {
       deploymentDefault: 'metadata',
       deploymentCeiling: 'metadata',
       updatedAt: null,
+      canWrite: true,
     })
+  })
+
+  test('reports canWrite false to an admin limited to some organizations of the tenant', async () => {
+    const { container } = makeContainer({ features: FULL_FEATURES, grantedOrganizationIds: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    const response = await GET(new Request('http://localhost/x'))
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).canWrite).toBe(false)
   })
 
   test('returns the tenant row and its version', async () => {
@@ -412,6 +432,41 @@ describe('PUT /trace-capture/settings', () => {
     getAuthFromRequest.mockResolvedValue(authOf())
 
     expect((await PUT(putRequest({ level: 'full' }))).status).toBe(403)
+  })
+
+  test('403 for an admin holding the write features in only some organizations of the tenant', async () => {
+    const { container, execute } = makeContainer({ features: FULL_FEATURES, grantedOrganizationIds: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    expect((await PUT(putRequest({ level: 'full' }))).status).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('saves for an admin holding the write features in every organization, or a super admin', async () => {
+    for (const grant of [
+      { features: FULL_FEATURES, grantedOrganizationIds: [ORG, ORG_B] },
+      { features: [], isSuperAdmin: true },
+    ]) {
+      const execute = jest.fn(async () => ({
+        result: { policy: traceCapturePolicySchema.parse({ level: 'off' }), source: 'tenant', updatedAt: null },
+        logEntry: null,
+      }))
+      const { container } = makeContainer({ ...grant, execute })
+      createRequestContainer.mockResolvedValue(container)
+      getAuthFromRequest.mockResolvedValue(authOf())
+
+      expect((await PUT(putRequest({ level: 'off' }))).status).toBe(200)
+      expect(execute).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  test('the command refuses an admin limited to some organizations of the tenant', async () => {
+    const store = makeConfigStore()
+    const { container } = makeContainer({ store, features: FULL_FEATURES, grantedOrganizationIds: [ORG] })
+
+    await expect(runUpdate(container, { level: 'full' })).rejects.toMatchObject({ status: 403 })
+    expect(store.rows.get(TENANT)).toBeUndefined()
   })
 
   test('400 on an invalid body', async () => {
@@ -827,7 +882,7 @@ describe('agent_orchestrator.traceCapturePolicy.update', () => {
   test('replay requires both write features', async () => {
     const store = makeConfigStore()
     const denied = makeContainer({ store, features: ['agent_orchestrator.agents.manage'] })
-    const { input, logEntry } = await runUpdate(denied.container, { level: 'full' })
+    const { input, logEntry } = await runUpdate(makeContainer({ store }).container, { level: 'full' })
 
     await expect(
       updateTraceCapturePolicyCommand.authorizeReplay!({

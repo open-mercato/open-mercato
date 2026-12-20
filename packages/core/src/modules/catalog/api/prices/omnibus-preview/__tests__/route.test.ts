@@ -16,14 +16,15 @@ let scopeValue: Scope = { selectedId: null, filterIds: null, allowedIds: null, t
 const findOneWithDecryptionMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const presentedEntriesMock = jest.fn()
-const resolveOmnibusBlockMock = jest.fn()
+const resolveOmnibusBlocksMock = jest.fn()
+const getOmnibusConfigMock = jest.fn()
 
 const em = { fork: () => em }
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
-    if (name === 'catalogOmnibusService') return { resolveOmnibusBlock: resolveOmnibusBlockMock }
+    if (name === 'catalogOmnibusService') return { resolveOmnibusBlocks: resolveOmnibusBlocksMock, getConfig: getOmnibusConfigMock }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -139,9 +140,10 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     findOneWithDecryptionMock.mockReset()
     findWithDecryptionMock.mockReset()
     presentedEntriesMock.mockReset()
-    resolveOmnibusBlockMock.mockReset()
+    resolveOmnibusBlocksMock.mockReset()
+    getOmnibusConfigMock.mockReset().mockResolvedValue(null)
     presentedEntriesMock.mockImplementation(async () => new Map([[priceId, presentedEntry]]))
-    resolveOmnibusBlockMock.mockResolvedValue(block)
+    resolveOmnibusBlocksMock.mockResolvedValue([block])
     setupRecords()
   })
 
@@ -164,7 +166,7 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
       coverageStartAt: null, windowStart: block.windowStart, windowEnd: block.windowEnd,
       lookbackDays: 30, minimizationAxis: 'gross',
     }, { tenantId, organizationId, currencyCode: 'PLN' }, presentedEntry, true, true)
-    resolveOmnibusBlockMock.mockResolvedValue(exact)
+    resolveOmnibusBlocksMock.mockResolvedValue([exact])
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({
@@ -193,7 +195,7 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     expect(response.status).toBe(400)
     const body = await response.json()
     expect(body.error).toBe('Invalid query')
-    expect(resolveOmnibusBlockMock).not.toHaveBeenCalled()
+    expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
   })
 
   it('resolves the block with the presented entry and the product organization scope', async () => {
@@ -211,26 +213,33 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     const priceWhere = findWithDecryptionMock.mock.calls[0][2]
     expect(priceWhere).toMatchObject({ tenantId, organizationId, priceKind: priceKindId, currencyCode: 'PLN' })
     expect(presentedEntriesMock).toHaveBeenCalledWith(em, [expect.objectContaining({ id: priceId })])
-    expect(resolveOmnibusBlockMock).toHaveBeenCalledWith(
+    expect(resolveOmnibusBlocksMock).toHaveBeenCalledWith(
       em,
-      {
-        tenantId,
-        organizationId,
-        productId,
-        variantId: null,
-        offerId: null,
-        channelId,
-        priceKindId,
-        currencyCode: 'PLN',
-        isStorefront: false,
-      },
-      presentedEntry,
-      true,
+      [{ context: {
+        tenantId, organizationId, productId, variantId: null, offerId: null,
+        channelId, priceKindId, currencyCode: 'PLN', isStorefront: false,
+      }, presentedEntry, priceKindIsPromotion: true }],
+      { scope: { tenantId, organizationId }, value: null },
     )
   })
 
+  it('overrides only the preview config while preserving the stored channel settings', async () => {
+    const config = { enabled: true, defaultPresentedPriceKindId: otherProductId,
+      channels: { [channelId]: { presentedPriceKindId: otherProductId, countryCode: 'PL', lookbackDays: 7 } } }
+    getOmnibusConfigMock.mockResolvedValue(config)
+    const before = JSON.stringify(config)
+    const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId, channelId }))
+    expect(response.status).toBe(200)
+    expect(resolveOmnibusBlocksMock.mock.calls[0][2]).toEqual({
+      scope: { tenantId, organizationId },
+      value: { enabled: true, defaultPresentedPriceKindId: priceKindId,
+        channels: { [channelId]: { presentedPriceKindId: priceKindId, countryCode: 'PL', lookbackDays: 7 } } },
+    })
+    expect(JSON.stringify(config)).toBe(before)
+  })
+
   it('returns null when omnibus is disabled', async () => {
-    resolveOmnibusBlockMock.mockResolvedValue(null)
+    resolveOmnibusBlocksMock.mockResolvedValue([null])
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(200)
     expect(await response.json()).toBeNull()
@@ -241,7 +250,7 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(200)
     expect(presentedEntriesMock).not.toHaveBeenCalled()
-    expect(resolveOmnibusBlockMock.mock.calls[0][2]).toBeNull()
+    expect(resolveOmnibusBlocksMock.mock.calls[0][1][0].presentedEntry).toBeNull()
   })
 
   it('excludes variant-only prices when previewing a product-level promotion', async () => {
@@ -251,26 +260,26 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(200)
     expect(presentedEntriesMock).not.toHaveBeenCalled()
-    expect(resolveOmnibusBlockMock.mock.calls[0][2]).toBeNull()
+    expect(resolveOmnibusBlocksMock.mock.calls[0][1][0].presentedEntry).toBeNull()
   })
 
   it('derives the product from a variant', async () => {
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', variantId }))
     expect(response.status).toBe(200)
-    expect(resolveOmnibusBlockMock.mock.calls[0][1]).toMatchObject({ productId, variantId })
+    expect(resolveOmnibusBlocksMock.mock.calls[0][1][0].context).toMatchObject({ productId, variantId })
   })
 
   it('returns 404 when the variant belongs to a different product', async () => {
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', variantId, productId: otherProductId }))
     expect(response.status).toBe(404)
-    expect(resolveOmnibusBlockMock).not.toHaveBeenCalled()
+    expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
   })
 
   it('returns 404 when the product is outside the caller scope', async () => {
     setupRecords({ product: null })
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(404)
-    expect(resolveOmnibusBlockMock).not.toHaveBeenCalled()
+    expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
   })
 
   it('returns 404 when the price kind is not visible to the tenant', async () => {
@@ -298,11 +307,11 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     expect(response.status).toBe(200)
     const productWhere = findOneWithDecryptionMock.mock.calls.find(([, entity]) => entity === CatalogProduct)?.[2]
     expect(productWhere.organizationId).toEqual({ $in: [organizationId, otherOrganizationId] })
-    expect(resolveOmnibusBlockMock.mock.calls[0][1].organizationId).toBe(organizationId)
+    expect(resolveOmnibusBlocksMock.mock.calls[0][1][0].context.organizationId).toBe(organizationId)
   })
 
   it('returns 500 when resolution throws', async () => {
-    resolveOmnibusBlockMock.mockRejectedValue(new Error('boom'))
+    resolveOmnibusBlocksMock.mockRejectedValue(new Error('boom'))
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(500)
   })

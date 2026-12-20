@@ -159,3 +159,21 @@ describe('trace capture settings page', () => {
     })
   })
 })
+
+describe('trace capture settings page without tenant-wide authority', () => {
+  it('renders read-only with the tenant-wide notice when the server answers canWrite false', async () => {
+    jest.clearAllMocks()
+    apiCallMock.mockImplementation(async (url: string) =>
+      url.includes('/agents')
+        ? respond({ items: [{ id: 'claims.assess', label: 'Assess claims' }] })
+        : respond({ ...SETTINGS, canWrite: false }),
+    )
+    grant(['agent_orchestrator.*'])
+    renderWithProviders(<TraceCaptureSettingsPage />)
+    expect(await screen.findByTestId('tenant-wide-read-only-notice')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect((screen.getByLabelText('Retention (days)') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getByRole('switch', { name: 'Redact personal data' }).hasAttribute('disabled')).toBe(true)
+    expect(screen.queryByText(/You can see this policy but not change it/)).toBeNull()
+  })
+})

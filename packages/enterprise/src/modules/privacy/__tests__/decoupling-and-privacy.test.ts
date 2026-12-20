@@ -24,9 +24,15 @@ describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handl
         'privacy.requests.review',
         'privacy.requests.evidence.view',
         'privacy.requests.execute',
+        'privacy.retention.manage',
+        'privacy.retention.schedule',
         'portal.privacy_requests.submit',
       ]),
     )
+    const retentionFeature = features.find((f) => f.id === 'privacy.retention.manage')
+    expect(retentionFeature?.dependsOn).toBeUndefined()
+    const scheduleFeature = features.find((f) => f.id === 'privacy.retention.schedule')
+    expect(scheduleFeature?.dependsOn).toBeUndefined()
   })
 
   it('targets only canonical customer role slugs in setup.defaultCustomerRoleFeatures', () => {
@@ -47,7 +53,12 @@ describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handl
     expect(actionFields).toContain('target_subject')
     expect(privacy.dataClasses.map((d) => d.id)).toContain('privacy.requests')
     expect(Object.keys(privacy.exemptTables ?? {})).toEqual(
-      expect.arrayContaining(['privacy_request_actions', 'privacy_request_events']),
+      expect.arrayContaining([
+        'privacy_request_actions',
+        'privacy_request_events',
+        'privacy_governance_plans',
+        'privacy_governance_operations',
+      ]),
     )
   })
 
@@ -249,6 +260,7 @@ describe('privacy module contracts, encryption, ACL, setup, and privacy.ts handl
 
   it('denies privacy secret/token columns in Data Exit exports and gates privacy registration behind Enterprise flags', () => {
     expect(DENIED_COLUMNS.has('review_token_hash')).toBe(true)
+    expect(DENIED_COLUMNS.has('token_hash')).toBe(true)
     expect(DENIED_COLUMNS.has('intake_payload_hash')).toBe(true)
     expect(DENIED_COLUMNS.has('plan_reference')).toBe(true)
 

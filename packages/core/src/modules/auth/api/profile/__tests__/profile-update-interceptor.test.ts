@@ -13,7 +13,7 @@ const mockCommandBusExecute = jest.fn()
 const mockVerifyPassword = jest.fn()
 const mockFindUser = jest.fn()
 
-const mockEm = { find: jest.fn(), findOne: jest.fn() }
+const mockEm = { find: jest.fn(), findOne: jest.fn(async () => ({ id: USER_ID, email: 'ada@example.com', updatedAt: null })) }
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
@@ -93,7 +93,7 @@ describe('PUT /api/auth/profile command interceptor rejections', () => {
     const response = await PUT(updateRequest())
 
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({ ok: true, email: 'ada@example.com' })
+    await expect(response.json()).resolves.toEqual({ ok: true, email: 'ada@example.com', updatedAt: null })
     expect(mockVerifyPassword).toHaveBeenCalledWith(expect.objectContaining({ id: USER_ID }), 'current-password')
     expect(response.headers.getSetCookie()).toEqual([
       expect.stringMatching(/^auth_token=;.*Max-Age=0/),
@@ -109,7 +109,7 @@ describe('PUT /api/auth/profile command interceptor rejections', () => {
     const response = await PUT(updateRequest(' current-password ', { password: ' Changed2@Secure ' }))
 
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({ ok: true, email: 'previous@example.com' })
+    await expect(response.json()).resolves.toEqual({ ok: true, email: 'previous@example.com', updatedAt: null })
     expect(mockVerifyPassword).toHaveBeenCalledWith(expect.objectContaining({ id: USER_ID }), ' current-password ')
     expect(mockCommandBusExecute).toHaveBeenCalledWith(
       'auth.users.update',

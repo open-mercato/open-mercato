@@ -19,7 +19,8 @@ import {
   readHasExpectedCloseAtParam,
 } from '../../../lib/dealsListHref'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -37,6 +38,8 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { Briefcase, AlertTriangle, X } from 'lucide-react'
 import { isLostDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { useDealStatusVocabulary } from '../../../components/hooks/useDealStatusVocabulary'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import {
@@ -47,7 +50,10 @@ import {
 import { DealsKpiStrip } from '../../../components/DealsKpiStrip'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { format } from 'date-fns/format'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, todayInZone, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   DictionaryValue,
@@ -90,6 +96,7 @@ import { ReassignOwnerDialog } from './components/ReassignOwnerDialog'
 import type { BulkActionExecuteResult } from '@open-mercato/ui/backend/DataTable'
 import { requestBulkOwnerReassignment, buildReassignOwnerSuccess } from '../../../lib/reassignDealOwner'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../../../lib/duplicateDeal'
+import { formatCalendarDay } from '../../../lib/displayDate'
 
 const logger = createLogger('customers')
 
@@ -106,8 +113,9 @@ function makeDealsPresets(): FilterPreset[] {
       labelKey: 'customers.deals.presets.closingMonth',
       iconName: 'clock',
       build: ({ now }) => {
-        const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10)
-        const end = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().slice(0, 10)
+        const [year, month] = todayInZone(undefined, now).split('-').map(Number)
+        const start = format(new Date(year, month - 1, 1), 'yyyy-MM-dd')
+        const end = format(new Date(year, month, 0), 'yyyy-MM-dd')
         return makeRuleTree({ field: 'expected_close_at', operator: 'between', value: [start, end] })
       },
     },
@@ -119,8 +127,9 @@ function makeDealsPresets(): FilterPreset[] {
       id: 'won-quarter',
       labelKey: 'customers.deals.presets.wonQuarter',
       build: ({ now }) => {
-        const quarter = Math.floor(now.getMonth() / 3)
-        const start = new Date(now.getFullYear(), quarter * 3, 1).toISOString().slice(0, 10)
+        const [year, month] = todayInZone(undefined, now).split('-').map(Number)
+        const quarter = Math.floor((month - 1) / 3)
+        const start = format(new Date(year, quarter * 3, 1), 'yyyy-MM-dd')
         return makeMultiRuleTree([
           { field: 'status', operator: 'is', value: 'win' },
           { field: 'expected_close_at', operator: 'is_after', value: start },
@@ -162,11 +171,9 @@ type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages' | typeof DEAL_TYPE_ROUTE_KIND>
 
 const PAGE_SIZE = 20
-function formatDateValue(value: string | null | undefined, fallback: string): string {
+function formatDateValue(value: string | null | undefined, fallback: string, locale?: string): string {
   if (!value) return fallback
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return fallback
-  return date.toLocaleDateString()
+  return formatDisplayDate(value, locale) ?? fallback
 }
 
 const STATUS_BADGE_VARIANTS: ReadonlySet<StatusBadgeVariant> = new Set([
@@ -195,6 +202,8 @@ function formatGroupedAmount(amount: number | null | undefined): string | null {
 
 export default function CustomersDealsPage() {
   const t = useT()
+  const { payload: chrome } = useBackendChrome()
+  const canManageDeals = hasFeature(chrome?.grantedFeatures, 'customers.deals.manage')
   // Resolved through the component registry so downstream apps can hide a view
   // (or replace the whole switcher) without forking this page.
   const DealsViewTabsRow = useRegisteredComponent<ViewTabsRowProps>(
@@ -207,6 +216,7 @@ export default function CustomersDealsPage() {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary: dealStatusVocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
   const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs([E.customers.customer_deal], {
     keyExtras: [scopeVersion],
   })
@@ -849,15 +859,14 @@ export default function CustomersDealsPage() {
     return mapAssignableStaffToFilterOptions(items)
   }, [activeOrgId, staffEnabled])
 
-  const startOfToday = React.useMemo(() => {
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    return today
-  }, [])
+  const { timeZone: displayTimeZone } = useDateLocaleSettings()
+  const today = React.useMemo(() => todayInZone(displayTimeZone), [displayTimeZone])
   const isDealOverdue = React.useCallback(
-    (row: DealRow): boolean =>
-      !!row.expectedCloseAt && new Date(row.expectedCloseAt) < startOfToday && row.status === 'open',
-    [startOfToday],
+    (row: DealRow): boolean => {
+      const expectedCloseDay = toUtcDateInputValue(row.expectedCloseAt)
+      return !!expectedCloseDay && expectedCloseDay < today && row.status === 'open'
+    },
+    [today],
   )
 
   const columns = React.useMemo<ColumnDef<DealRow>[]>(() => {
@@ -1058,11 +1067,11 @@ export default function CustomersDealsPage() {
             subtitle = (
               <span className="text-xs text-status-error-text">{t('customers.deals.list.close.overdue')}</span>
             )
-          } else if (isWonDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isWonDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.won')}</span>
             )
-          } else if (isLostDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isLostDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.lost')}</span>
             )
@@ -1075,7 +1084,7 @@ export default function CustomersDealsPage() {
           return (
             <div className="flex flex-col">
               <span className="text-foreground">
-                {formatDateValue(expectedCloseAt, t('customers.deals.list.noValue'))}
+                {formatCalendarDay(expectedCloseAt, locale) ?? t('customers.deals.list.noValue')}
               </span>
               {subtitle}
             </div>
@@ -1187,7 +1196,7 @@ export default function CustomersDealsPage() {
         },
         cell: ({ row }) => (
           <span className="text-sm">
-            {formatDateValue(row.original.createdAt ?? null, t('customers.deals.list.noValue'))}
+            {formatDateValue(row.original.createdAt ?? null, t('customers.deals.list.noValue'), locale)}
           </span>
         ),
       },
@@ -1202,13 +1211,13 @@ export default function CustomersDealsPage() {
         },
         cell: ({ row }) => (
           <span className="text-sm">
-            {formatDateValue(row.original.updatedAt ?? null, t('customers.deals.list.noValue'))}
+            {formatDateValue(row.original.updatedAt ?? null, t('customers.deals.list.noValue'), locale)}
           </span>
         ),
       },
       ...customColumns,
     ]
-  }, [customFieldDefs, dealTypeFilterOptions, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
+  }, [customFieldDefs, dealTypeFilterOptions, dealStatusVocabulary, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t, vocabularyError, vocabularyLoading])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -1282,6 +1291,9 @@ export default function CustomersDealsPage() {
     <Page>
       <PageBody>
         <DealsViewTabsRow active="list" className="mb-4" />
+        {vocabularyError ? (
+          <ErrorMessage label={t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')} />
+        ) : null}
         <DealsKpiStrip
           ownerNames={ownerNames}
           stageDictionary={dictionaryMaps['pipeline-stages'] ?? {}}
@@ -1297,13 +1309,13 @@ export default function CustomersDealsPage() {
           actionsColumnAlign="center"
           title={t('customers.deals.list.title')}
           titleHeadingLevel={1}
-          actions={(
+          actions={canManageDeals ? (
             <Button asChild>
               <Link href="/backend/customers/deals/create">
                 {t('customers.deals.list.actions.new', 'New deal')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -1500,7 +1512,7 @@ export default function CustomersDealsPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.deals.entityPlural', 'deals')}
-              createHref="/backend/customers/deals/create"
+              createHref={canManageDeals ? '/backend/customers/deals/create' : undefined}
               createLabel={t('customers.deals.list.actions.new', 'New deal')}
             />
           )}

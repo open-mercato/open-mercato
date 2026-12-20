@@ -8,6 +8,7 @@ import {
   LOCAL_TRIGGER_PROVIDER_ID,
   schedulerTriggerProvider,
 } from '../index'
+import packageJson from '../../package.json' with { type: 'json' }
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -19,6 +20,8 @@ describe('@open-mercato/scheduler-provider-local conformance', () => {
     const provider = createLocalSchedulerTriggerProvider({ pollIntervalMs: 500 })
     assertSchedulerTriggerProviderContract(provider)
     expect(provider.id).toBe(LOCAL_TRIGGER_PROVIDER_ID)
+    expect(schedulerTriggerProvider.packageVersion).toBe(packageJson.version)
+    expect(provider.packageVersion).toBe(packageJson.version)
     expect(provider.capabilities.activeClock).toBe(true)
     expect(provider.capabilities.requiredExecutionBaseline).toBe('local')
     await provider.reconcile({ kind: 'remove', scheduleId: 'sched-1' })

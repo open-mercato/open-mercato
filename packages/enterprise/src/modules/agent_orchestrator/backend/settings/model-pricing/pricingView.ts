@@ -24,6 +24,7 @@ export type ProviderStatusView = { provider: string; modelCount: number; error: 
 
 export type CatalogResponse = {
   items?: CatalogItemView[]
+  canWriteOverrides?: boolean
   total?: number
   page?: number
   pageSize?: number
@@ -34,7 +35,12 @@ export type CatalogResponse = {
   builtinSnapshotDate?: string
 }
 
-export type PriceVersionView = PriceSchedule & { notes: string | null; retiredAt: string | null; tenantScoped: boolean }
+export type PriceVersionView = PriceSchedule & {
+  notes: string | null
+  retiredAt: string | null
+  tenantScoped: boolean
+  updatedAt?: string | null
+}
 
 export const SOURCE_TAG_VARIANT: Record<string, 'brand' | 'info' | 'neutral' | 'success' | 'warning'> = {
   override: 'brand',

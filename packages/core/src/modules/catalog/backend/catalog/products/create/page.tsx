@@ -61,7 +61,6 @@ import {
   type VariantDraft,
   type ProductFormValues,
   type ProductUnitConversionDraft,
-  type ProductUnitPriceReferenceUnit,
   type ProductUnitRoundingMode,
   buildLocaleAwareProductFormSchema,
   createInitialProductFormValues,
@@ -90,10 +89,12 @@ import {
 } from "@open-mercato/core/modules/attachments/lib/imageUrls";
 import { ProductUomSection } from "@open-mercato/core/modules/catalog/components/products/ProductUomSection";
 import { ProductComplianceSection } from "@open-mercato/core/modules/catalog/components/products/ProductComplianceSection";
-import { canonicalizeUnitCode } from "@open-mercato/core/modules/catalog/lib/unitCodes";
+import {
+  canonicalizeUnitCode,
+  isValidReferenceUnitCode,
+} from "@open-mercato/core/modules/catalog/lib/unitCodes";
 import { validateCatalogPriceAmountInput } from "@open-mercato/core/modules/catalog/lib/priceValidation";
 import {
-  UNIT_PRICE_REFERENCE_UNITS,
   toTrimmedOrNull,
   parseNumericInput,
   toPositiveNumberOrNull,
@@ -571,9 +572,7 @@ export default function CreateCatalogProductPage() {
             if (unitPriceEnabled) {
               if (
                 !unitPriceReferenceUnit ||
-                !UNIT_PRICE_REFERENCE_UNITS.has(
-                  unitPriceReferenceUnit as ProductUnitPriceReferenceUnit,
-                )
+                !isValidReferenceUnitCode(unitPriceReferenceUnit)
               ) {
                 const message = t(
                   "catalog.products.unitPrice.errors.referenceUnit",
@@ -1375,7 +1374,7 @@ function ProductBuilder({
 
   return (
     <div className="space-y-6">
-      <nav className="flex flex-wrap gap-x-6 gap-y-2 border-b pb-2 text-sm font-medium">
+      <nav className="flex flex-wrap gap-x-6 gap-y-2 border-b pb-2 text-sm font-medium scroll-mt-20 scroll-mb-6">
         {steps.map((step, index) => (
           <Button
             key={step}
@@ -1383,7 +1382,7 @@ function ProductBuilder({
             variant="ghost"
             size="sm"
             className={cn(
-              "relative h-auto rounded-none px-0 py-1 pb-2 font-medium",
+              "relative h-auto rounded-none px-0 py-1 pb-2 font-medium scroll-mt-20 scroll-mb-6",
               currentStep === index
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -1649,7 +1648,7 @@ function ProductBuilder({
               onValueChange={(next) => markDefaultVariant(next)}
             >
             <div className="relative w-full overflow-x-auto">
-              <table className="w-full min-w-[900px] table-fixed border-collapse text-sm">
+              <table className="w-full min-w-5xl table-auto border-collapse text-sm">
                 <thead className="bg-muted/50">
                   <tr>
                     <th className="px-3 py-2 text-left">
@@ -1671,7 +1670,7 @@ function ProductBuilder({
                       )}
                     </th>
                     {priceKinds.map((kind) => (
-                      <th key={kind.id} className="px-3 py-2 text-left">
+                      <th key={kind.id} className="min-w-48 px-3 py-2 text-left">
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center gap-1">
                             <span>
@@ -1823,7 +1822,7 @@ function ProductBuilder({
                       {priceKinds.map((kind) => (
                         <td key={kind.id} className="px-3 py-2">
                           <div className="flex items-center gap-2">
-                            <span className="text-xs text-muted-foreground">
+                            <span className="shrink-0 text-xs text-muted-foreground">
                               {kind.currencyCode ?? "—"}
                             </span>
                             <VariantPriceInput

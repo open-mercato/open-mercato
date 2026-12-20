@@ -1,7 +1,11 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Message } from '../data/entities'
 import { attachmentIdsPayloadSchema, unlinkAttachmentPayloadSchema } from '../data/validators'
 import {
@@ -11,7 +15,7 @@ import {
 } from '../lib/attachments'
 import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
-import { assertOrganizationAccess, getAttachmentIdsForMessage, type MessageScopeInput } from './shared'
+import { getAttachmentIdsForMessage, type MessageScopeInput } from './shared'
 
 const attachmentMutationScopeSchema = z.object({
   messageId: z.string().uuid(),
@@ -33,16 +37,31 @@ type AttachmentState = { attachmentIds: string[] }
 type LinkDraftAttachmentsInput = z.infer<typeof linkDraftAttachmentsSchema>
 type UnlinkDraftAttachmentsInput = z.infer<typeof unlinkDraftAttachmentsSchema>
 
-async function requireEditableDraftMessage(em: EntityManager, scope: MessageScopeInput, messageId: string) {
-  const message = await em.findOne(Message, {
-    id: messageId,
-    tenantId: scope.tenantId,
-    deletedAt: null,
-  })
-  if (!message) throw new Error('Message not found')
-  assertOrganizationAccess(scope, message)
-  if (message.senderUserId !== scope.userId) throw new Error('Access denied')
-  if (!message.isDraft) throw new Error('Attachments can only be modified on drafts')
+async function requireEditableDraftMessage(
+  em: EntityManager,
+  { tenantId, organizationId, userId }: MessageScopeInput,
+  messageId: string,
+  lock = false,
+) {
+  const message = await findOneWithDecryption(
+    em,
+    Message,
+    { id: messageId, tenantId, organizationId, deletedAt: null },
+    lock ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined,
+    { tenantId, organizationId },
+  )
+  if (!message) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: t('api.errors.notFound', 'Not found') })
+  }
+  if (message.senderUserId !== userId) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: t('messages.errors.accessDenied', 'Access denied') })
+  }
+  if (!message.isDraft) {
+    const { t } = await resolveTranslations()
+    throw new CrudHttpError(409, { error: t('messages.errors.attachmentsDraftOnly', 'Attachments can only be modified on drafts') })
+  }
   return message
 }
 
@@ -64,15 +83,17 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   async execute(rawInput, ctx) {
     const input = linkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await requireEditableDraftMessage(em, input, input.messageId)
-    await linkAttachmentsToMessage(
-      em,
-      input.messageId,
-      input.attachmentIds,
-      input.organizationId,
-      input.tenantId,
-      resolveAttachmentLinkAccess(ctx),
-    )
+    await em.transactional(async (tx) => {
+      await requireEditableDraftMessage(tx, input, input.messageId, true)
+      await linkAttachmentsToMessage(
+        tx,
+        input.messageId,
+        input.attachmentIds,
+        input.organizationId,
+        input.tenantId,
+        resolveAttachmentLinkAccess(ctx),
+      )
+    })
     return { ok: true }
   },
   async captureAfter(rawInput, _result, ctx) {
@@ -122,6 +143,8 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     if (before.attachmentIds.length > 0) {
       const attachments = await em.find(Attachment, {
         id: { $in: before.attachmentIds },
+        entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+        recordId: messageId,
         tenantId,
         organizationId,
       })
@@ -153,12 +176,14 @@ const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   async execute(rawInput, ctx) {
     const input = unlinkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await requireEditableDraftMessage(em, input, input.messageId)
-    const deleted = await deleteMessageAttachmentRows(em, {
-      messageId: input.messageId,
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-      includeIds: input.attachmentIds,
+    const deleted = await em.transactional(async (tx) => {
+      await requireEditableDraftMessage(tx, input, input.messageId, true)
+      return deleteMessageAttachmentRows(tx, {
+        messageId: input.messageId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        includeIds: input.attachmentIds,
+      })
     })
     await enqueueMessageAttachmentSectionCleanup(deleted)
     return { ok: true }
@@ -210,6 +235,8 @@ const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     if (before.attachmentIds.length > 0) {
       const attachments = await em.find(Attachment, {
         id: { $in: before.attachmentIds },
+        entityId: MESSAGE_ATTACHMENT_ENTITY_ID,
+        recordId: messageId,
         tenantId,
         organizationId,
       })

@@ -6,7 +6,7 @@ import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataExitRun } from '../../data/entities'
-import { dataExitCreateRunSchema, dataExitListRunsQuerySchema } from '../../data/validators'
+import { dataExitCreateRunSchema, dataExitListRunsQuerySchema, resolveScopeRunMode } from '../../data/validators'
 import { buildRunListFilter } from '../../lib/access'
 import {
   apiError,
@@ -24,6 +24,7 @@ import { createRunRecord } from '../../lib/runStore'
 import { serializeRun } from '../../lib/serialize'
 import { recordSubjectDsrAction } from '../../lib/subjectAudit'
 import { maskEmail, maskGeneric } from '../../lib/subjectMasking'
+import { assertKnownSubjectKinds, buildSubjectPrivacyRegistry } from '../../lib/subjectRegistry'
 import { runDispatchSweep } from '../../lib/sweepService'
 import { DataExitError } from '../../lib/tableJsonExporter'
 import { hasDataExitScheduler } from '../../setup'
@@ -131,10 +132,22 @@ export async function POST(req: Request) {
   const parsed = dataExitCreateRunSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
   const isSubjectRun = parsed.data.kind === 'subject'
+  const initialProfile = isSubjectRun ? 'standard' : (parsed.data.profile ?? 'standard')
+  const initialMode = resolveScopeRunMode({ kind: parsed.data.kind, profile: initialProfile, mode: parsed.data.mode })
   const authorized = isSubjectRun
     ? await authorizeSubjectScope(ctx, parsed.data)
-    : await authorizeScope(ctx, parsed.data)
+    : await authorizeScope(ctx, { ...parsed.data, profile: initialProfile, mode: initialMode })
   if (!authorized.ok) return authorized.response
+  if (isSubjectRun) {
+    try {
+      assertKnownSubjectKinds(buildSubjectPrivacyRegistry(), parsed.data.subjects)
+    } catch (error) {
+      if (error instanceof DataExitError && error.code === 'unknown_subject_kind') {
+        return apiError('unknown_subject_kind', 422)
+      }
+      throw error
+    }
+  }
   const archivePassword = parsed.data.archivePassword ?? null
   const archiveEncrypted = Boolean(archivePassword)
   const { archivePassword: _omittedArchivePassword, ...parsedWithoutPassword } = parsed.data
@@ -150,7 +163,13 @@ export async function POST(req: Request) {
         subjectCount: parsed.data.subjects?.length ?? 0,
         identifierKinds: Array.from(new Set((parsed.data.identifiers ?? []).map((entry) => entry.kind))),
       }
-    : ({ ...parsedWithoutPassword, archiveEncrypted, ...authorized.scope } as Record<string, unknown>)
+    : ({
+        ...parsedWithoutPassword,
+        profile: initialProfile,
+        mode: initialMode,
+        archiveEncrypted,
+        ...authorized.scope,
+      } as Record<string, unknown>)
   const guarded = await runDataExitGuards(ctx, req, {
     resourceId: 'new',
     operation: 'create',
@@ -170,10 +189,12 @@ export async function POST(req: Request) {
   })
   if (!guardedInput.success) return apiError('validation_failed', 400, { fieldErrors: guardedInput.error.flatten().fieldErrors })
   const input = guardedInput.data
+  const effectiveProfile = isSubjectRun ? 'standard' : (input.profile ?? 'standard')
+  const effectiveMode = resolveScopeRunMode({ kind: input.kind, profile: effectiveProfile, mode: input.mode })
   if (
     !isSubjectRun &&
-    input.mode === 'plain' &&
-    parsed.data.mode !== 'plain' &&
+    (effectiveMode === 'plain' || effectiveProfile === 'gdpr_return') &&
+    !(initialMode === 'plain' || initialProfile === 'gdpr_return') &&
     !(await hasScopeFeatures(ctx, authorized.scope, ['data_exit.export_plain']))
   ) {
     return apiError('plain_forbidden', 403)
@@ -184,6 +205,7 @@ export async function POST(req: Request) {
       tenantId: authorized.scope.tenantId,
       organizationId: authorized.scope.organizationId,
       kind: isSubjectRun ? 'subject' : 'scope',
+      profile: effectiveProfile,
       subjectRequest: isSubjectRun
         ? {
             subjects: (input.subjects ?? []).map((entry) => {
@@ -198,7 +220,7 @@ export async function POST(req: Request) {
             ...(input.identifiers && input.identifiers.length > 0 ? { identifiers: input.identifiers } : {}),
           }
         : null,
-      mode: isSubjectRun ? 'plain' : input.mode,
+      mode: effectiveMode,
       includeFiles: input.includeFiles,
       archivePassword,
       partSizeBytes: input.partSizeBytes,

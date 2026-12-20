@@ -65,9 +65,9 @@ describe('data exit secrets guard', () => {
   })
 
   it('omits denied columns and keeps the rest', () => {
-    expect(partitionColumns(['id', 'password_hash', 'email', 'email_hash', 'ip_hash'], new Set(['email_lookup']))).toEqual({
+    expect(partitionColumns(['id', 'password_hash', 'email', 'email_hash', 'ip_hash', 'value_hash'], new Set(['email_lookup']))).toEqual({
       exported: ['id', 'email'],
-      omitted: ['password_hash', 'email_hash', 'ip_hash'],
+      omitted: ['password_hash', 'email_hash', 'ip_hash', 'value_hash'],
     })
     expect(partitionColumns(['email_lookup'], new Set(['email_lookup'])).omitted).toEqual(['email_lookup'])
     expect(partitionColumns(['id', 'oauth_refresh_token', 'smtp_password', 'api_secret', 'input_tokens'])).toEqual({
@@ -80,6 +80,11 @@ describe('data exit secrets guard', () => {
     for (const table of ['api_keys', 'integration_credentials', 'sessions', 'user_mfa_methods', 'scim_tokens']) {
       expect(isTableDenied(table)).toBe(true)
     }
+  })
+
+  it('excludes translation reindex replay state while keeping translations exportable', () => {
+    expect(isTableDenied('entity_translation_reindex_outbox')).toBe(true)
+    expect(isTableDenied('entity_translations')).toBe(false)
   })
 
   it('excludes global account notice throttling data from tenant exports', () => {

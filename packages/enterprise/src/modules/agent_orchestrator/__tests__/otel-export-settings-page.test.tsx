@@ -337,3 +337,16 @@ describe('OTel export settings page', () => {
     expect(screen.queryByText(/did not accept the test span/)).toBeNull()
   })
 })
+
+describe('OTel export settings page without tenant-wide authority', () => {
+  it('renders read-only with the tenant-wide notice but keeps the test span', async () => {
+    jest.clearAllMocks()
+    mockApi({ result: { ok: true, httpStatus: 200, latencyMs: 42, errorCode: null } }, { ...SETTINGS, canWrite: false })
+    grant(['agent_orchestrator.*'])
+    renderWithProviders(<OtelExportSettingsPage />)
+    expect(await screen.findByTestId('tenant-wide-read-only-notice')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send test span' })).toBeTruthy()
+    expect(screen.queryByText(/You can see these settings but not change them/)).toBeNull()
+  })
+})

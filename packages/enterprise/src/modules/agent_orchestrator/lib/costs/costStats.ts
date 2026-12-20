@@ -124,10 +124,12 @@ async function queryCostRows(
           count(distinct ar.workflow_instance_id)::int as cases
      from agent_runs ar
      left join process_instances pi
-       on pi.workflow_instance_id = ar.workflow_instance_id and pi.tenant_id = ar.tenant_id and pi.deleted_at is null
+       on pi.workflow_instance_id = ar.workflow_instance_id and pi.tenant_id = ar.tenant_id
+      and pi.organization_id = ar.organization_id and pi.deleted_at is null
      left join lateral (
        select count(*) as proposals from agent_proposals ap
-        where ap.run_id = ar.id and ap.tenant_id = ar.tenant_id and ap.deleted_at is null
+        where ap.run_id = ar.id and ap.tenant_id = ar.tenant_id
+          and ap.organization_id = ar.organization_id and ap.deleted_at is null
      ) prop on true
     where ${where}
     ${groupExpression ? `group by ${groupExpression} order by total_micros desc, runs desc limit 500` : ''}`

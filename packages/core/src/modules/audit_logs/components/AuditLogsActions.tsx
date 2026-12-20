@@ -1,17 +1,18 @@
 'use client'
 
-import { formatResource } from '../lib/display-helpers'
+import { formatActionLabel, formatResource } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { DataTable, type PaginationProps } from '@open-mercato/ui/backend/DataTable'
+import { DataTable, type DataTableExportConfig, type PaginationProps } from '@open-mercato/ui/backend/DataTable'
 import type { RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { auditRecordName, auditChangeSummary, auditExecutionState } from '../lib/rowPresentation'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ActionLogDetailsDialog } from './ActionLogDetailsDialog'
 import { Undo2, RotateCcw } from 'lucide-react'
 import { markRedoConsumed, markUndoSuccess } from '@open-mercato/ui/backend/operations/store'
@@ -71,6 +72,7 @@ export function AuditLogsActions({
   onUndoError,
   onRedoError,
   pagination,
+  exporter,
 }: {
   items: ActionLogItem[] | undefined
   onRefresh: () => Promise<void>
@@ -80,8 +82,10 @@ export function AuditLogsActions({
   onUndoError?: (reason?: string) => void
   onRedoError?: (reason?: string) => void
   pagination?: PaginationProps
+  exporter?: DataTableExportConfig
 }) {
   const t = useT()
+  const locale = useLocale()
   const permissions = useAuditPermissions(true)
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
@@ -90,8 +94,8 @@ export function AuditLogsActions({
   const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && !item.strippedAt && item.executionState === 'done'), [actionItems])
   const noneLabel = t('audit_logs.common.none')
   const describeAction = React.useCallback((item: ActionLogItem) => ({
-    action: t(item.actionLabel || item.commandId),
-    record: auditRecordName(item) || formatResource(item, noneLabel),
+    action: formatActionLabel(item, t),
+    record: auditRecordName(item) || formatResource(item, noneLabel, t),
   }), [t, noneLabel])
   const latestPerResource = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -177,7 +181,7 @@ export function AuditLogsActions({
         const summary = auditChangeSummary(item, t)
         return (
           <div className="max-w-72">
-            <div>{item.actionLabel || item.commandId}</div>
+            <div>{formatActionLabel(item, t)}</div>
             <div className="truncate text-xs text-muted-foreground" title={summary}>{summary}</div>
           </div>
         )
@@ -219,14 +223,14 @@ export function AuditLogsActions({
     {
       accessorKey: 'createdAt',
       header: t('audit_logs.actions.columns.when'),
-      cell: (info) => formatDate(info.getValue() as string),
+      cell: (info) => formatDate(info.getValue() as string, locale),
     },
     {
       accessorKey: 'executionState',
       header: t('audit_logs.actions.columns.status'),
       cell: (info) => auditExecutionState(info.row.original.executionState, t),
     },
-  ], [t, noneLabel])
+  ], [t, locale, noneLabel])
 
   const rowActions = React.useCallback((item: ActionLogItem) => {
     if (item.strippedAt) {
@@ -322,6 +326,7 @@ export function AuditLogsActions({
         isLoading={Boolean(isLoading) || Boolean(undoingToken) || Boolean(redoingId)}
         onRowClick={(item) => setSelected(item)}
         pagination={pagination}
+        exporter={exporter}
       />
       {selected ? (
         <ActionLogDetailsDialog
@@ -340,11 +345,6 @@ function buildResourceKey(item: { resourceKind?: string | null; resourceId?: str
   return `${kind}::${id}`
 }
 
-function formatDate(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(date)
+function formatDate(value: string, locale?: string) {
+  return formatDisplayDateTime(value, locale) ?? value
 }

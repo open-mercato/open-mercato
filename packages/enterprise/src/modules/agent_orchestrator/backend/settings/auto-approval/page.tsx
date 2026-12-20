@@ -37,6 +37,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { TenantWideReadOnlyNotice, readCanWrite } from '../../../components/TenantWideReadOnlyNotice'
 
 const SETTINGS_URL = '/api/agent_orchestrator/auto-approval/settings'
 const CONTEXT_ID = 'agent_orchestrator.auto_approval.settings'
@@ -113,6 +114,7 @@ export default function AutoApprovalSettingsPage() {
   const [baseline, setBaseline] = React.useState<Policy | null>(null)
   const [source, setSource] = React.useState<'tenant' | 'default'>('default')
   const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
+  const [canWrite, setCanWrite] = React.useState<boolean | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [isSaving, setIsSaving] = React.useState(false)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -121,7 +123,9 @@ export default function AutoApprovalSettingsPage() {
   })
 
   const { payload: chromePayload } = useBackendChrome()
-  const canManage = hasFeature(chromePayload?.grantedFeatures, 'agent_orchestrator.agents.manage')
+  const hasManageFeature = hasFeature(chromePayload?.grantedFeatures, 'agent_orchestrator.agents.manage')
+  const lacksTenantWideAuthority = hasManageFeature && canWrite === false
+  const canManage = hasManageFeature && !lacksTenantWideAuthority
 
   const applyResponse = React.useCallback((value: unknown): boolean => {
     if (!isPolicyResponse(value)) return false
@@ -129,6 +133,7 @@ export default function AutoApprovalSettingsPage() {
     setBaseline(value.policy)
     setSource(value.source)
     setUpdatedAt(typeof value.updatedAt === 'string' ? value.updatedAt : null)
+    setCanWrite(readCanWrite(value))
     return true
   }, [])
 
@@ -240,6 +245,7 @@ export default function AutoApprovalSettingsPage() {
       />
 
       <PageBody>
+        {lacksTenantWideAuthority ? <TenantWideReadOnlyNotice className="mb-4" /> : null}
         <Card>
           <CardHeader>
             <CardTitle>{t('agent_orchestrator.settings.autoApproval.policy', 'Policy')}</CardTitle>
@@ -305,7 +311,7 @@ export default function AutoApprovalSettingsPage() {
                   {t('agent_orchestrator.settings.autoApproval.save', 'Save')}
                 </Button>
               </div>
-            ) : (
+            ) : lacksTenantWideAuthority ? null : (
               <p className="text-xs text-muted-foreground">
                 {t(
                   'agent_orchestrator.settings.autoApproval.readOnly',

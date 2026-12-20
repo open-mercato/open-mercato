@@ -83,7 +83,7 @@ function useSystemKey(available: boolean) {
   mockEncryptionService = new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })
 }
 
-function startRequest(email: string) {
+function startRequest(email: string, extra?: { marketingConsent: boolean; marketingLabelText?: string }) {
   return new Request('https://app.example.com/api/onboarding/onboarding', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -95,6 +95,7 @@ function startRequest(email: string) {
       password: 'Valid-Password-123!',
       confirmPassword: 'Valid-Password-123!',
       termsAccepted: true,
+      ...extra,
     }),
   })
 }
@@ -161,6 +162,34 @@ describe('POST /api/onboarding/onboarding — no system encryption key (D38, D45
     expect(mockReportError).toHaveBeenCalledWith(
       expect.objectContaining({ status: 503 }),
       expect.objectContaining({ module: 'onboarding', code: 'onboarding.start_encryption_unavailable' }),
+    )
+  })
+
+  test('rejects mismatched marketing wording before checking account state', async () => {
+    const response = await POST(startRequest('new@example.com', {
+      marketingConsent: true,
+      marketingLabelText: 'A different consent label',
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      fieldErrors: { marketingConsent: expect.any(String) },
+    })
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockCreateOrUpdateRequest).not.toHaveBeenCalled()
+  })
+
+  test('an omitted marketing label uses server-rendered evidence', async () => {
+    useSystemKey(true)
+
+    const response = await POST(startRequest('new@example.com', { marketingConsent: true }))
+
+    expect(response.status).toBe(200)
+    expect(mockCreateOrUpdateRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ marketingConsent: true, locale: 'en' }),
+      expect.objectContaining({
+        renderedMarketingLabel: expect.stringContaining('direct marketing from the operator of this service'),
+      }),
     )
   })
 

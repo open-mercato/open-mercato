@@ -43,6 +43,11 @@ function createFakeEm(seed: Array<[unknown, Row[]]> = []) {
   const matches = (row: Row, where: Row) => Object.entries(where).every(([key, value]) => matchValue(row[key], value))
   const em = {
     fork: () => em,
+    async nativeUpdate(entity: unknown, where: Row, data: Row) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
     async begin() {},
     async commit() {
       await em.flush()

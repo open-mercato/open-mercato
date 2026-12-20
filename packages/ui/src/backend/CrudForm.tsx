@@ -94,7 +94,7 @@ import {
   resolveFieldIssueTranslation,
   type CrudServerFieldIssues,
 } from './utils/serverErrors'
-import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { getCurrentOrganizationScopeVersion, registerOrganizationSwitchGuard } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { withApiResponseObserver, withScopedApiRequestHeaders } from './utils/apiCall'
 import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
@@ -107,6 +107,7 @@ import { createErrorRevealAttempt, useRevealError } from './utils/useRevealError
 import type { CustomFieldDefLike } from '@open-mercato/shared/modules/entities/validation'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../primitives/dialog'
 import { FieldDefinitionsManager, type FieldDefinitionsManagerHandle } from './custom-fields/FieldDefinitionsManager'
+import { registerPopStateGuard } from './unsavedNavigationGuard'
 import { useConfirmDialog } from './confirm-dialog'
 import { useInjectionSpotEvents, InjectionSpot, useInjectionWidgets } from './injection/InjectionSpot'
 import { dispatchBackendMutationError } from './injection/mutationEvents'
@@ -240,6 +241,28 @@ function resolveInternalNavigationTarget(target: string | URL | null | undefined
   }
 }
 
+type NavigationApiLike = EventTarget & { currentEntry?: { index?: number } | null }
+
+function readNavigationApi(): NavigationApiLike | null {
+  if (typeof window === 'undefined') return null
+  const candidate = (window as Window & { navigation?: unknown }).navigation
+  if (!candidate || typeof (candidate as EventTarget).addEventListener !== 'function') return null
+  return candidate as NavigationApiLike
+}
+
+function readTraverseDelta(event: Event, navigationApi: NavigationApiLike | null): number | null {
+  const { navigationType, destination } = event as Event & {
+    navigationType?: string
+    destination?: { index?: number; sameDocument?: boolean }
+  }
+  if (navigationType !== 'traverse' || !destination || destination.sameDocument === false) return null
+  const sourceIndex = navigationApi?.currentEntry?.index
+  const destinationIndex = destination.index
+  if (typeof sourceIndex !== 'number' || typeof destinationIndex !== 'number') return null
+  if (sourceIndex < 0 || destinationIndex < 0) return null
+  return destinationIndex - sourceIndex
+}
+
 function buildResolvedEntityIdsKey(entityId?: string, entityIds?: string[]): string {
   const dedup = new Set<string>()
   const list: string[] = []
@@ -338,6 +361,7 @@ export type CrudBuiltinField = CrudFieldBase & {
   displayFormat?: string
   closeOnSelect?: boolean
   locale?: Locale
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
 }
 
 export type CrudCustomFieldRenderProps = {
@@ -603,6 +627,8 @@ export type CrudFormGroup = {
   component?: (ctx: CrudFormGroupComponentProps) => React.ReactNode
   // When kind === 'customFields', the group renders form-editable custom fields
   kind?: 'customFields'
+  // Keys omitted from the legacy custom-fields group; a section policy's ownership decides instead
+  hiddenCustomFieldKeys?: readonly string[]
   // When true, render component output inline without wrapping group chrome
   bare?: boolean
 }
@@ -1062,7 +1088,14 @@ function CrudFormImpl<
     surface: acceptedSectionPolicy.surface, descriptors: acceptedSectionPolicy.descriptors,
     definitions: loadedCfDefinitions, entityIds: resolvedEntityIds, definitionSets: sectionCustomFieldDefinitionSets,
   }), [acceptedSectionPolicy, loadedCfDefinitions, resolvedEntityIds, sectionCustomFieldDefinitionSets])
-  const cfDefinitions = sectionCustomFields?.definitions ?? loadedCfDefinitions
+  const filterFormDefinitions = React.useCallback((definitions: CustomFieldDefDto[]) => {
+    const hidden = groups?.flatMap((group) => group.kind === 'customFields' ? group.hiddenCustomFieldKeys ?? [] : [])
+    return hidden?.length ? definitions.filter((definition) => !hidden.includes(definition.key)) : definitions
+  }, [groups])
+  const cfDefinitions = React.useMemo(
+    () => sectionCustomFields?.definitions ?? filterFormDefinitions(loadedCfDefinitions),
+    [sectionCustomFields, filterFormDefinitions, loadedCfDefinitions],
+  )
   const sectionDefinitionsKey = sectionCustomFields?.needsDefinitions && resolvedEntityIds.length
     ? JSON.stringify([resolvedEntityIdsKey, customFieldDefsVersion, customEntity]) : undefined
   const sectionDefinitionsPending = Boolean(sectionDefinitionsKey && sectionDefinitionsSettled?.key !== sectionDefinitionsKey)
@@ -1223,6 +1256,7 @@ function CrudFormImpl<
     setHasUnsavedChangesState(next)
   }, [])
   const popStateRollbackRef = React.useRef(false)
+  const historyLeaveConfirmedRef = React.useRef(false)
   const shouldBypassUnsavedChangesGuardRef = React.useRef(shouldBypassUnsavedChangesGuard)
   React.useEffect(() => {
     shouldBypassUnsavedChangesGuardRef.current = shouldBypassUnsavedChangesGuard
@@ -1321,6 +1355,19 @@ function CrudFormImpl<
   }, [allowNextNavigation, confirm, t])
 
   React.useEffect(() => {
+    return registerOrganizationSwitchGuard(async () => {
+      if (!isDirtyRef.current || submitNavigationBypassRef.current) return true
+      return confirm({
+        title: t('ui.forms.unsavedChangesTitle', 'Discard unsaved changes?'),
+        description: t('ui.forms.organizationSwitch.unsavedChangesDescription', 'Your edits will be lost if you switch the organization now.'),
+        confirmText: t('ui.forms.organizationSwitch.discardAndSwitch', 'Discard and switch'),
+        cancelText: t('ui.forms.unsavedChangesKeep', 'Keep editing'),
+        variant: 'destructive',
+      })
+    }, { priority: 10 })
+  }, [confirm, t])
+
+  React.useEffect(() => {
     // Navigation protection runs when the form is tracking dirty state.
     // Embedded hosts must opt in via `trackDirtyWhenEmbedded` so parent pages that manage
     // their own protection (or have none by design) keep their pre-existing behavior.
@@ -1398,31 +1445,56 @@ function CrudFormImpl<
         return undefined
       }) as History['pushState']
 
-    const popStateHandler = () => {
+    historyLeaveConfirmedRef.current = false
+    popStateRollbackRef.current = false
+
+    // The Navigation API reports the real traversal distance before `popstate`
+    // fires, so Forward and multi-entry jumps can be reversed and replayed
+    // exactly. Without it, assume a single Back step.
+    const navigationApi = readNavigationApi()
+    let pendingTraverseDelta: number | null = null
+    const navigateHandler = (event: Event) => {
+      pendingTraverseDelta = readTraverseDelta(event, navigationApi)
+    }
+    navigationApi?.addEventListener('navigate', navigateHandler)
+
+    // Registered through the shared early-installed popstate dispatcher so it runs
+    // ahead of Next.js AppRouter's `popstate` listener in real Chromium (where
+    // AT_TARGET listeners on `window` execute in registration order).
+    const popStateHandler = (_event: PopStateEvent): boolean => {
+      const traverseDelta = pendingTraverseDelta ?? -1
+      pendingTraverseDelta = null
       if (popStateRollbackRef.current) {
         popStateRollbackRef.current = false
-        return
+        return true
       }
-      if (!isDirtyRef.current || navigationPromptBypassRef.current || submitNavigationBypassRef.current) return
+      if (historyLeaveConfirmedRef.current) {
+        historyLeaveConfirmedRef.current = false
+        return false
+      }
+      if (!isDirtyRef.current || navigationPromptBypassRef.current || submitNavigationBypassRef.current) return false
+      if (traverseDelta === 0) return false
       popStateRollbackRef.current = true
-      window.history.go(1)
-      if (navigationConfirmPendingRef.current) return
+      window.history.go(-traverseDelta)
+      if (navigationConfirmPendingRef.current) return true
       void confirmUnsavedChanges().then((confirmed) => {
         if (!confirmed) return
         clearDirtyState()
-        allowNextNavigation()
-        window.history.back()
+        historyLeaveConfirmedRef.current = true
+        window.history.go(traverseDelta)
       })
+      return true
     }
 
     window.history.pushState = createHistoryInterceptor(originalPushState)
     window.history.replaceState = createHistoryInterceptor(originalReplaceState)
-    window.addEventListener('popstate', popStateHandler)
+    const unregisterPopStateGuard = registerPopStateGuard(popStateHandler)
 
     return () => {
       window.removeEventListener('beforeunload', beforeUnloadHandler)
       document.removeEventListener('click', clickHandler, true)
-      window.removeEventListener('popstate', popStateHandler)
+      unregisterPopStateGuard()
+      navigationApi?.removeEventListener('navigate', navigateHandler)
       window.history.pushState = originalPushState
       window.history.replaceState = originalReplaceState
     }
@@ -3608,9 +3680,9 @@ function CrudFormImpl<
     if (resolvedEntityIds.length) {
       try {
         const needsCreateDefaults = !acceptedSectionPolicy && !isLoading && !initialValuesHasId && !cfDefaultsAppliedRef.current
-        submitDefinitions = acceptedSectionPolicy || cfDefinitions.length
+        submitDefinitions = acceptedSectionPolicy || loadedCfDefinitions.length
           ? cfDefinitions
-          : await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds))
+          : filterFormDefinitions(await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds)))
         const { validateValuesAgainstDefs } = await import('@open-mercato/shared/modules/entities/validation')
         const currentValues = valuesRef.current
         const initialized = needsCreateDefaults
@@ -4665,7 +4737,10 @@ function CrudFormImpl<
           )
         } else {
           nodes.push(
-            <div key={g.id} className={`rounded-lg border bg-card ${densityGroupCardPadding} ${densityStackMd}`}>
+            <div
+              key={g.id}
+              className={`rounded-lg border bg-card ${groupErrorCount > 0 ? 'border-status-error-border' : ''} ${densityGroupCardPadding} ${densityStackMd}`}
+            >
               {g.title ? (
                 <div className="text-sm font-medium">{t(g.title, g.title)}</div>
               ) : null}
@@ -5096,6 +5171,7 @@ function NumberInput({
   autoFocus,
   onSubmit,
   exact = false,
+  parseValue,
   disabled,
   readOnly,
   bubbleModifiedEnter,
@@ -5107,6 +5183,7 @@ function NumberInput({
   autoFocus?: boolean
   onSubmit?: () => void
   exact?: boolean
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
   disabled?: boolean
   readOnly?: boolean
   bubbleModifiedEnter?: boolean
@@ -5125,9 +5202,10 @@ function NumberInput({
   const parse = React.useCallback(
     (raw: string): number | string | undefined => {
       if (raw === '') return undefined
+      if (parseValue) return parseValue(raw, locale)
       return (exact ? parseLocaleDecimal(raw, locale) : parseLocaleNumber(raw, locale)) ?? raw
     },
-    [exact, locale],
+    [exact, locale, parseValue],
   )
   const commitIfChanged = React.useCallback(() => {
     if (local === serializedValue) return
@@ -5161,7 +5239,12 @@ function NumberInput({
       e.preventDefault()
       // Binary floating point puts 8.2 - 1 at 7.199999999999999; the native spinner
       // re-serialized against the step rather than committing that to form state.
-      const base = (exact ? parseLocaleDecimal(local, locale) : parseLocaleNumber(local, locale)) ?? 0
+      const parsedBase = parse(local)
+      const base = exact
+        ? (isDecimalInput(parsedBase) ? parsedBase : 0)
+        : (typeof parsedBase === 'number' && Number.isFinite(parsedBase)
+            ? parsedBase
+            : (parseLocaleNumber(local, locale) ?? 0))
       const step = e.key === 'ArrowUp' ? 1 : -1
       const stepped = exact
         ? decimalToString(addDecimals(base, step))
@@ -5877,6 +5960,7 @@ const FieldControl = React.memo(function FieldControlImpl({
           autoFocus={autoFocusField}
           onSubmit={onSubmitRequest}
           exact={field.type === 'decimal'}
+          parseValue={builtin?.parseValue}
           disabled={disabled}
           readOnly={readOnly}
           bubbleModifiedEnter={embeddedField}

@@ -22,6 +22,13 @@ import {
   AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
   createAuthRateLimitClientToken,
 } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AUTH_DEVICE_COOKIE,
+  buildAuthDeviceCookieOptions,
+  expireLegacyAuthDeviceCookie,
+  resolveOrCreateLoginDevice,
+  resolveVerifiedDeviceId,
+} from '@open-mercato/core/modules/auth/lib/deviceCookie'
 import { runCustomRouteAfterInterceptors } from '@open-mercato/shared/lib/crud/custom-route-interceptor'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { getAppBaseUrl, isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
@@ -222,7 +229,7 @@ async function handleLoginRequest(req: Request) {
   }
   async function emitLoginEvent(
     event: 'auth.login.success' | 'auth.login.failed',
-    payload: { email: string; id?: string; userId?: string | null; reason?: string },
+    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null; mfaPending?: boolean },
     attemptId: string,
   ): Promise<void> {
     try {
@@ -313,12 +320,16 @@ async function handleLoginRequest(req: Request) {
     await revokeProvisionalSession(auth, String(loginSession.id))
     throw error
   }
+  const loginScope = {
+    tenantId: resolvedTenantId,
+    organizationId: user.organizationId ? String(user.organizationId) : null,
+  }
   const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
-    orgId: user.organizationId ? String(user.organizationId) : null,
+    orgId: loginScope.organizationId,
     email: sessionEmail,
     roles: userRoleNames
   })
@@ -370,15 +381,6 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode, headers: interceptedResponse.headers },
     )
   }
-  const successPayload = { id: String(user.id), email: sessionEmail }
-  if (signInEventsEnabled) {
-    void emitLoginEvent('auth.login.success', successPayload, String(loginSession.id))
-  } else {
-    void emitAuthEvent('auth.login.success', {
-      ...successPayload, tenantId: resolvedTenantId, organizationId: loginEventScope.organizationId,
-    }).catch(() => undefined)
-  }
-
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
     ? interceptedBody.token
@@ -391,7 +393,25 @@ async function handleLoginRequest(req: Request) {
   // `mfa_pending` token) has not completed authentication. Any `session_token` still in the
   // browser from an earlier login would let `GET /api/auth/session/refresh` mint a full staff
   // token and skip the outstanding second factor, so it is cleared alongside the swap.
+  // Device identity issuance and adoption are likewise deferred until authentication completes.
   const authTokenReplacedByInterceptor = authTokenForCookie !== token
+  const loginDevice = authTokenReplacedByInterceptor ? null : resolveOrCreateLoginDevice(req)
+  const existingVerifiedDeviceId = authTokenReplacedByInterceptor ? resolveVerifiedDeviceId(req) : null
+  const eventDeviceId = loginDevice ? loginDevice.deviceId : existingVerifiedDeviceId
+  const successPayload = { id: String(user.id), email: sessionEmail }
+  if (signInEventsEnabled) {
+    void emitLoginEvent(
+      'auth.login.success',
+      {
+        ...successPayload,
+        ...(eventDeviceId ? { deviceId: eventDeviceId } : {}),
+        ...(authTokenReplacedByInterceptor ? { mfaPending: true } : {}),
+      },
+      String(loginSession.id),
+    )
+  } else {
+    void emitAuthEvent('auth.login.success', { ...successPayload, ...loginScope }, loginScope).catch(() => undefined)
+  }
 
   const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode, headers: interceptedResponse.headers })
   res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
@@ -404,6 +424,9 @@ async function handleLoginRequest(req: Request) {
       secure: process.env.NODE_ENV === 'production',
       maxAge: AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
     })
+  }
+  if (loginDevice) {
+    res.cookies.set(AUTH_DEVICE_COOKIE, loginDevice.cookieValue, buildAuthDeviceCookieOptions())
   }
   // A successful login changes the browser's identity. The scope-selection cookies
   // (`om_selected_org`, `om_selected_tenant`) outlive sessions by design (30-day
@@ -422,6 +445,7 @@ async function handleLoginRequest(req: Request) {
   } else if (authTokenReplacedByInterceptor) {
     res.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 0 })
   }
+  if (loginDevice && !loginDevice.isNew) expireLegacyAuthDeviceCookie(res)
   return res
 }
 

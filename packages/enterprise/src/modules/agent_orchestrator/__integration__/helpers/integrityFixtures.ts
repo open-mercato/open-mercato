@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteAgentRunsByIds, insertAgentRunFixtures, stampAgentRunColumns } from './agentPerfFixtures'
 import { deleteAgentGuardrailChecksByIds, insertAgentGuardrailCheckFixtures } from './agentUxFixtures'
 
@@ -206,7 +207,18 @@ export async function seedRuleLessRun(scope: { tenantId: string; organizationId:
   return { runId, checkIds: [] }
 }
 
+export async function deleteAgentRunReviewsByRunIds(runIds: readonly string[]): Promise<void> {
+  if (runIds.length === 0) return
+  await withClient(async (client) => {
+    await client.query('delete from agent_run_reviews where agent_run_id = any($1::uuid[])', [
+      [...runIds],
+    ])
+  })
+}
+
 export async function deleteSeededIntegrityRuns(seeds: SeededRun[]): Promise<void> {
+  const runIds = seeds.map((seed) => seed.runId)
+  await deleteAgentRunReviewsByRunIds(runIds)
   await deleteAgentGuardrailChecksByIds(seeds.flatMap((seed) => seed.checkIds))
-  await deleteAgentRunsByIds(seeds.map((seed) => seed.runId))
+  await deleteAgentRunsByIds(runIds)
 }

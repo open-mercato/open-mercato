@@ -82,6 +82,7 @@ jest.mock('@open-mercato/telemetry/browser/server', () => ({
   resolveBrowserTelemetryConfig: () => null,
 }))
 jest.mock('@/components/DemoFeedbackWidget', () => ({ DemoFeedbackWidget: () => null }))
+jest.mock('@/components/EnterpriseGdprNotice', () => ({ EnterpriseGdprNotice: () => null }))
 jest.mock('@/components/BackendHeaderChrome', () => ({ BackendHeaderChrome: () => null }))
 
 const TENANT_UUID = '11111111-1111-4111-8111-111111111111'

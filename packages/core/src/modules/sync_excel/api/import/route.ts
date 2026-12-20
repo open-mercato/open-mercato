@@ -7,7 +7,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { z } from 'zod'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
-import type { SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
+import { isSyncRunOverlapError, type SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 import { startDataSyncRun } from '@open-mercato/core/modules/data_sync/lib/start-run'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
@@ -136,49 +136,47 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'A sync_excel import is already in progress for this entity type.' }, { status: 409 })
     }
 
-    const existingMapping = await findOneWithDecryption(
-      em,
-      SyncMapping,
-      {
-        integrationId: 'sync_excel',
-        entityType: input.entityType,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      },
-      undefined,
-      scope,
-    )
-
-    // Persist the mapping, credentials, and integration-state config atomically.
-    // credentialsService / integrationStateService are request-scoped and share
-    // this request `em`, so a single transaction covers all of their writes.
-    const afterCommitCallbacks: Array<() => void | Promise<void>> = []
-    await em.transactional(async () => {
-      if (existingMapping) {
-        existingMapping.mapping = input.mapping
-      } else {
-        em.persist(em.create(SyncMapping, {
-          integrationId: 'sync_excel',
-          entityType: input.entityType,
-          mapping: input.mapping,
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-        }))
-      }
-
-      await credentialsService.save('sync_excel', {}, scope, {
-        deferAfterCommit: (callback) => afterCommitCallbacks.push(callback),
-      })
-      await integrationStateService.upsert('sync_excel', { isEnabled: true }, scope)
-    })
-    for (const callback of afterCommitCallbacks) await callback()
-
+    // Persist mapping, credentials, and integration state ONLY after admission
+    // acquires the scope lock and confirms no competing sync_excel import won
+    // the race. Losing requests roll back / never mutate shared settings and
+    // return 409.
     const { run, progressJob } = await startDataSyncRun({
       syncRunService,
       progressService,
       scope: {
         ...scope,
         userId: auth.sub,
+      },
+      onAdmitted: async (tx, deferAfterCommit) => {
+        const writeEm = tx ?? em
+        const existingMapping = await findOneWithDecryption(
+          writeEm,
+          SyncMapping,
+          {
+            integrationId: 'sync_excel',
+            entityType: input.entityType,
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+          },
+          undefined,
+          scope,
+        )
+        if (existingMapping) {
+          existingMapping.mapping = input.mapping
+        } else {
+          writeEm.persist(writeEm.create(SyncMapping, {
+            integrationId: 'sync_excel',
+            entityType: input.entityType,
+            mapping: input.mapping,
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+          }))
+        }
+
+        await credentialsService.save('sync_excel', {}, scope, {
+          deferAfterCommit,
+        })
+        await integrationStateService.upsert('sync_excel', { isEnabled: true }, scope)
       },
       input: {
         integrationId: 'sync_excel',
@@ -200,11 +198,6 @@ export async function POST(request: Request) {
       },
     })
 
-    await em.transactional(async () => {
-      upload.syncRunId = run.id
-      upload.status = 'importing'
-    })
-
     await guarded.runAfterSuccess()
 
     return NextResponse.json(syncExcelImportResponseSchema.parse({
@@ -213,6 +206,9 @@ export async function POST(request: Request) {
       status: run.status,
     }), { status: 201 })
   } catch (error) {
+    if (isSyncRunOverlapError(error)) {
+      return NextResponse.json({ error: 'A sync_excel import is already in progress for this entity type.' }, { status: 409 })
+    }
     if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     const message = error instanceof Error ? error.message : String(error)
     const stack = error instanceof Error ? error.stack : undefined

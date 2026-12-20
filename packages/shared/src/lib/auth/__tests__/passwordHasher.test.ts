@@ -358,6 +358,8 @@ describe('createPasswordHasher', () => {
       [{ ...current, timeCost: 1 }, { ...current, timeCost: 2 }],
       [{ ...current, memoryCost: 1024 }, { ...current, memoryCost: 1536, timeCost: 2 }],
       [{ ...current, memoryCost: 1024, timeCost: 2 }, { ...current, timeCost: 2 }],
+      [{ ...current, memoryCost: 4096, timeCost: 1 }, { ...current, timeCost: 1 }],
+      [{ ...current, memoryCost: 1024, timeCost: 4 }, { ...current, timeCost: 1 }],
     ])('pads %j to the configured block-pass budget on both match and mismatch', async (historical, padding) => {
       const stored = argon2Hash(historical)
       const argon2 = fakeArgon2(timingHash)
@@ -377,6 +379,8 @@ describe('createPasswordHasher', () => {
         [timingHash, 'wrong'],
       ])
       expect(argon2.hash.mock.calls.map(([, params]) => params)).toEqual([current, padding, padding])
+      expect(padding.memoryCost).toBeLessThanOrEqual(current.memoryCost)
+      expect(padding.timeCost).toBeLessThanOrEqual(current.timeCost)
       expect(historical.memoryCost * historical.timeCost + padding.memoryCost * padding.timeCost)
         .toBe(current.memoryCost * current.timeCost)
     })
@@ -384,6 +388,8 @@ describe('createPasswordHasher', () => {
     it.each([
       argon2Hash({ ...current, timeCost: 4 }),
       argon2Hash({ ...current, memoryCost: 4096 }),
+      argon2Hash({ ...current, memoryCost: 3072, timeCost: 2 }),
+      argon2Hash({ ...current, memoryCost: 6140, timeCost: 1 }),
       argon2Hash({ ...current, parallelism: 2, timeCost: 1 }),
       argon2Hash({ ...current, timeCost: 1 }).replace('$v=19$', '$v=16$'),
     ])('preserves verification and upgrade eligibility for a profile outside the padding policy', async (stored) => {
@@ -405,15 +411,20 @@ describe('createPasswordHasher', () => {
       const hasher = createPasswordHasher(config({ algorithm: 'argon2id', argon2id: configured }), { loadArgon2 })
       await hasher.equalizeTiming('warm-up')
 
-      for (const historical of [{ ...configured, memoryCost: 1024 }, { ...configured, timeCost: 1 }]) {
+      for (const [historical, expectedPadding] of [
+        [{ ...configured, memoryCost: 1024 }, { memoryCost: 2048, timeCost: 1, parallelism: 1 }],
+        [{ ...configured, timeCost: 1 }, { memoryCost: 2048, timeCost: 1, parallelism: 1 }],
+        [{ ...configured, memoryCost: 3072, timeCost: 1 }, { memoryCost: 1024, timeCost: 1, parallelism: 1 }],
+        [{ ...configured, memoryCost: 512, timeCost: 3 }, { memoryCost: 1280, timeCost: 2, parallelism: 1 }],
+      ]) {
         const stored = await realArgon2.hash('Secret#1', historical)
         padHash.mockClear()
         await expect(hasher.verify('Secret#1', stored)).resolves.toBe(true)
         await expect(hasher.verify('wrong', stored)).resolves.toBe(false)
         expect(hasher.needsRehash(stored)).toBe(true)
         expect(padHash.mock.calls.map(([, params]) => params)).toEqual([
-          { memoryCost: 2048, timeCost: 1, parallelism: 1 },
-          { memoryCost: 2048, timeCost: 1, parallelism: 1 },
+          expectedPadding,
+          expectedPadding,
         ])
       }
     })
@@ -704,14 +715,14 @@ describe('createPasswordHasher', () => {
         await fake.releaseNext()
         await warmUp
 
-        const historical = hasher.verify('wrong', argon2Hash())
+        const historical = hasher.verify('wrong', argon2Hash({ ...FAST_ARGON2, memoryCost: 512, timeCost: 3 }))
         accepted.push(historical)
         await flush()
         accepted.push(hasher.hash('queued'))
         await flush()
         await fake.releaseNext()
         await flush()
-        expect(fake.argon2.hash).toHaveBeenLastCalledWith('wrong', FAST_ARGON2)
+        expect(fake.argon2.hash).toHaveBeenLastCalledWith('wrong', { ...FAST_ARGON2, memoryCost: 512 })
         await expect(hasher.equalizeTiming('overflow')).rejects.toBeInstanceOf(PasswordHasherBusyError)
         await fake.releaseNext()
         await expect(historical).resolves.toBe(false)

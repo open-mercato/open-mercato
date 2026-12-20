@@ -14,6 +14,7 @@ import { openMercatoServerExternalPackages } from '@open-mercato/shared/lib/next
 import { resolveGuidedTourFrameAncestors } from '@open-mercato/shared/lib/guided-tours/frame-ancestors'
 
 const isDevelopment = process.env.NODE_ENV !== 'production'
+const isCiGateBuild = process.env.OM_SKIP_NEXT_BUILD_TYPECHECK === '1'
 const allowedDevOrigins = isDevelopment ? resolveAllowedDevOrigins() : []
 
 const SANDBOXED_FILE_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox"
@@ -111,7 +112,9 @@ const nextConfig: NextConfig & { agentRules?: boolean } = {
   // chain with a ratcheted byte budget (yarn agents:check-budget), so the
   // generated files would be untracked churn outside that system.
   agentRules: false,
+  typescript: { ignoreBuildErrors: isCiGateBuild },
   experimental: {
+    ...(isCiGateBuild ? { turbopackFileSystemCacheForBuild: false } : {}),
     serverMinification: false,
     turbopackMinify: false,
     // Tell Turbopack/Webpack to treat these packages as having modularized

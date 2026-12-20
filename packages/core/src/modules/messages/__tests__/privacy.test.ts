@@ -6,6 +6,7 @@ import {
   MessageConfirmation,
   MessageObject,
   MessageRecipient,
+  MessageChannelInboxState,
 } from '../data/entities'
 import { createMessagesPrivacyHandler, createMessagesPrivacyService } from '../lib/privacy'
 import privacy from '../privacy'
@@ -60,6 +61,10 @@ describe('messages privacy', () => {
       subject: 'Internal update',
       body: 'Hello team',
     })
+    const state = Object.assign(new MessageChannelInboxState(), {
+      id: '77777777-7777-4777-8777-777777777774',
+      tenantId: TENANT_ID, organizationId: ORG_ID, recipientUserId: USER_ID, messageId: MSG_SENT_ID,
+    })
     const recipient = Object.assign(new MessageRecipient(), {
       id: '77777777-7777-4777-8777-777777777771',
       messageId: MSG_SENT_ID,
@@ -84,6 +89,7 @@ describe('messages privacy', () => {
       find: jest.fn(async (entity: unknown) => {
         if (entity === Message) return [sentMsg]
         if (entity === MessageRecipient) return [recipient]
+        if (entity === MessageChannelInboxState) return [state]
         if (entity === MessageAccessToken) return [token]
         if (entity === MessageConfirmation) return [confirmation]
         if (entity === MessageObject) return []
@@ -103,10 +109,14 @@ describe('messages privacy', () => {
       { dryRun: false, mode: 'anonymize' },
     )
 
-    expect(result.deleted).toBe(3)
+    expect(result.deleted).toBe(4)
     expect(sentMsg.subject).toBe('Internal update')
     expect(sentMsg.senderUserId).toBe(USER_ID)
-    expect(em.nativeDelete).toHaveBeenCalledTimes(3)
+    expect(em.nativeDelete).toHaveBeenCalledTimes(4)
+    expect(em.nativeDelete).toHaveBeenCalledWith(MessageChannelInboxState, {
+      tenantId: TENANT_ID, $or: [{ organizationId: ORG_ID }, { organizationId: null }],
+      recipientUserId: USER_ID, id: { $in: [state.id] },
+    })
   })
 
   it('accounts for sent-only records in preview and apply', async () => {

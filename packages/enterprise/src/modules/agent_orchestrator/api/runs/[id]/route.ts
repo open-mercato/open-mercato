@@ -6,10 +6,10 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentRun, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal } from '../../../data/entities'
+import { AgentRun, AgentRunReview, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal } from '../../../data/entities'
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
 import { buildIntegritySummary } from '../../../lib/guardrails/integrity/summary'
-import { displayNameOf, loadUserDisplayNames } from '../../../lib/identity/userDisplayNames'
+import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../lib/identity/userDisplayNames'
 
 /**
  * Full run detail for the trace inspector: the run plus its ordered spans and
@@ -49,7 +49,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   )
   if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
 
-  const [spans, toolCalls, evalResults, contextBundles, guardrailChecks, proposals, goldenCase] = await Promise.all([
+  const [spans, toolCalls, evalResults, contextBundles, guardrailChecks, proposals, goldenCase, review] = await Promise.all([
     em.find(AgentSpan, { agentRunId: run.id, ...scope }, { orderBy: { sequence: 'asc' } }),
     findWithDecryption(
       em,
@@ -74,13 +74,29 @@ export async function GET(req: Request, ctx: RouteContext) {
     run.goldenCaseId
       ? findOneWithDecryption(em, AgentEvalCase, { id: run.goldenCaseId, ...scope }, undefined, decryptionScope)
       : Promise.resolve(null),
+    findOneWithDecryption(
+      em,
+      AgentRunReview,
+      { agentRunId: run.id, ...scope },
+      undefined,
+      decryptionScope,
+    ),
   ])
   const otel = await resolveRunOtelLink({ container, em, run })
   const manifestUserIds = [run.invokerUserId, run.invokerOwnerUserId, run.principalUserId, run.onBehalfOfUserId]
-  const userNames = await loadUserDisplayNames(em, { tenantId: run.tenantId, organizationId: run.organizationId }, [
-    ...proposals.map((proposal) => proposal.dispositionBy),
-    ...manifestUserIds,
-  ])
+  const displayNameAccess = await resolveUserDisplayNameAccess(container, auth, {
+    tenantId: auth.tenantId,
+    organizationId: run.organizationId ?? null,
+  })
+  const userNames =
+    displayNameAccess.includeUsers || displayNameAccess.includeApiKeys
+      ? await loadUserDisplayNames(
+          em,
+          { tenantId: run.tenantId, organizationId: run.organizationId },
+          [...proposals.map((proposal) => proposal.dispositionByUserId), ...manifestUserIds, review?.reviewedBy],
+          displayNameAccess,
+        )
+      : {}
   const manifestUserNames = Object.fromEntries(
     manifestUserIds.flatMap((userId) => {
       const name = displayNameOf(userNames, userId)
@@ -97,9 +113,21 @@ export async function GET(req: Request, ctx: RouteContext) {
     guardrailChecks,
     integrity: buildIntegritySummary(guardrailChecks),
     rawOutputKey: run.rawOutputKey ?? null,
+    review:
+      review && review.agentRunId && review.disposition && review.reviewedBy
+        ? {
+            id: review.id,
+            agentRunId: review.agentRunId,
+            disposition: review.disposition,
+            note: review.note ?? null,
+            reviewedByUserId: review.reviewedBy,
+            reviewedByName: displayNameOf(userNames, review.reviewedBy),
+            reviewedAt: review.reviewedAt instanceof Date ? review.reviewedAt.toISOString() : String(review.reviewedAt),
+          }
+        : null,
     proposals: proposals.map((proposal) => ({
       ...proposal,
-      dispositionByName: displayNameOf(userNames, proposal.dispositionBy),
+      dispositionByName: displayNameOf(userNames, proposal.dispositionByUserId),
     })),
     manifestUserNames,
     goldenCase: goldenCase ? { id: goldenCase.id, expected: goldenCase.expected ?? null } : null,
@@ -114,7 +142,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Get a full agent run with its spans and tool calls',
       description:
-        'Returns the run plus its ordered spans, tool-calls, eval results, the assembled context bundle (TDCR), guardrail check verdicts, `integrity` (the output-integrity summary derived from those checks — `outcome` plus one `{ ruleId, kind, result, dropped, repaired }` entry per integrity rule — or null when the run recorded no integrity rule check), `rawOutputKey` (the run\'s `raw_output_key` — the artifact key of the pre-repair model output, fetchable via GET /runs/{id}/artifact?kind=raw_output, or null when integrity left the output unchanged; never inline content), its proposals (decrypted payloads carrying the persisted rationale, each with `dispositionByName` — the display name of the user in `dispositionBy`, or null for a non-user marker such as `rule:threshold` or an unresolvable id), `manifestUserNames` (display names keyed by the run\'s `invoker_user_id`, `invoker_owner_user_id`, `principal_user_id` and `on_behalf_of_user_id` columns; ids without a resolvable name are absent), and `otel` — the exported OTel trace id and its tracing-backend link, or null unless the deployment and the tenant export traces and a trace URL template is configured — for the trace inspector. Org-scoped; gated by agent_orchestrator.trace.view.',
+        'Returns the run plus its ordered spans, tool-calls, eval results, the assembled context bundle (TDCR), guardrail check verdicts, `integrity` (the output-integrity summary derived from those checks — `outcome` plus one `{ ruleId, kind, result, dropped, repaired }` entry per integrity rule — or null when the run recorded no integrity rule check), `rawOutputKey` (the run\'s `raw_output_key` — the artifact key of the pre-repair model output, fetchable via GET /runs/{id}/artifact?kind=raw_output, or null when integrity left the output unchanged; never inline content), `review` (the persisted human review acknowledgement `{ id, agentRunId, disposition, note, reviewedByUserId, reviewedByName, reviewedAt }` or null when unreviewed), its proposals (decrypted payloads carrying the persisted rationale, each with `dispositionByName` — the display name of the user in `dispositionByUserId`, or null for a rule verdict (`dispositionRule`) or an unresolvable id), `manifestUserNames` (display names keyed by the run\'s `invoker_user_id`, `invoker_owner_user_id`, `principal_user_id` and `on_behalf_of_user_id` columns; ids without a resolvable name are absent), and `otel` — the exported OTel trace id and its tracing-backend link, or null unless the deployment and the tenant export traces and a trace URL template is configured — for the trace inspector. Org-scoped; gated by agent_orchestrator.trace.view.',
       responses: [{ status: 200, description: 'Run trace detail' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

@@ -50,7 +50,19 @@ export function omitCustomerLookupHashes(
   omitCustomerPhoneLookupField(filtered, entityType)
   delete filtered.primary_email_hash
   delete filtered.domain_hash
+  delete filtered.relationship_health_hash
   return filtered
+}
+
+export function filterIndexDocumentForStorage(
+  doc: Record<string, unknown>,
+  config: SearchConfig = resolveSearchConfig(),
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(doc).filter(([field]) => (
+    field.startsWith('cf:')
+    || field.startsWith('l10n:')
+    || !isSearchFieldBlocklisted(field, null, config)
+  )))
 }
 
 /**

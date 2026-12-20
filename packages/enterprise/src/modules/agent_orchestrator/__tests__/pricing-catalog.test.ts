@@ -1,6 +1,18 @@
-import { availableKeySet, listProviderModels, toCatalogItem, unpricedProviderModels } from '../lib/pricing/catalogService'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  availableKeySet,
+  listEffectiveCatalog,
+  listModelHistory,
+  listProviderModels,
+  toCatalogItem,
+  unpricedProviderModels,
+} from '../lib/pricing/catalogService'
 import { pricingCatalogQuerySchema, pricingOverrideCreateSchema } from '../data/validators'
 import type { PriceSchedule } from '../lib/pricing/types'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
+}))
 
 const schedule: PriceSchedule = {
   id: 'litellm:openai/gpt-6.1-sol@2026-12-01',
@@ -98,5 +110,75 @@ describe('pricing validators', () => {
         ],
       }).success,
     ).toBe(false)
+  })
+})
+
+describe('pricing catalog organization isolation', () => {
+  it('scopes effective catalog and model history overrides to the requested organization', async () => {
+    const { findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+    const findMock = findWithDecryption as jest.Mock
+    findMock.mockReset()
+
+    const tenantId = '11111111-1111-4111-8111-111111111111'
+    const orgA = '22222222-2222-4222-8222-222222222222'
+    const orgB = '33333333-3333-4333-8333-333333333333'
+    const rows = [
+      {
+        id: 'override-org-a',
+        tenantId,
+        organizationId: orgA,
+        provider: 'openai',
+        model: 'gpt-custom',
+        source: 'override',
+        effectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+        currency: 'USD',
+        rules: [
+          { meter: 'input', usdPerMillion: '1' },
+          { meter: 'output', usdPerMillion: '2' },
+        ],
+        contextWindow: null,
+        notes: 'org A custom',
+        deletedAt: null,
+      },
+      {
+        id: 'override-org-b',
+        tenantId,
+        organizationId: orgB,
+        provider: 'openai',
+        model: 'gpt-custom',
+        source: 'override',
+        effectiveFrom: new Date('2026-12-05T00:00:00.000Z'),
+        currency: 'USD',
+        rules: [
+          { meter: 'input', usdPerMillion: '9' },
+          { meter: 'output', usdPerMillion: '18' },
+        ],
+        contextWindow: null,
+        notes: 'org B custom',
+        deletedAt: null,
+      },
+    ]
+    findMock.mockResolvedValue(rows)
+    const em = {} as EntityManager
+
+    const catalogA = await listEffectiveCatalog(em, tenantId, { models: ['gpt-custom'] }, new Set(), orgA)
+    expect(catalogA).toHaveLength(1)
+    expect(catalogA[0]).toMatchObject({ pricingVersionId: 'override-org-a', inputPer1M: '1' })
+    expect(findMock.mock.calls[0][2]).toMatchObject({
+      $or: [
+        { tenantId: null },
+        { tenantId, source: 'override', $or: [{ organizationId: orgA }, { organizationId: null }] },
+      ],
+    })
+
+    findMock.mockClear()
+    const historyA = await listModelHistory(em, tenantId, 'openai', 'gpt-custom', orgA)
+    expect(historyA.map((entry) => entry.id)).toEqual(['override-org-a'])
+    expect(findMock.mock.calls[0][2]).toMatchObject({
+      $or: [
+        { tenantId: null },
+        { tenantId, source: 'override', $or: [{ organizationId: orgA }, { organizationId: null }] },
+      ],
+    })
   })
 })

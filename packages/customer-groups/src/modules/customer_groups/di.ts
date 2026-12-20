@@ -4,11 +4,27 @@ import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { BaseCurrencyService } from '@open-mercato/core/modules/currencies/services/baseCurrencyService'
+import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { createCustomerGroupsService, type CustomerGroupsService } from './services/customerGroupsService'
 import { createCustomerCreditService, type CustomerCreditServiceFactory } from './services/customerCreditService'
+import {
+  createCustomerPurchaseApprovalService,
+  type CustomerPurchaseApprovalServiceDeps,
+  type CustomerPurchaseApprovalServiceFactory,
+} from './services/customerPurchaseApprovalService'
+import type { PortalApprovalRbac } from './lib/approvalPortalAudience'
+import { createPurchaseApprovalPrivacyHandler } from './lib/approvalPrivacy'
 import { createCustomerGroupsPrivacyHandler } from './lib/privacy'
 import { createCreditPrivacyHandler } from './lib/actorPrivacy'
 import { CustomerGroup, CustomerGroupMembership } from './data/entities'
+
+function approvalServiceDeps(scope: AppContainer): CustomerPurchaseApprovalServiceDeps {
+  return {
+    customerGroupsService: scope.resolve<CustomerGroupsService>('customerGroupsService'),
+    moduleConfigService: tryResolve<ModuleConfigService>(scope, 'moduleConfigService') ?? null,
+    customerRbacService: tryResolve<PortalApprovalRbac>(scope, 'customerRbacService') ?? null,
+  }
+}
 
 type AppCradle = AppContainer['cradle'] & {
   em: EntityManager
@@ -42,6 +58,19 @@ export function register(container: AppContainer) {
       const customerGroupsService = scope.resolve<CustomerGroupsService>('customerGroupsService')
       return (em: EntityManager) => createCustomerCreditService(em, customerGroupsService)
     }),
+    // Spec §6: approvals have their own keys too (G26). `moduleConfigService` and
+    // `customerRbacService` are soft peers: without them the expiry is 14 days and the portal
+    // audience is the requester alone.
+    customerPurchaseApprovalService: asScopedService((scope) =>
+      createCustomerPurchaseApprovalService(scope.resolve<EntityManager>('em'), approvalServiceDeps(scope)),
+    ),
+    customerPurchaseApprovalServiceFactory: asScopedService((scope): CustomerPurchaseApprovalServiceFactory => {
+      const deps = approvalServiceDeps(scope)
+      return (em: EntityManager) => createCustomerPurchaseApprovalService(em, deps)
+    }),
+    customerPurchaseApprovalPrivacyHandler: asScopedService((scope) =>
+      createPurchaseApprovalPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     customerCreditPrivacyHandler: asScopedService((scope) =>
       createCreditPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),

@@ -16,6 +16,7 @@ const originalSelfServiceOnboardingEnabled = process.env.SELF_SERVICE_ONBOARDING
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
+    hasRegistration: (name: string) => name !== 'legalEntityService',
     resolve: (name: string) => {
       if (name === 'em') return { flush: jest.fn(), getConnection: () => ({ execute: executeNoticeSql }) }
       if (name === 'tenantEncryptionService') return mockEncryptionService
@@ -351,6 +352,31 @@ describe('onboarding start handles the existing account out of band', () => {
     const rendered = collectStrings(verificationEmailCall()?.[0].react)
     expect(rendered).toContain('Default locale welcome')
     expect(loadDictionary).not.toHaveBeenCalledWith('cs')
+  })
+
+  it('records the rendered marketing wording for a served custom locale while using the default verification locale', async () => {
+    registerLocales(['cs'])
+    const marketingLabelText = 'Localized marketing wording'
+    loadDictionary.mockImplementation(async (requested: string): Promise<Record<string, string>> => requested === 'cs'
+      ? { 'onboarding.form.marketingLabel': marketingLabelText }
+      : { 'onboarding.email.heading': 'Default locale welcome' })
+
+    try {
+      const response = await POST(new Request(`${BASE_URL}/api/onboarding/onboarding`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', host: new URL(BASE_URL).host },
+        body: JSON.stringify({ ...submission(NEW_EMAIL, 'cs'), marketingConsent: true, marketingLabelText }),
+      }))
+
+      expect(response.status).toBe(200)
+      expect(createOrUpdateRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ locale: 'cs', marketingConsent: true }),
+        expect.objectContaining({ renderedMarketingLabel: marketingLabelText }),
+      )
+      expect(collectStrings(verificationEmailCall()?.[0].react)).toContain('Default locale welcome')
+    } finally {
+      clearRegisteredLocales()
+    }
   })
 
   it('fails open and sends the notice when the DB throttle store errors', async () => {

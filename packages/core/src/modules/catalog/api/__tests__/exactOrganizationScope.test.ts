@@ -1,5 +1,7 @@
 import type { z } from 'zod'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { attachPreferredIdOrder, readPreferredIdOrder } from '@open-mercato/shared/lib/query/types'
+import * as productFilters from '../../lib/productFilters'
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
   makeCrudRoute: jest.fn(() => ({})),
@@ -50,5 +52,24 @@ describe('catalog exact organization owner reads (#7780)', () => {
     expect(filters).not.toHaveProperty('tenant_id')
     expect(config.list.schema.safeParse({ exactOrganizationId: 'invalid' }).success).toBe(false)
     expect(config.list.schema.safeParse({ exactTenantId: 'invalid' }).success).toBe(false)
+  })
+
+  it('preserves preferredIdOrder symbol on products buildFilters when exact scope filters are added', async () => {
+    const ranked = [recordId, '55555555-5555-4555-8555-555555555555']
+    const spy = jest.spyOn(productFilters, 'buildProductFilters').mockResolvedValueOnce(
+      attachPreferredIdOrder({ id: { $in: ranked } }, ranked),
+    )
+    try {
+      const [productsConfig] = routes[0]
+      const query = productsConfig.list.schema.parse({ exactOrganizationId: organizationId, exactTenantId: tenantId })
+      const filters = await productsConfig.list.buildFilters(query, context)
+      expect(readPreferredIdOrder(filters)).toEqual(ranked)
+      expect(filters).toMatchObject({
+        organization_id: { $eq: organizationId },
+        tenant_id: { $eq: tenantId },
+      })
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

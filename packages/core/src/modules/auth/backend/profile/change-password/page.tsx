@@ -1,4 +1,5 @@
 'use client'
+import { MarketingConsentWithdrawal } from '@open-mercato/core/modules/auth/components/MarketingConsentWithdrawal'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { z } from 'zod'
@@ -231,6 +232,9 @@ export default function ProfileChangePasswordPage() {
           trackDirtyWhenEmbedded
           onDirtyChange={handleDirtyChange}
         />
+      </section>
+      <section className="mt-4 max-w-2xl rounded-lg border bg-background p-6">
+        <MarketingConsentWithdrawal />
       </section>
       <FormSaveBar
         saveState={saveState}

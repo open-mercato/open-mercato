@@ -4,8 +4,10 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
-import { Check, X, MinusCircle, ChevronRight, Timer, Hash, Coins, Wrench, Play, Flag, ListTree, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
+import { Check, CheckCheck, X, MinusCircle, ChevronRight, Timer, Hash, Coins, Wrench, Play, Flag, ListTree, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@open-mercato/ui/primitives/popover'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
@@ -13,9 +15,11 @@ import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
 import {
   mapRunDetail,
@@ -41,14 +45,21 @@ import { EmptyArt } from '../../../components/EmptyArt'
 import { RunManifestCard } from '../../../components/RunManifestCard'
 import { InspectorCard } from '../../../components/trace/InspectorCard'
 import { GuardrailsCard } from '../../../components/trace/GuardrailsCard'
+import {
+  REVIEW_DISPOSITION_VARIANT,
+  ReviewAcknowledgementDialog,
+  RunReviewSummaryBlock,
+} from '../../../components/trace/ReviewAcknowledgementDialog'
 import { LlmStepMetadataCard, useCanViewContent } from '../../../components/trace/LlmStepMetadataCard'
 import { RunCopyMenu } from '../../../components/trace/RunCopyMenu'
 import { OtelTraceLink } from '../../../components/trace/OtelTraceLink'
 import { RunActionsCard } from '../../../components/trace/RunActionsCard'
 import { RunFilesCard } from '../../../components/trace/RunFilesCard'
 import { TraceExplorer } from '../../../components/trace/TraceExplorer'
+import { isRunGated } from '../../../components/trace/runGate'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
+import { isRunReviewEligible } from '../../../data/validators'
 import { reasoningOutputRelation, resolveRunReasoningTokensFromSpans } from '../../../lib/trace/runReasoningTokens'
 
 const RunCompareDialog = dynamic(() => import('../../../components/trace/RunCompareDialog'), { ssr: false })
@@ -291,12 +302,14 @@ function ReasoningCard({
  *
  * A trace that records only "approved" hides the decision: with N ranked
  * alternatives the interesting fact is which one ran and who chose it.
- * `disposition_by` is `rule:threshold` for an auto-approval and the acting
- * user's id otherwise, shown by the server-resolved `dispositionByName` when available.
+ * A rule verdict carries `dispositionRule` (`threshold` for an auto-approval); a
+ * human verdict carries `dispositionByUserId`, shown by the server-resolved
+ * `dispositionByName` when available.
  */
 function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   if (proposals.length === 0) return null
   return (
     <InspectorCard title={t('agent_orchestrator.traces.detail.disposition')}>
@@ -307,7 +320,7 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
             ? findProposalOption(proposal.payload, proposal.selectedOptionId)
             : null
           const chosenRank = chosen ? options.findIndex((option) => option.id === chosen.id) + 1 : 0
-          const auto = proposal.dispositionBy === 'rule:threshold'
+          const disposedByRule = proposal.dispositionRule != null
           const autoBlockMessageKey = autoDispositionBlockMessageKey(proposal.autoDispositionBlock)
           return (
             <li key={proposal.id} className="space-y-1.5 border-b border-border pb-3 last:border-0 last:pb-0">
@@ -319,7 +332,7 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                 </StatusBadge>
                 <span className="font-mono text-xs text-muted-foreground">{proposal.id.slice(0, 8)}</span>
                 <span className="ml-auto text-xs text-muted-foreground">
-                  {formatDateTime(proposal.updatedAt, locale) ?? ''}
+                  {formatDateTime(proposal.updatedAt, locale, dateLocaleSettings) ?? ''}
                 </span>
               </div>
               <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-sm">
@@ -339,12 +352,18 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
                 </dd>
                 <dt className="text-muted-foreground">{t('agent_orchestrator.traces.detail.disposedBy')}</dt>
                 <dd className="min-w-0 truncate text-foreground">
-                  {proposal.dispositionBy == null ? (
-                    <span className="text-muted-foreground">{t('agent_orchestrator.traces.detail.notDisposed')}</span>
-                  ) : auto ? (
-                    t('agent_orchestrator.traces.detail.disposedByRule')
+                  {disposedByRule ? (
+                    proposal.dispositionRule === 'threshold' ? (
+                      t('agent_orchestrator.traces.detail.disposedByRule')
+                    ) : (
+                      <span title={proposal.dispositionRule ?? undefined}>{t('agent_orchestrator.audit.operator.rule')}</span>
+                    )
+                  ) : proposal.dispositionByUserId == null ? (
+                    <span className="text-muted-foreground">
+                      {proposal.disposition === 'pending' ? t('agent_orchestrator.traces.detail.notDisposed') : '—'}
+                    </span>
                   ) : (
-                    <span title={proposal.dispositionBy}>{proposal.dispositionByName ?? proposal.dispositionBy}</span>
+                    <span title={proposal.dispositionByUserId}>{proposal.dispositionByName ?? proposal.dispositionByUserId}</span>
                   )}
                 </dd>
                 {proposal.dispositionReason ? (
@@ -374,7 +393,10 @@ function DispositionCard({ proposals }: { proposals: ProposalView[] }) {
 export default function AgentRunTracePage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const runId = params?.id ?? ''
   const [detail, setDetail] = React.useState<RunDetailView | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -386,7 +408,13 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
   const [flagging, setFlagging] = React.useState(false)
   const [rerunning, setRerunning] = React.useState(false)
   const [compareOpen, setCompareOpen] = React.useState(false)
+  const [reviewDialogOpen, setReviewDialogOpen] = React.useState(false)
   const canViewContent = useCanViewContent()
+  const { payload: chromePayload } = useBackendChrome()
+  const canManageGuardrails = React.useMemo(() => {
+    const granted = chromePayload?.grantedFeatures
+    return Array.isArray(granted) && hasFeature(granted, 'agent_orchestrator.guardrail.manage')
+  }, [chromePayload?.grantedFeatures])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.traces',
@@ -438,8 +466,9 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
       if (flagState) {
         const next = flagState as { flagged: boolean; flaggedAt: string | null }
         setDetail((current) =>
-          current ? { ...current, run: { ...current.run, flaggedAt: next.flaggedAt } } : current,
+          current ? { ...current, run: { ...current.run, flaggedAt: next.flaggedAt, updatedAt: null } } : current,
         )
+        setReloadToken((token) => token + 1)
         flash(
           next.flagged
             ? t('agent_orchestrator.traces.detail.actionFlagDone')
@@ -479,10 +508,19 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      loadedRunRef.current = null
+      setDetail(null)
+      setInEvalSet(false)
+      setCompareOpen(false)
+      setReviewDialogOpen(false)
+    }
     async function load() {
       // Live-refresh reloads (same run already rendered) refetch silently —
       // no loading flash while the operator is reading the trace.
-      const silent = loadedRunRef.current === runId
+      const silent = !scopeChanged && loadedRunRef.current === runId
       if (!silent) setIsLoading(true)
       setError(null)
       const call = await apiCall<Record<string, unknown>>(
@@ -492,6 +530,8 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
       )
       if (cancelled) return
       if (!call.ok) {
+        loadedRunRef.current = null
+        setDetail(null)
         setError(t('agent_orchestrator.traces.detail.error'))
         setIsLoading(false)
         return
@@ -504,7 +544,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     return () => {
       cancelled = true
     }
-  }, [t, runId, reloadToken])
+  }, [t, runId, reloadToken, scopeVersion])
 
   // Live refresh: a "Running" trace updates when its run completes or its
   // trace ingests (broadcast payloads carry the run id — filter client-side).
@@ -522,6 +562,20 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
     'agent_orchestrator.run.ingested',
     (event) => {
       if (event.payload?.id === runId) coalescedDetailReload()
+    },
+    [runId],
+  )
+  useAppEvent(
+    'agent_orchestrator.run.review_acknowledged',
+    (event) => {
+      if (event.payload?.agentRunId === runId) coalescedDetailReload()
+    },
+    [runId],
+  )
+  useAppEvent(
+    BRIDGE_RECONNECTED_EVENT_ID,
+    () => {
+      coalescedDetailReload()
     },
     [runId],
   )
@@ -602,7 +656,13 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
               : null
             const tokensDetailValue = `${formatNumber(run.inputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.in', 'in')} · ${formatNumber(run.outputTokens ?? 0, locale) ?? '0'} ${t('agent_orchestrator.agentDetail.tokens.out', 'out')}${reasoningNote ? ` (${reasoningNote})` : ''}`
             const costLabel = formatCost(run.costMicros, run.costMinor, run.currency, locale)
-            const gated = run.humanConfirmedAt == null && run.resultKind === 'proposal'
+            const gated = isRunGated(detail.proposals)
+            const reviewEligible = !flagging && run.updatedAt != null && isRunReviewEligible({
+              status: run.status,
+              evalPassed: run.evalPassed,
+              confidence: run.confidence,
+              integrityOutcome: detail.integrityOutcome,
+            })
             const runLabel = run.externalRunId ?? `RUN-${run.id.slice(0, 8)}`
             const subtitle = [
               run.agentId,
@@ -644,6 +704,17 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       ) : null}
                       {gated ? (
                         <StatusBadge variant="info">{t('agent_orchestrator.traces.detail.gated')}</StatusBadge>
+                      ) : null}
+                      {detail.review ? (
+                        <span data-testid="trace-detail-reviewed-badge">
+                          <StatusBadge variant={REVIEW_DISPOSITION_VARIANT[detail.review.disposition]} dot>
+                            {t('agent_orchestrator.traces.detail.review.headerBadge', undefined, {
+                              disposition: t(
+                                `agent_orchestrator.traces.detail.review.disposition.${detail.review.disposition}`,
+                              ),
+                            })}
+                          </StatusBadge>
+                        </span>
                       ) : null}
                     </div>
                   </div>
@@ -695,7 +766,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                                   >
                                     <span className="truncate font-mono text-xs">{proposal.id.slice(0, 8)}</span>
                                     <span className="shrink-0 text-xs text-muted-foreground">
-                                      {formatDateTime(proposal.createdAt, locale) ?? ''}
+                                      {formatDateTime(proposal.createdAt, locale, dateLocaleSettings) ?? ''}
                                     </span>
                                   </button>
                                 ))}
@@ -767,6 +838,23 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                           {t('agent_orchestrator.traces.detail.actionRerun')}
                         </Button>
                       </SimpleTooltip>
+                      {reviewEligible && !detail.review && canManageGuardrails ? (
+                        <SimpleTooltip
+                          side="bottom"
+                          content={t('agent_orchestrator.traces.detail.review.actionMarkReviewedTooltip')}
+                        >
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setReviewDialogOpen(true)}
+                            data-testid="trace-detail-mark-reviewed"
+                          >
+                            <CheckCheck className="size-4" />
+                            {t('agent_orchestrator.traces.detail.review.actionMarkReviewed')}
+                          </Button>
+                        </SimpleTooltip>
+                      ) : null}
                       <SimpleTooltip side="bottom" content={run.flaggedAt ? t('agent_orchestrator.traces.detail.actionUnflagTooltip', 'Remove the review flag from this run') : t('agent_orchestrator.traces.detail.actionFlagTooltip', 'Flag this run for review')}>
                         <Button
                           variant="outline"
@@ -786,6 +874,18 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   {compareOpen ? (
                     <RunCompareDialog open={compareOpen} onOpenChange={setCompareOpen} run={run} spans={detail.spans} />
                   ) : null}
+                  {reviewDialogOpen ? (
+                    <ReviewAcknowledgementDialog
+                      open={reviewDialogOpen}
+                      onOpenChange={setReviewDialogOpen}
+                      runId={run.id}
+                      runUpdatedAt={run.updatedAt}
+                      onAcknowledged={(recorded) => {
+                        setDetail((current) => (current ? { ...current, review: recorded } : current))
+                      }}
+                      onConflictReload={() => coalescedDetailReload()}
+                    />
+                  ) : null}
                   {run.errorMessage ? (
                     <div className="mt-4 rounded-md border border-status-error-border bg-status-error-bg px-3 py-2 text-sm text-status-error-text">
                       <span className="font-medium">{t('agent_orchestrator.traces.detail.runError')}:</span>{' '}
@@ -801,7 +901,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                     <MetricItem
                       icon={Play}
                       label={t('agent_orchestrator.traces.detail.started')}
-                      value={formatDateTime(run.createdAt, locale) ?? '—'}
+                      value={formatDateTime(run.createdAt, locale, dateLocaleSettings) ?? '—'}
                     />
                     <MetricItem
                       icon={Timer}
@@ -937,7 +1037,15 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       integrityOutcome={detail.integrityOutcome}
                       rawOutputKey={detail.rawOutputKey}
                       returnedOutput={run.output}
+                      review={detail.review}
+                      isReviewEligible={reviewEligible}
+                      canAcknowledgeReview={canManageGuardrails}
+                      onMarkReviewed={() => setReviewDialogOpen(true)}
                     />
+                  ) : detail.review ? (
+                    <InspectorCard title={t('agent_orchestrator.traces.detail.review.cardTitle')}>
+                      <RunReviewSummaryBlock review={detail.review} testId="trace-detail-review-summary" />
+                    </InspectorCard>
                   ) : null}
                   <RunFilesCard runId={run.id} />
                   <RunActionsCard runId={run.id} />

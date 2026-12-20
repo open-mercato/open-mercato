@@ -5,7 +5,7 @@
  * agent carries BEFORE it runs; until a surface reads them they buy nothing. And a
  * trace that records only "approved" hides the decision that was actually made:
  * with N ranked alternatives the interesting facts are WHICH option ran and WHO
- * chose it (`disposition_by`).
+ * chose it (`disposition_by_user_id` / `disposition_rule`).
  */
 
 import { readFileSync } from 'node:fs'
@@ -91,11 +91,10 @@ describe('the trace shows which option was chosen and by whom', () => {
   it('names the chosen option and the actor behind the verdict', () => {
     expect(page).toContain('agent_orchestrator.traces.detail.chosenOption')
     expect(page).toContain('agent_orchestrator.traces.detail.disposedBy')
-    expect(page).toContain('proposal.dispositionBy')
-    expect(page).toContain('proposal.dispositionByName ?? proposal.dispositionBy')
-    // An auto-approval is a RULE, not a person — showing `rule:threshold` raw
-    // would read as a user id.
-    expect(page).toMatch(/proposal\.dispositionBy === 'rule:threshold'/)
+    expect(page).toContain('proposal.dispositionByName ?? proposal.dispositionByUserId')
+    // An auto-approval is a RULE, not a person — it has no user to name.
+    expect(page).toContain('proposal.dispositionRule != null')
+    expect(page).toMatch(/proposal\.dispositionRule === 'threshold'/)
     expect(page).toContain('agent_orchestrator.traces.detail.disposedByRule')
   })
 
@@ -115,11 +114,12 @@ describe('the trace shows which option was chosen and by whom', () => {
       run_id: 'r',
       selected_option_id: 'hold',
       auto_disposition_block: 'near_tie',
-      disposition_by: 'rule:threshold',
+      disposition_rule: 'threshold',
     })
     expect(mapped?.selectedOptionId).toBe('hold')
     expect(mapped?.autoDispositionBlock).toBe('near_tie')
-    expect(mapped?.dispositionBy).toBe('rule:threshold')
+    expect(mapped?.dispositionRule).toBe('threshold')
+    expect(mapped?.dispositionByUserId).toBeNull()
     // Absent columns stay null — never coerced into a false "chosen".
     expect(mapProposal({ id: 'p1', agent_id: 'a', run_id: 'r' })?.selectedOptionId).toBeNull()
   })

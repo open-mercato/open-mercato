@@ -1,0 +1,49 @@
+/* 02 Nowy zapis księgowy (+ 25/26/27 variants) */
+.s02-page { display: flex; flex-direction: column; gap: 1.5rem; }
+.s02-page .fin-section { gap: 1.5rem; }
+.s02-page .fin-form-grid { gap: 1.5rem 1rem; }
+.s02-page .s02-row2 { grid-template-columns: 26.5rem 12.5rem 9.375rem minmax(0, 1fr); }
+.s02-page .s02-form-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.s02-page .s02-form-foot .fin-row { gap: 0.75rem; }
+.s02-page .w-190 { min-width: 11.875rem; }
+.s02-page .w-200 { min-width: 12.5rem; }
+.s02-page .w-230 { min-width: 14.375rem; }
+.s02-page .fin-section-head .fin-section-actions .btn { padding: 0 1.25rem; }
+.s02-page .fin-section + .fin-section { margin-top: -0.25rem; }
+
+/* Editable lines grid */
+.s02-lines th .sort { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 0.5rem; }
+.s02-lines th .sort svg { color: var(--muted-foreground); }
+.s02-lines th.c-n { width: 2.25rem; }
+.s02-lines th.c-acc { width: 18.75rem; }
+.s02-lines th.c-desc { width: 14rem; }
+.s02-lines th.c-cc { width: 9.375rem; }
+.s02-lines th.c-amt { width: 9.375rem; }
+.s02-lines th.c-act { width: 3rem; }
+.s02-lines td.c-n { color: var(--muted-foreground); }
+.s02-lines td.c-act { text-align: center; padding-right: 0.5rem; }
+.s02-lines tbody td { padding: 0.625rem 0.25rem; }
+.s02-lines tbody td:first-child { padding-left: 0.75rem; }
+.s02-lines tbody tr:last-child td { border-bottom: 0; }
+.s02-lines .fin-input.right { min-height: 2.5rem; }
+.s02-page .fin-totals { grid-template-columns: repeat(3, minmax(0, 11.75rem)) minmax(0, 1fr); margin-top: -0.5rem; }
+.s02-page .fin-totals .fin-stat .l { font-size: 0.8125rem; }
+.s02-page .fin-totals .fin-stat .v { font-size: 1.125rem; }
+
+/* Unbalanced document card (26) */
+.s26-issue { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); gap: 0.75rem 1.5rem; align-items: start; padding: 1.5rem 1rem; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-xl); }
+.s26-issue .tx b { display: block; font-size: 1.125rem; font-weight: 400; letter-spacing: -0.01em; }
+.s26-issue .tx span { display: block; font-size: 0.8125rem; color: var(--muted-foreground); margin-top: 0.375rem; }
+.s26-issue .detail { font-size: 0.875rem; color: var(--foreground); padding-top: 0.125rem; }
+.s26-issue .btn { grid-column: 1; }
+
+/* Closed period banner (27) */
+.s27-banner { background: var(--muted); border-color: transparent; }
+.s27-banner .tx b { font-size: 0.9375rem; font-weight: 400; }
+
+/* Line dialogs (02a, 26a, 27a) */
+.s02-modal .fin-modal-body { gap: 1.5rem; }
+.s02-modal .fin-field { gap: 0.75rem; }
+.s02-modal .fin-field > label { font-size: 0.875rem; font-weight: 400; color: var(--foreground); }
+.s02-modal .fin-modal-body .fin-note { font-size: 0.875rem; color: var(--foreground); }
+.s02-modal.pad-bottom .fin-modal-body { padding-bottom: 2.5rem; }

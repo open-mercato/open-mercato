@@ -126,7 +126,11 @@ export function Tabs({
   )
 }
 
-export type TabsListProps = {
+/** Other HTML attributes (`data-*`, `id`, `title`, …) reach the
+ * `role="tablist"` element. The component keeps its own `role` and
+ * `aria-orientation`; an `onKeyDown` handler runs before the built-in arrow
+ * key navigation, which it can skip with `event.preventDefault()`. */
+export type TabsListProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'children' | 'role' | 'aria-orientation'> & {
   children: React.ReactNode
   className?: string
   /** Accessible name for the `role="tablist"` element. Set it when the
@@ -135,7 +139,7 @@ export type TabsListProps = {
   'aria-label'?: string
 }
 
-export function TabsList({ children, className, 'aria-label': ariaLabel }: TabsListProps) {
+export function TabsList({ children, className, 'aria-label': ariaLabel, onKeyDown, ...rest }: TabsListProps) {
   const { variant, orientation } = useTabsContext()
 
   const baseClasses =
@@ -154,12 +158,15 @@ export function TabsList({ children, className, 'aria-label': ariaLabel }: TabsL
 
   return (
     <div
+      {...rest}
       data-slot="tabs-list"
       className={cn(baseClasses, className)}
       role="tablist"
       aria-label={ariaLabel}
       aria-orientation={orientation}
       onKeyDown={(event) => {
+        onKeyDown?.(event)
+        if (event.defaultPrevented) return
         const previousKey = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft'
         const nextKey = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight'
         if (![previousKey, nextKey, 'Home', 'End'].includes(event.key)) return
@@ -178,7 +185,14 @@ export function TabsList({ children, className, 'aria-label': ariaLabel }: TabsL
   )
 }
 
-export type TabsTriggerProps = {
+/** Other HTML attributes (`data-*`, `title`, …) reach the trigger button.
+ * The component keeps its own `role`, `id`, `type`, `tabIndex`,
+ * `aria-selected` and `aria-controls`; an `onClick` handler runs before the
+ * tab is selected, which it can skip with `event.preventDefault()`. */
+export type TabsTriggerProps = Omit<
+  React.ButtonHTMLAttributes<HTMLButtonElement>,
+  'value' | 'children' | 'type' | 'role' | 'id' | 'tabIndex' | 'aria-selected' | 'aria-controls'
+> & {
   value: string
   children: React.ReactNode
   className?: string
@@ -199,6 +213,8 @@ export function TabsTrigger({
   disabled,
   leading,
   count,
+  onClick,
+  ...rest
 }: TabsTriggerProps) {
   const { value: selectedValue, onValueChange, variant, orientation, baseId, panels } = useTabsContext()
   const isSelected = selectedValue === value
@@ -206,9 +222,15 @@ export function TabsTrigger({
   const panelId = baseId ? `${baseId}-panel-${encodeURIComponent(value)}` : undefined
   const controlledPanelId = isSelected && (!panels || panels.has(value)) ? panelId : undefined
   const tabIndex = isSelected || !selectedValue ? 0 : -1
+  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    onClick?.(event)
+    if (event.defaultPrevented) return
+    onValueChange(value)
+  }
 
   if (variant === 'card' || variant === 'list') {
     return <Button
+      {...rest}
       type="button"
       variant="ghost"
       role="tab"
@@ -217,7 +239,7 @@ export function TabsTrigger({
       aria-selected={isSelected}
       tabIndex={tabIndex}
       disabled={disabled}
-      onClick={() => onValueChange(value)}
+      onClick={handleClick}
       data-slot="tabs-trigger"
       data-state={isSelected ? 'active' : 'inactive'}
       data-variant={variant}
@@ -232,6 +254,7 @@ export function TabsTrigger({
   if (variant === 'underline') {
     return (
       <button
+        {...rest}
         type="button"
         role="tab"
         aria-selected={isSelected}
@@ -239,7 +262,7 @@ export function TabsTrigger({
         aria-controls={controlledPanelId}
         tabIndex={tabIndex}
         disabled={disabled}
-        onClick={() => onValueChange(value)}
+        onClick={handleClick}
         data-slot="tabs-trigger"
         data-state={isSelected ? 'active' : 'inactive'}
         data-variant="underline"
@@ -298,6 +321,7 @@ export function TabsTrigger({
   // with state classes. Backward compatible.
   return (
     <Button
+      {...rest}
       type="button"
       variant="ghost"
       size="sm"
@@ -307,7 +331,7 @@ export function TabsTrigger({
       aria-controls={controlledPanelId}
       tabIndex={tabIndex}
       disabled={disabled}
-      onClick={() => onValueChange(value)}
+      onClick={handleClick}
       data-slot="tabs-trigger"
       data-state={isSelected ? 'active' : 'inactive'}
       data-variant="pill"
@@ -346,13 +370,19 @@ export function TabsTrigger({
   )
 }
 
-export type TabsContentProps = {
+/** Other HTML attributes (`data-*`, `title`, …) reach the
+ * `role="tabpanel"` element. The component keeps its own `role`, `id`,
+ * `tabIndex` and `aria-labelledby`. */
+export type TabsContentProps = Omit<
+  React.HTMLAttributes<HTMLDivElement>,
+  'children' | 'role' | 'id' | 'tabIndex' | 'aria-labelledby'
+> & {
   value: string
   children: React.ReactNode
   className?: string
 }
 
-export function TabsContent({ value, children, className }: TabsContentProps) {
+export function TabsContent({ value, children, className, ...rest }: TabsContentProps) {
   const { value: selectedValue, orientation, baseId, registerPanel } = useTabsContext()
   const isSelected = selectedValue === value
 
@@ -367,6 +397,7 @@ export function TabsContent({ value, children, className }: TabsContentProps) {
 
   return (
     <div
+      {...rest}
       role="tabpanel"
       id={baseId ? `${baseId}-panel-${encodeURIComponent(value)}` : undefined}
       aria-labelledby={baseId ? `${baseId}-tab-${encodeURIComponent(value)}` : undefined}

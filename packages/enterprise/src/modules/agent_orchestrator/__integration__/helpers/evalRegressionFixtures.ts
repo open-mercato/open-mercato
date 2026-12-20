@@ -52,8 +52,8 @@ export async function insertEvalCase(
     await client.query(
       `insert into agent_eval_cases
          (id, tenant_id, organization_id, source_type, source_id, agent_definition_id, name, input, status, created_at, updated_at)
-       values ($1, $2, $3, 'golden_run', $4, $5, $6, '{}'::jsonb, 'approved', now(), now())`,
-      [id, scope.tenantId, scope.organizationId, randomUUID(), agentDefinitionId, name],
+       values ($1, $2, $3, 'manual', null, $4, $5, '{}'::jsonb, 'approved', now(), now())`,
+      [id, scope.tenantId, scope.organizationId, agentDefinitionId, name],
     )
   })
   ids.caseIds.push(id)

@@ -18,8 +18,18 @@ test('uses trusted scope and preserves the retry identity', async () => {
   await recordSignInEvent('success', payload, context(tenantId))
   expect(recordSignInAttempt).toHaveBeenCalledWith({
     tenantId, organizationId: null, userId, attemptId, email: 'person@example.test',
-    occurredAt: new Date(payload.occurredAt), ip: null, userAgent: null, result: 'success', reason: null,
+    occurredAt: new Date(payload.occurredAt), ip: null, userAgent: null, deviceId: null, result: 'success', reason: null,
   })
+})
+
+test('forwards a valid 32-hex deviceId and rejects a malformed deviceId', async () => {
+  const deviceId = '0123456789abcdef0123456789abcdef'
+  await recordSignInEvent('success', { ...payload, deviceId }, context(tenantId))
+  expect(recordSignInAttempt).toHaveBeenCalledWith(expect.objectContaining({ deviceId }))
+
+  jest.clearAllMocks()
+  await recordSignInEvent('success', { ...payload, deviceId: 'not-valid-hex' }, context(tenantId))
+  expect(resolve).not.toHaveBeenCalled()
 })
 
 test('ignores unresolved failures', async () => {

@@ -5,11 +5,12 @@ import Link from 'next/link'
 import { Check, ChevronRight, Lock, Settings, X } from 'lucide-react'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Switch } from '@open-mercato/ui/primitives/switch'
-import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@open-mercato/ui/primitives/tooltip'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 const COOKIE_NOTICE_COOKIE = 'om_cookie_notice_ack'
+const COOKIE_NOTICE_BODY_ATTRIBUTE = 'data-om-cookie-notice'
 
 function getCookie(name: string): string | null {
   if (typeof document === 'undefined') return null
@@ -32,6 +33,14 @@ export function GlobalNoticeBars() {
       setShowCookieNotice(true)
     }
   }, [])
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !showCookieNotice) return
+    document.body.setAttribute(COOKIE_NOTICE_BODY_ATTRIBUTE, 'visible')
+    return () => {
+      document.body.removeAttribute(COOKIE_NOTICE_BODY_ATTRIBUTE)
+    }
+  }, [showCookieNotice])
 
   if (!showCookieNotice) return null
 
@@ -91,13 +100,15 @@ export function GlobalNoticeBars() {
                     <TooltipContent className="z-banner!">{t('notices.cookies.alwaysOn', 'Always on')}</TooltipContent>
                   </Tooltip>
                 </div>
-                <Link
-                  className="flex items-center justify-between gap-2 rounded-b-md border-t border-border px-4 py-3 text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:shadow-focus"
-                  href="/privacy"
-                >
-                  {t('common.privacy')}
-                  <ChevronRight className="size-4" aria-hidden />
-                </Link>
+                <PopoverClose asChild>
+                  <Link
+                    className="flex items-center justify-between gap-2 rounded-b-md border-t border-border px-4 py-3 text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:shadow-focus"
+                    href="/privacy"
+                  >
+                    {t('common.privacy')}
+                    <ChevronRight className="size-4" aria-hidden />
+                  </Link>
+                </PopoverClose>
               </PopoverContent>
             </Popover>
             <Tooltip>

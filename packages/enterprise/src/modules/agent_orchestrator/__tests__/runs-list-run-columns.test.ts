@@ -60,6 +60,7 @@ describe('GET /runs — promoted run columns', () => {
     const filters = await options.list.buildFilters(runListQuerySchema.parse({ filter: 'needs-review', source: 'eval' }))
     expect(filters).toEqual({
       source: { $eq: 'eval' },
+      'run_reviews.id': { $exists: false },
       $or: [
         { eval_passed: { $eq: false } },
         { confidence: { $lt: 0.5 } },
@@ -75,8 +76,15 @@ describe('GET /runs — promoted run columns', () => {
     )
     expect(filters).toEqual({
       agent_id: { $eq: 'agent.one' },
+      'run_reviews.id': { $exists: false },
       $and: [{ integrity_outcome: { $eq: 'not_applicable' } }],
     })
+  })
+
+  it.each(['needs-review', 'not-applicable'])('keeps reviewed runs in the %s facet when includeReviewed is true', async (filter) => {
+    const options = await loadRunListOptions()
+    const filters = await options.list.buildFilters(runListQuerySchema.parse({ filter, includeReviewed: 'true' }))
+    expect(filters).not.toHaveProperty(['run_reviews.id'])
   })
 
   it('rejects malformed promoted-column filters', () => {

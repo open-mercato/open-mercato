@@ -18,6 +18,7 @@
  * BEFORE invoking this helper so the event is emitted exactly once per
  * cancellation.
  */
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
@@ -28,6 +29,7 @@ import type {
   AiAssistantEventId,
 } from '../events'
 import type { AiPendingActionExecutionResult } from './pending-action-types'
+import { AiPendingActionStateError } from './pending-action-types'
 import {
   clearPendingActionNotifications,
   isPendingActionNotifiable,
@@ -72,9 +74,7 @@ const CANCELLED_EVENT_ID = 'ai.action.cancelled' as const
 const EXPIRED_EVENT_ID = 'ai.action.expired' as const
 
 const defaultCancelEmitter: CancelEmitter = async (eventId, payload) => {
-  await emitAiAssistantEvent(eventId, payload as unknown as Record<string, unknown>, {
-    persistent: true,
-  })
+  await emitAiAssistantEvent(eventId, payload as unknown as Record<string, unknown>, { persistent: true, ...organizationEventScope(payload) })
 }
 
 async function emitEventSafe(
@@ -98,6 +98,27 @@ async function clearNotificationsForResolvedRow(
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId ?? null,
   })
+}
+
+async function reconcileCancelStateError(
+  repo: AiPendingActionRepository,
+  action: AiPendingAction,
+  scope: { tenantId: string; organizationId: string | null; userId: string },
+  error: AiPendingActionStateError,
+): Promise<PendingActionCancelResult> {
+  const current = await repo.getByIdForApprover(
+    action.id,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+  )
+  if (!current) throw error
+  if (current.status === 'cancelled') {
+    return { row: current, status: 'cancelled' }
+  }
+  if (current.status === 'expired') {
+    return { row: current, status: 'expired' }
+  }
+  throw error
 }
 
 /**
@@ -140,10 +161,16 @@ export async function executePendingActionCancel(
   const expiresAt =
     action.expiresAt instanceof Date ? action.expiresAt : new Date(action.expiresAt)
   if (expiresAt.getTime() <= clock.getTime()) {
-    const expiredRow = await repo.setStatus(action.id, 'expired', scope, {
-      expectedStatus: 'pending',
-      now: clock,
-    })
+    let expiredRow: AiPendingAction
+    try {
+      expiredRow = await repo.setStatus(action.id, 'expired', scope, {
+        expectedStatus: 'pending',
+        now: clock,
+      })
+    } catch (error) {
+      if (!(error instanceof AiPendingActionStateError)) throw error
+      return reconcileCancelStateError(repo, action, scope, error)
+    }
     const resolvedAtIso =
       (expiredRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString()
     const expiresAtIso =
@@ -178,11 +205,18 @@ export async function executePendingActionCancel(
     },
   }
 
-  const cancelledRow = await repo.setStatus(action.id, 'cancelled', scope, {
-    resolvedByUserId: ctx.userId,
-    executionResult,
-    now: clock,
-  })
+  let cancelledRow: AiPendingAction
+  try {
+    cancelledRow = await repo.setStatus(action.id, 'cancelled', scope, {
+      expectedStatus: 'pending',
+      resolvedByUserId: ctx.userId,
+      executionResult,
+      now: clock,
+    })
+  } catch (error) {
+    if (!(error instanceof AiPendingActionStateError)) throw error
+    return reconcileCancelStateError(repo, action, scope, error)
+  }
   const cancelledPayload: AiActionCancelledPayload = {
     pendingActionId: cancelledRow.id,
     agentId: cancelledRow.agentId,

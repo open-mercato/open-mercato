@@ -405,26 +405,61 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // yarn add @open-mercato/channel-discord, then uncomment the registration.
   // { id: 'channel_discord', from: '@open-mercato/channel-discord' },`,
   },
+  calendar_sync: {
+    source: `  // Provider-neutral Calendar Sync Hub (MIT OSS) — bidirectional calendar sync,
+  // privacy redaction, CRM promotion, and calendar-provider.v1 registry.
+  { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },`,
+    template: `  // Optional Calendar Sync Hub (MIT OSS, .ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md).
+  // Stays commented out in the scaffold until standalone-harness coverage lands
+  // (packages/create-app/src/lib/module-facts-build.test.ts). To enable it in an app,
+  // first run yarn add @open-mercato/calendar-sync, then uncomment the registration.
+  // { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },`,
+  },
+  channel_google_calendar: {
+    source: `if (enterpriseModulesEnabled) {
+  // Enterprise Google Calendar provider for the OSS calendar_sync hub.
+  enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
+}`,
+    template: `// Optional Enterprise Google Calendar provider for the OSS calendar_sync hub.
+// Requires an Enterprise license, @open-mercato/enterprise-channel-google-calendar,
+// and OM_ENABLE_ENTERPRISE_MODULES=true.
+// if (enterpriseModulesEnabled) {
+//   enabledModules.push(
+// { id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' },
+//   )
+// }`,
+  },
   // template-sync didn't know the ledger module was deliberately kept
   // commented out in the template (see the comment in
   // packages/create-app/template/src/modules.ts), so `template-sync --check`
   // reported it as drift and `template:sync:fix` would have silently
   // re-enabled it there.
   ledger: {
-    source: `  { id: 'ledger', from: '@open-mercato/core' },`,
-    template: `  // General Ledger core engine — ships with the scaffold but stays disabled
-  // here until its module fact-sheet gains catalog coverage (run the
+    source: `  { id: 'ledger', from: '@open-mercato/ledger' },`,
+    template: `  // General Ledger core engine — stays disabled in the scaffold until its
+  // module fact-sheet gains catalog coverage (run the
   // om-refresh-standalone-harness skill to add it, then enable this line).
   // Tracked in TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a
-  // deliberate divergence, not drift.
-  // { id: 'ledger', from: '@open-mercato/core' },`,
+  // deliberate divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'ledger', from: '@open-mercato/ledger' },`,
   },
   sales_invoices_gl_posting: {
-    source: `  { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },`,
+    source: `  { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
     template: `  // Sales Invoice GL Posting — requires the General Ledger above, so it stays
   // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
-  // (scripts/template-sync.ts) as a deliberate divergence, not drift.
-  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },`,
+  // (scripts/template-sync.ts) as a deliberate divergence, not drift. To enable it
+  // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
+  },
+  journal_entry_line_dimensions: {
+    source: `  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
+    template: `  // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
+  // ledger, so it stays disabled here while ledger is. Tracked in
+  // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
+  // divergence, not drift. To enable it in an app, first run
+  // yarn add @open-mercato/ledger, then uncomment the registration.
+  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
   },
   gateway_autopay: {
     source: `  { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,

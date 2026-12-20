@@ -59,6 +59,7 @@ export type ReplayLogLike = {
  * - `done` with non-null `undoToken` → undoable
  * - `undoing` → undo in progress
  * - `undone` → redoable
+ * - `redoing` → redo in progress
  * - `redone`, `failed`, soft-deleted, or `done` without `undoToken` → not replayable
  */
 export function isActionLogReplayEligible(entry: ReplayLogLike): boolean {
@@ -66,9 +67,7 @@ export function isActionLogReplayEligible(entry: ReplayLogLike): boolean {
   if (entry.executionState === 'done') {
     return typeof entry.undoToken === 'string' && entry.undoToken.length > 0
   }
-  if (entry.executionState === 'undoing') return true
-  if (entry.executionState === 'undone') return true
-  return false
+  return entry.executionState === 'undoing' || entry.executionState === 'undone' || entry.executionState === 'redoing'
 }
 
 function collectAssetIdsFromValue(value: unknown, out: Set<string>): { uncertain: boolean } {

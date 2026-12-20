@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { PUSH_STUCK_RECLAIM_QUEUE } from './lib/queue'
+import { registerPushNotificationsRetentionSchedule } from './lib/retention'
 
 const logger = createLogger('push_notifications')
 
@@ -41,10 +42,6 @@ const RECLAIM_TICK_INTERVAL_SECONDS = Math.max(
  * seedDefaults instead of trying to insert a raw string into the uuid PK.
  * Mirrors the communication_channels poll-tick registration.
  */
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
 
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
@@ -85,6 +82,12 @@ export const setup: ModuleSetupConfig = {
       })
     } catch (error) {
       logger.warn('Failed to register reclaim-stuck schedule', { error })
+    }
+
+    try {
+      await registerPushNotificationsRetentionSchedule(container)
+    } catch (error) {
+      logger.warn('Failed to register push notifications retention schedule', { error })
     }
   },
 }

@@ -65,9 +65,18 @@ export type TenantConfigRowSnapshot = {
 export type WriteTenantConfigAtomicallyInput = TenantConfigKey & {
   container: AwilixContainer
   resourceKind: string
-  value: unknown
   request?: Request | Headers | null
-}
+} & (
+  | { value: unknown; computeValue?: undefined }
+  | {
+      value?: undefined
+      /**
+       * Builds the value to write from the tenant row read under the lock, after
+       * the optimistic-lock check passed. Throwing rolls the write back.
+       */
+      computeValue: (current: TenantConfigRowSnapshot | null) => Promise<unknown>
+    }
+)
 
 export type WriteTenantConfigAtomicallyResult = {
   before: unknown
@@ -80,6 +89,10 @@ export type UndoTenantConfigAtomicallyInput = TenantConfigKey & {
   before: unknown
   after: unknown
   afterUpdatedAt?: string | null
+  /** Projects the stored value before it is compared with `after` (e.g. redacting secrets). */
+  projectCurrent?: (value: unknown) => unknown
+  /** Builds the value to restore from `before` and the stored value (e.g. keeping live secrets). */
+  restoreBefore?: (before: unknown, currentValue: unknown) => unknown
 }
 
 function resolveConfigStore(container: AwilixContainer): Required<ModuleConfigStoreServiceLike> {
@@ -182,7 +195,7 @@ async function readWinnerUpdatedAt(
 export async function writeTenantConfigAtomically(
   input: WriteTenantConfigAtomicallyInput,
 ): Promise<WriteTenantConfigAtomicallyResult> {
-  const { container, moduleId, name, tenantId, resourceKind, value, request } = input
+  const { container, moduleId, name, tenantId, resourceKind, request } = input
   const service = resolveConfigStore(container)
   const expectedHeader = readOptimisticLockExpected(request ?? null)
   const lockEnabled = isResourceLockEnabled(
@@ -206,7 +219,10 @@ export async function writeTenantConfigAtomically(
           request: request ?? null,
         })
       }
-      return { action: 'write', value: value ?? null }
+      const nextValue = input.computeValue
+        ? await input.computeValue(existing ? { value: existing.value ?? null, updatedAt: existing.updatedAt } : null)
+        : input.value
+      return { action: 'write', value: nextValue ?? null }
     })
 
   let outcome: ScopedMutationOutcome
@@ -248,6 +264,7 @@ export async function writeTenantConfigAtomically(
  */
 export async function undoTenantConfigAtomically(input: UndoTenantConfigAtomicallyInput): Promise<void> {
   const { container, moduleId, name, tenantId, resourceKind, before, after, afterUpdatedAt } = input
+  const projectCurrent = input.projectCurrent ?? ((value: unknown) => value)
   const service = resolveConfigStore(container)
 
   await service.mutateScopedRecord(moduleId, name, { tenantId }, async (current) => {
@@ -269,8 +286,9 @@ export async function undoTenantConfigAtomically(input: UndoTenantConfigAtomical
     if (rawAfterUpdatedAt !== null && expectedUpdatedAt === null) throw createConflict()
     if (expectedUpdatedAt !== null && currentUpdatedAt !== expectedUpdatedAt) throw createConflict()
     if (after === undefined && expectedUpdatedAt === null) throw createConflict()
-    if (after !== undefined && !canonicalJsonEqual(current.value ?? null, after)) throw createConflict()
+    if (after !== undefined && !canonicalJsonEqual(projectCurrent(current.value ?? null) ?? null, after)) throw createConflict()
 
-    return { action: 'write', value: before ?? null }
+    const restored = input.restoreBefore ? input.restoreBefore(before ?? null, current.value ?? null) : before
+    return { action: 'write', value: restored ?? null }
   })
 }

@@ -12,15 +12,13 @@ import {
   writeTenantConfigAtomically,
 } from '../lib/settings/tenantConfigStore'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { TenantAutoApprovalPolicy } from '../lib/disposition/autoApprovalPolicy'
 import {
   AUTO_APPROVAL_CONFIG_MODULE,
   AUTO_APPROVAL_CONFIG_NAME,
   tenantAutoApprovalPolicySchema,
 } from '../lib/disposition/tenantAutoApprovalPolicy'
-import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
-import { invokerFromAuth } from '../lib/access/invokeDenial'
+import { hasTenantWideFeatures } from '../lib/access/tenantWideAuthority'
 
 export const UPDATE_AUTO_APPROVAL_POLICY_COMMAND_ID = 'agent_orchestrator.autoApprovalPolicy.update'
 export const AUTO_APPROVAL_POLICY_RESOURCE_KIND = 'agent_orchestrator.auto_approval_policy'
@@ -48,23 +46,21 @@ type AutoApprovalPolicyUndoPayload = {
 
 /**
  * Whether the actor may change the tenant's auto-approval policy: it decides
- * what may happen to the tenant's data without a person in the loop, so it
- * needs `agents.manage`. Fails closed on any ACL failure.
+ * what may happen to the tenant's data without a person in the loop, for every
+ * organization of the tenant, so it needs `agents.manage` across the whole
+ * tenant, not only in the selected organization. Fails closed.
  */
 export async function hasAutoApprovalWriteAccess(
   container: AwilixContainer,
   auth: CommandRuntimeContext['auth'],
-  scope: { tenantId: string | null; organizationId: string | null },
+  tenantId: string | null,
 ): Promise<boolean> {
-  if (!auth) return false
-  try {
-    const acl = await loadInvokerAcl(container, invokerFromAuth(auth), scope)
-    return authorizeFeatures(AUTO_APPROVAL_WRITE_FEATURES, {
-      grantedFeatures: acl.features,
-      unrestricted: acl.isSuperAdmin,
-    })
-  } catch {
-    return false
+  return hasTenantWideFeatures(container, auth, tenantId, AUTO_APPROVAL_WRITE_FEATURES)
+}
+
+async function assertAutoApprovalWriteAccess(ctx: CommandRuntimeContext, tenantId: string): Promise<void> {
+  if (!(await hasAutoApprovalWriteAccess(ctx.container, ctx.auth, tenantId))) {
+    throw new CrudHttpError(403, { error: '[internal] auto-approval policy needs tenant-wide agents.manage' })
   }
 }
 
@@ -99,6 +95,7 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
   async execute(rawInput, ctx) {
     const input = updateAutoApprovalPolicySchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
+    await assertAutoApprovalWriteAccess(ctx, input.tenantId)
     const saved = await writeTenantConfigAtomically({
       container: ctx.container,
       moduleId: AUTO_APPROVAL_CONFIG_MODULE,
@@ -140,13 +137,7 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
       throw new CrudHttpError(400, { error: '[internal] auto-approval policy undo payload is missing' })
     }
     assertTenantMatchesActor(ctx, payload.tenantId)
-    const allowed = await hasAutoApprovalWriteAccess(ctx.container, ctx.auth, {
-      tenantId: payload.tenantId,
-      organizationId: ctx.auth?.orgId ?? ctx.selectedOrganizationId ?? null,
-    })
-    if (!allowed) {
-      throw new CrudHttpError(403, { error: '[internal] missing auto-approval write features' })
-    }
+    await assertAutoApprovalWriteAccess(ctx, payload.tenantId)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<AutoApprovalPolicyUndoPayload>(logEntry)

@@ -10,7 +10,7 @@ import {
   CATALOG_SERVICE_WORK_TARGET_TYPES,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
-import { REFERENCE_UNIT_CODES } from '../lib/unitCodes'
+import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
 import {
   getCatalogPriceAmountValidationMessage,
   validateCatalogPriceAmountInput,
@@ -24,6 +24,8 @@ import {
   omnibusPerishableGoodsRuleSchema,
 } from '../lib/omnibusTypes'
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
+import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const uuid = () => z.string().uuid()
 
@@ -112,6 +114,45 @@ const offerInputSchema = offerBaseSchema.extend({
   id: uuid().optional(),
 })
 
+const offerVersionSchema = z.object({
+  id: uuid(),
+  updatedAt: z.string().datetime({ offset: true }).refine((value) => !isNotYetSavedVersion(value)),
+}).strict()
+
+const offerChangeInputSchema = offerInputSchema.extend({
+  updatedAt: offerVersionSchema.shape.updatedAt.optional(),
+})
+
+export const offerChangeUpsertSchema = offerChangeInputSchema
+  .catchall(z.unknown())
+  .superRefine((entry, ctx) => {
+    const { base } = splitCustomFieldPayload(entry)
+    if (!offerChangeInputSchema.strict().safeParse(base).success) {
+      ctx.addIssue({ code: 'custom', message: 'validation_failed' })
+    }
+    if (Boolean(entry.id) !== Boolean(entry.updatedAt)) {
+      ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'validation_failed' })
+    }
+  })
+
+const productOfferChangesSchema = z.object({
+  upserts: z.array(offerChangeUpsertSchema).max(100),
+  deletes: z.array(offerVersionSchema).max(100),
+}).strict().superRefine(({ upserts, deletes }, ctx) => {
+  const ids = new Set<string>()
+  for (const [kind, entries] of [['upserts', upserts], ['deletes', deletes]] as const) {
+    entries.forEach(({ id }, index) => {
+      if (!id) return
+      if (ids.has(id.toLowerCase())) {
+        ctx.addIssue({ code: 'custom', path: [kind, index, 'id'], message: 'validation_failed' })
+      }
+      ids.add(id.toLowerCase())
+    })
+  }
+})
+
+export type ProductOfferChanges = z.infer<typeof productOfferChangesSchema>
+
 export const offerCreateSchema = scoped.merge(
   offerBaseSchema.extend({
     productId: uuid(),
@@ -134,7 +175,15 @@ const productTypeSchema = z.enum(CATALOG_PRODUCT_TYPES)
 const serviceWorkTargetTypeSchema = z.enum(CATALOG_SERVICE_WORK_TARGET_TYPES)
 const serviceWorkAllocationModeSchema = z.enum(CATALOG_SERVICE_WORK_ALLOCATION_MODES)
 const uomRoundingModeSchema = z.enum(['half_up', 'down', 'up'])
-const unitPriceReferenceUnitSchema = z.enum(REFERENCE_UNIT_CODES)
+const unitPriceReferenceUnitSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50)
+  .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+  .refine((value) => isValidReferenceUnitCode(value), {
+    message: 'catalog.products.unitPrice.errors.referenceUnit',
+  })
 const unitPriceConfigSchema = z.object({
   enabled: z.boolean().optional(),
   referenceUnit: unitPriceReferenceUnitSchema.nullable().optional(),
@@ -359,6 +408,12 @@ export const productUpdateSchema = z
   .merge(productBaseSchema.partial())
   .extend({
     productType: productTypeSchema.optional(),
+    offerChanges: productOfferChangesSchema.optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.offers !== undefined && input.offerChanges !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['offerChanges'], message: 'validation_failed' })
+    }
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
@@ -605,6 +660,9 @@ export const priceUpdateSchema = z
     announce: z.boolean().optional(),
   })
   .merge(priceBaseSchema.partial())
+  .extend({
+    customerGroupId: priceBaseSchema.shape.customerGroupId.nullable(),
+  })
   .superRefine(priceQuantityRangeRefinement)
   .superRefine(priceValidityWindowRefinement)
 

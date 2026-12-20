@@ -1,20 +1,23 @@
 ---
 name: om-create-opencode-agent
-description: Scaffold a NEW file-defined OpenCode agent for the Open Mercato Agent Orchestrator (the agent assembled from an agents/<id>/ directory of Markdown files and run on the OpenCode runtime / Playground). Creates AGENT.md + OUTCOME.md (+ optional skills/, sub-agents/, tools/), enforces the propose-only hard gates, runs `yarn generate`, and verifies the agent entered the committed manifest. Run this skill IN CLAUDE (it writes the files); the agent itself runs later in OpenCode. Triggers on "/om-create-opencode-agent", "stwórz agenta opencode", "scaffold opencode agent", "dodaj file-defined agenta", "nowy agent na OpenCode", "create a Playground agent". NOT for the in-process `defineAgent`/`ai-agents.ts` path or `<AiChat>` embedding — use `om-create-ai-agent` for that.
+description: Scaffold a NEW file-defined OpenCode agent for the Open Mercato Agent Orchestrator (the agent assembled from an agents/<id>/ directory of Markdown files; it runs on the native agent runtime by default — OpenCode only for `artifact` agents — and from the Playground). Creates AGENT.md + OUTCOME.md (+ optional skills/, sub-agents/, tools/), enforces the propose-only hard gates, runs `yarn generate`, and verifies the agent entered the committed manifest. Run this skill IN CLAUDE (it writes the files); the agent itself runs later in the app. Triggers on "/om-create-opencode-agent", "stwórz agenta opencode", "scaffold opencode agent", "dodaj file-defined agenta", "nowy agent na OpenCode", "create a Playground agent". NOT for the in-process `defineAgent`/`ai-agents.ts` path or `<AiChat>` embedding — use `om-create-ai-agent` for that.
 ---
 
 # Create an OpenCode file-defined agent
 
 Scaffolds a **propose-only, file-defined agent** for the `agent_orchestrator` (enterprise)
-module, runnable on the **OpenCode runtime** and from the backend **Playground**. The agent
-is a directory of plain-text files — most of it is human-readable Markdown, not code.
+module, runnable from workflows and the backend **Playground**. The agent is a directory of
+plain-text files — most of it is human-readable Markdown, not code.
 
 You (Claude) run this skill to **write the files + regenerate the manifest**. The finished
-agent **runs later in OpenCode**, never in Claude.
+agent **runs later in the app**, never in Claude: on the **native** runtime by default
+(`lib/sdk/fileAgentNative.ts` → `resolveFileAgentRuntime`). Only an `artifact` agent (writes
+files to `out/`) runs on **OpenCode**, plus every file agent when the deprecated
+`OM_AGENT_FILE_AGENT_RUNTIME=opencode` bridge is set. The skill name is historical.
 
 > For the OTHER agent type — the in-process `defineAgent` authored in `ai-agents.ts`
 > (object-mode, embeddable via `<AiChat>`) — use **`om-create-ai-agent`** instead. This skill
-> is only for the `agents/<id>/` file-defined OpenCode path.
+> is only for the `agents/<id>/` file-defined path.
 
 ## The mental model (four building blocks)
 
@@ -33,15 +36,17 @@ The agent **never writes domain data**: it returns a typed result (`research`, `
 1. **Propose-only.** A file agent may declare ONLY read-only tools. The loader
    (`lib/sdk/defineAgent.ts` C8 check) **rejects the agent at load** if it lists a tool that is
    `isMutation: true` **or unknown** (fail-closed). Never give it a write/mutation tool.
-2. **Tool source.** A `// @ref <defineAiTool id>` tool MUST resolve to a tool built in a
-   **package** (`packages/**`, compiled to dist). **Never** reference a `defineAiTool` authored
-   in an **app module** (`apps/mercato/src/modules/**`) — the standalone MCP server imports the
-   compiled tools via plain Node ESM and one failed app-module import drops **all** tools
-   (the orchestrator's own `submit_outcome` included), so no file agent can run. If the agent
-   needs app-local logic, use a **local sandboxed tool** (`tools/*.ts` with `run(args)`, run via
-   `run_skill_script`) instead. A **local** tool is NOT listed in `AGENT.md` `tools:` — it
-   auto-registers under the synthetic `__agent_tools__` skill; listing it there makes the load
-   gate reject it as an unknown tool. Only `@ref` package tools belong in `tools:`.
+2. **Tool source.** A `// @ref <defineAiTool id>` tool may resolve to a tool built in a
+   **package** (`packages/**`, compiled to dist) **or** in an **app module**
+   (`apps/<app>/src/modules/**`). An app-module `defineAiTool` referenced via `@ref` MUST be
+   **Node-safe** (no UI/browser or Next.js imports), **read-only** (`isMutation: false`), and
+   declare explicit **`requiredFeatures`** (ACL-gated). The standalone MCP loader compiles and
+   imports each module entry in isolation, so a broken app module is logged and skipped without
+   dropping other tools (such as `submit_outcome`). For logic that does not need server or DB
+   access, use a **local sandboxed tool** (`tools/*.ts` with `run(args)`, run in `isolated-vm`
+   via `run_skill_script`) as an alternative. A **local** tool is NOT listed in `AGENT.md`
+   `tools:` — it auto-registers under the synthetic `__agent_tools__` skill; listing it there
+   makes the load gate reject it as an unknown tool. Only `@ref` tools belong in `tools:`.
    - **Web egress:** for public web access, list the built-in read-only tools
      `agent_orchestrator.web_search` / `agent_orchestrator.web_fetch` in `tools:` (example:
      `agent_examples/agents/deal_web_researcher`). They are ACL-gated behind the default-off
@@ -72,28 +77,32 @@ The agent **never writes domain data**: it returns a typed result (`research`, `
 
 - Enterprise agents enabled in `apps/mercato/.env`:
   `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_AGENTS=true`.
-- The OpenCode container is available (`docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode`) and an AI provider key
-  is set (Anthropic or OpenAI). The skill itself does not need these to WRITE the files, but the
-  agent cannot RUN without them.
+- An AI provider key is set (Anthropic or OpenAI). The skill itself does not need it to WRITE
+  the files, but the agent cannot RUN without it.
+- Only for an `artifact` agent (or with the deprecated `OM_AGENT_FILE_AGENT_RUNTIME=opencode`):
+  the OpenCode container is available
+  (`docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode`).
+  A `research` / `proposal` agent runs natively and needs no container.
 
 ## Step 1 — Define the agent with the user
 
 Pin three things (one agent = one job):
 1. **Decision** it proposes (e.g. "next pipeline stage for a deal").
 2. **Inputs/data** it needs and **how it gets them** — inline in the run input, a read-only
-   `@ref` package tool, or a local sandboxed tool. There is no run-input schema file: the input
+   `@ref` tool (from a package or a qualifying app module), or a local sandboxed tool. There is no run-input schema file: the input
    is free-form JSON, so name the fields you expect in the AGENT.md body (and ship a `SAMPLE.json`).
 3. **Outcome shape** (`resultKind`) — `research` (returns `data`), `proposal` (returns `{ options[], rationale? }` with ranked options, each carrying `id`, `label`, `actions`, and optional `confidence`/`rationale`), or `artifact` (produces files in `agent_run_artifacts`; fixed envelope with no JSON block in `OUTCOME.md`).
 
 Then pick:
 - **Where it lives.** `apps/mercato/src/modules/<module>/agents/<id>/` (app module — like the
   shipped `agent_examples`) OR `packages/<pkg>/src/modules/<module>/agents/<id>/` (package).
-  Reminder: package location is required if you `@ref` a real read-tool; app-module agents must
-  use a local sandboxed tool.
+  An app-module `defineAiTool` referenced via `@ref` must be Node-safe, read-only
+  (`isMutation: false`), and declare `requiredFeatures`; for logic without server/DB access, use
+  a local sandboxed tool.
 - **Agent id** (dotted, e.g. `deals.health_check_file`) and **folder name** (snake/underscore,
   e.g. `deals_health_check`).
-- **Provider/model** (e.g. `anthropic` / `claude-sonnet-4-5` — use the model id your OpenCode
-  container is configured for) and `maxSteps`.
+- **Provider/model** (e.g. `anthropic` / `claude-sonnet-4-5` — use a model id your
+  configured provider key can call) and `maxSteps`.
 
 ## Step 2 — Scaffold `agents/<folder>/AGENT.md`
 
@@ -106,7 +115,7 @@ id: <module>.<name>
 label: <Human label>
 description: <one line>
 provider: anthropic            # or openai
-model: claude-sonnet-4-5       # provider/model the OpenCode runtime uses
+model: claude-sonnet-4-5       # provider/model the agent runtime calls
 skills: [<skill_id>]           # optional
 subAgents: [<subagent_id>]     # optional
 maxSteps: 12                   # optional
@@ -202,8 +211,8 @@ file-plane envelope (`{ artifacts[], summary? }`) is fixed and runs on the OpenC
 - **Sub-agent:** `sub-agents/<id>/AGENT.md` + `OUTCOME.md` — `kind: research` only, no `subAgents`.
   Same required AGENT.md frontmatter (`id`/`label`/`description`) as a primary; the parent's
   `subAgents: [<id>]` must equal the sub-agent's frontmatter `id`.
-- **Tool:** `tools/<name>.ts` = either `// @ref <package defineAiTool id>` (read-only, ACL-gated,
-  listed in `AGENT.md` `tools:`) OR a sandboxed local tool exporting `run(args)` (a pure function
+- **Tool:** `tools/<name>.ts` = either `// @ref <defineAiTool id>` (read-only, ACL-gated,
+  listed in `AGENT.md` `tools:`; app-module tools must also be Node-safe) OR a sandboxed local tool exporting `run(args)` (a pure function
   of `args`; do NOT list it in `tools:` — see Hard gate 2). The agent invokes a local tool by
   calling the `run_skill_script` MCP tool (OpenCode id
   `open-mercato_agent_orchestrator_run_skill_script`) with
@@ -239,12 +248,12 @@ Then verify, do not assume:
 - Container artifacts emitted under `docker/opencode/{agents,skills}/`.
 - It passed the load gate (no `[internal] file agent "<id>" declares mutating/unknown tool …
   skipping registration` warning).
-- Restart OpenCode to pick it up: `docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode` (hot-reload is not guaranteed).
+- Only when it runs on OpenCode (`artifact` agent or the deprecated bridge): restart OpenCode to pick it up: `docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode` (hot-reload is not guaranteed). A native agent is loaded from the regenerated manifest and needs no container restart.
 
 Targeted checks:
 ```bash
 yarn workspace @open-mercato/cli test --testPathPatterns agent-files
-yarn typecheck --filter=@open-mercato/core --filter=@open-mercato/cli
+yarn typecheck --filter=@open-mercato/enterprise --filter=@open-mercato/cli
 mercato ai_assistant mcp:list-tools   # expect the FULL tool set, not just 3 Code Mode tools
 ```
 
@@ -264,7 +273,7 @@ read tool, one `research` with no tools):
 - files written under `agents/<id>/`,
 - `yarn generate` clean, agent in the manifest, no load-gate warning,
 - a dry-run in the Playground returns a schema-valid outcome.
-If the load gate skips the agent, re-read Hard gates 1–2 (mutation/unknown/app-module tool).
+If the load gate skips the agent, re-read Hard gates 1–2 (mutation/unknown tool, or an app-module tool that failed to compile/import).
 
 ## Reference (authoritative, do not template from memory)
 

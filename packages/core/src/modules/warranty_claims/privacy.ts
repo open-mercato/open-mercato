@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'warranty_claims.claims',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Claim files follow warranty servicing, dispute and recordkeeping needs.',
+      },
       subjectKinds: ['customers:person', 'customer_accounts:user'],
       identifierKinds: ['person_id', 'portal_user_id', 'email'],
       tables: [

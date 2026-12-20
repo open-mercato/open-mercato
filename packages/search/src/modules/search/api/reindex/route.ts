@@ -31,11 +31,14 @@ import {
 } from '../../lib/reindex-progress'
 import { tryResolve } from '../../lib/tryResolve'
 import { FULLTEXT_REINDEX_FEATURES, canReadReindexProgress, resolveReindexOrganizationScope } from '../../lib/reindex-scope'
+import type { FulltextProviderCapabilities } from '../../../../fulltext/provider'
 import { reindexOpenApi } from '../openapi'
 
 /** Strategy with optional stats support */
 type StrategyWithStats = SearchStrategy & {
   getIndexStats?: (tenantId: string) => Promise<Record<string, unknown> | null>
+  capabilities?: FulltextProviderCapabilities
+  canPurge?: () => boolean
   clearIndex?: (tenantId: string) => Promise<void>
   canClearOrganization?: () => boolean
   clearOrganization?: (tenantId: string, organizationId: string, entityId?: EntityId) => Promise<void>
@@ -170,6 +173,39 @@ async function runReindex(container: AwilixContainer, {
     )
   }
 
+  const searchStrategies = (container.resolve('searchStrategies') as StrategyWithStats[] | undefined) ?? []
+  const indexableStrategy = searchStrategies.find((strategy) => strategy.id === 'fulltext')
+  if (!indexableStrategy) {
+    return toJson(
+      { error: t('search.api.errors.noIndexableStrategy', 'No indexable search strategy is configured') },
+      { status: 503 },
+    )
+  }
+  if (!await indexableStrategy.isAvailable()) {
+    return toJson(
+      { error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available') },
+      { status: 503 },
+    )
+  }
+  const capabilities = indexableStrategy.capabilities
+  if (capabilities) {
+    const supported = action === 'reindex'
+      ? (entityId || organizationIds !== null
+        ? capabilities.supportsPurge
+        : capabilities.supportsRecreateIndex || capabilities.supportsClearIndex || capabilities.supportsPurge)
+      : organizationIds !== null
+        ? indexableStrategy.canClearOrganization?.() === true
+        : entityId
+          ? capabilities.supportsPurge
+          : action === 'clear' ? capabilities.supportsClearIndex : capabilities.supportsRecreateIndex
+    if (!supported) {
+      return toJson({
+        error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available'),
+        reason: 'unsupported_operation',
+      }, { status: 409 })
+    }
+  }
+
   // Acquire lock before starting the operation
   const generation = fulltextReindexGeneration(randomUUID())
   const { acquired: lockAcquired } = await withFulltextReindexTransaction(em, tenantId, (transaction) => acquireReindexLock(transaction.getKysely(), {
@@ -202,30 +238,6 @@ async function runReindex(container: AwilixContainer, {
   heartbeat.unref()
 
   try {
-    // Get all search strategies
-    const searchStrategies = (container.resolve('searchStrategies') as StrategyWithStats[] | undefined) ?? []
-
-    // Find a strategy that supports index management (clear/recreate)
-    const indexableStrategy = searchStrategies.find(
-      (s) => typeof s.clearIndex === 'function' || typeof s.recreateIndex === 'function'
-    )
-
-    if (!indexableStrategy) {
-      return toJson(
-        { error: t('search.api.errors.noIndexableStrategy', 'No indexable search strategy is configured') },
-        { status: 503 }
-      )
-    }
-
-    // Check if strategy is available
-    const isAvailable = await indexableStrategy.isAvailable()
-    if (!isAvailable) {
-      return toJson(
-        { error: t('search.api.errors.strategyUnavailable', 'Search strategy is not available') },
-        { status: 503 }
-      )
-    }
-
     // Perform the requested action
     if (action === 'reindex') {
       // Full reindex: recreate index and re-index all data
@@ -284,8 +296,8 @@ async function runReindex(container: AwilixContainer, {
           source: 'fulltext',
           handler: 'api:search.reindex',
           message: entityId
-            ? `Starting Meilisearch reindex for ${entityId}`
-            : `Starting Meilisearch reindex for all entities (${enabledEntities.join(', ')})`,
+            ? `Starting full-text reindex for ${entityId}`
+            : `Starting full-text reindex for all entities (${enabledEntities.join(', ')})`,
           entityType: entityId ?? null,
           tenantId: tenantId,
           organizationId: orgId,
@@ -306,7 +318,7 @@ async function runReindex(container: AwilixContainer, {
             searchDebug('search.reindex', 'Progress', progress)
           },
         })
-        searchDebug('search.reindex', 'Reindexed entity to Meilisearch', {
+        searchDebug('search.reindex', 'Reindexed entity to full-text index', {
           entityId,
           tenantId: tenantId,
           recordsIndexed: result.recordsIndexed,
@@ -321,8 +333,8 @@ async function runReindex(container: AwilixContainer, {
             source: 'fulltext',
             handler: 'api:search.reindex',
             message: useQueue
-              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for Meilisearch reindex of ${entityId}`
-              : `Reindexed ${result.recordsIndexed} records to Meilisearch for ${entityId}`,
+              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for full-text reindex of ${entityId}`
+              : `Reindexed ${result.recordsIndexed} records to full-text index for ${entityId}`,
             entityType: entityId,
             tenantId: tenantId,
             organizationId: orgId,
@@ -362,7 +374,7 @@ async function runReindex(container: AwilixContainer, {
             searchDebug('search.reindex', 'Progress', progress)
           },
         })
-        searchDebug('search.reindex', 'Reindexed all entities to Meilisearch', {
+        searchDebug('search.reindex', 'Reindexed all entities to full-text index', {
           tenantId: tenantId,
           entitiesProcessed: result.entitiesProcessed,
           recordsIndexed: result.recordsIndexed,
@@ -377,8 +389,8 @@ async function runReindex(container: AwilixContainer, {
             source: 'fulltext',
             handler: 'api:search.reindex',
             message: useQueue
-              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for Meilisearch reindex of all entities`
-              : `Reindexed ${result.recordsIndexed} records to Meilisearch for ${result.entitiesProcessed} entities`,
+              ? `Enqueued ${result.jobsEnqueued ?? 0} jobs for full-text reindex of all entities`
+              : `Reindexed ${result.recordsIndexed} records to full-text index for ${result.entitiesProcessed} entities`,
             tenantId: tenantId,
             organizationId: orgId,
             details: {
@@ -486,7 +498,7 @@ async function runReindex(container: AwilixContainer, {
         {
           source: 'fulltext',
           handler: 'api:search.reindex',
-          message: `Purged entity ${entityId} from Meilisearch`,
+          message: `Purged entity ${entityId} from full-text index`,
           entityType: entityId,
           tenantId: tenantId,
           organizationId: organizationId,
@@ -503,7 +515,7 @@ async function runReindex(container: AwilixContainer, {
           {
             source: 'fulltext',
             handler: 'api:search.reindex',
-            message: 'Cleared all documents from Meilisearch index',
+            message: 'Cleared all documents from full-text index',
             tenantId: tenantId,
             organizationId: organizationId,
           },
@@ -520,7 +532,7 @@ async function runReindex(container: AwilixContainer, {
           {
             source: 'fulltext',
             handler: 'api:search.reindex',
-            message: 'Recreated Meilisearch index',
+            message: 'Recreated full-text index',
             tenantId: tenantId,
             organizationId: organizationId,
           },

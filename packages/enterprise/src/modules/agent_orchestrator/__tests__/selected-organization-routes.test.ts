@@ -53,6 +53,14 @@ beforeEach(() => {
     resolve: (token: string) => {
       if (token === 'em') return { fork: () => ({ find }) }
       if (token === 'commandBus') return { execute }
+      if (token === 'rbacService') {
+        return {
+          resolveFeatureOrganizationAccess: async () => ({
+            unrestricted: true,
+            filterOrganizationIds: (candidates: ReadonlyArray<{ id: string }>) => candidates.map(({ id }) => id),
+          }),
+        }
+      }
       return null
     },
   })

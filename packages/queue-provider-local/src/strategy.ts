@@ -12,10 +12,23 @@ import type {
   ProcessResult,
   EnqueueOptions,
   QueueJobScope,
+  PruneFailedOptions,
+  PruneFailedResult,
   QueueProcessingStats,
   InFlightJobSummary,
   RecentJob,
 } from '@open-mercato/queue-provider-kit/types'
+import {
+  DEFAULT_FAILED_JOB_PRUNE_MAX_SCAN,
+  DEFAULT_FAILED_JOB_PRUNE_TIME_BUDGET_MS,
+  DEFAULT_FAILED_JOB_RETENTION_HOURS,
+  FAILED_JOB_SWEEP_INTERVAL_MS,
+  isOwnedLocalQuarantineFileName,
+  normalizePositiveBound,
+  resolveFailedJobRetentionHours,
+  resolvePruneFailedRetentionHours,
+} from '@open-mercato/queue-provider-kit/failed-retention'
+import { computeRetentionCutoffHours } from '@open-mercato/shared/lib/retention/windows'
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
 import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
@@ -131,6 +144,31 @@ const RENAME_RETRY_BASE_MS = 10
 
 const fsp = fs.promises
 
+export {
+  DEFAULT_FAILED_JOB_RETENTION_HOURS,
+  FAILED_JOB_SWEEP_INTERVAL_MS,
+}
+
+/**
+ * Discovers local queue directory names under the configured local queue base directory
+ * (`.mercato/queue` or `QUEUE_BASE_DIR`) so standalone `prune-failed --all` also reaches
+ * quiet or retired local queues without starting handlers.
+ */
+export async function discoverLocalQueueNames(options?: { baseDir?: string }): Promise<string[]> {
+  const baseDir = resolveLocalQueueBaseDir(options?.baseDir)
+  let entries: fs.Dirent[]
+  try {
+    entries = await fsp.readdir(baseDir, { withFileTypes: true })
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  return entries
+    .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith('.'))
+    .map((entry) => entry.name)
+    .sort((left, right) => left.localeCompare(right))
+}
+
 /**
  * Creates a file-based local queue.
  *
@@ -232,6 +270,10 @@ export function createLocalQueue<T = unknown>(
 
   // Worker state for continuous polling
   let pollingTimer: ReturnType<typeof setInterval> | null = null
+  let quarantineSweepTimer: ReturnType<typeof setInterval> | null = null
+  let quarantineSweepInFlight = false
+  let pendingQuarantineSweep: Promise<void> | null = null
+  let closing = false
   let queuedPollTimer: ReturnType<typeof setTimeout> | null = null
   let queueWatcher: fs.FSWatcher | null = null
   let queueWatcherIdentity: QueueFileIdentity | null = null
@@ -987,6 +1029,148 @@ export function createLocalQueue<T = unknown>(
     return refresh
   }
 
+  async function pruneFailedInternal(
+    options: PruneFailedOptions | undefined,
+    isBackgroundSweep: boolean,
+  ): Promise<PruneFailedResult> {
+    const retentionHours = resolvePruneFailedRetentionHours(options?.retentionHours)
+    const dryRun = options?.dryRun === true
+    if (retentionHours === null) {
+      return {
+        queue: name,
+        strategy: 'local',
+        retentionHours: null,
+        cutoff: null,
+        dryRun,
+        scanned: 0,
+        eligible: 0,
+        removed: 0,
+        skippedUnacknowledgedAbandoned: 0,
+        truncated: false,
+      }
+    }
+
+    const now = options?.now ?? new Date()
+    const cutoffDate = computeRetentionCutoffHours(retentionHours, now)
+    const cutoffMs = cutoffDate.getTime()
+    const maxScan = normalizePositiveBound(options?.maxScan, DEFAULT_FAILED_JOB_PRUNE_MAX_SCAN)
+    const timeBudgetMs = normalizePositiveBound(options?.timeBudgetMs, DEFAULT_FAILED_JOB_PRUNE_TIME_BUDGET_MS)
+
+    let entries: fs.Dirent[]
+    try {
+      entries = await fsp.readdir(queueDir, { withFileTypes: true })
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return {
+          queue: name,
+          strategy: 'local',
+          retentionHours,
+          cutoff: cutoffDate.toISOString(),
+          dryRun,
+          scanned: 0,
+          eligible: 0,
+          removed: 0,
+          skippedUnacknowledgedAbandoned: 0,
+          truncated: false,
+        }
+      }
+      throw error
+    }
+
+    const startedAt = Date.now()
+    let scanned = 0
+    let eligible = 0
+    let removed = 0
+    let truncated = false
+
+    for (const entry of entries) {
+      if (isBackgroundSweep && closing) {
+        truncated = true
+        break
+      }
+      if (!isOwnedLocalQuarantineFileName(entry.name)) continue
+      if (entry.isSymbolicLink() || !entry.isFile()) continue
+
+      if (scanned >= maxScan || Date.now() - startedAt >= timeBudgetMs) {
+        truncated = true
+        break
+      }
+
+      const fullPath = path.join(queueDir, entry.name)
+      let stats: fs.Stats
+      try {
+        stats = await fsp.lstat(fullPath)
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      if (stats.isSymbolicLink() || !stats.isFile()) continue
+
+      scanned += 1
+      if (stats.mtimeMs >= cutoffMs) continue
+
+      eligible += 1
+      if (dryRun) continue
+
+      try {
+        await fsp.unlink(fullPath)
+        removed += 1
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw error
+        }
+      }
+    }
+
+    if (removed > 0) {
+      logger.info('Pruned expired local queue quarantine files', {
+        retentionHours,
+        cutoff: cutoffDate.toISOString(),
+        removed,
+        truncated,
+      })
+    }
+
+    return {
+      queue: name,
+      strategy: 'local',
+      retentionHours,
+      cutoff: cutoffDate.toISOString(),
+      dryRun,
+      scanned,
+      eligible,
+      removed,
+      skippedUnacknowledgedAbandoned: 0,
+      truncated,
+    }
+  }
+
+  async function pruneFailed(options?: PruneFailedOptions): Promise<PruneFailedResult> {
+    return pruneFailedInternal(options, false)
+  }
+
+  async function sweepExpiredQuarantineFiles(): Promise<void> {
+    if (closing || quarantineSweepInFlight) return
+    if (resolveFailedJobRetentionHours() === null) return
+    quarantineSweepInFlight = true
+    const run = (async () => {
+      try {
+        await pruneFailedInternal(undefined, true)
+      } catch (error: unknown) {
+        logger.error('Local quarantine-file retention sweep failed', { err: error })
+        reportQueueError(error, 'queue.quarantine_retention_sweep_failed')
+      } finally {
+        quarantineSweepInFlight = false
+      }
+    })()
+    pendingQuarantineSweep = run
+    try {
+      await run
+    } finally {
+      if (pendingQuarantineSweep === run) pendingQuarantineSweep = null
+    }
+  }
+
   async function process(
     handler: JobHandler<T>,
     options?: ProcessOptions
@@ -1000,6 +1184,8 @@ export function createLocalQueue<T = unknown>(
     if (activeHandler) {
       await close()
     }
+
+    closing = false
 
     // A consumer is starting, and this strategy admits exactly one consumer per queue, so any lease
     // still on disk belongs to a run that will never finish. Clearing it is the authoritative
@@ -1019,11 +1205,18 @@ export function createLocalQueue<T = unknown>(
       throw error
     }
 
+    await sweepExpiredQuarantineFiles()
+
     pollingTimer = setInterval(() => {
       refreshQueueWatcher().then(() => pollAndProcess()).catch((err) => {
         logger.error('Poll cycle error', { err })
       })
     }, fallbackPollInterval)
+
+    quarantineSweepTimer = setInterval(() => {
+      void sweepExpiredQuarantineFiles()
+    }, FAILED_JOB_SWEEP_INTERVAL_MS)
+    ;(quarantineSweepTimer as unknown as { unref?: () => void }).unref?.()
 
     logger.info('Worker started', { concurrency })
 
@@ -1068,6 +1261,7 @@ export function createLocalQueue<T = unknown>(
   }
 
   async function close(): Promise<void> {
+    closing = true
     activeHandler = null
     if (queuedPollTimer) {
       clearTimeout(queuedPollTimer)
@@ -1079,6 +1273,19 @@ export function createLocalQueue<T = unknown>(
     if (pollingTimer) {
       clearInterval(pollingTimer)
       pollingTimer = null
+    }
+    if (quarantineSweepTimer) {
+      clearInterval(quarantineSweepTimer)
+      quarantineSweepTimer = null
+    }
+    if (pendingQuarantineSweep) {
+      await Promise.race([
+        pendingQuarantineSweep.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2000)
+          ;(timer as unknown as { unref?: () => void }).unref?.()
+        }),
+      ])
     }
     // Wait for any in-progress processing to complete (with timeout)
     const SHUTDOWN_TIMEOUT = 5000
@@ -1291,6 +1498,7 @@ export function createLocalQueue<T = unknown>(
     process,
     clear,
     removeQueuedJobsByScope,
+    pruneFailed,
     close,
     getJobCounts,
     getProcessingStats,

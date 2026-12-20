@@ -292,6 +292,8 @@ export class PromotionsServiceImpl implements PromotionsService {
       cartWeight: input.cartWeight,
       codes: input.codes,
       ...(currencyFractionDigits !== undefined ? { currencyFractionDigits } : {}),
+      ...(input.deliveryMethodCode !== undefined ? { deliveryMethodCode: input.deliveryMethodCode } : {}),
+      ...(input.deliveryCost !== undefined ? { deliveryCost: input.deliveryCost } : {}),
     }
 
     return evaluatePromotions(promotions, evaluationInput)

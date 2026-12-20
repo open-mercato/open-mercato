@@ -83,6 +83,17 @@ describe('readWebhookResponseBody', () => {
     expect(text).toBe('aé')
   })
 
+  it('limits the stored UTF-8 bytes when invalid input expands into replacement characters', async () => {
+    const response = new Response(Uint8Array.of(0xff, 0xff, 0xff, 0xff))
+    const text = await readWebhookResponseBody(response, {
+      maxBytes: 4,
+      signal: new AbortController().signal,
+    })
+
+    expect(text).toBe('�')
+    expect(Buffer.byteLength(text, 'utf8')).toBe(3)
+  })
+
   it('rejects when the stream errors for a reason other than the abort signal', async () => {
     const failing = new ReadableStream<Uint8Array>({
       start(controller) {

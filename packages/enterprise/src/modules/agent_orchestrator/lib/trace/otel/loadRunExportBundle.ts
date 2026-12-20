@@ -168,9 +168,10 @@ function toAttributeRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>
 }
 
-function toDispositionByKind(value: string | null | undefined): RunExportDispositionByKind | null {
-  if (typeof value !== 'string' || value.length === 0) return null
-  return value.startsWith('rule:') ? 'rule' : 'user'
+function toDispositionByKind(row: { dispositionByUserId?: string | null; dispositionRule?: string | null }): RunExportDispositionByKind | null {
+  if (row.dispositionRule) return 'rule'
+  if (row.dispositionByUserId) return 'user'
+  return null
 }
 
 function effectorClaimSpanId(proposalId: string): string {
@@ -315,7 +316,7 @@ export async function loadRunExportBundle(
       { ...where, runId: run.id, deletedAt: null },
       {
         orderBy: { createdAt: 'asc' },
-        fields: ['id', 'disposition', 'dispositionBy', 'selectedOptionId', 'autoDispositionBlock', 'createdAt', 'updatedAt'],
+        fields: ['id', 'disposition', 'dispositionByUserId', 'dispositionRule', 'selectedOptionId', 'autoDispositionBlock', 'createdAt', 'updatedAt'],
       },
     ),
     em.find(
@@ -438,7 +439,7 @@ export async function loadRunExportBundle(
     proposals: proposalRows.map((row) => ({
       id: row.id,
       disposition: row.disposition,
-      dispositionByKind: toDispositionByKind(row.dispositionBy),
+      dispositionByKind: toDispositionByKind(row),
       selectedOptionId: row.selectedOptionId ?? null,
       autoDispositionBlock: row.autoDispositionBlock ?? null,
       createdAt: row.createdAt,

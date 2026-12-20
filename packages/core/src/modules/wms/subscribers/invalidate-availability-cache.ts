@@ -1,18 +1,18 @@
 // Invalidates the wms AvailabilityProvider's read-through cache
-// (`availabilityCache.ts`) whenever a balance changes. Ephemeral
-// (`persistent: false`) — cache invalidation is a real-time housekeeping
-// concern, not something that needs retry/audit semantics; the cache's own
-// 60s TTL is the backstop if an event is ever lost.
+// (`availabilityCache.ts`) whenever an inventory balance or lot changes.
+// Ephemeral (`persistent: false`) — cache invalidation is a real-time
+// housekeeping concern, not something that needs retry/audit semantics; the
+// cache's own 60s TTL is the backstop if an event is ever lost.
 //
 // `wms.*` does NOT match `wms.inventory_balance.created` (single-segment
-// matcher) — `wms.inventory_balance.*` matches all three CRUD actions
-// (created/updated/deleted) in one subscriber, mirroring
-// `invalidate-enricher-cache-balance.ts`.
+// matcher) — `wms.inventory_*.*` matches all three CRUD actions
+// (created/updated/deleted) for `wms.inventory_balance.*`, `wms.inventory_lot.*`,
+// and related `wms.inventory_*` records in one subscriber.
 
 import { invalidateWmsAvailabilityCache } from '../lib/availabilityCache'
 
 export const metadata = {
-  event: 'wms.inventory_balance.*',
+  event: 'wms.inventory_*.*',
   persistent: false,
   id: 'wms:invalidate-availability-cache',
 }

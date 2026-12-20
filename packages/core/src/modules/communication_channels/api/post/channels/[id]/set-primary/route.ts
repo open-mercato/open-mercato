@@ -96,6 +96,19 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       { status: 409 },
     )
   }
+  if (result.status === 'unsupported_channel_type') {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(
+          'communication_channels.errors.setPrimaryUnsupportedType',
+          'Only email channels can be set as primary.',
+        ),
+        code: 'unsupported_channel_type',
+      },
+      { status: 409 },
+    )
+  }
   if (result.status === 'noop') {
     return NextResponse.json({ channelId: id, isPrimary: true, unchanged: true }, { status: 200 })
   }

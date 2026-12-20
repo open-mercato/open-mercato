@@ -88,7 +88,7 @@ export { autoApprovable, evaluateAutoApproval }
  *
  * - Auto-approve (confidence ≥ threshold, not `alwaysAsk`): dispose through the
  *   audited `agent_orchestrator.proposals.dispose` Command with the internal
- *   `auto_approved` verdict (`dispositionBy = 'rule:threshold'`, `skipResume`),
+ *   `auto_approved` verdict (`dispositionRule = 'threshold'`, `skipResume`),
  *   then return `{ kind:'auto_approved' }`. The Command emits
  *   `proposal.disposed`. NO `proposal.ready` is emitted and the executor
  *   proceeds without parking (avoids a park-before-signal race).
@@ -203,7 +203,7 @@ export class DispositionServiceImpl implements DispositionService {
           tenantId: proposal.tenantId,
           organizationId: proposal.organizationId,
           disposition: 'auto_approved',
-          dispositionBy: 'rule:threshold',
+          dispositionRule: 'threshold',
           selectedOptionId: option.id,
           skipResume: true,
         },

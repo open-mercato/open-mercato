@@ -18,6 +18,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgent,
   mapAgentWindowMetrics,
@@ -89,6 +90,8 @@ export default function AgentsRegistryPage() {
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [rows, setRows] = React.useState<AgentRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -104,6 +107,12 @@ export default function AgentsRegistryPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRows([])
+      setPage(1)
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -115,6 +124,7 @@ export default function AgentsRegistryPage() {
       )
       if (cancelled) return
       if (!agentsCall.ok) {
+        setRows([])
         setError(t('agent_orchestrator.agents.list.error'))
         setIsLoading(false)
         return
@@ -160,7 +170,7 @@ export default function AgentsRegistryPage() {
     return () => {
       cancelled = true
     }
-  }, [t])
+  }, [t, scopeVersion])
 
   const columns = React.useMemo<ColumnDef<AgentRow>[]>(() => [
     {

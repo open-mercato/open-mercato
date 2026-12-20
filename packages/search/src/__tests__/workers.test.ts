@@ -43,12 +43,13 @@ jest.mock('../modules/search/lib/auto-indexing', () => ({
 }))
 
 jest.mock('../modules/search/lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
+  resolveEmbeddingRuntimeConfig: jest.fn().mockResolvedValue({ config: null, source: 'env' }),
 }))
 
 jest.mock('../modules/search/lib/reindex-lock', () => ({
   ...jest.requireActual('../modules/search/lib/reindex-lock'),
   getActiveFulltextReindexLock: jest.fn(),
+  getActiveVectorReindexGeneration: jest.fn(),
   updateReindexProgress: jest.fn().mockResolvedValue(undefined),
   clearReindexLock: jest.fn().mockResolvedValue(undefined),
   withFulltextReindexTransaction: jest.fn(async (em, _tenantId, callback) => callback(em)),
@@ -59,18 +60,22 @@ jest.mock('../modules/search/lib/reindex-progress', () => ({
   hasActiveReindexProgress: jest.fn().mockResolvedValue(true),
   incrementReindexProgress: jest.fn().mockResolvedValue(true),
   completeReindexProgress: jest.fn().mockResolvedValue(undefined),
+  failReindexProgress: jest.fn().mockResolvedValue(undefined),
 }))
 
+import { resolveEmbeddingRuntimeConfig } from '../modules/search/lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../vector/lib/ollama-url-safety'
 import { handleVectorIndexJob } from '../modules/search/workers/vector-index.worker'
 import {
   __resetSkippedWithoutIndexingMemo,
   handleFulltextIndexJob,
 } from '../modules/search/workers/fulltext-index.worker'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { updateReindexProgress, clearReindexLock, getActiveFulltextReindexLock } from '../modules/search/lib/reindex-lock'
+import { updateReindexProgress, clearReindexLock, getActiveFulltextReindexLock, getActiveVectorReindexGeneration } from '../modules/search/lib/reindex-lock'
 import {
   completeReindexProgress,
   findActiveReindexProgressJob,
+  failReindexProgress,
   hasActiveReindexProgress,
   incrementReindexProgress,
 } from '../modules/search/lib/reindex-progress'
@@ -171,6 +176,7 @@ describe('Vector Index Worker', () => {
 
     await handleVectorIndexJob(job, ctx, mockContainer)
 
+    expect(resolveEmbeddingRuntimeConfig).toHaveBeenCalledWith(mockContainer, { defaultValue: null, scope: { tenantId: 'tenant-123' } })
     expect(mockSearchIndexer.indexRecordById).toHaveBeenCalledWith({
       entityId: 'customers:customer_person_profile',
       recordId: 'rec-123',
@@ -269,7 +275,46 @@ describe('Vector Index Worker', () => {
     expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
     expect(mockEmbeddingService.createEmbedding).not.toHaveBeenCalled()
     expect(searchLoggerWarn).toHaveBeenCalledTimes(1)
+    expect(resolveEmbeddingRuntimeConfig).toHaveBeenCalledWith(mockContainer, { defaultValue: null, scope: { tenantId: 'tenant-123' } })
     expect(String(searchLoggerWarn.mock.calls[0][0])).toContain('Skipping vector batch')
+  })
+
+  it.each([true, false])('fails a blocked reindex batch only if it still owns the generation (%s)', async (isCurrent) => {
+    const generation = '2026-12-16 15:50:00.123456+00'
+    jest.mocked(resolveEmbeddingRuntimeConfig).mockRejectedValueOnce(new UnsafeOllamaBaseUrlError('operator_not_allowed'))
+    jest.mocked(getActiveVectorReindexGeneration).mockResolvedValueOnce(generation).mockResolvedValueOnce(isCurrent ? generation : null)
+    jest.mocked(findActiveReindexProgressJob).mockResolvedValueOnce({ id: 'progress-job', createdAt: new Date() })
+    const db = { kysely: true }
+    const em = { getKysely: () => db }
+    const progressService = { id: 'progress' }
+    const containerWithProgress: HandlerContext = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'em') return em
+        if (name === 'progressService') return progressService
+        return mockContainer.resolve(name)
+      }) as HandlerContext['resolve'],
+    }
+    const job = createMockJob<VectorIndexJobPayload>({
+      jobType: 'batch-index',
+      tenantId: 'tenant-123',
+      organizationId: 'org-456',
+      records: [{ entityId: 'test:entity', recordId: 'rec-1' }],
+    })
+
+    await handleVectorIndexJob(job, createMockJobContext(), containerWithProgress)
+
+    expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
+    expect(mockEmbeddingService.createEmbedding).not.toHaveBeenCalled()
+    expect(getActiveVectorReindexGeneration).toHaveBeenCalledWith(db, 'tenant-123', 'org-456', job.createdAt)
+    if (isCurrent) {
+      expect(failReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
+        em, progressService, tenantId: 'tenant-123', organizationId: 'org-456', type: 'vector', progressJobId: 'progress-job',
+      }))
+      expect(clearReindexLock).toHaveBeenCalledWith(db, 'tenant-123', 'vector', 'org-456', generation)
+    } else {
+      expect(failReindexProgress).not.toHaveBeenCalled()
+      expect(clearReindexLock).not.toHaveBeenCalled()
+    }
   })
 
   it('should skip a batch with one warning when the provider probe is unreachable', async () => {

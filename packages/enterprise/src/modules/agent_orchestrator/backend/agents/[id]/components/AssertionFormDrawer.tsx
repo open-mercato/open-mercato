@@ -19,6 +19,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 // TYPE-ONLY import — erased at compile time, so the scorer registry (zod schemas,
 // score bodies, PII regexes) never enters the client bundle. Descriptors arrive at
 // runtime from GET /eval-scorers.
@@ -125,6 +126,7 @@ function ScorerSliderField({
  */
 export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, onSaved }: AssertionFormDrawerProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const isEdit = !!assertion
   const [agents, setAgents] = React.useState<CrudFieldOption[]>([])
   const [descriptors, setDescriptors] = React.useState<ScorerDescriptor[]>([])
@@ -138,14 +140,18 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
       undefined,
       { fallback: { tools: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setToolNames([])
+        return
+      }
       const names = (Array.isArray(call.result?.tools) ? call.result.tools : [])
         .map((tool) => (typeof tool?.name === 'string' ? tool.name : ''))
         .filter(Boolean)
       setToolNames(Array.from(new Set(names)).sort((a, b) => a.localeCompare(b)))
     })
     return () => { cancelled = true }
-  }, [open])
+  }, [open, scopeVersion])
 
   React.useEffect(() => {
     if (!open) return
@@ -155,11 +161,15 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
       undefined,
       { fallback: { scorers: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setDescriptors([])
+        return
+      }
       setDescriptors(Array.isArray(call.result?.scorers) ? call.result.scorers : [])
     })
     return () => { cancelled = true }
-  }, [open])
+  }, [open, scopeVersion])
 
   React.useEffect(() => {
     if (!open) return
@@ -169,7 +179,11 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
       undefined,
       { fallback: { items: [] } },
     ).then((call) => {
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setAgents([])
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result.items : []
       setAgents(
         items
@@ -182,7 +196,7 @@ export function AssertionFormDrawer({ open, onOpenChange, assertion, agentId, on
       )
     })
     return () => { cancelled = true }
-  }, [open])
+  }, [open, scopeVersion])
 
   const formSchema = React.useMemo(
     () =>

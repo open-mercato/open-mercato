@@ -15,7 +15,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('../../lib/embedding-config', () => ({
-  resolveEmbeddingConfig: jest.fn().mockResolvedValue(null),
+  resolveEmbeddingRuntimeConfig: jest.fn().mockResolvedValue({ config: null, source: 'env' }),
 }))
 
 const mockRecordIndexerLog = jest.fn().mockResolvedValue(undefined)
@@ -43,6 +43,8 @@ jest.mock('../../lib/reindex-progress', () => ({
   cancelReindexProgress: (...args: unknown[]) => mockCancelReindexProgress(...args),
 }))
 
+import { UnsafeOllamaBaseUrlError } from '../../../../vector/lib/ollama-url-safety'
+import { resolveEmbeddingRuntimeConfig } from '../../lib/embedding-config'
 import { POST as vectorReindexPost } from '../embeddings/reindex/route'
 import { POST as vectorReindexCancelPost } from '../embeddings/reindex/cancel/route'
 
@@ -99,6 +101,7 @@ describe('POST /api/search/embeddings/reindex', () => {
       jobsEnqueued: 0,
       entitiesProcessed: 1,
     }))
+    expect(resolveEmbeddingRuntimeConfig).toHaveBeenCalledWith(mockContainer, { defaultValue: null, scope: { tenantId: 'tenant-123' } })
     expect(mockSearchIndexer.reindexEntityToVector).toHaveBeenCalledWith(
       expect.objectContaining({
         entityId: 'catalog:catalog_product_variant',
@@ -129,6 +132,36 @@ describe('POST /api/search/embeddings/reindex', () => {
     expect(mockFailReindexProgress).not.toHaveBeenCalled()
     expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
     expect(mockContainer.dispose).toHaveBeenCalled()
+  })
+
+  test('does not acquire a lock when a saved destination is blocked and allows the corrected request', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant-123', orgId: 'org-456', sub: 'user-789' })
+    const reindexAllToVector = jest.fn().mockResolvedValue({
+      success: true, entitiesProcessed: 1, recordsIndexed: 1, jobsEnqueued: 1, errors: [],
+    })
+    const dispose = jest.fn()
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'em') return { getKysely: () => ({}) }
+        if (name === 'searchIndexer') return { reindexAllToVector }
+        throw new Error(`[internal] Unknown service ${name}`)
+      },
+      dispose,
+    })
+    jest.mocked(resolveEmbeddingRuntimeConfig).mockRejectedValueOnce(new UnsafeOllamaBaseUrlError('operator_not_allowed'))
+
+    const createRequest = () => new Request('http://localhost/api/search/embeddings/reindex', { method: 'POST' })
+    const blocked = await vectorReindexPost(createRequest())
+    expect(blocked.status).toBe(400)
+    expect(await blocked.json()).toMatchObject({ reason: 'operator_not_allowed' })
+    expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+    expect(reindexAllToVector).not.toHaveBeenCalled()
+    expect(dispose).toHaveBeenCalledTimes(1)
+
+    const corrected = await vectorReindexPost(createRequest())
+    expect(corrected.status).toBe(200)
+    expect(mockAcquireReindexLock).toHaveBeenCalledTimes(1)
+    expect(reindexAllToVector).toHaveBeenCalledTimes(1)
   })
 
   test('cancel removes only current tenant and organization vector queue jobs', async () => {

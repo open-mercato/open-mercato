@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import type { KpiWindow } from '../../lib/processes/kpis/indicators'
 import type { CostStats } from '../../lib/costs/costStats'
@@ -19,27 +20,36 @@ export function useCostStats(params: {
   enabled?: boolean
 }): { data: CostStats | null; loading: boolean; error: boolean } {
   const { window, groupBy, agentId, processDefinitionId, refreshKey = 0, enabled = true } = params
-  const [state, setState] = React.useState<{ data: CostStats | null; loading: boolean; error: boolean }>({ data: null, loading: true, error: false })
+  const scopeVersion = useOrganizationScopeVersion()
+  const [state, setState] = React.useState<{ scopeVersion: number; data: CostStats | null; loading: boolean; error: boolean }>({
+    scopeVersion, data: null, loading: true, error: false,
+  })
   React.useEffect(() => {
     if (!enabled) return
     let cancelled = false
     const search = new URLSearchParams({ window, groupBy })
     if (agentId) search.set('agentId', agentId)
     if (processDefinitionId) search.set('processDefinitionId', processDefinitionId)
-    setState((current) => ({ ...current, loading: true, error: false }))
+    setState((current) => ({
+      scopeVersion,
+      data: current.scopeVersion === scopeVersion ? current.data : null,
+      loading: true,
+      error: false,
+    }))
     apiCall<CostStats>(`${COST_STATS_URL}?${search.toString()}`)
       .then((call) => {
         if (cancelled) return
-        setState({ data: call.ok && call.result ? call.result : null, loading: false, error: !call.ok || !call.result })
+        setState({ scopeVersion, data: call.ok && call.result ? call.result : null, loading: false, error: !call.ok || !call.result })
       })
       .catch(() => {
-        if (!cancelled) setState({ data: null, loading: false, error: true })
+        if (!cancelled) setState({ scopeVersion, data: null, loading: false, error: true })
       })
     return () => {
       cancelled = true
     }
-  }, [window, groupBy, agentId, processDefinitionId, refreshKey, enabled])
-  return state
+  }, [window, groupBy, agentId, processDefinitionId, refreshKey, enabled, scopeVersion])
+  if (state.scopeVersion !== scopeVersion) return { data: null, loading: enabled, error: false }
+  return { data: state.data, loading: state.loading, error: state.error }
 }
 
 export function relativeChange(current: number | null, previous: number | null): number | null {

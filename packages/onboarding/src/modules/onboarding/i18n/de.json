@@ -42,6 +42,7 @@
   "onboarding.errors.emailSendFailed": "Die Bestätigungs-E-Mail konnte nicht gesendet werden. Bitte versuchen Sie es erneut oder kontaktieren Sie den Support.",
   "onboarding.errors.firstNameRequired": "Vorname ist erforderlich.",
   "onboarding.errors.lastNameRequired": "Nachname ist erforderlich.",
+  "onboarding.errors.marketingLabelMismatch": "Der Text zur Werbeeinwilligung hat sich geändert. Laden Sie die Seite neu und lesen Sie den Text vor dem Absenden.",
   "onboarding.errors.organizationNameRequired": "Organisationsname ist erforderlich.",
   "onboarding.errors.passwordMismatch": "Die Passwörter müssen übereinstimmen.",
   "onboarding.errors.passwordRequired": "Das Passwort muss die Anforderungen erfüllen: {requirements}.",

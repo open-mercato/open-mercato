@@ -1,5 +1,10 @@
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { updateCreditAccountCommand } from '../../commands/creditAccounts'
+import { creditAccountScopeFromContext, findCreditAccountInScope } from '../../lib/creditAccountScope'
 import { FlushMode } from '@mikro-orm/core'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
@@ -12,11 +17,20 @@ import {
   CustomerGroupMembership,
   CustomerGroupTerms,
 } from '../../data/entities'
+import onOrderCancelled from '../../subscribers/order-cancelled-credit'
+import onOrderConfirmed from '../../subscribers/order-confirmed-credit'
+import onOrderDeleted from '../../subscribers/order-deleted-credit'
+import onOrderRevived from '../../subscribers/order-revived-credit'
 
 const mockEmitCustomerGroupsEvent = jest.fn(async (..._args: unknown[]) => {})
+const mockNotifyRefusal = jest.fn(async (..._args: unknown[]) => {})
 
 jest.mock('../../events', () => ({
   emitCustomerGroupsEvent: (...args: unknown[]) => mockEmitCustomerGroupsEvent(...args),
+}))
+
+jest.mock('../../lib/creditReinstatementNotification', () => ({
+  notifyCreditReinstatementRefused: (...args: unknown[]) => mockNotifyRefusal(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -120,6 +134,9 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
     await orm.em.fork().execute(
       'create table customer_entities (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, kind text not null, deleted_at timestamptz)',
     )
+    await orm.em.fork().execute(
+      'create table sales_orders (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, status text, deleted_at timestamptz)',
+    )
     const em = orm.em.fork()
     const group = em.create(CustomerGroup, {
       tenantId: TENANT_ID,
@@ -150,6 +167,7 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
 
   beforeEach(() => {
     mockEmitCustomerGroupsEvent.mockClear()
+    mockNotifyRefusal.mockClear()
   })
 
   async function seedAccount(options: { scope?: CommerceScope; customerId?: string; creditLimit?: Money } = {}) {
@@ -197,6 +215,84 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
     expect(isCustomerCreditServiceError(outcome)).toBe(true)
     expect(outcome).toMatchObject({ code: 'idempotency_key_mismatch' })
   }
+
+  describe('order credit lifecycle', () => {
+    async function prepareOrder() {
+      const em = database().em.fork()
+      const account = await seedAccount()
+      const credit = factoryWithStubbedTerms(em)
+      const orderId = randomUUID()
+      const key = `checkout:${orderId}`
+      const payload = { orderId, ...SCOPE }
+      const ctx = {
+        ...SCOPE,
+        resolve<T>(name: string): T {
+          if (name === 'em') return em as T
+          if (name === 'customerCreditServiceFactory') return factoryWithStubbedTerms as T
+          throw new Error(`[internal] Unexpected service ${name}`)
+        },
+      }
+      const insert = (status: string) => em.execute(
+        'insert into sales_orders (id, tenant_id, organization_id, status) values (?, ?, ?, ?)',
+        [orderId, TENANT_ID, ORG_ID, status],
+      )
+      const remove = () => em.execute('delete from sales_orders where id = ?', [orderId])
+      await insert('confirmed')
+      await credit.reserveCredit({
+        scope: SCOPE, buyer: { customerId: account.customerId }, amount: usd('100'),
+        sourceType: 'checkout', sourceId: randomUUID(), idempotencyKey: key,
+      })
+      await credit.linkCreditReservationToOrder({ scope: SCOPE, orderId, idempotencyKey: key })
+      return { em, account, credit, key, payload, ctx, insert, remove }
+    }
+
+    it('releases and restores only unsettled credit despite duplicate and delayed lifecycle events', async () => {
+      const { account, credit, payload, ctx, key, insert, remove } = await prepareOrder()
+      await credit.settleCredit({
+        scope: SCOPE, buyer: { customerId: account.customerId }, amount: usd('30'),
+        sourceType: 'payment', sourceId: randomUUID(), idempotencyKey: `payment:${key}`,
+        reserveIdempotencyKey: key,
+      })
+      await onOrderConfirmed(payload, ctx)
+      expect(await entriesFor({ creditAccountId: account.id })).toHaveLength(2)
+
+      await remove()
+      await onOrderDeleted(payload, { ...ctx, ...SCOPE_B })
+      expect(await entriesFor({ idempotencyKey: `release:${key}` })).toHaveLength(0)
+      await Promise.all([onOrderDeleted(payload, ctx), onOrderDeleted(payload, ctx)])
+      const [release] = await entriesFor({ idempotencyKey: `release:${key}` })
+      expect(moneyEquals(moneyFromColumns(release.amount), usd('-70'))).toBe(true)
+      expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+
+      await insert('on_hold')
+      await Promise.all([onOrderRevived(payload, ctx), onOrderDeleted(payload, ctx), onOrderRevived(payload, ctx)])
+      const reinstated = await entriesFor({ idempotencyKey: `reinstate:${key}` })
+      expect(reinstated).toHaveLength(1)
+      expect(reinstated[0].linkedOrderId).toBe(payload.orderId)
+      expect(moneyEquals(await sqlExposure(account.id), usd('70'))).toBe(true)
+
+      await remove()
+      await onOrderDeleted(payload, ctx)
+      expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+      await insert('confirmed')
+      await onOrderConfirmed(payload, ctx)
+      expect(moneyEquals(await sqlExposure(account.id), usd('70'))).toBe(true)
+    }, CASE_TIMEOUT_MS)
+
+    it('notifies when the released credit cannot be reinstated and keeps the order live', async () => {
+      const { em, account, payload, ctx, key } = await prepareOrder()
+      await em.execute("update sales_orders set status = 'cancelled' where id = ?", [payload.orderId])
+      await onOrderCancelled(payload, ctx)
+      await em.execute('update customer_credit_accounts set is_on_hold = true where id = ?', [account.id])
+      await em.execute("update sales_orders set status = 'draft' where id = ?", [payload.orderId])
+      await onOrderRevived(payload, ctx)
+
+      expect(await entriesFor({ idempotencyKey: `reinstate:${key}` })).toHaveLength(0)
+      expect(await em.execute('select status from sales_orders where id = ?', [payload.orderId])).toEqual([{ status: 'draft' }])
+      expect(mockNotifyRefusal).toHaveBeenCalledTimes(1)
+      expect(mockNotifyRefusal).toHaveBeenCalledWith(ctx, expect.anything(), SCOPE, payload.orderId, account.customerId)
+    }, CASE_TIMEOUT_MS)
+  })
 
   it(`(a) ${PARALLEL} standalone reserves with pool = ${PARALLEL} and the real terms read reserve exactly 3`, async () => {
     const account = await seedAccount({ creditLimit: usd('300.00') })
@@ -636,4 +732,110 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
     expect(result.reserved).toMatchObject({ reserved: true, check: { customerId: companyId, creditAccountId: companyAccount.id } })
     expect(result.foreignCompany.customerId).toBe(personId)
   }, CASE_TIMEOUT_MS)
+
+  it('(i) a reserve locks the account row but leaves its updated_at unchanged, so an admin edit gets no false 409', async () => {
+    const account = await seedAccount({ creditLimit: usd('500.00') })
+    const readVersion = async () => {
+      const rows = await database().em.fork().execute<Array<{ version: string }>>(
+        'select updated_at::text as version from customer_credit_accounts where id = ?',
+        [account.id],
+      )
+      return rows[0].version
+    }
+    const versionBefore = await readVersion()
+
+    const reserved = await factoryWithStubbedTerms(database().em.fork()).reserveCredit({
+      scope: SCOPE,
+      buyer: { customerId: account.customerId },
+      amount: usd('120.00'),
+      sourceType: 'checkout',
+      sourceId: randomUUID(),
+      idempotencyKey: `version-${randomUUID()}`,
+    })
+
+    expect(reserved.reserved).toBe(true)
+    expect(await entriesFor({ creditAccountId: account.id })).toHaveLength(1)
+    expect(await readVersion()).toBe(versionBefore)
+  }, CASE_TIMEOUT_MS)
+  it('rejects denied credit scopes even when a real home-organization account exists', async () => {
+    const account = await seedAccount()
+    const scope = creditAccountScopeFromContext({
+      auth: { tenantId: TENANT_ID, orgId: ORG_ID },
+      selectedOrganizationId: null,
+      organizationScope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID },
+    })
+    expect(await findCreditAccountInScope(database().em.fork(), account.id, scope)).toBeNull()
+  })
+
+  it('allows only one simultaneous admin update with the same account version', async () => {
+    const account = await seedAccount()
+    const expectedVersion = account.updatedAt.toISOString()
+    const actorId = randomUUID()
+    let releaseFirstCheck!: () => void
+    const firstCheckGate = new Promise<void>((resolve) => { releaseFirstCheck = resolve })
+    let announceFirstCheck!: () => void
+    const firstCheckReached = new Promise<void>((resolve) => { announceFirstCheck = resolve })
+    let guardChecks = 0
+    const update = (amount: string) => database().em.fork().transactional(async (transactionalEm) => {
+      const container = {
+        resolve: (name: string) => {
+          if (name === 'em') return transactionalEm
+          if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+          if (name === 'commandOptimisticLockGuardService') return {
+            enforce: async () => {
+              guardChecks += 1
+              if (guardChecks === 1) announceFirstCheck()
+              await firstCheckGate
+            },
+          }
+          throw new Error(`[internal] unexpected resolve ${name}`)
+        },
+      }
+      const ctx = {
+        container,
+        transactionalEm,
+        auth: { sub: actorId, tenantId: TENANT_ID, orgId: ORG_ID },
+        organizationScope: { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID },
+        selectedOrganizationId: ORG_ID,
+        organizationIds: [ORG_ID],
+        request: new Request('http://localhost/credit-accounts', {
+          headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expectedVersion },
+        }),
+      } as unknown as CommandRuntimeContext
+      return updateCreditAccountCommand.execute({
+        id: account.id,
+        creditLimit: { amount, currencyCode: 'USD' },
+      }, ctx)
+    })
+    const first = update('1500')
+    await firstCheckReached
+    const second = update('2000')
+    let secondWaitedForLock = false
+    try {
+      for (let attempt = 0; attempt < 100 && guardChecks === 1; attempt += 1) {
+        const waiting = await database().em.fork().execute<Array<{ count: string }>>(
+          "select count(*)::text as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%customer_credit_accounts%'",
+        )
+        if (Number(waiting[0].count) > 0) {
+          secondWaitedForLock = true
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    } finally {
+      releaseFirstCheck()
+    }
+    const outcomes = await Promise.allSettled([first, second])
+    expect(secondWaitedForLock).toBe(true)
+    expect(guardChecks).toBe(1)
+    expect(outcomes.filter((outcome) => outcome.status === 'fulfilled')).toHaveLength(1)
+    const rejected = outcomes.find((outcome) => outcome.status === 'rejected')
+    expect(rejected?.status).toBe('rejected')
+    if (rejected?.status !== 'rejected') throw new Error('[internal] expected a conflicting admin update')
+    expect(isCrudHttpError(rejected.reason)).toBe(true)
+    expect(rejected.reason).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    const persisted = await database().em.fork().findOneOrFail(CustomerCreditAccount, { id: account.id })
+    expect(['1500', '2000']).toContain(persisted.creditLimit.amount)
+  }, CASE_TIMEOUT_MS)
+
 })

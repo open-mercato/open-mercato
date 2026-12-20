@@ -7,6 +7,10 @@ import {
   registerDeferredShutdownHook,
   resetDeferredShutdownForTests,
 } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 
 jest.mock('../../factory', () => ({
   createQueue: jest.fn(),
@@ -37,6 +41,7 @@ describe('runWorker', () => {
   afterEach(() => {
     jest.clearAllMocks()
     resetDeferredShutdownForTests()
+    resetTelemetryRuntime()
   })
 
   it('registers SIGINT/SIGTERM shutdown handlers only once and closes all queues', async () => {
@@ -232,6 +237,71 @@ describe('runWorker', () => {
         'deferred:pre',
         'deferred:post',
         'deferred:during-drain',
+        'exit:0',
+      ])
+    } finally {
+      exitSpy.mockRestore()
+    }
+  })
+
+  it('bounds worker shutdown when a deferred hook with deadlineMs never settles', async () => {
+    const order: string[] = []
+    const queue = buildFakeQueue('queue-bounded-shutdown')
+    createQueueMock.mockReturnValueOnce(queue)
+
+    const reportError = jest.fn(() => { order.push('telemetry:timeout') })
+    const telemetryShutdown = jest.fn(async () => { order.push('telemetry:shutdown') })
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      reportError,
+      shutdown: telemetryShutdown,
+    })
+
+    const exited = Promise.withResolvers<number>()
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      const resolvedCode = code ?? 0
+      order.push(`exit:${resolvedCode}`)
+      exited.resolve(resolvedCode)
+      return undefined as never
+    }) as never)
+
+    try {
+      const initialSigterm = process.listenerCount('SIGTERM')
+      await runWorker({
+        queueName: 'queue-bounded-shutdown',
+        handler: async () => {},
+        background: true,
+        gracefulShutdown: true,
+      })
+
+      const siblingHook = jest.fn(async () => { order.push('deferred:sibling') })
+      registerDeferredShutdownHook('test:hung', () => new Promise<void>(() => {}), { deadlineMs: 30 })
+      registerDeferredShutdownHook('test:sibling', siblingHook)
+
+      const workerSigterm = process.listeners('SIGTERM')[initialSigterm] as (() => void) | undefined
+      workerSigterm?.()
+
+      const exitCode = await exited.promise
+
+      expect(exitCode).toBe(0)
+      expect(siblingHook).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'runtime',
+          code: 'runtime.deferred_shutdown_timeout',
+          attributes: { hookId: 'test:hung', deadlineMs: 30 },
+        }),
+      )
+      expect(telemetryShutdown).toHaveBeenCalledTimes(1)
+      expect(order).toEqual([
+        'deferred:sibling',
+        'telemetry:timeout',
+        'telemetry:shutdown',
         'exit:0',
       ])
     } finally {

@@ -33,6 +33,7 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => mockLocale,
   useOptionalLocale: () => mockLocale,
   useT: () => mockTranslate,
 }))

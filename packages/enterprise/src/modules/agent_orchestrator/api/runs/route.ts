@@ -1,7 +1,18 @@
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { AgentRun } from '../../data/entities'
-import { runIdPrefixRange, runIntegrityOutcomeSchema, runListQuerySchema, runSourceSchema } from '../../data/validators'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  LOW_CONFIDENCE_REVIEW_THRESHOLD,
+  loadRunReviewStatusMap,
+} from '../../lib/guardrails/integrity/reviewAcknowledgement'
+import {
+  runIdPrefixRange,
+  runIntegrityOutcomeSchema,
+  runListQuerySchema,
+  runReviewDispositionSchema,
+  runSourceSchema,
+} from '../../data/validators'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -15,7 +26,6 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-const LOW_CONFIDENCE_THRESHOLD = 0.5
 const WINDOW_MS: Record<string, number> = {
   '24h': 24 * 60 * 60 * 1000,
   '7d': 7 * 24 * 60 * 60 * 1000,
@@ -34,6 +44,12 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
   indexer: { entityType: ENTITY_TYPE },
   list: {
     schema: runListQuerySchema,
+    joins: [{
+      alias: 'run_reviews',
+      table: 'agent_run_reviews',
+      from: { field: 'id' },
+      to: { field: 'agent_run_id' },
+    }],
     entityId: ENTITY_TYPE,
     fields: [
       'id',
@@ -63,7 +79,6 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       'output_tokens',
       'workflow_instance_id',
       'proposal_id',
-      'human_confirmed_at',
       'invoker_kind',
       'invoker_user_id',
       'invoker_api_key_id',
@@ -117,16 +132,16 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       }
       if (query.createdBefore) createdAtRange.$lt = new Date(query.createdBefore).toISOString()
       if (Object.keys(createdAtRange).length > 0) filters.created_at = createdAtRange
-      // 'overridden' joins on AgentCorrection, which lands in PR2; until then only
-      // the self-contained facets are honored.
       if (query.filter === 'eval-fail') filters.eval_passed = { $eq: false }
-      else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_THRESHOLD }
+      else if (query.filter === 'low-confidence') filters.confidence = { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD }
+      const isReviewQueue = query.filter === 'needs-review' || query.filter === 'not-applicable'
+      if (isReviewQueue && query.includeReviewed !== true) filters['run_reviews.id'] = { $exists: false }
       if (query.filter === 'needs-review') {
         // The traces-list union facet: failed eval OR low confidence OR an
         // integrity rule that asked for a human (run-level `needs_review`).
         filters.$or = [
           { eval_passed: { $eq: false } },
-          { confidence: { $lt: LOW_CONFIDENCE_THRESHOLD } },
+          { confidence: { $lt: LOW_CONFIDENCE_REVIEW_THRESHOLD } },
           { integrity_outcome: { $eq: 'needs_review' } },
         ]
       } else if (query.filter === 'not-applicable') {
@@ -135,6 +150,30 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         filters.$and = [{ integrity_outcome: { $eq: 'not_applicable' } }]
       }
       return filters
+    },
+  },
+  hooks: {
+    afterList: async (payload, ctx) => {
+      const tenantId = ctx.auth?.tenantId ?? null
+      const items = Array.isArray((payload as { items?: unknown }).items)
+        ? (payload as { items: Array<Record<string, unknown>> }).items
+        : []
+      if (!tenantId || items.length === 0) return
+      const runIds = items
+        .map((item) => (typeof item.id === 'string' ? item.id : null))
+        .filter((id): id is string => Boolean(id))
+      if (runIds.length === 0) return
+      // Fork isolates the batch Kysely read from any CRUD-route EM state.
+      const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const reviewMap = await loadRunReviewStatusMap(
+        em,
+        { tenantId, organizationIds: ctx.organizationIds ?? null },
+        runIds,
+      )
+      for (const item of items) {
+        const id = typeof item.id === 'string' ? item.id : null
+        item.review = id ? (reviewMap.get(id) ?? null) : null
+      }
     },
   },
 })
@@ -166,7 +205,6 @@ const runListItemSchema = z.object({
   output_tokens: z.number().nullable().optional(),
   workflow_instance_id: z.string().uuid().nullable().optional(),
   proposal_id: z.string().uuid().nullable().optional(),
-  human_confirmed_at: z.string().nullable().optional(),
   invoker_kind: z.string().nullable().optional(),
   invoker_user_id: z.string().uuid().nullable().optional(),
   invoker_api_key_id: z.string().uuid().nullable().optional(),
@@ -177,6 +215,14 @@ const runListItemSchema = z.object({
   definition_hash: z.string().nullable().optional(),
   capture_level: z.string().nullable().optional(),
   integrity_outcome: runIntegrityOutcomeSchema.nullable().optional(),
+  review: z
+    .object({
+      disposition: runReviewDispositionSchema,
+      reviewedByUserId: z.string().uuid(),
+      reviewedAt: z.string(),
+    })
+    .nullable()
+    .optional(),
   organization_id: z.string().uuid().nullable().optional(),
   tenant_id: z.string().uuid().nullable().optional(),
   created_at: z.string().nullable().optional(),

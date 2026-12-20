@@ -25,6 +25,8 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - Every new route: from tenant B, request tenant A's ids and expect 404.
 - Check "All organizations" on reads and on writes. The symptom can be an endless reload, not an error.
+- Test organization scope as a non-superadmin admin with two organizations. A superadmin hides home-versus-selected bugs, because only its session follows the top-bar switcher.
+- Switch organization in the top bar without reloading: lists, calendars and detail views must refetch. Then create a record with the non-home organization selected and check that it lands there.
 - On a fresh login, start editing while the organization switcher is loading. An edit survives initialization of the same scope, and switching scopes rechecks the form policy.
 - Seeded `employee` is not a no-permission role for sales. Build a narrow role.
 - A role that cannot use an action must not see it, and direct URLs must be refused too.
@@ -44,6 +46,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 ## CRM
 
+- Compare a late-night meeting in the deal activity and CRM calendar with the browser in a different time zone. Verify the day, displayed time, and drag-to-schedule result.
 - Test person, company and deal pages. Old and new detail pages differ.
 - Open the edit dialog of a completed activity and save a title change: dates must not move.
 - A feature behind a toggle needs the toggle on. Records made in one mode may not appear in the other.
@@ -60,6 +63,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 - A cleared number field must stay empty until typed, not snap back to a default.
 - Invalid text must not turn into 0.
 - Compare single date and date range pickers, because they resolve the locale differently.
+- When testing custom date/time formatting locales, include a non-bundled locale (e.g. `fr-FR`, `ja-JP`, `zh-CN`, `ru-RU`) with weekday (`EEEE`), 12h period (`h:mm a`), ordinal (`do`), quarter (`QQQQ`), and era (`GGGG`) tokens, and test blur-revert after typing an invalid time zone in Profile > Time zone.
 - Verify grouped dashboard totals against the ungrouped metric and include a daily series longer than 100 days.
 - A select left empty must not show a raw enum code.
 
@@ -113,6 +117,7 @@ Recurring risks from manual QA of Open Mercato, grouped by area. `om-auto-qa-pr`
 
 - Escape in a nested layer closes only that layer.
 - Cmd/Ctrl+Enter submits and Escape cancels in every dialog, also after an error.
+- For staff portal sign-in email correction, verify Escape, Cancel after validation fails, and Close restore focus to the trigger. Follow the actual confirmation email link and verify the user can sign in with their existing password.
 - For the create-app picker, exercise wrapped titles and warnings at 80×24 and 80×15. Check Ctrl+C in both the searchable and numbered prompts, and parity with and without a recipe on an older catalog line that has no legacy command.
 
 ## False alarms

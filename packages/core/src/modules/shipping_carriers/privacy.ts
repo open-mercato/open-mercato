@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'shipping_carriers.shipments',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Shipment records follow fulfillment, delivery dispute and recordkeeping needs.',
+      },
       subjectKinds: [],
       tables: ['carrier_shipments'],
       handler: 'shippingCarriersPrivacyHandler',

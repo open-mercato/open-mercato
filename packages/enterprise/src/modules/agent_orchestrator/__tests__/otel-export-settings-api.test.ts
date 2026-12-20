@@ -21,6 +21,7 @@ import {
 import { OTEL_EXPORT_CONFIG_MODULE, OTEL_EXPORT_CONFIG_NAME } from '../lib/trace/otel/exportSettings'
 import { otelExportSettingsSchema } from '../data/validators'
 import type { PostOtlpTracesInput } from '../lib/trace/otel/otlpHttpClient'
+import { fakeOrganizationsConnection, fakeResolveFeatureOrganizationAccess } from './support/tenantWideRbac'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -91,6 +92,7 @@ const { postOtlpTraces } = jest.requireMock('../lib/trace/otel/otlpHttpClient') 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '99999999-9999-4999-8999-999999999999'
 const ORG = '22222222-2222-4222-8222-222222222222'
+const ORG_B = '66666666-6666-4666-8666-666666666666'
 const USER = '33333333-3333-4333-8333-333333333333'
 const MANAGE = 'agent_orchestrator.agents.manage'
 const VIEW_CONTENT = 'agent_orchestrator.trace.view_content'
@@ -277,6 +279,7 @@ function makeContainer(options: {
   store?: ReturnType<typeof makeConfigStore>
   features?: string[]
   isSuperAdmin?: boolean
+  grantedOrganizationIds?: string[]
   execute?: jest.Mock
   consume?: jest.Mock
   integration?: { credentials: Record<string, unknown> | null; enabled: boolean }
@@ -287,6 +290,11 @@ function makeContainer(options: {
     features: options.features ?? [],
     organizations: null,
   }))
+  const resolveFeatureOrganizationAccess = fakeResolveFeatureOrganizationAccess({
+    features: options.features ?? ['*'],
+    isSuperAdmin: options.isSuperAdmin,
+    organizationIds: options.grantedOrganizationIds ?? null,
+  })
   const execute = options.execute ?? jest.fn()
   const consume =
     options.consume ?? jest.fn(async () => ({ allowed: true, remainingPoints: 0, msBeforeNext: 10_000 }))
@@ -301,7 +309,7 @@ function makeContainer(options: {
   const container = {
     hasRegistration: (token: string) => token === 'rateLimiterService',
     resolve: (token: string) => {
-      if (token === 'em') return store.em
+      if (token === 'em') return { ...store.em, getConnection: () => fakeOrganizationsConnection([ORG, ORG_B]) }
       if (token === 'moduleConfigService') {
         return {
           getRecord: store.getRecord,
@@ -311,7 +319,7 @@ function makeContainer(options: {
           mutateScopedRecord: realModuleConfigService.mutateScopedRecord,
         }
       }
-      if (token === 'rbacService') return { loadAcl }
+      if (token === 'rbacService') return { loadAcl, resolveFeatureOrganizationAccess }
       if (token === 'commandBus') return { execute }
       if (token === 'rateLimiterService') return { consume, trustProxyDepth: 0 }
       if (token === 'integrationCredentialsService' && options.integration) {
@@ -425,7 +433,22 @@ describe('GET /otel-export/settings', () => {
       },
       health: { lastSuccessAt: null, lastErrorAt: null, lastErrorCode: null },
       integration: { configured: false, enabled: false },
+      canWrite: true,
+      canWriteContent: true,
     })
+  })
+
+  test('reports canWrite false to an admin limited to some organizations of the tenant', async () => {
+    const { container } = makeContainer({ features: [MANAGE], grantedOrganizationIds: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    const response = await GET(new Request('http://localhost/x'))
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.canWrite).toBe(false)
+    expect(body.canWriteContent).toBe(false)
   })
 
   test('never returns the endpoint, headers or trace link template', async () => {
@@ -549,6 +572,41 @@ describe('PUT /otel-export/settings', () => {
 
     expect((await PUT(putRequest({ enabled: true }))).status).toBe(403)
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('403 for an admin holding agents.manage in only some organizations of the tenant', async () => {
+    const { container, execute } = makeContainer({ features: [MANAGE, VIEW_CONTENT], grantedOrganizationIds: [ORG] })
+    createRequestContainer.mockResolvedValue(container)
+    getAuthFromRequest.mockResolvedValue(authOf())
+
+    expect((await PUT(putRequest({ enabled: true }))).status).toBe(403)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('saves for an admin holding agents.manage in every organization, or a super admin', async () => {
+    for (const grant of [
+      { features: [MANAGE], grantedOrganizationIds: [ORG, ORG_B] },
+      { features: [], isSuperAdmin: true },
+    ]) {
+      const execute = jest.fn(async () => ({
+        result: { settings: otelExportSettingsSchema.parse({ enabled: true }), source: 'tenant', updatedAt: null },
+        logEntry: null,
+      }))
+      const { container } = makeContainer({ ...grant, execute })
+      createRequestContainer.mockResolvedValue(container)
+      getAuthFromRequest.mockResolvedValue(authOf())
+
+      expect((await PUT(putRequest({ enabled: true }))).status).toBe(200)
+      expect(execute).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  test('the command refuses an admin limited to some organizations of the tenant', async () => {
+    const store = makeConfigStore()
+    const { container } = makeContainer({ store, features: [MANAGE], grantedOrganizationIds: [ORG] })
+
+    await expect(runUpdate(container, { enabled: true })).rejects.toMatchObject({ status: 403 })
+    expect(store.rows.get(TENANT)).toBeUndefined()
   })
 
   test('403 for content export without trace.view_content', async () => {
@@ -1038,7 +1096,7 @@ describe('agent_orchestrator.otelExportSettings.update', () => {
   test('replay requires agents.manage', async () => {
     const store = makeConfigStore()
     const denied = makeContainer({ store, features: ['agent_orchestrator.trace.view'] })
-    const { input, logEntry } = await runUpdate(denied.container, { enabled: true })
+    const { input, logEntry } = await runUpdate(makeContainer({ store }).container, { enabled: true })
 
     await expect(
       updateOtelExportSettingsCommand.authorizeReplay!({

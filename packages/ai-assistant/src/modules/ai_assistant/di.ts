@@ -8,6 +8,7 @@ import { createModerationService } from './lib/moderation'
 import { createDecisionModelService } from './lib/decision-model-service'
 import { createOpenCodeClient } from './lib/opencode-client'
 import { createAgentRunReader } from './lib/agent-run-reader'
+import { createAiChatAttachmentReferencesService } from './lib/chat-attachment-references'
 import { MCP_AUDIT_RESOURCE_KIND, MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND } from './lib/mcp-audit'
 import { createAiAssistantPrivacyHandler, type AttachmentDeleter } from './lib/privacy'
 
@@ -31,6 +32,9 @@ export function register(container: AwilixContainer): void {
     openCodeClient: asFunction(() => createOpenCodeClient()).scoped(),
     aiAgentRunReader: asScopedService((scope) =>
       createAgentRunReader(() => scope.resolve<EntityManager>('em')),
+    ),
+    aiChatAttachmentReferences: asScopedService((scope) =>
+      createAiChatAttachmentReferencesService(() => scope.resolve<EntityManager>('em')),
     ),
     aiAssistantPrivacyHandler: asScopedService((scope) =>
       createAiAssistantPrivacyHandler(
