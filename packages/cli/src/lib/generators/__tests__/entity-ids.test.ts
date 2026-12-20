@@ -69,6 +69,13 @@ function createStandaloneMockResolver(tmpRoot: string, enabled: ModuleEntry[]): 
   }
 }
 
+function writeFixtureFile(relativePath: string, content: string): string {
+  const filePath = path.join(tmpDir, ...relativePath.split('/'))
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  fs.writeFileSync(filePath, content)
+  return filePath
+}
+
 beforeEach(() => {
   tmpDir = createTmpDir()
 })
@@ -293,5 +300,1188 @@ export { Organization, Tenant }
     expect(fs.readFileSync(organizationPath, 'utf8')).toContain('export const name = "name"')
     expect(fs.readFileSync(organizationPath, 'utf8')).toContain('export const tenant = "tenant"')
     expect(fs.readFileSync(packageOrganizationPath, 'utf8')).toContain("export const tenant = 'tenant'")
+  })
+
+  it('discovers directly exported entity classes', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"customer_name": "customer_name"')
+  })
+
+  it('discovers named re-exports from sibling entity files', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order } from './order.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"customer_name": "customer_name"')
+  })
+
+  it('uses exported alias names for aliased re-exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order as PurchaseOrder } from './order.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+  totalGross!: number
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"purchase_order": "orders:purchase_order"')
+    expect(ids).not.toContain('"order": "orders:order"')
+    expect(registry).toContain('"purchase_order": {')
+    expect(registry).toContain('"total_gross": "total_gross"')
+    expect(registry).not.toContain('"order": {')
+  })
+
+  it('follows export star barrels', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './entities/index'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities/index.ts',
+      `export * from './order.entity'
+export * from './order-item.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities/order.entity.ts',
+      `export class Order {
+  id!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities/order-item.entity.ts',
+      `export class OrderItem {
+  id!: string
+  quantity!: number
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(ids).toContain('"order_item": "orders:order_item"')
+    expect(registry).toContain('"order_item": {')
+    expect(registry).toContain('"quantity": "quantity"')
+  })
+
+  it('discovers classes exposed through local named exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `class Order {
+  id!: string
+  status!: string
+}
+
+export { Order }
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"status": "status"')
+  })
+
+  it('follows nested re-export chains', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order as PurchaseOrder } from './reexports/orders'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/reexports/orders.ts',
+      `export { Order } from '../order.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+  tenantId!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"purchase_order": "orders:purchase_order"')
+    expect(registry).toContain('"purchase_order": {')
+    expect(registry).toContain('"tenant_id": "tenant_id"')
+  })
+
+  it('handles cyclic re-exports without hanging', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './cycle-a'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/cycle-a.ts',
+      `export * from './cycle-b'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/cycle-b.ts',
+      `export * from './cycle-a'
+export class OrderItem {
+  id!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order_item": "orders:order_item"')
+    expect(registry).toContain('"order_item": {')
+  })
+
+  it('ignores type-only exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export type { TypeOnlyOrder } from './order.entity'
+export { type InlineTypeOnly, Order } from './order.entity'
+export type * from './more.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class TypeOnlyOrder {
+  id!: string
+}
+export class InlineTypeOnly {
+  id!: string
+}
+export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/more.entity.ts',
+      `export class MoreOrder {
+  id!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(ids).not.toContain('type_only_order')
+    expect(ids).not.toContain('inline_type_only')
+    expect(ids).not.toContain('more_order')
+    expect(registry).toContain('"customer_name": "customer_name"')
+    expect(registry).not.toContain('"type_only_order"')
+    expect(registry).not.toContain('"inline_type_only"')
+    expect(registry).not.toContain('"more_order"')
+  })
+
+  it('generates entity ids and field registry entries for split entity files', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order } from './order.entity'
+export { OrderItem } from './order-item.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order-item.entity.ts',
+      `export class OrderItem {
+  id!: string
+  orderId!: string
+  quantity!: number
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const outputDir = resolver.getOutputDir()
+    const ids = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    const orderFields = fs.readFileSync(
+      path.join(outputDir, 'entities', 'order', 'index.ts'),
+      'utf8',
+    )
+    const orderItemFields = fs.readFileSync(
+      path.join(outputDir, 'entities', 'order_item', 'index.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(ids).toContain('"order_item": "orders:order_item"')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"order_item": {')
+    expect(registry).toContain('"customer_name": "customer_name"')
+    expect(registry).toContain('"order_id": "order_id"')
+    expect(orderFields).toContain('export const customer_name = "customer_name"')
+    expect(orderItemFields).toContain('export const quantity = "quantity"')
+  })
+
+  it('leaves installed package generated entity files untouched in standalone mode', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    const idsFile = writeFixtureFile(
+      'node_modules/@open-mercato/core/generated/entities.ids.generated.ts',
+      `export const M = { "orders": "orders" }
+export const E = {
+  "orders": {
+    "order": "orders:order"
+  }
+}
+`,
+    )
+    const fieldsFile = writeFixtureFile(
+      'node_modules/@open-mercato/core/generated/entities/order/index.ts',
+      `export const id = "id"
+export const customerName = "customer_name"
+`,
+    )
+    const pinnedTime = new Date('2026-01-01T00:00:00.000Z')
+    fs.utimesSync(idsFile, pinnedTime, pinnedTime)
+    fs.utimesSync(fieldsFile, pinnedTime, pinnedTime)
+    const idsContent = fs.readFileSync(idsFile, 'utf8')
+    const fieldsContent = fs.readFileSync(fieldsFile, 'utf8')
+
+    const resolver = createStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    expect(result.filesWritten).not.toContain(idsFile)
+    expect(result.filesWritten).not.toContain(fieldsFile)
+    expect(fs.readFileSync(idsFile, 'utf8')).toBe(idsContent)
+    expect(fs.readFileSync(fieldsFile, 'utf8')).toBe(fieldsContent)
+    expect(fs.statSync(idsFile).mtimeMs).toBe(pinnedTime.getTime())
+    expect(fs.statSync(fieldsFile).mtimeMs).toBe(pinnedTime.getTime())
+  })
+
+  it('resolves cyclic star exports through aliases from both modules', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order as PurchaseOrder } from './cycle-a'
+export { Order as SalesOrder } from './cycle-b'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/cycle-a.ts',
+      `export * from './cycle-b'
+export class Order {
+  id!: string
+  totalGross!: number
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/cycle-b.ts',
+      `export * from './cycle-a'
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"purchase_order": "orders:purchase_order"')
+    expect(ids).toContain('"sales_order": "orders:sales_order"')
+    expect(registry).toContain('"purchase_order": {')
+    expect(registry).toContain('"sales_order": {')
+    expect(registry.match(/"total_gross": "total_gross"/g)).toHaveLength(2)
+  })
+
+  it('prefers a later explicit class export over star exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './star.entity'
+export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/star.entity.ts',
+      `export class Order {
+  id!: string
+  legacyCode!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(registry).toContain('"customer_name": "customer_name"')
+    expect(registry).not.toContain('"legacy_code": "legacy_code"')
+  })
+
+  it('omits ambiguous competing star exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './a.entity'
+export * from './b.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/a.entity.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+export class Customer {
+  id!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/b.entity.ts',
+      `export class Order {
+  id!: string
+  legacyCode!: string
+}
+export class OrderItem {
+  id!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"customer": "orders:customer"')
+    expect(ids).toContain('"order_item": "orders:order_item"')
+    expect(ids).not.toContain('"order": "orders:order"')
+    expect(registry).not.toContain('"order": {')
+    expect(registry).not.toContain('"legacy_code": "legacy_code"')
+  })
+
+  it('deduplicates duplicate star exports reaching the same binding', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './a'
+export * from './b'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/a.ts',
+      `export * from './order.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/b.ts',
+      `export { Order } from './order.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"customer_name": "customer_name"')
+  })
+
+  it('resolves a local named export declared before its class', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order }
+
+class Order {
+  id!: string
+  status!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"status": "status"')
+  })
+
+  it('resolves a local named export declared before its local import', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Entity as EntityAlias }
+
+import { Entity } from './entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entity.ts',
+      `export class Entity {
+  id!: string
+  displayName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"entity_alias": "orders:entity_alias"')
+    expect(registry).toContain('"entity_alias": {')
+    expect(registry).toContain('"display_name": "display_name"')
+  })
+
+  it('excludes default class exports from star exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './default-order'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/default-order.ts',
+      `export default class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).not.toContain('"order": "orders:order"')
+    expect(registry).not.toContain('"order": {')
+  })
+
+  it('resolves explicitly aliased default exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { default as PurchaseOrder } from './order'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.ts',
+      `export default class Order {
+  id!: string
+  totalGross!: number
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"purchase_order": "orders:purchase_order"')
+    expect(registry).toContain('"purchase_order": {')
+    expect(registry).toContain('"total_gross": "total_gross"')
+  })
+
+  it('preserves direct-entry naming for a default exported class', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export default class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"customer_name": "customer_name"')
+  })
+
+  it('resolves explicit .ts and .tsx module extensions', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order } from './order.entity.ts'
+export { OrderItem } from './order-item.entity.tsx'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order-item.entity.tsx',
+      `export class OrderItem {
+  id!: string
+  quantity!: number
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(ids).toContain('"order_item": "orders:order_item"')
+    expect(registry).toContain('"quantity": "quantity"')
+  })
+
+  it('maps .js module specifiers back to TypeScript source files', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order } from './order.entity.js'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"customer_name": "customer_name"')
+  })
+
+  it('resolves implicit directory index modules', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { Order } from './models'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/models/index.ts',
+      `export class Order {
+  id!: string
+  status!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"status": "status"')
+  })
+
+  it('ignores non-relative external specifiers', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { ExternalOrder } from '@acme/orders'
+export * from '@acme/orders'
+import { ExternalItem } from '@acme/orders'
+export { ExternalItem }
+export { Order } from './order.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(ids).not.toContain('external_order')
+    expect(ids).not.toContain('external_item')
+    expect(registry).not.toContain('"external_order"')
+    expect(registry).not.toContain('"external_item"')
+  })
+
+  it('ignores type-only imports re-exported as local names', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `import type { TypeOnlyOrder } from './order.entity'
+import { type InlineTypeOnly, Order } from './order.entity'
+export { TypeOnlyOrder, InlineTypeOnly, Order }
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.entity.ts',
+      `export class TypeOnlyOrder {
+  id!: string
+}
+export class InlineTypeOnly {
+  id!: string
+}
+export class Order {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(ids).not.toContain('type_only_order')
+    expect(ids).not.toContain('inline_type_only')
+    expect(registry).toContain('"customer_name": "customer_name"')
+    expect(registry).not.toContain('"type_only_order"')
+    expect(registry).not.toContain('"inline_type_only"')
+  })
+
+  it('shadows star exports with external named exports and namespace exports', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './local'
+export { ExternalOrder as Order } from '@acme/orders'
+export * as Customer from './customer-namespace'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/local.ts',
+      `export class Order {
+  id!: string
+  localOnly!: string
+}
+export class Customer {
+  id!: string
+  localCustomer!: string
+}
+export class Invoice {
+  id!: string
+  invoiceNumber!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/customer-namespace.ts',
+      `export class Customer {
+  id!: string
+  namespaceOnly!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"invoice": "orders:invoice"')
+    expect(ids).not.toContain('"order": "orders:order"')
+    expect(ids).not.toContain('"customer": "orders:customer"')
+    expect(registry).toContain('"invoice": {')
+    expect(registry).toContain('"invoice_number": "invoice_number"')
+    expect(registry).not.toContain('"order": {')
+    expect(registry).not.toContain('"customer": {')
+    expect(registry).not.toContain('"local_only": "local_only"')
+    expect(registry).not.toContain('"local_customer": "local_customer"')
+  })
+
+  it('treats class and non-class star exports under the same name as ambiguous', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './a.entity'
+export * from './b.entity'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/a.entity.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+export class Invoice {
+  id!: string
+  invoiceNumber!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/b.entity.ts',
+      `export const Order = { legacy: true }
+const Invoice = { legacy: true }
+export { Invoice }
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).not.toContain('"order": "orders:order"')
+    expect(ids).not.toContain('"invoice": "orders:invoice"')
+    expect(registry).not.toContain('"order": {')
+    expect(registry).not.toContain('"invoice": {')
+    expect(registry).not.toContain('"customer_name": "customer_name"')
+    expect(registry).not.toContain('"invoice_number": "invoice_number"')
+  })
+
+  it('resolves an anonymously default exported class re-exported as an alias', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export { default as Order } from './order'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/order.ts',
+      `export default class {
+  id!: string
+  customerName!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+    const orderFields = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities', 'order', 'index.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"order": "orders:order"')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"customer_name": "customer_name"')
+    expect(orderFields).toContain('export const customer_name = "customer_name"')
+  })
+
+  it('registers destructured exported variables as non-entity runtime bindings', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './a'
+export const { SourceOrder: Order, OrderItem: { Customer } = {}, ...Invoice } = values
+export const [Shipment = values, ...Payment] = values
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/a.ts',
+      `export class Order {
+  id!: string
+  customerName!: string
+}
+export class OrderItem {
+  id!: string
+  quantity!: number
+}
+export class Customer {
+  id!: string
+  displayName!: string
+}
+export class Invoice {
+  id!: string
+  invoiceNumber!: string
+}
+export class Shipment {
+  id!: string
+  trackingCode!: string
+}
+export class Payment {
+  id!: string
+  amount!: number
+}
+export class Unaffected {
+  id!: string
+  status!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"unaffected": "orders:unaffected"')
+    expect(ids).toContain('"order_item": "orders:order_item"')
+    for (const entity of ['order', 'customer', 'invoice', 'shipment', 'payment']) {
+      expect(ids).not.toContain(`"${entity}": "orders:${entity}"`)
+      expect(registry).not.toContain(`"${entity}": {`)
+    }
+    expect(registry).not.toContain('"customer_name": "customer_name"')
+    expect(registry).not.toContain('"invoice_number": "invoice_number"')
+    expect(registry).not.toContain('"tracking_code": "tracking_code"')
+  })
+
+  it('lets an exported runtime namespace shadow a star-exported class', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './a'
+export namespace Order { export const status = 1 }
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/a.ts',
+      `export class Order { id!: string; customerName!: string }
+export class Unrelated { id!: string; notes!: string }
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+    const ids = fs.readFileSync(path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'), 'utf8')
+    const registry = fs.readFileSync(path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'), 'utf8')
+    expect(ids).toContain('"unrelated": "orders:unrelated"')
+    expect(ids).not.toContain('"order": "orders:order"')
+    expect(registry).not.toContain('"customer_name": "customer_name"')
+  })
+
+  it('keeps star-exported classes when namespaces are erased at runtime', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './a'
+export namespace Order { export type Status = string }
+export namespace Customer { export namespace Details { export interface Info { id: string } } }
+export declare namespace Invoice { const status: number }
+namespace Shipment { export type State = string }
+export { Shipment }
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/a.ts',
+      `export class Order { id!: string }
+export class Customer { id!: string }
+export class Invoice { id!: string }
+export class Shipment { id!: string }
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+    const ids = fs.readFileSync(path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'), 'utf8')
+    for (const entity of ['order', 'customer', 'invoice', 'shipment']) {
+      expect(ids).toContain(`"${entity}": "orders:${entity}"`)
+    }
+  })
+
+  it('registers local namespace imports as non-entity runtime bindings', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@open-mercato/core' }
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/entities.ts',
+      `export * from './a'
+export { Report }
+import * as Report from './values'
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/a.ts',
+      `export class Report {
+  id!: string
+  reportName!: string
+}
+export class Unrelated {
+  id!: string
+  notes!: string
+}
+`,
+    )
+    writeFixtureFile(
+      'packages/core/src/modules/orders/data/values.ts',
+      `export class Hidden {
+  id!: string
+  secret!: string
+}
+`,
+    )
+    const resolver = createMockResolver(tmpDir, [moduleEntry])
+    await generateEntityIds({ resolver, quiet: true })
+
+    const ids = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entities.ids.generated.ts'),
+      'utf8',
+    )
+    const registry = fs.readFileSync(
+      path.join(resolver.getOutputDir(), 'entity-fields-registry.ts'),
+      'utf8',
+    )
+
+    expect(ids).toContain('"unrelated": "orders:unrelated"')
+    expect(ids).not.toContain('"report": "orders:report"')
+    expect(ids).not.toContain('"hidden": "orders:hidden"')
+    expect(registry).not.toContain('"report": {')
+    expect(registry).not.toContain('"hidden": {')
+    expect(registry).not.toContain('"report_name": "report_name"')
+    expect(registry).not.toContain('"secret": "secret"')
   })
 })
