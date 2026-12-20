@@ -7,6 +7,7 @@ import type {
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
+import { STRATEGY_AVAILABILITY_CACHE_KEY, type StrategyAvailabilityCacheKey } from '../service'
 import type {
   FullTextSearchDriver,
   FullTextSearchDocument,
@@ -26,6 +27,11 @@ export class FullTextSearchStrategy implements SearchStrategy {
   readonly priority = 30 // Highest priority when available
 
   constructor(private readonly driver: FullTextSearchDriver) {}
+
+  /** @internal */
+  [STRATEGY_AVAILABILITY_CACHE_KEY](): StrategyAvailabilityCacheKey {
+    return { target: this.probe ?? this.driver }
+  }
 
   async isAvailable(): Promise<boolean> {
     return this.driver.isHealthy()
