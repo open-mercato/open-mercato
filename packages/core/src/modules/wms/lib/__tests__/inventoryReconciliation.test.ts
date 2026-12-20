@@ -50,6 +50,7 @@ function makeBalance(quantityOnHand: string): InventoryBalance {
 function makeEm(): EntityManager {
   const em = {
     flush: jest.fn(async () => undefined),
+    fork: jest.fn(() => em),
     transactional: jest.fn(async (work: (trx: EntityManager) => Promise<unknown>) => work(em as unknown as EntityManager)),
   }
   return em as unknown as EntityManager
@@ -119,6 +120,20 @@ describe('inventoryReconciliation', () => {
     expect(repaired).toBe(0)
   })
 
+  it.each([
+    ['was removed', null],
+    ['changed its reserved quantity', { ...makeBalance('8'), quantityReserved: '2' } as InventoryBalance],
+  ])('skips a balance that %s after the drift scan', async (_case, liveBalance) => {
+    jest.mocked(findOneWithDecryption).mockResolvedValue(liveBalance)
+
+    const em = makeEm()
+    const repaired = await repairBalanceDrift(em, scope, [makeDriftRow()])
+
+    expect(repaired).toBe(0)
+    expect(em.flush).not.toHaveBeenCalled()
+    if (liveBalance) expect(liveBalance.quantityOnHand).toBe('8')
+  })
+
   it('repairs an unchanged balance under a row lock', async () => {
     const liveBalance = makeBalance('8')
     jest.mocked(findOneWithDecryption).mockResolvedValue(liveBalance)
@@ -152,6 +167,7 @@ describe('inventoryReconciliation', () => {
       isolationLevel: IsolationLevel.REPEATABLE_READ,
       readOnly: true,
     })
+    expect(em.fork).toHaveBeenCalledWith({ clear: true })
     expect(rows).toEqual([
       {
         balanceId: null,

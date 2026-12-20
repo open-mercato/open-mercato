@@ -196,7 +196,7 @@ export async function verifyBalances(
   if (filters?.warehouseId) reservationWhere.warehouse = filters.warehouseId
   if (filters?.catalogVariantId) reservationWhere.catalogVariantId = filters.catalogVariantId
 
-  const [balances, movements, reservations] = await em.transactional(
+  const [balances, movements, reservations] = await em.fork({ clear: true }).transactional(
     (trx) =>
       Promise.all([
         findWithDecryption(trx, InventoryBalance, balanceWhere, undefined, scope),

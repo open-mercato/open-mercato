@@ -111,14 +111,14 @@ New query parameter:
 | WMS-LI-INT-05 | Multi-line order partial auto-reserve emits shortfall | `TC-WMS-027` — shortfall notification |
 | WMS-LI-INT-06 | Movements filtered by locationId server-side | `TC-WMS-027` — locationId filter |
 | WMS-LI-INT-07 | Catalog deletion and stock writes serialize on the same variant row in PostgreSQL | `wmsReservationService.integration.test.ts` — catalog stock lock in both transaction orders |
-| WMS-LI-INT-08 | `verify-balances` repair keeps concurrent stock writes, scans one snapshot, survives a failed row, and reports ledger stock without a balance row in PostgreSQL | `inventoryReconciliation.integration.test.ts` |
+| WMS-LI-INT-08 | `verify-balances` repair keeps concurrent stock writes, scans one snapshot, keeps rows repaired before a failed row, and reports ledger stock without a balance row in PostgreSQL | `inventoryReconciliation.integration.test.ts` |
 
 ## Migration & Backward Compatibility
 
 - Additive columns and indexes only.
 - New events and notification types are additive.
 - Existing API consumers unaffected; `locationId` is optional.
-- `BalanceDriftRow.balanceId` is `string | null`; `null` marks ledger stock in a bucket with no live balance row. `verifyBalances` and `repairBalanceDrift` open their own transactions, so callers pass a plain entity manager.
+- `BalanceDriftRow.balanceId` is `string | null`; `null` marks ledger stock in a bucket with no live balance row. `verifyBalances` always reads from its own snapshot transaction on a forked entity manager, even inside an outer one. `repairBalanceDrift` opens one transaction per row, so callers pass a plain entity manager.
 
 ## Changelog
 

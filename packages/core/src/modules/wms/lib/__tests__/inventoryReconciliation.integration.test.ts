@@ -196,7 +196,10 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
     await expect(verifyBalances(activeOrm().em.fork(), fixture.scope)).resolves.toEqual([])
   })
 
-  it('reads one snapshot, so a change committed mid-scan is not reported as drift and overwritten', async () => {
+  it.each([
+    ['', (em: EntityManager, scope: Fixture['scope']) => verifyBalances(em, scope)],
+    [' inside an outer transaction', (em: EntityManager, scope: Fixture['scope']) => em.transactional((trx) => verifyBalances(trx, scope))],
+  ])('reads one snapshot%s, so a change committed mid-scan is not reported as drift and overwritten', async (_case, scan) => {
     const fixture = await seedFixture('10', '10')
     const writer = await beginWriterAddingFive(fixture)
     const movementsRead = new Promise<void>((resolve) => {
@@ -207,7 +210,7 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
       await writer.commit()
     }
     try {
-      const driftRows = await verifyBalances(activeOrm().em.fork(), fixture.scope)
+      const driftRows = await scan(activeOrm().em.fork(), fixture.scope)
       await repairBalanceDrift(activeOrm().em.fork(), fixture.scope, driftRows)
     } finally {
       mockScanHooks.beforeBalanceRead = null
@@ -217,6 +220,25 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
 
     expect(await readOnHand(fixture)).toEqual([15])
     await expect(verifyBalances(activeOrm().em.fork(), fixture.scope)).resolves.toEqual([])
+  })
+
+  it('leaves pending changes of an outer transaction untouched while scanning inside it', async () => {
+    const fixture = await seedFixture('8', '10')
+    const outer = activeOrm().em.fork()
+    await outer.transactional(async (trx) => {
+      const balance = await findExactBalanceForUpdate(trx, fixture.scope, {
+        warehouseId: fixture.warehouseId,
+        locationId: fixture.locationId,
+        catalogVariantId: fixture.catalogVariantId,
+      })
+      if (!balance) throw new Error('[internal] seeded balance missing')
+      balance.quantityOnHand = '10'
+
+      await expect(verifyBalances(trx, fixture.scope)).resolves.toMatchObject([{ storedOnHand: 8, expectedOnHand: 10 }])
+      expect(balance.quantityOnHand).toBe('10')
+    })
+
+    expect(await readOnHand(fixture)).toEqual([10])
   })
 
   it('keeps rows repaired before a failed row, releases its lock, and finishes on the next run', async () => {
