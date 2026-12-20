@@ -208,6 +208,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'apps/docs/docs/**/*.mdx — documented queue subcommands resolve through the real CLI dispatcher (#8511)',
       },
       {
+        path: 'src/__tests__/mercato.test.ts',
+        scans: 'docker/scripts and packages/create-app/template/docker/scripts — actual initialization output preserves credential redaction, exit status and marker behavior through both first-run flows (#7822)',
+      },
+      {
         path: 'src/lib/generators/__tests__/attachment-access.test.ts',
         scans: 'packages/core attachments generator plugin — installed-package and monorepo owner-policy discovery/bootstrap (#6726)',
       },
@@ -293,6 +297,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/lib/di/__tests__/di-injection-mode.test.ts',
         scans: 'every di.ts and container.ts under packages/ and apps/ — argument-taking asFunction registrations that skip .proxy(), which CLASSIC injection resolves by parameter name and a bundler may rename. The registrations it guards live in core, enterprise and app modules rather than in shared, so the turbo filter never selects this workspace for the PRs that can break them (#5861).',
+      },
+      {
+        path: 'src/lib/retention/__tests__/schedule-uuid-guard.test.ts',
+        scans: 'every apps/* and packages/* source file — forbids new local stableScheduleUuid or stableUuidFromString declarations outside packages/shared/src/lib/retention/schedule.ts (#11210)',
       },
     ],
   },

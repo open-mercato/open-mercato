@@ -701,9 +701,10 @@ describe('attachments API', () => {
   })
 
   it('applies normalized tags and assignments from form payload', async () => {
-    mockRbacService.getEffectiveFeatures.mockResolvedValueOnce([
-      'attachments.manage', 'example.todos.manage', 'catalog.products.manage',
-    ])
+    const grantedFeatures = ['attachments.manage', 'example.todos.manage', 'catalog.products.manage']
+    mockRbacService.getEffectiveFeatures
+      .mockResolvedValueOnce(grantedFeatures)
+      .mockResolvedValueOnce(grantedFeatures)
     const { POST: upload } = await loadHandlers()
     const file = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
     const fd = fdWith(file)

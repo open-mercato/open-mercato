@@ -10,16 +10,105 @@ import {
   withDevSessionRecovery,
 } from './dev-session-guard.mjs'
 
-function canonicalPath(value) {
+function canonicalPath(value, platform = process.platform) {
   if (typeof value !== 'string' || !value) return null
+  if (platform === 'win32') {
+    const stripped = value.trim().replace(/^\\\\\?\\/, '')
+    return stripped ? path.win32.normalize(stripped) : null
+  }
   try { return fs.realpathSync(value) } catch { return path.resolve(value) }
 }
 
-function processWorkspace(pid) {
-  if (process.platform === 'linux') {
+export function extractWindowsCommandPaths(command, executablePath = '') {
+  const candidates = []
+  const seen = new Set()
+  const add = (raw) => {
+    if (typeof raw !== 'string') return
+    const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').replace(/^\\\\\?\\/, '')
+    if (!cleaned || !/^(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/][^\\/\s]+)/.test(cleaned)) return
+    const normalized = path.win32.normalize(cleaned)
+    const key = normalized.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    candidates.push(normalized)
+  }
+
+  if (typeof command === 'string' && command.trim()) {
+    for (const match of command.matchAll(/"([^"]+)"/g)) {
+      add(match[1])
+      const eqIndex = match[1].indexOf('=')
+      if (eqIndex > 0) add(match[1].slice(eqIndex + 1))
+    }
+    const withoutQuotes = command.replace(/"[^"]*"/g, ' ')
+    for (const token of withoutQuotes.split(/\s+/)) {
+      if (!token) continue
+      add(token)
+      const eqIndex = token.indexOf('=')
+      if (eqIndex > 0) add(token.slice(eqIndex + 1))
+    }
+  }
+  add(executablePath)
+  return candidates
+}
+
+function isInsideWorkspace(workspaceRoot, candidate, platform = process.platform) {
+  if (platform === 'win32') {
+    const normalizedRoot = canonicalPath(workspaceRoot, 'win32')
+    const normalizedCandidate = canonicalPath(candidate, 'win32')
+    if (!normalizedRoot || !normalizedCandidate) return false
+    const relative = path.win32.relative(normalizedRoot.toLowerCase(), normalizedCandidate.toLowerCase())
+    return !(relative === '..' || relative.startsWith('..\\') || path.win32.isAbsolute(relative))
+  }
+  const relative = path.relative(workspaceRoot, candidate)
+  return !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+}
+
+export function resolveWindowsProcessWorkspace(pid, context = {}) {
+  const { root, tree = [], workspaceRoot, verifiedPids, allByPid } = context
+  if (!root || !workspaceRoot) return null
+
+  const rootPaths = extractWindowsCommandPaths(root.command, root.executablePath)
+  for (const candidate of rootPaths) {
+    if (isInsideWorkspace(workspaceRoot, candidate, 'win32')) return candidate
+  }
+
+  const rootStarted = Date.parse(root.startedAt)
+  for (const row of tree) {
+    if (row.pid === pid) continue
+    const childStarted = Date.parse(row.startedAt)
+    if (Number.isFinite(rootStarted) && Number.isFinite(childStarted) && childStarted < rootStarted) continue
+    for (const candidate of extractWindowsCommandPaths(row.command, row.executablePath)) {
+      if (isInsideWorkspace(workspaceRoot, candidate, 'win32')) return candidate
+    }
+  }
+
+  if (verifiedPids && allByPid) {
+    let cursor = root
+    const visited = new Set([pid])
+    while (cursor && Number.isInteger(cursor.parentPid) && cursor.parentPid > 0 && !visited.has(cursor.parentPid)) {
+      visited.add(cursor.parentPid)
+      const parent = allByPid.get(cursor.parentPid)
+      if (!parent) break
+      const parentStarted = Date.parse(parent.startedAt)
+      const cursorStarted = Date.parse(cursor.startedAt)
+      if (Number.isFinite(parentStarted) && Number.isFinite(cursorStarted) && parentStarted > cursorStarted) break
+      if (verifiedPids.has(parent.pid)) return workspaceRoot
+      cursor = parent
+    }
+  }
+
+  return null
+}
+
+function processWorkspace(pid, context = {}) {
+  const platform = context.platform ?? process.platform
+  if (platform === 'linux') {
     try { return fs.readlinkSync(`/proc/${pid}/cwd`) } catch { return null }
   }
-  if (process.platform !== 'darwin') return null
+  if (platform === 'win32') {
+    return resolveWindowsProcessWorkspace(pid, context)
+  }
+  if (platform !== 'darwin') return null
   const result = spawnSync('lsof', ['-b', '-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
     encoding: 'utf8', timeout: 2000, maxBuffer: 64 * 1024,
   })
@@ -63,18 +152,18 @@ async function confirmRecovery(description) {
   }
 }
 
-function isInsideWorkspace(workspaceRoot, candidate) {
-  const relative = path.relative(workspaceRoot, candidate)
-  return !(relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
-}
-
 function classifySession(state, dependencies) {
+  const platform = dependencies.platform ?? process.platform
   const running = []
   const stale = []
   const unverified = []
   const rows = new Map()
+  const allByPid = new Map()
+  const candidates = []
+
   for (const member of state.liveRecords) {
     const tree = dependencies.inspectTree(member.pid)
+    for (const row of tree) allByPid.set(row.pid, row)
     const root = tree.find((row) => row.pid === member.pid)
     if (!root) {
       unverified.push(member)
@@ -86,18 +175,56 @@ function classifySession(state, dependencies) {
       stale.push({ member })
       continue
     }
-    const workspace = canonicalPath(dependencies.processWorkspace(member.pid))
-    if (workspace && !isInsideWorkspace(state.workspaceRoot, workspace)) {
-      stale.push({ member })
-      continue
-    }
-    if (!workspace || !Number.isFinite(lastSeen) || !Number.isFinite(started)) {
+    if (!Number.isFinite(lastSeen) || !Number.isFinite(started)) {
       unverified.push(member)
       continue
     }
-    running.push(member)
-    for (const row of tree) rows.set(row.pid, row)
+    candidates.push({ member, root, tree })
   }
+
+  const verifiedPids = new Set()
+  let pending = candidates
+  while (pending.length) {
+    let progressed = false
+    const nextPending = []
+    for (const item of pending) {
+      const { member, root, tree } = item
+      const workspace = canonicalPath(
+        dependencies.processWorkspace(member.pid, {
+          platform,
+          root,
+          tree,
+          workspaceRoot: state.workspaceRoot,
+          verifiedPids,
+          allByPid,
+        }),
+        platform,
+      )
+      if (workspace && !isInsideWorkspace(state.workspaceRoot, workspace, platform)) {
+        stale.push({ member })
+        progressed = true
+        continue
+      }
+      if (workspace) {
+        running.push(member)
+        verifiedPids.add(member.pid)
+        for (const row of tree) {
+          rows.set(row.pid, row)
+          verifiedPids.add(row.pid)
+        }
+        progressed = true
+        continue
+      }
+      nextPending.push(item)
+    }
+    pending = nextPending
+    if (!progressed) break
+  }
+
+  for (const { member } of pending) {
+    unverified.push(member)
+  }
+
   const protectedPids = new Set([process.ppid].filter((pid) => Number.isInteger(pid) && pid > 1))
   const protectedRecords = [...rows.values()].filter((row) => protectedPids.has(row.pid))
   return { running, stale, unverified, protectedRecords, rows: [...rows.values()] }

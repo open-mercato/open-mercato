@@ -809,6 +809,31 @@ const recurrenceResponseSchema = z.object({
   locked: z.boolean(),
 })
 
+export const orderStatusConflictResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_status_conflict'),
+  currentStatus: z.string().nullable(),
+  currentStatusEntryId: z.string().uuid().nullable(),
+})
+
+export const orderEventNotEnqueuedResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_event_not_enqueued'),
+})
+
+const orderUpdateErrors = [
+  {
+    status: 409,
+    description: 'expectedStatusEntryId did not match the status read under the order row lock; nothing was written. A cancel that finds the order already cancelled re-enqueues sales.order.cancelled before this answer.',
+    schema: orderStatusConflictResponseSchema,
+  },
+  {
+    status: 503,
+    description: 'A fenced cancel could not enqueue sales.order.cancelled. The status change is committed; retrying the same request re-enqueues the event and answers 409 order_status_conflict once it is accepted.',
+    schema: orderEventNotEnqueuedResponseSchema,
+  },
+]
+
 const duplicateCreateResponseField = z
   .boolean()
   .optional()
@@ -918,6 +943,7 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
         recurrence: recurrenceResponseSchema.nullable(),
       }).passthrough(),
       description: 'Updates the document and returns its persisted recurrence, or null if none is configured.',
+      ...(binding.kind === 'order' ? { errors: orderUpdateErrors } : {}),
     },
     del: {
       schema: defaultDeleteRequestSchema,

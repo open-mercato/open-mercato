@@ -18,7 +18,11 @@ let mockSelectedOrganization: string | null = 'org-1'
 let mockScopeVersion = 0
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const companyDetailTabsPropsCapture: {
-  current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
+  current: {
+    activeTab?: string
+    onTabChange?: (tab: string) => void
+    injectedTabs?: Array<{ id: string; label: string; priority?: number }>
+  } | null
 } = { current: null }
 let activeTabParam: string | null = 'activity-log'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
@@ -29,9 +33,14 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
+const mockRouterReplace = jest.fn()
+
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn() }),
-  useSearchParams: () => ({ get: (key: string) => (key === 'tab' ? activeTabParam : null) }),
+  useRouter: () => ({ push: jest.fn(), replace: mockRouterReplace }),
+  useSearchParams: () => ({
+    get: (key: string) => (key === 'tab' ? activeTabParam : null),
+    toString: () => (activeTabParam ? `tab=${activeTabParam}` : ''),
+  }),
   usePathname: () => '/backend/customers/companies-v2/test',
 }))
 
@@ -171,14 +180,18 @@ jest.mock('../../../../../components/detail/CompanyDetailTabs', () => ({
   },
   CompanyDetailTabs: ({
     children,
+    activeTab,
+    onTabChange,
     injectedTabs,
     peopleCount,
   }: {
     children: React.ReactNode
+    activeTab?: string
+    onTabChange?: (tab: string) => void
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
     peopleCount?: number
   }) => {
-    companyDetailTabsPropsCapture.current = { injectedTabs }
+    companyDetailTabsPropsCapture.current = { activeTab, onTabChange, injectedTabs }
     return <div><span data-testid="company-people-count">{peopleCount}</span>{children}</div>
   },
 }))
@@ -663,5 +676,41 @@ describe('CompanyDetailV2Page', () => {
       expect(screen.getByText('people')).toBeInTheDocument()
       expect(mockEndEmployment).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('keeps a newly selected tab mounted when injected tabs load before searchParams catch up', async () => {
+    activeTabParam = null
+    mockGrantedFeatures = ['customers.companies.manage', 'customers.deals.view']
+    mockRouterReplace.mockReset()
+    const { rerender } = renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => {
+      expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('people')
+    })
+
+    act(() => {
+      companyDetailTabsPropsCapture.current?.onTabChange?.('activity-log')
+    })
+    expect(await screen.findByTestId('activity-log-scope')).toBeInTheDocument()
+    expect(mockRouterReplace).toHaveBeenCalledWith(
+      '/backend/customers/companies-v2/test?tab=activity-log',
+      { scroll: false },
+    )
+
+    // Simulate injected tabs arriving asynchronously while router.replace has not updated searchParams yet.
+    injectedTabWidgets = [
+      {
+        widgetId: 'custom-injected-tab',
+        placement: { groupId: 'custom-injected-tab', groupLabel: 'Custom Tab', priority: 10 },
+        module: {
+          metadata: { id: 'custom-injected-tab', title: 'Custom Tab', priority: 10 },
+          Widget: () => <div>custom-tab-body</div>,
+        },
+      },
+    ]
+    rerender(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('activity-log')
+    expect(screen.getByTestId('activity-log-scope')).toBeInTheDocument()
   })
 })

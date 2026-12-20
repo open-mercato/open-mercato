@@ -1564,7 +1564,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
           async () =>
             withContainer(async (container) => {
               const searchService = container.resolve<SearchServiceRuntime>('searchService')
-              const hits = await searchService.search(targetMarker, {
+              const hits = await searchService.search(targetProfileId, {
                 tenantId: target.tenantId,
                 organizationId: target.orgIds[0],
                 strategies: ['fulltext'],
@@ -1580,7 +1580,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
           async () =>
             withContainer(async (container) => {
               const searchService = container.resolve<SearchServiceRuntime>('searchService')
-              const hits = await searchService.search(controlMarker, {
+              const hits = await searchService.search(controlProfileId, {
                 tenantId: control.tenantId,
                 organizationId: control.orgIds[0],
                 strategies: ['fulltext'],
@@ -1674,7 +1674,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
     if (fulltextActive) {
       const targetFulltextHits = await withContainer(async (container) => {
         const searchService = container.resolve<SearchServiceRuntime>('searchService')
-        return searchService.search(targetMarker, {
+        return searchService.search(targetProfileId, {
           tenantId: target.tenantId,
           strategies: ['fulltext'],
         })
@@ -1683,7 +1683,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
 
       const controlFulltextHits = await withContainer(async (container) => {
         const searchService = container.resolve<SearchServiceRuntime>('searchService')
-        return searchService.search(controlMarker, {
+        return searchService.search(controlProfileId, {
           tenantId: control.tenantId,
           organizationId: control.orgIds[0],
           strategies: ['fulltext'],

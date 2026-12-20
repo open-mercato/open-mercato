@@ -183,6 +183,7 @@ const sidebars: SidebarsConfig = {
             "user-guide/customers/people",
             "user-guide/customers/companies",
             "user-guide/customers/deals",
+            "user-guide/customers/purchase-approvals",
           ],
         },
         {
