@@ -57,8 +57,7 @@ test.describe('TC-CAT-001: Create New Product', () => {
       expect(createdProductId).toBe(productId);
       expect(createdProductId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
       await page.reload();
-      await page.getByRole('button', { name: 'Variants', exact: true }).click();
-      await expect(page.getByRole('textbox', { name: 'e.g., SKU-001' })).toHaveValue(sku);
+      await expect(page.getByRole('textbox', { name: 'e.g., PROD-001' })).toHaveValue(sku);
       const readback = await apiRequest(request, 'GET', `/api/catalog/products?id=${productId}`, { token });
       expect(readback.ok()).toBe(true);
       const body = await readJsonSafe<{ items: Array<{ id: string; sku: string }> }>(readback);
