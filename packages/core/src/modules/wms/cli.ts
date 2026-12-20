@@ -65,8 +65,12 @@ const verifyBalancesCommand: ModuleCli = {
         return
       }
 
-      const repaired = await em.transactional(async (trx) => repairBalanceDrift(trx, scope, driftRows))
+      const repaired = await repairBalanceDrift(em, scope, driftRows)
       console.log(`🔧 Repaired ${repaired} balance row(s).`)
+      const skipped = driftRows.length - repaired
+      if (skipped > 0) {
+        console.log(`Skipped ${skipped} balance row(s) that changed or were removed since the scan. Run again to re-check them.`)
+      }
     } finally {
       const disposable = container as unknown as { dispose?: () => Promise<void> }
       if (typeof disposable.dispose === 'function') {

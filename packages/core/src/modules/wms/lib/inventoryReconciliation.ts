@@ -1,3 +1,4 @@
+import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -51,6 +52,10 @@ function toNumber(value: unknown): number {
     if (Number.isFinite(parsed)) return parsed
   }
   return 0
+}
+
+function quantitiesDiffer(left: number, right: number): boolean {
+  return Math.abs(left - right) > 0.000001
 }
 
 function buildBucketKey(bucket: BalanceBucketKey): string {
@@ -179,11 +184,15 @@ export async function verifyBalances(
   if (filters?.warehouseId) reservationWhere.warehouse = filters.warehouseId
   if (filters?.catalogVariantId) reservationWhere.catalogVariantId = filters.catalogVariantId
 
-  const [balances, movements, reservations] = await Promise.all([
-    findWithDecryption(em, InventoryBalance, balanceWhere, undefined, scope),
-    findWithDecryption(em, InventoryMovement, movementWhere, undefined, scope),
-    findWithDecryption(em, InventoryReservation, reservationWhere, undefined, scope),
-  ])
+  const [balances, movements, reservations] = await em.transactional(
+    (trx) =>
+      Promise.all([
+        findWithDecryption(trx, InventoryBalance, balanceWhere, undefined, scope),
+        findWithDecryption(trx, InventoryMovement, movementWhere, undefined, scope),
+        findWithDecryption(trx, InventoryReservation, reservationWhere, undefined, scope),
+      ]),
+    { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true },
+  )
 
   const onHandByBucket = recomputeBalanceFromMovements(movements)
   const { reservedByBucket, allocatedByBucket } = recomputeReservedAllocatedFromReservations(reservations)
@@ -209,9 +218,9 @@ export async function verifyBalances(
     const storedReserved = toNumber(balance.quantityReserved)
     const storedAllocated = toNumber(balance.quantityAllocated)
 
-    const onHandDrift = Math.abs(storedOnHand - expectedOnHand) > 0.000001
-    const reservedDrift = Math.abs(storedReserved - expectedReserved) > 0.000001
-    const allocatedDrift = Math.abs(storedAllocated - expectedAllocated) > 0.000001
+    const onHandDrift = quantitiesDiffer(storedOnHand, expectedOnHand)
+    const reservedDrift = quantitiesDiffer(storedReserved, expectedReserved)
+    const allocatedDrift = quantitiesDiffer(storedAllocated, expectedAllocated)
     if (!onHandDrift && !reservedDrift && !allocatedDrift) continue
 
     driftRows.push({
@@ -229,6 +238,35 @@ export async function verifyBalances(
   return driftRows
 }
 
+function balanceChangedSinceScan(balance: InventoryBalance, row: BalanceDriftRow): boolean {
+  return (
+    quantitiesDiffer(toNumber(balance.quantityOnHand), row.storedOnHand) ||
+    quantitiesDiffer(toNumber(balance.quantityReserved), row.storedReserved) ||
+    quantitiesDiffer(toNumber(balance.quantityAllocated), row.storedAllocated)
+  )
+}
+
+async function repairBalanceDriftRow(em: EntityManager, scope: Scope, row: BalanceDriftRow): Promise<boolean> {
+  const balance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      id: row.balanceId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+  if (!balance || balanceChangedSinceScan(balance, row)) return false
+  balance.quantityOnHand = String(row.expectedOnHand)
+  balance.quantityReserved = String(row.expectedReserved)
+  balance.quantityAllocated = String(row.expectedAllocated)
+  await em.flush()
+  return true
+}
+
 export async function repairBalanceDrift(
   em: EntityManager,
   scope: Scope,
@@ -236,26 +274,8 @@ export async function repairBalanceDrift(
 ): Promise<number> {
   let repaired = 0
   for (const row of driftRows) {
-    const balance = await findOneWithDecryption(
-      em,
-      InventoryBalance,
-      {
-        id: row.balanceId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-        deletedAt: null,
-      },
-      undefined,
-      scope,
-    )
-    if (!balance) continue
-    balance.quantityOnHand = String(row.expectedOnHand)
-    balance.quantityReserved = String(row.expectedReserved)
-    balance.quantityAllocated = String(row.expectedAllocated)
-    repaired += 1
-  }
-  if (repaired > 0) {
-    await em.flush()
+    const applied = await em.transactional((trx) => repairBalanceDriftRow(trx, scope, row), { clear: true })
+    if (applied) repaired += 1
   }
   return repaired
 }
