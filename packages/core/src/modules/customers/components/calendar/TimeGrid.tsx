@@ -17,11 +17,7 @@ import {
   packedColumnGeometry,
   resolveMaxPackedColumns,
 } from '../../lib/calendar/layout'
-<<<<<<< HEAD
-=======
-import { formatTimeLabel } from '../../lib/calendar/format'
 import { pluralCategory } from '../../lib/calendar/labels'
->>>>>>> 80aff22d64 (fix(customers): fix calendar week-view clipping, overflow names, narrow labels, focus ring, and Polish plurals (#8878) (#13298))
 import { getVisibleRange } from '../../lib/calendar/range'
 import {
   applyWeekendVisibility,
@@ -139,16 +135,6 @@ function buildDayColumn(
     compact: columns > 1 && usableWidthPx != null && usableWidthPx / columns < COMPACT_SLOT_MAX_WIDTH_PX,
   }))
 
-<<<<<<< HEAD
-  const overflows: PositionedOverflow[] = overflow.map((entry) => ({
-    key: `${dayStartMs}-${entry.cluster}-${entry.group}`,
-    items: entry.items.map((clone) => originalByClone.get(clone) ?? clone),
-    start: entry.start,
-    end: entry.end,
-    ...verticalGeometry(dayStartMs, entry.start.getTime(), entry.end.getTime()),
-    ...packedColumnGeometry(entry.column, entry.columns),
-  }))
-=======
   const overflows: PositionedOverflow[] = overflow.map((entry) => {
     const slotWidthPx =
       usableWidthPx == null ? null : (usableWidthPx - (entry.columns - 1) * PACKED_COLUMN_GAP_PX) / entry.columns
@@ -157,12 +143,11 @@ function buildDayColumn(
       items: entry.items.map((clone) => originalByClone.get(clone) ?? clone),
       start: new Date(Math.max(dayStartMs, Math.min(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).start.getTime())))),
       end: new Date(Math.min(dayEndMs, Math.max(...entry.items.map((clone) => (originalByClone.get(clone) ?? clone).end.getTime())))),
-      ...geometry(entry.start, entry.end),
+      ...verticalGeometry(dayStartMs, entry.start.getTime(), entry.end.getTime()),
       ...packedColumnGeometry(entry.column, entry.columns),
       compact: slotWidthPx != null && slotWidthPx < OVERFLOW_FULL_LABEL_MIN_WIDTH_PX,
     }
   })
->>>>>>> 80aff22d64 (fix(customers): fix calendar week-view clipping, overflow names, narrow labels, focus ring, and Polish plurals (#8878) (#13298))
 
   return { dayStart, allDayItems, blocks, overflows }
 }
@@ -319,16 +304,10 @@ export function TimeGrid({
 
   const formatters = React.useMemo(
     () => ({
-<<<<<<< HEAD
       dayNumber: new Intl.DateTimeFormat(locale, { day: '2-digit' }),
       weekdayShort: new Intl.DateTimeFormat(locale, { weekday: 'short' }),
       weekdayLong: new Intl.DateTimeFormat(locale, { weekday: 'long' }),
-=======
-      dayNumber: new Intl.DateTimeFormat(locale, { timeZone, day: '2-digit' }),
-      weekdayShort: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'short' }),
-      weekdayLong: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'long' }),
-      overflowDay: new Intl.DateTimeFormat(locale, { timeZone, weekday: 'long', month: 'long', day: 'numeric' }),
->>>>>>> 80aff22d64 (fix(customers): fix calendar week-view clipping, overflow names, narrow labels, focus ring, and Polish plurals (#8878) (#13298))
+      overflowDay: new Intl.DateTimeFormat(locale, { weekday: 'long', month: 'long', day: 'numeric' }),
     }),
     [locale],
   )
