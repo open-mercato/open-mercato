@@ -28,7 +28,6 @@ import {
   anonymizeAssistedSellingRepParticipants,
   emitAssistedSellingThreadErased,
   eraseAssistedSellingThread,
-  findNamedRepParticipants,
   type AssistedSellingThreadScope,
 } from './retention'
 
@@ -333,11 +332,13 @@ export function createAssistedSellingPrivacyHandler(em: EntityManager): PrivacyH
   ): Promise<PrivacyEraseResult> {
     const queries = createConversationQueries(ownerEm)
     const [participants, assignedThreads, proposals] = await Promise.all([
-      findNamedRepParticipants(ownerEm, request.scope, subject.id),
+      queries.findParticipants(request.scope, { actorType: 'rep', actorId: subject.id }),
       queries.findThreads(request.scope, { assignedActorId: subject.id }),
       queries.findProposals(request.scope, { $or: [{ authoredByActorId: subject.id }, { approvedByActorId: subject.id }] }),
     ])
+    const namedParticipants = participants.filter((participant) => participant.displayName != null)
     const retained: PrivacyRetainedEntry[] = [
+      { table: 'assisted_selling_participants', count: participants.length },
       { table: 'assisted_selling_threads', count: assignedThreads.length },
       { table: 'assisted_selling_proposals', count: proposals.length },
     ]
@@ -367,8 +368,8 @@ export function createAssistedSellingPrivacyHandler(em: EntityManager): PrivacyH
     ]
     if (blockers.length > 0) return { ...emptyEraseResult(), retained, blockers, tableBreakdown: retainBreakdown }
 
-    const anonymizedRefs = participants.map((row) => recordRef(PARTICIPANT_ENTITY, row))
-    if (!opts.dryRun && participants.length > 0) {
+    const anonymizedRefs = namedParticipants.map((row) => recordRef(PARTICIPANT_ENTITY, row))
+    if (!opts.dryRun && namedParticipants.length > 0) {
       await anonymizeAssistedSellingRepParticipants(ownerEm, request.scope, subject.id)
     }
     return {

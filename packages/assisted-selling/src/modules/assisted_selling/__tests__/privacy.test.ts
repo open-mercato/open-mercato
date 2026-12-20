@@ -370,12 +370,32 @@ describe('assisted_selling privacy erasure (§5.10, RL-45)', () => {
     const result = await createAssistedSellingPrivacyHandler(store.em).eraseSubject!(request('auth:user', REP), { dryRun: false, mode: 'hard_delete' })
 
     expect(result.retained).toEqual([
+      expect.objectContaining({ table: 'assisted_selling_participants', count: 1, reason: 'other_party', requiresRootRef: subject }),
       expect.objectContaining({ table: 'assisted_selling_threads', count: 1, reason: 'other_party', requiresRootRef: subject }),
       expect.objectContaining({ table: 'assisted_selling_proposals', count: 2, reason: 'other_party', requiresRootRef: subject }),
     ])
     expect(result.blockers).toEqual([
+      expect.objectContaining({ table: 'assisted_selling_participants', count: 1, reason: 'referential_integrity', requiresRootRef: subject }),
       expect.objectContaining({ table: 'assisted_selling_threads', count: 1, reason: 'referential_integrity', canFallbackAnonymize: true, requiresRootRef: subject }),
       expect.objectContaining({ table: 'assisted_selling_proposals', count: 2, reason: 'referential_integrity', requiresRootRef: subject }),
+    ])
+    expect(store.em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each(['Joined Rep', null])('blocks participant-only strict deletion with name %s', async (displayName) => {
+    const store = createConversationStore({
+      threads: [thread(T5)],
+      participants: [participant('c1000000-0000-4000-8000-000000000099', T5, { actorType: 'rep', actorId: REP, displayName })],
+    })
+    const result = await createAssistedSellingPrivacyHandler(store.em).eraseSubject!(
+      request('auth:user', REP),
+      { dryRun: false, mode: 'hard_delete' },
+    )
+    expect(result.retained).toEqual([
+      expect.objectContaining({ table: 'assisted_selling_participants', count: 1, requiresRootRef: { kind: 'auth:user', id: REP } }),
+    ])
+    expect(result.blockers).toEqual([
+      expect.objectContaining({ table: 'assisted_selling_participants', count: 1, reason: 'referential_integrity' }),
     ])
     expect(store.em.nativeUpdate).not.toHaveBeenCalled()
   })
@@ -392,6 +412,7 @@ describe('assisted_selling privacy erasure (§5.10, RL-45)', () => {
     ])
     expect(result.tableBreakdown).toEqual([
       { table: 'assisted_selling_participants', action: 'anonymize', count: 1 },
+      { table: 'assisted_selling_participants', action: 'retain', count: 1, reason: 'other_party' },
       { table: 'assisted_selling_threads', action: 'retain', count: 1, reason: 'other_party' },
       { table: 'assisted_selling_proposals', action: 'retain', count: 2, reason: 'other_party' },
     ])
