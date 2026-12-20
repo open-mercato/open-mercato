@@ -101,8 +101,11 @@ describe('ensureMcpApiKey', () => {
     containerTest('starts the non-root OpenCode entrypoint with the private mount', async () => {
       await ensureMcpApiKey({ em: createEm(), filePath })
       const directory = join(workDir, '.mercato', 'mcp-shared')
+      const uid = process.getuid?.()
+      const mapped = process.platform === 'linux' && uid ? ['--user', `${uid}:${process.getgid?.()}`] : []
       const output = execFileSync('docker', [
-        'run', '--rm', '--network', 'none', '--entrypoint', '/bin/bash',
+        'run', '--rm', '--network', 'none', ...mapped, '--entrypoint', '/bin/bash',
+        '--mount', `type=bind,src=${join(__dirname, '../../../../../../../docker/opencode/entrypoint.sh')},dst=/home/opencode/entrypoint.sh,readonly`,
         '--mount', `type=bind,src=${directory},dst=/run/mcp-shared,readonly`,
         '-e', 'OPENCODE_SERVER_PASSWORD=synthetic-fixture-only',
         '-e', 'MCP_SERVER_API_KEY_FILE=/run/mcp-shared/mcp-api-key',
@@ -113,7 +116,7 @@ describe('ensureMcpApiKey', () => {
           test -r "$MCP_SERVER_API_KEY_FILE"
           test ! -w "$MCP_SERVER_API_KEY_FILE"
           printf '%s\\n' '#!/bin/sh' 'exit 0' > /tmp/curl
-          printf '%s\\n' '#!/bin/sh' 'grep -qF -f "$MCP_SERVER_API_KEY_FILE" /home/opencode/.config/opencode/opencode.jsonc' > /tmp/opencode
+          printf '%s\\n' '#!/bin/sh' 'grep -qF -f "$MCP_SERVER_API_KEY_FILE" "$HOME/.config/opencode/opencode.jsonc"' > /tmp/opencode
           chmod 700 /tmp/curl /tmp/opencode
           PATH=/tmp:$PATH bash /home/opencode/entrypoint.sh
         `,
