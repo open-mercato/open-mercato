@@ -41,6 +41,22 @@ function readPlan(artifactsDir) {
   }))
 }
 
+function readPathname(value) {
+  try {
+    return new URL(value).pathname
+  } catch {
+    return null
+  }
+}
+
+function readPage(request) {
+  try {
+    return request.frame().page()
+  } catch {
+    return null
+  }
+}
+
 /**
  * Records every failed response, page error and console error of a browser context.
  * The log is append-only across runs, so an error from an earlier run cannot be lost.
@@ -51,14 +67,39 @@ export function attachNetworkLog(context, { artifactsDir, baseUrl }) {
   const logPath = path.join(artifactsDir, LOG_FILE)
   const runId = randomUUID()
   const requestSteps = new WeakMap()
+  const requestAddresses = new WeakMap()
+  const openedAddresses = new WeakMap()
   const pending = new Set()
   let currentStep = SETUP_STEP
 
   const write = (entry) => fs.appendFileSync(logPath, `${JSON.stringify({ runId, at: new Date().toISOString(), ...entry })}\n`)
 
-  const recordFailure = ({ via, method, url, status, step, readBody }) => {
+  const trackOpenedAddresses = (page) => {
+    const goto = page.goto.bind(page)
+    page.goto = (target, options) => {
+      const url = new URL(target, baseUrl)
+      if (url.origin === origin) {
+        openedAddresses.set(page, url.pathname)
+        write({ kind: 'goto', step: currentStep, address: url.pathname })
+      } else {
+        openedAddresses.delete(page)
+      }
+      return goto(target, options)
+    }
+  }
+
+  // Only an error on the very page the script opened counts; after a click, redirect or client navigation it is the app's.
+  const readOpenedAddress = (request) => {
+    const page = readPage(request)
+    const address = page && openedAddresses.get(page)
+    if (!address) return undefined
+    const current = request.isNavigationRequest() ? request.url() : page.url()
+    return readPathname(current) === address ? address : undefined
+  }
+
+  const recordFailure = ({ via, method, url, status, step, openedAddress, readBody }) => {
     const id = randomUUID()
-    write({ kind: 'http', id, via, step, method, route: normalizeRoute(url.pathname), status })
+    write({ kind: 'http', id, via, step, method, route: normalizeRoute(url.pathname), status, openedAddress })
     const detail = Promise.resolve()
       .then(readBody)
       .then((body) => {
@@ -72,7 +113,12 @@ export function attachNetworkLog(context, { artifactsDir, baseUrl }) {
 
   write({ kind: 'run', origin, expectedErrors })
 
-  context.on('request', (request) => requestSteps.set(request, currentStep))
+  for (const page of context.pages()) trackOpenedAddresses(page)
+  context.on('page', trackOpenedAddresses)
+  context.on('request', (request) => {
+    requestSteps.set(request, currentStep)
+    requestAddresses.set(request, readOpenedAddress(request))
+  })
   context.on('response', (response) => {
     const status = response.status()
     if (status < 400) return
@@ -85,6 +131,7 @@ export function attachNetworkLog(context, { artifactsDir, baseUrl }) {
       url,
       status,
       step: requestSteps.get(request) ?? currentStep,
+      openedAddress: requestAddresses.get(request) ?? (request.isNavigationRequest() ? readOpenedAddress(request) : undefined),
       readBody: () => response.text(),
     })
   })

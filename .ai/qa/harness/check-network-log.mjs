@@ -7,6 +7,7 @@ const ALLOWLIST_PATH = fileURLToPath(new URL('./network-allowlist.json', import.
 const OUTCOMES = ['FAIL', 'PRE_EXISTING', 'SCRIPT_ERROR', 'EXPECTED', 'noise']
 const PRE_EXISTING_PROOF = ['baseSha', 'baseReproduction', 'issue']
 const REFUSAL_STATUSES = [401, 403]
+const WRONG_ADDRESS_STATUSES = [400, 404]
 
 const isFilled = (value) => typeof value === 'string' && value.trim().length > 0
 
@@ -39,30 +40,47 @@ function readExpectations(entries) {
 function groupErrors(entries) {
   const details = new Map(entries.filter((entry) => entry.kind === 'detail').map((entry) => [entry.id, entry.message]))
   const groups = new Map()
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     if (entry.kind !== 'http' && entry.kind !== 'pageerror') continue
     const message = entry.kind === 'http' ? details.get(entry.id) : entry.message
     const key = entry.kind === 'http'
       ? `${entry.method} ${entry.route} → ${entry.status}${message ? ` "${message}"` : ''}`
       : `page error: ${message}`
     const id = JSON.stringify([key, entry.step, entry.via])
-    const group = groups.get(id) ?? { key, ...entry, count: 0 }
+    const group = groups.get(id) ?? { key, ...entry, count: 0, openedAddresses: new Set() }
     group.count += 1
+    group.lastIndex = index
+    group.openedAddresses.add(entry.openedAddress ?? null)
     groups.set(id, group)
   }
   return [...groups.values()]
 }
 
-function checkOutcome(group, record) {
+function checkScriptError(group, record, entries) {
+  if (!isFilled(record.wrong) || !isFilled(record.corrected) || record.wrong.trim() === record.corrected.trim()) {
+    return 'SCRIPT_ERROR needs "wrong" (the malformed part of your own call) and "corrected" (what you sent instead); a well-formed request the app refused is a FAIL'
+  }
+  if (group.via === 'script') return null
+  if (group.kind !== 'http' || !WRONG_ADDRESS_STATUSES.includes(group.status)) {
+    return `the app itself caused this error, so it cannot be a SCRIPT_ERROR (only a ${WRONG_ADDRESS_STATUSES.join(' or ')} on a wrong address your script opened can be)`
+  }
+  const [address, ...others] = group.openedAddresses
+  if (others.length > 0 || address !== record.wrong.trim()) {
+    return 'the app itself sent this request: "wrong" must be the one address your script opened with page.goto() for every occurrence'
+  }
+  const reopened = entries.some((entry, index) => index > group.lastIndex
+    && entry.kind === 'goto' && entry.step === group.step && entry.address === record.corrected.trim())
+  return reopened ? null : `run step ${group.step} again at the "corrected" address; the log shows no later page.goto() to it`
+}
+
+function checkOutcome(group, record, entries) {
   if (!OUTCOMES.includes(record.outcome)) return `outcome must be one of ${OUTCOMES.join(', ')}`
   if (!isFilled(record.why)) return 'explain the outcome in "why"'
   if (record.outcome === 'PRE_EXISTING') {
     const missing = PRE_EXISTING_PROOF.filter((field) => !isFilled(record[field]))
     if (missing.length > 0) return `PRE_EXISTING needs ${missing.join(', ')}; without proof the outcome is FAIL`
   }
-  if (record.outcome === 'SCRIPT_ERROR' && group.via !== 'script') {
-    return 'the app itself sent this request, so it cannot be a SCRIPT_ERROR'
-  }
+  if (record.outcome === 'SCRIPT_ERROR') return checkScriptError(group, record, entries)
   if (record.outcome === 'EXPECTED' && !(group.kind === 'http' && REFUSAL_STATUSES.includes(group.status))) {
     return 'only a 401 or 403 can be accepted as EXPECTED after the plan was frozen'
   }
@@ -101,7 +119,7 @@ export function checkNetworkLog({ entries, report, allowlist }) {
       problems.push(`${label} is not in unexpectedErrors`)
       continue
     }
-    const problem = checkOutcome(group, record)
+    const problem = checkOutcome(group, record, entries)
     if (problem) {
       problems.push(`${label}: ${problem}`)
       continue

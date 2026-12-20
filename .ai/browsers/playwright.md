@@ -52,8 +52,16 @@ await log.qaApi('/api/customers/people', { method: 'POST', data: { firstName: 'A
 ```
 
 Use `log.qaApi()` for direct API calls, because the browser listeners do not see
-them. The log keeps method, route, status and the error message, never request
-bodies or query strings.
+them. The log keeps method, route, status, the error message and the paths your
+script opened with `page.goto()`, never request bodies or query strings.
+
+A production build sets the `auth_token` cookie as `Secure`, so `qaApi()` over
+plain HTTP gets a 401 even after a UI sign-in. Read the cookie from
+`context.cookies()` and send it as `headers: { Authorization: 'Bearer <token>' }`.
+Never print or store the token.
+
+Do not wait for `networkidle`: signed-in pages keep an event stream open
+(`/api/events/stream`), so it never settles. Wait for a visible element instead.
 
 ### snapshot
 

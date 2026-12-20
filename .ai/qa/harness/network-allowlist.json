@@ -10,5 +10,11 @@
     "route": "/api/dev-runtime/status",
     "statuses": [403, 404],
     "reason": "Development only. The diagnostics banner polls with a token that goes stale after a restart, and the route is absent when diagnostics are off (packages/ui/src/backend/dev/DevRuntimeDiagnosticsBanner.tsx)."
+  },
+  {
+    "method": "GET",
+    "route": "/api/workflows/definitions/:id/draft",
+    "statuses": [404],
+    "reason": "The visual editor asks whether the user has an unsaved draft. 404 is the documented answer when there is none (packages/core/src/modules/workflows/api/definitions/[id]/draft/route.ts)."
   }
 ]

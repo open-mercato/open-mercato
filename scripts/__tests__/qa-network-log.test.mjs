@@ -25,14 +25,16 @@ function createSession(t, steps = [{ id: 1 }, { id: 2 }]) {
   const readEntries = () => parseLog(fs.readFileSync(path.join(artifactsDir, 'network.jsonl'), 'utf8'))
   const run = async (scenario) => {
     const context = new EventEmitter()
-    const answer = (url, { method = 'GET', status = 200, body = '' } = {}) => {
-      const request = { method: () => method }
+    const page = { address: 'about:blank', url: () => page.address, goto: async (target) => { page.address = new URL(target, baseUrl).href } }
+    context.pages = () => [page]
+    const answer = (url, { method = 'GET', status = 200, body = '', navigation = false } = {}) => {
+      const request = { method: () => method, url: () => url, isNavigationRequest: () => navigation, frame: () => ({ page: () => page }) }
       context.emit('request', request)
       return () => context.emit('response', { status: () => status, url: () => url, request: () => request, text: async () => body })
     }
     context.request = { fetch: async () => ({ status: () => 400, text: async () => JSON.stringify({ error: 'Invalid input' }) }) }
     const log = attachNetworkLog(context, { artifactsDir, baseUrl })
-    await scenario({ log, context, answer })
+    await scenario({ log, context, answer, page })
     await log.flush()
   }
   const check = (report) => checkNetworkLog({ entries: readEntries(), report, allowlist })
@@ -86,7 +88,8 @@ test('an error can be explained away only where that is allowed', async (t) => {
   const session = createSession(t)
   await failSaveOnce(session)
   const explain = (record) => session.check({ ...cleanReport, unexpectedErrors: [{ step: 2, error: processesKey, why: 'reason', ...record }] }).problems
-  assert.match(explain({ outcome: 'SCRIPT_ERROR' })[0], /app itself sent/)
+  assert.match(explain({ outcome: 'SCRIPT_ERROR' })[0], /needs "wrong"/)
+  assert.match(explain({ outcome: 'SCRIPT_ERROR', wrong: 'mode: single', corrected: 'mode: workflow' })[0], /app itself sent/)
   assert.match(explain({ outcome: 'EXPECTED' })[0], /only a 401 or 403/)
   assert.match(explain({ outcome: 'noise' })[0], /productionEvidence/)
   assert.deepEqual(explain({ outcome: 'noise', productionEvidence: 'Step 2 passes on a production build' }), [])
@@ -99,8 +102,75 @@ test('a direct API call with a bad payload can be a SCRIPT_ERROR', async (t) => 
   await session.run(({ log }) => log.qaApi('/api/customers/people', { method: 'POST' }))
   const { unresolved } = session.check(cleanReport)
   assert.deepEqual(unresolved, [{ step: 'setup', error: 'POST /api/customers/people → 400 "Invalid input"', count: 1, sentBy: 'script' }])
-  const unexpectedErrors = [{ step: 'setup', error: unresolved[0].error, outcome: 'SCRIPT_ERROR', why: 'lastName was missing' }]
-  assert.deepEqual(session.check({ ...cleanReport, unexpectedErrors }).problems, [])
+  const explain = (record) => session.check({
+    ...cleanReport,
+    unexpectedErrors: [{ step: 'setup', error: unresolved[0].error, outcome: 'SCRIPT_ERROR', why: 'lastName was missing', ...record }],
+  }).problems
+  assert.deepEqual(explain({ wrong: 'no lastName', corrected: 'lastName: "QA"' }), [])
+  assert.match(explain({})[0], /well-formed request the app refused is a FAIL/)
+  assert.match(explain({ wrong: 'no lastName' })[0], /needs "wrong"/)
+  assert.match(explain({ wrong: 'same body', corrected: ' same body ' })[0], /needs "wrong"/)
+})
+
+const wrongAddress = '/backend/sales/documents/c'
+const rightAddress = '/backend/sales/documents/532672f6-0000-4000-8000-000000000000'
+const ordersUrl = `${baseUrl}/api/sales/orders?id=c`
+const ordersKey = 'GET /api/sales/orders → 400'
+const explainAddress = (session, record = {}, error = ordersKey) => session.check({
+  ...cleanReport,
+  unexpectedErrors: [{ step: 1, error, outcome: 'SCRIPT_ERROR', why: 'The id came from a wrong regex', wrong: wrongAddress, corrected: rightAddress, ...record }],
+}).problems
+
+test('a wrong address opened by the script is a SCRIPT_ERROR once the step ran at the right one', async (t) => {
+  const session = createSession(t)
+  await session.run(async ({ log, answer, page }) => {
+    log.step(1)
+    await page.goto(wrongAddress)
+    answer(ordersUrl, { status: 400 })()
+    answer(`${baseUrl}${wrongAddress}`, { status: 404, navigation: true })()
+  })
+  const navigationKey = 'GET /backend/sales/documents/c → 404'
+  const explainBoth = () => session.check({
+    ...cleanReport,
+    unexpectedErrors: [ordersKey, navigationKey].map((error) => ({ step: 1, error, outcome: 'SCRIPT_ERROR', why: 'Wrong regex', wrong: wrongAddress, corrected: rightAddress })),
+  }).problems
+  assert.equal(explainBoth().length, 2)
+  assert.match(explainBoth()[0], /run step 1 again/)
+  await session.run(async ({ log, page }) => {
+    log.step(2)
+    await page.goto(rightAddress)
+    log.step(1)
+  })
+  assert.equal(explainBoth().length, 2, 'another step at the right address does not count')
+  await session.run(async ({ log, page }) => {
+    log.step(1)
+    await page.goto(rightAddress)
+  })
+  assert.deepEqual(explainBoth(), [])
+  assert.match(explainAddress(session, { wrong: '/backend/other' })[0], /app itself sent/)
+})
+
+test('an error the app caused is never a wrong address', async (t) => {
+  const cases = {
+    'a click led to the broken page': ({ page }) => { page.address = `${baseUrl}/backend/sales/orders/broken` },
+    'a server error': ({ answer }) => answer(ordersUrl, { status: 500 })(),
+    'the same error at the right address': async ({ page, answer }) => {
+      answer(ordersUrl, { status: 400 })()
+      await page.goto(rightAddress)
+    },
+  }
+  for (const [name, act] of Object.entries(cases)) {
+    const session = createSession(t)
+    await session.run(async ({ log, answer, page }) => {
+      log.step(1)
+      await page.goto(wrongAddress)
+      await act({ page, answer })
+      if (name !== 'a server error') answer(ordersUrl, { status: 400 })()
+      await page.goto(rightAddress)
+    })
+    const error = name === 'a server error' ? 'GET /api/sales/orders → 500' : ordersKey
+    assert.match(explainAddress(session, {}, error)[0], /app itself/, name)
+  }
 })
 
 test('expectations are frozen by the first run that had the step', async (t) => {
@@ -124,6 +194,7 @@ test('known background noise, other origins and console errors do not block', as
   await session.run(({ answer, context }) => {
     answer(`${baseUrl}/api/auth/feature-check`, { method: 'POST', status: 401 })()
     answer(`${baseUrl}/api/dev-runtime/status`, { status: 404 })()
+    answer(`${baseUrl}/api/workflows/definitions/0b9f8a52-37a5-4c5e-8d7b-0a5f3a1c9e11/draft`, { status: 404 })()
     answer('https://cdn.example.test/api/x', { status: 500 })()
     context.emit('console', { type: () => 'error', text: () => 'Refused to apply inline style' })
     context.emit('console', { type: () => 'log', text: () => 'hello' })
@@ -148,8 +219,9 @@ test('a late response belongs to the step that sent the request', async (t) => {
 
 test('uncaught page errors need an outcome and query strings are never stored', async (t) => {
   const session = createSession(t)
-  await session.run(({ log, answer, context }) => {
+  await session.run(async ({ log, answer, context, page }) => {
     log.step(1)
+    await page.goto('/reset?token=raw-token')
     context.emit('weberror', { error: () => new Error('items is undefined') })
     answer(`${baseUrl}/api/auth/reset?token=raw-token`, { status: 410 })()
   })

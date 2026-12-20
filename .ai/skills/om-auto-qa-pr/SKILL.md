@@ -17,7 +17,7 @@ This file extends the shared `om-auto-qa-pr` skill from [open-mercato/skills](ht
 
 In #12365 the skill got a `400` when saving a process, switched the fixture to another mode and reported PASS. Human QA found the same `400` later (#12734). These rules stop that.
 
-1. **Freeze the plan.** Before the first run write `$ARTIFACTS_DIR/plan.json`: `{"steps":[{"id":1,"action":"…","fixture":"…","expected":"…","expectedErrors":["DELETE /api/customers/people/:id 403"]}]}`. List every 4xx a negative step should get. Later only add steps; never edit or drop one.
+1. **Freeze the plan.** Before the first run write `$ARTIFACTS_DIR/plan.json`: `{"steps":[{"id":1,"action":"…","fixture":"…","expected":"…","expectedErrors":["DELETE /api/customers/people/:id 403"]}]}`. List every 4xx a negative step should get, including every refusal you will check with `qaApi()`. **A refusal the PR adds needs a check first:** find out whether the same request works on the base branch, from its code and from existing tests that send it, and run it there when unsure. If it works there, the step expects it to keep working, unless the PR or its spec announces the break; then report it as a behavior change in `deviations`. Later only add steps; never edit or drop one.
 2. **Record errors.** Attach `.ai/qa/harness/network-log.mjs` to every browser context in every run, call `step(id)` before each step, and send direct API calls through `qaApi()`. Usage: `.ai/browsers/playwright.md`. Use one `$ARTIFACTS_DIR` for the whole QA session, and never delete or edit `network.jsonl`.
 3. **Give every unexpected error one outcome** in `unexpectedErrors` in `report.json`:
 
@@ -25,7 +25,7 @@ In #12365 the skill got a `400` when saving a process, switched the fixture to a
    |---|---|
    | `FAIL` | The default. The step fails. |
    | `PRE_EXISTING` | The same error is reproduced on the base branch, the PR does not claim to fix it, and an issue is linked. Needs `baseSha`, `baseReproduction` and `issue`. The step leaves the verdict, so it does not fail this PR. |
-   | `SCRIPT_ERROR` | Your own `qaApi()` call was malformed. Never for a request the app sent. |
+   | `SCRIPT_ERROR` | Your own `qaApi()` call was malformed, or your script opened a wrong address with `page.goto()` and got a 400 or 404 there. Needs `wrong` and `corrected`: the malformed part and its fix, or the two addresses as paths. For a wrong address, run the same step again at the right one. Never for a well-formed request the app refused, even when the refusal looks right, and never for a request the app sent on its own. |
    | `EXPECTED` | A 401 or 403 on a step that checks a refusal, which the plan forgot to list. |
    | `noise` | Only dev shows it and the same step passed on a production build (`productionEvidence`). Background noise from `.ai/qa/harness/network-allowlist.json` needs no entry. |
 
