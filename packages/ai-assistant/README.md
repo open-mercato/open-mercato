@@ -86,6 +86,10 @@ yarn infra:up
 yarn dev
 ```
 
+On POSIX hosts, hybrid startup creates a private directory (`0700`) and key file (`0600`). It replaces previously exposed keys and checks the configured owner's current roles before reuse. OpenCode reads the key through a read-only mount. With native Linux bind mounts, the non-root OpenCode account must map to the host file owner. Use a matching user mapping instead of widening file permissions.
+
+If startup rejects the path, stop the development services, inspect ownership and links, and move unsafe entries aside. Create a private directory owned by the development user, then restart to provision a fresh key. For custom paths, set directory permissions yourself. Never copy a key into logs or issue reports.
+
 The MCP endpoint (`MCP_PORT`, default 3001) is owned by `yarn dev` from the start, but the server process itself only starts on the first MCP request, so an idle session does not pay for it. Set `OM_DEV_MCP_LAZY=0` to start it together with `yarn dev`.
 
 Cold starts accept the provisioned key (or `MCP_SERVER_API_KEY`) from any peer. Other user-created keys can start MCP only from loopback or an explicitly trusted socket peer: set `OM_DEV_MCP_TRUSTED_PEERS=172.18.0.2` on the `yarn dev` process for a trusted container's exact source IP (comma-separated IPv4/IPv6 addresses, not CIDRs or hostnames). The shipped OpenCode sidecar uses the provisioned key and needs no change. Unknown keys from other peers receive `401` before startup or queue admission, even with spoofed forwarded headers. Trust authorizes startup work only; the upstream still authenticates every key. Do not trust a reverse proxy that forwards untrusted callers without its own access control.

@@ -18,7 +18,7 @@ const LOOPBACK_DATABASE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]
 export function ensureMcpSharedDir(repoRoot) {
   // Pre-create the bind-mount source so dockerd never creates it root-owned
   // on native Linux (which would break host-side key provisioning).
-  fs.mkdirSync(path.join(repoRoot, '.mercato', 'mcp-shared'), { recursive: true })
+  fs.mkdirSync(path.join(repoRoot, '.mercato', 'mcp-shared'), { recursive: true, mode: 0o700 })
 }
 
 export function infraUp(repoRooot, { profiles = [] } = {}) {
