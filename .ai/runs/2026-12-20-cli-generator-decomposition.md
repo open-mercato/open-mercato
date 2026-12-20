@@ -23,6 +23,15 @@ Work in the CLI entry point, module registry generator, entity maintenance comma
 
 CLI environment setup order, option normalization, generated import IDs and maintenance guard ordering are sensitive to rearrangement. Keep each change small enough to verify through the existing fixtures and the new characterization cases.
 
+## Verification
+
+- Passed 195 CLI command, 62 generator and 104 entity maintenance Jest cases.
+- Passed 47 PostgreSQL cases on an isolated local cluster, including the organization-scoped read-only check.
+- Compared 121 fixture-generated files byte-for-byte. The production CLI entry point generated 241 TypeScript registry outputs in the isolated application checkout.
+- Passed the scoped CLI build and CLI and Core typechecks after restoring pinned workspace dependencies.
+- The full source diff conflicts on each current release tip. The changes preserve behavior and patch policy excludes refactors.
+- Author review checked alias inputs, initialization guards, module registration and emitter ordering, and the maintenance check and write flow. Hosted CI and independent review remain required.
+
 ## Progress
 
 PR: #13436
@@ -43,4 +52,4 @@ PR: #13436
 
 ### Phase 4: Verification
 
-- [ ] 4.1 Verify changed entry points and current-head review
+- [x] 4.1 Verify changed entry points and current-head review — 0667891ef3
