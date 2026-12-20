@@ -15,20 +15,20 @@ Downstream Enterprise spec: [`.ai/specs/enterprise/2026-12-20-enterprise-apm.md`
 - Emitter gating parity across all 5 runtime-gated built-in `om.*` emitters (`command-bus`, `enricher-runner`, `encryption`, `cache`, `queue-provider-kit`) so APM-only deployments receive built-in metrics with zero double-counting when OTLP runs in parallel; in APM-only mode the observer owner drives the existing pull-based metric collectors (`collectTelemetryMetrics()`).
 - Single-point HTTP observer dispatch in `packages/core/src/api/dispatcher.ts` (building on #12701; automatically inherited by both `apps/mercato` and `packages/create-app/template`), including `MethodMetadata.skipApmTracking` and observability-only `tenantId` (never sent to OTel metric labels).
 - Lightweight job-completion forwarding in `packages/queue-provider-kit/src/metrics.ts` and its 3 callers (`queue-provider-bullmq`, `queue-provider-local`, `queue/src/driver-runtime.ts`) passing the existing observability-only `metadata._tenant` (#12314) exclusively to the registered job observer (never to OTel metric labels), plus a single `await startWorkerTelemetryObservers()` call in `packages/queue/src/worker/runner.ts` right after `initTelemetry()`.
-- Optional `withTracingSuppressed` implementation in `packages/telemetry/src/provider/otlp-provider.ts` (using its existing `@opentelemetry/core` dependency) so external-DB APM writes in dual `OTel + APM` mode never emit self-tracing OTel DB spans without importing `@opentelemetry/*` outside `@open-mercato/telemetry`.
+- Optional `withTracingSuppressed` method on `TelemetryProvider` (`packages/telemetry/src/types.ts`), forwarded by `createRuntime(provider)` (`packages/telemetry/src/init.ts`), and implemented in `packages/telemetry/src/provider/otlp-provider.ts` (using its existing `@opentelemetry/core` dependency) so external-DB APM writes in dual `OTel + APM` mode never emit self-tracing OTel DB spans without importing `@opentelemetry/*` outside `packages/telemetry/src/provider/otlp-provider.ts`.
 
 **Out of Scope (deferred / not needed for lightweight APM):**
 - Per-query SQL observation (`attachPoolQueryObserver`), SQL sanitizer relocation (`sanitizeSqlStatement`), per-request interval-union breakdown (`ApmRequestTraceContext`), `pool.connect` wait-time intent (`declareTelemetryConsumer` / `om.db.pool.wait_time` in APM-only mode), `Server-Timing`, and pluggable storage driver contracts.
 
 **Concerns:**
 - **Hot-path overhead budget:** When unregistered, every seam MUST short-circuit on a single global property read with negligible cost (verified by Phase 0 `V4-off`). When registered, observers run synchronously in isolated `try/catch` blocks with no regexes or per-point array allocations.
-- **Zero Enterprise/OTel coupling:** No file in this spec may import `@open-mercato/enterprise` or `@opentelemetry/*`, and no OSS helper may hardcode `OM_ENABLE_ENTERPRISE_MODULES*` environment variables.
+- **Zero Enterprise/OTel coupling:** No file in this spec may import `@open-mercato/enterprise`, no file outside `packages/telemetry/src/provider/otlp-provider.ts` may import `@opentelemetry/*` (sanctioned by `packages/telemetry/AGENTS.md`), and no OSS helper may hardcode `OM_ENABLE_ENTERPRISE_MODULES*` environment variables.
 
 ---
 
 ## Overview
 
-Open Mercato already instruments core subsystems via `@open-mercato/shared/lib/telemetry/runtime.ts` (24 built-in `om.*` metrics across commands, enrichers, encryption, cache, queues, DB pools, read-replicas, read-routing, CRUD conflicts, audit logs, and MCP). Pull-based gauges and coalesced counters (`om.db.pool.connections`, `om.db.pool.pending_requests`, `om.db.pool.max`, `om.db.replica.healthy`, `om.db.replica.lag_ms`, `om.cache.fallback_active`, `om.encryption.dek_cache`, `om.audit_logs.pending_writes`, `om.audit_logs.oldest_pending_age`) are produced by collectors registered via `registerTelemetryMetricCollector`, which run when `collectTelemetryMetrics()` is invoked.
+Open Mercato already instruments core subsystems via `@open-mercato/shared/lib/telemetry/runtime.ts` (27 built-in `om.*` metrics across commands, enrichers, encryption, cache including `om.cache.sealing_issues`, queues, DB pools, read-replicas, read-routing, CRUD conflicts, audit logs, retention `om.retention.rows_pruned` / `om.retention.duration`, and MCP). Pull-based gauges and coalesced counters (`om.db.pool.connections`, `om.db.pool.pending_requests`, `om.db.pool.max`, `om.db.replica.healthy`, `om.db.replica.lag_ms`, `om.cache.fallback_active`, `om.encryption.dek_cache`, `om.audit_logs.pending_writes`, `om.audit_logs.oldest_pending_age`) are produced by collectors registered via `registerTelemetryMetricCollector`, which run when `collectTelemetryMetrics()` is invoked.
 
 Today, a lightweight in-process APM consumer cannot observe these signals without loading `@opentelemetry/sdk-node` because:
 
@@ -58,7 +58,7 @@ Deliver four small, zero-dependency OSS seams with full unit and Jest-level inte
 2. **Emitter gating parity (5 files):** Switch runtime-gated emitters to `hasTelemetryMetricConsumer()` and `recordTelemetryMetric()`, feeding OTel (when enabled) and an APM observer (when registered) independently with zero double-counting.
 3. **Single-point HTTP dispatcher hook (`packages/core/src/api/dispatcher.ts`):** Extend `AdmittedRouteTelemetryContext` with `moduleId`, `tenantId`, and `skipApm`, add `MethodMetadata.skipApmTracking` to `extractMethodMetadata`, and replace the single `getTelemetryRuntime()?.recordHttpDuration(...)` call from #12701 with `recordTelemetryHttpDuration(...)`.
 4. **Queue job observer forwarding & worker starter (`packages/queue-provider-kit/src/metrics.ts`, 3 callers, `packages/queue/src/worker/runner.ts`):** Add optional observability-only `tenantId?: string | null` to `RecordJobExecutionInput`, forward completed job events to `recordTelemetryJobExecution(...)` when a job observer is registered, pass `tenantId: readJobTenant(metadata) ?? null` from BullMQ, local, and external queue driver dispatch paths, and invoke `await startWorkerTelemetryObservers()` once inside `runWorker()` right after `initTelemetry()`.
-5. **OTLP tracing-suppression implementation (`packages/telemetry/src/provider/otlp-provider.ts`):** Implement optional `withTracingSuppressed(fn)` using `context.with(suppressTracing(context.active()), fn)` from `@opentelemetry/api` + `@opentelemetry/core` (both already imported in `otlp-provider.ts`).
+5. **OTLP tracing-suppression bridge (`packages/telemetry/src/types.ts`, `packages/telemetry/src/init.ts`, `packages/telemetry/src/provider/otlp-provider.ts`):** Add optional `withTracingSuppressed?<T>(fn: () => T): T` to `TelemetryProvider`, forward it in `createRuntime(provider)` (`init.ts:163-178`), and implement it on `OtlpProvider` via `context.with(suppressTracing(context.active()), fn)` using its existing `@opentelemetry/api` and `@opentelemetry/core` imports.
 
 ### Design Decisions
 
@@ -121,6 +121,8 @@ flowchart LR
 
 ### 1. Metric, HTTP & Job Observer Seams (`packages/shared/src/lib/telemetry/runtime.ts`)
 
+**Browser-safety constraint:** `packages/shared/src/lib/telemetry/runtime.ts` is imported by browser bundles (`packages/ui/src/backend/*`, `@open-mercato/telemetry/browser`), so it MUST remain strictly free of Node-only imports (e.g. `node:perf_hooks`, `node:async_hooks`). `createLogger` from `../logger` is browser-safe.
+
 Extend the existing `TelemetryRuntimeStore` on `globalThis[Symbol.for('@open-mercato/shared.telemetryRuntime')]` additively:
 
 ```typescript
@@ -166,22 +168,22 @@ export type TelemetryJobObserver = (event: TelemetryJobEvent) => void
 - `recordTelemetryHttpDuration(event: TelemetryHttpEvent, options?: RecordTelemetryHttpDurationOptions): void` — forwards `(event.method, event.route, event.status, event.wallStartEpochMs)` to `current.active?.recordHttpDuration(...)` AND (unless `options?.skipApmObserver === true`) calls `current.httpObserver?.(event)` inside an isolated `try/catch` (30 s-throttled warning, no `reportTelemetryError`). If `current.active` throws, `httpObserver` is still notified and the active runtime's error is rethrown.
 - `registerTelemetryJobObserver(observer: TelemetryJobObserver): () => void` and `hasTelemetryJobObserver(): boolean` — single queue job observer slot with overwrite warning and reference-checked disposer.
 - `recordTelemetryJobExecution(event: TelemetryJobEvent): boolean` — invokes `current.jobObserver?.(event)` inside an isolated `try/catch` (30 s-throttled warning, no `reportTelemetryError`); returns `true` when an observer was registered, `false` otherwise.
-- `registerWorkerTelemetryStarter(id: string, starter: (ctx: { role: 'worker' }) => Promise<void> | void): () => void` — registers a lazy, process-wide worker observer starter on the `globalThis` store (idempotent per `id`, zero I/O at registration time so short CLI commands and web routes pay nothing).
-- `startWorkerTelemetryObservers(): Promise<void>` — invoked once inside `packages/queue/src/worker/runner.ts` right after `initTelemetry()`, running each registered starter single-flight (idempotent across multiple `runWorker()` calls in `--all` mode). Each starter catches its own transient errors; only an explicit fatal startup policy error propagates to fail the worker process.
-- `withTelemetryTracingSuppressed<T>(fn: () => T): T` — delegates to `current.active?.withTracingSuppressed?.(fn)` when present and calls `fn()` directly otherwise. Optional `withTracingSuppressed?<T>(fn: () => T): T` is added to `TelemetryRuntime` and implemented in `packages/telemetry/src/provider/otlp-provider.ts` via `context.with(suppressTracing(context.active()), fn)` so dual-mode APM DB I/O never emits OTel `pg` spans while keeping `@opentelemetry/*` imports strictly confined to `@open-mercato/telemetry`.
-- `resetTelemetryObserversForTests(): void` — test-only helper clearing `metricObserver`, `httpObserver`, `jobObserver`, `workerStarters`, started-state promises, and warning-throttle state for deterministic Jest isolation.
+- `registerWorkerTelemetryStarter(id: string, starter: (ctx: { role: 'worker' }) => Promise<void> | void): () => void` — registers a lazy, process-wide worker observer starter in a `Map<string, WorkerTelemetryStarter>` on the `globalThis` store (zero I/O at registration time so short CLI commands and web routes pay nothing). If `id` is already registered with a different function reference, logs a 30 s-throttled warning, overwrites the entry, and clears any cached started promise for `id` (identical-reference re-registration is a silent no-op). The returned disposer checks reference identity before deleting `workerStarters.get(id)` and always clears `workerStartedPromises.delete(id)` when it removes the entry.
+- `startWorkerTelemetryObservers(): Promise<void>` — invoked inside `packages/queue/src/worker/runner.ts` right after `initTelemetry()`. Because `mercato queue worker --all` invokes `runWorker()` concurrently for every discovered queue via `Promise.all`, execution is tracked **per `id`** in `workerStartedPromises: Map<string, Promise<void>>`: each starter runs once single-flight while late-registered starters under new `id`s still execute on subsequent calls. All registered starters run via `Promise.all(...)` — each starter catches its own transient errors, while an explicit fatal startup policy error rejects and fails worker startup; a rejected promise remains cached until that starter is disposed/replaced or `resetTelemetryObserversForTests()` runs.
+- `withTelemetryTracingSuppressed<T>(fn: () => T): T` — delegates to `current.active?.withTracingSuppressed?.(fn)` when present and calls `fn()` directly otherwise. Optional `withTracingSuppressed?<T>(fn: () => T): T` is added to both `TelemetryRuntime` (`runtime.ts`) and `TelemetryProvider` (`packages/telemetry/src/types.ts`), forwarded by `createRuntime(provider)` (`packages/telemetry/src/init.ts:163-178`), and implemented in `packages/telemetry/src/provider/otlp-provider.ts` via `context.with(suppressTracing(context.active()), fn)` so dual-mode APM DB I/O never emits OTel `pg` spans while keeping `@opentelemetry/*` imports strictly confined to `otlp-provider.ts`.
+- `resetTelemetryObserversForTests(): void` — test-only helper clearing `metricObserver`, `httpObserver`, `jobObserver`, `workerStarters`, `workerStartedPromises`, and warning-throttle state for deterministic Jest isolation.
 
 ### 2. Emitter Gating Parity (5 Runtime-Gated Emitters)
 
 | # | File | Signals | Required OSS Change |
 |---|---|---|---|
-| 1 | `packages/shared/src/lib/commands/command-bus.ts` | `om.command.duration` | Gate `runObservedCommand` on `if (!getTelemetryRuntime() && !hasTelemetryMetricConsumer()) return fn(NOOP_COMMAND_SPAN)`. Emit `om.command.duration` via `recordTelemetryMetric({ kind: 'histogram', ... })`. Invoke `withTelemetrySpan` only when `getTelemetryRuntime()` is active; otherwise invoke `fn(NOOP_COMMAND_SPAN)` directly (zero span overhead in APM-only mode). |
+| 1 | `packages/shared/src/lib/commands/command-bus.ts` | `om.command.duration` | Gate `runObservedCommand` on `if (!getTelemetryRuntime() && !hasTelemetryMetricConsumer()) return fn(NOOP_COMMAND_SPAN)`. Emit `om.command.duration` via `recordTelemetryMetric({ kind: 'histogram', ... })`. Invoke `withTelemetrySpan` only when `getTelemetryRuntime()` is active; otherwise invoke **`run(NOOP_COMMAND_SPAN)`** directly (which owns timing and `recordCommandDuration(...)` in `finally`, with zero span overhead in APM-only mode). |
 | 2 | `packages/shared/src/lib/crud/enricher-runner.ts` | `om.enricher.duration` | Emit via `recordTelemetryMetric({ kind: 'histogram', name: ENRICHER_DURATION_METRIC, value, labels: { 'enricher.id': enricherId, outcome }, unit: 's' })` instead of `getTelemetryRuntime()?.recordHistogram?.(...)`. |
 | 3 | `packages/shared/src/lib/encryption/metrics.ts` | `om.encryption.dek_cache`, `om.encryption.decrypt.duration` | `isEncryptionMetricsActive()` returns `hasTelemetryMetricConsumer()`. Replace `recordDekCacheMetric`'s own early return `if (typeof runtime?.recordMetric !== 'function') return` with `if (!isEncryptionMetricsActive()) return` so DEK counting, decrypt sampling, and `flushEncryptionMetrics` share one gate. Track collector registration with boolean `state.collectorRegistered` (reset in `resetEncryptionMetricsForTests()`) instead of `state.registeredRuntime !== runtime` so the coalesced DEK collector registers in APM-only mode too. |
 | 4 | `packages/core/src/bootstrap.ts` | `om.cache.operations`, `om.cache.duration`, `om.cache.fallback_active` | `createCacheTelemetryObserver().isEnabled()` returns `hasTelemetryMetricConsumer()`. |
 | 5 | `packages/queue-provider-kit/src/metrics.ts` | `om.queue.wait_time`, `om.queue.job.duration`, `om.queue.job.retries`, `om.queue.job.exhausted` + `TelemetryJobEvent` | Gate metric emission on a single upfront `hasTelemetryMetricConsumer()` check (removing `if (!recorded) return` early exits) so all execution metrics emit independently. Add optional `tenantId?: string | null` to `RecordJobExecutionInput` and call `recordTelemetryJobExecution(...)` when `hasTelemetryJobObserver()` is `true` — strictly separate from `recordTelemetryMetric` so `tenantId` never enters OTel metric labels. |
 
-Emitters outside these 5 files (`db/pool-instrumentation.ts` gauges, `db/replica-driver.ts` read-routing and replica gauges, `crud/conflict-metrics.ts`, `telemetry/pending.ts` audit-log gauges/drops, `queue-provider-bullmq` `om.queue.job.stalled`, `ai-assistant` `mcp-audit.ts`) already emit through `recordTelemetryMetric` and reach the observer without edits once `recordTelemetryMetric` fans out and the consumer pulls `collectTelemetryMetrics()`. `om.db.pool.wait_time` intentionally remains OTel-only (`pool.connect` stays unwrapped in APM-only mode).
+Emitters outside these 5 files (`db/pool-instrumentation.ts` gauges, `db/replica-driver.ts` read-routing and replica gauges, `crud/conflict-metrics.ts`, `core/bootstrap.ts` `om.cache.sealing_issues`, `retention/prune.ts` `om.retention.rows_pruned` / `om.retention.duration`, `telemetry/pending.ts` audit-log gauges/drops, `queue-provider-bullmq` `om.queue.job.stalled`, `ai-assistant` `mcp-audit.ts`) already emit through `recordTelemetryMetric` and reach the observer without edits once `recordTelemetryMetric` fans out and the consumer pulls `collectTelemetryMetrics()`. `om.db.pool.wait_time` intentionally remains OTel-only (`pool.connect` stays unwrapped in APM-only mode).
 
 **Collector pull ownership (`collectTelemetryMetrics()`):**
 - With an OTel runtime registered, `@open-mercato/telemetry`'s sampler (`runtime-metrics.ts`) continues pulling collectors on its own cadence; every collector emits through `recordTelemetryMetric`, so the metric observer receives every pulled point with zero double-pulling.
@@ -194,7 +196,7 @@ Builds directly on the single recording point delivered by #12701 (`dispatchRequ
 - Capture `const startedPerfMs = performance.now()` alongside `const startedAt = Date.now()` at `dispatchRequest` entry so `durationMs = Math.max(0, performance.now() - startedPerfMs)` is monotonic while `wallStartEpochMs = startedAt` preserves existing OTel semantics.
 - Extend `AdmittedRouteTelemetryContext` with `moduleId: string | null`, `tenantId: string | null`, and `skipApm: boolean` (default `false`):
   - set `routeContext.moduleId = match.route.moduleId ?? null` once `match` resolves;
-  - set `routeContext.skipApm = methodMetadata?.skipApmTracking === true` once `methodMetadata` resolves;
+  - extract `methodMetadata = extractMethodMetadata(routeMetadata, method)` immediately after `normalizeLoadedMetadata(...)` (line 704, **before** `beforeAuth` at lines 705–715) and set `routeContext.skipApm = methodMetadata?.skipApmTracking === true` so early `beforeAuth` responses on `skipApmTracking: true` routes are also suppressed;
   - set `routeContext.tenantId = auth?.tenantId ?? null` once `auth` resolves.
 - Add `skipApmTracking?: boolean` to `MethodMetadata` and copy it in `extractMethodMetadata` when `typeof source.skipApmTracking === 'boolean'`.
 - Replace line 623 `getTelemetryRuntime()?.recordHttpDuration(method, durationRouteLabel, durationStatus, startedAt)` with:
@@ -251,9 +253,10 @@ Zero new HTTP endpoints. Additive internal metadata field on the shared API disp
 
 - **Database migrations:** None.
 - **Backward compatibility (`BACKWARD_COMPATIBILITY.md`):**
-  - `@open-mercato/shared/lib/telemetry/runtime`: strictly additive exports; existing `TelemetryRuntime` methods, `recordTelemetryMetric`, `registerTelemetryRuntime`, and `collectTelemetryMetrics` signatures are unchanged.
+  - `@open-mercato/shared/lib/telemetry/runtime`: strictly additive exports (`TelemetryRuntime.withTracingSuppressed?` is optional); existing `TelemetryRuntime` methods, `recordTelemetryMetric`, `registerTelemetryRuntime`, and `collectTelemetryMetrics` signatures are unchanged.
+  - `TelemetryProvider` (`packages/telemetry/src/types.ts`, §2 STABLE interface): `withTracingSuppressed?<T>(fn: () => T): T` is strictly additive and optional (matching `reportError?()`), so existing custom `TelemetryProvider` implementations continue compiling and running unchanged.
   - `@open-mercato/queue-provider-kit/metrics`: `RecordJobExecutionInput.tenantId` is optional and additive; existing callers omitting it continue working identically.
-  - No public paths moved or deprecated, no changes to `apps/mercato/src/app/api/[...slug]/route.ts`, `packages/create-app/template`, or `mercato telemetry init`.
+  - No public paths moved or deprecated, no runtime/route changes to `apps/mercato/src/app/api/[...slug]/route.ts`, `packages/create-app/template/src/app/api/[...slug]/route.ts`, or `mercato telemetry init` (only 5 dispatcher test mocks in `apps/mercato` and their mirrored copies in `packages/create-app/template` are updated for `recordTelemetryHttpDuration`).
   - Document the additive observer hooks and the APM-only collector-pull obligation in `packages/shared/AGENTS.md`.
 
 ---
@@ -261,16 +264,17 @@ Zero new HTTP endpoints. Additive internal metadata field on the shared API disp
 ## Implementation Plan
 
 ### Phase 1: Runtime Observer Seams, Bridges & Emitter Gating Parity
-1. Add single-slot `metricObserver`, `httpObserver`, and `jobObserver` registries, `hasTelemetryMetricConsumer()`, `recordTelemetryHttpDuration()`, `recordTelemetryJobExecution()`, `registerWorkerTelemetryStarter()`, `startWorkerTelemetryObservers()`, `withTelemetryTracingSuppressed()`, optional `TelemetryRuntime.withTracingSuppressed`, and `resetTelemetryObserversForTests()` to `packages/shared/src/lib/telemetry/runtime.ts` with `recordHistogram` fallback, isolated observer `try/catch` (preserving active-runtime error propagation), overwrite warnings, and JSDoc on collector-pull ownership.
-2. Implement `withTracingSuppressed(fn)` in `packages/telemetry/src/provider/otlp-provider.ts` via `context.with(suppressTracing(context.active()), fn)` (reusing its existing `@opentelemetry/api` and `@opentelemetry/core` imports).
-3. Update the 5 emitters (`command-bus.ts`, `enricher-runner.ts`, `encryption/metrics.ts`, `core/bootstrap.ts`, `queue-provider-kit/src/metrics.ts`) for APM-only + dual-mode parity.
-4. Pass `tenantId: readJobTenant(...) ?? null` in the 3 queue callers (`queue-provider-bullmq/src/strategy.ts`, `queue-provider-local/src/strategy.ts`, `queue/src/driver-runtime.ts`) and call `await startWorkerTelemetryObservers()` once inside `packages/queue/src/worker/runner.ts` right after `initTelemetry()`.
-5. Add unit tests covering: zero-consumer no-op, APM-only reception of all 23 supported built-in `om.*` metrics (including `recordDekCacheMetric` buffering DEK counts with only a metric observer registered and collector-backed pool/replica/cache/audit gauges when the test pulls `collectTelemetryMetrics()`), pull-ownership rule (skip pull while OTel runtime active), dual OTLP+APM zero double-counting, throwing-observer isolation, `jobObserver` receiving `tenantId` while OTel queue metrics carry zero tenant labels, single-flight `startWorkerTelemetryObservers()` across repeated `runWorker()` calls, and `withTelemetryTracingSuppressed()` suppressing child spans when OTel is active while acting as a direct pass-through when OTel is off.
+1. Add single-slot `metricObserver`, `httpObserver`, and `jobObserver` registries, `hasTelemetryMetricConsumer()`, `recordTelemetryHttpDuration()`, `recordTelemetryJobExecution()`, `registerWorkerTelemetryStarter()`, `startWorkerTelemetryObservers()`, `withTelemetryTracingSuppressed()`, optional `TelemetryRuntime.withTracingSuppressed`, and `resetTelemetryObserversForTests()` to `packages/shared/src/lib/telemetry/runtime.ts` (strictly browser-safe, zero `node:*` imports) with `recordHistogram` fallback, isolated observer `try/catch` (preserving active-runtime error propagation), overwrite warnings, and JSDoc on collector-pull ownership.
+2. Add optional `withTracingSuppressed?<T>(fn: () => T): T` to `TelemetryProvider` (`packages/telemetry/src/types.ts`), forward it in `createRuntime(provider)` (`packages/telemetry/src/init.ts`), and implement it on `OtlpProvider` (`packages/telemetry/src/provider/otlp-provider.ts`) via `context.with(suppressTracing(context.active()), fn)`.
+3. Update the 5 emitters (`command-bus.ts` using `run(NOOP_COMMAND_SPAN)` in APM-only mode, `enricher-runner.ts`, `encryption/metrics.ts`, `core/bootstrap.ts`, `queue-provider-kit/src/metrics.ts`) for APM-only + dual-mode parity.
+4. Pass `tenantId: readJobTenant(...) ?? null` in the 3 queue callers (`queue-provider-bullmq/src/strategy.ts`, `queue-provider-local/src/strategy.ts`, `queue/src/driver-runtime.ts`) and call `await startWorkerTelemetryObservers()` inside `packages/queue/src/worker/runner.ts` right after `initTelemetry()`.
+5. Add unit tests covering: zero-consumer no-op, APM-only reception of all 26 supported built-in `om.*` metrics (including `om.command.duration` via `run(NOOP_COMMAND_SPAN)`, `recordDekCacheMetric` buffering DEK counts with only a metric observer registered, `om.cache.sealing_issues`, `om.retention.*`, and collector-backed pool/replica/cache/audit gauges when the test pulls `collectTelemetryMetrics()`), pull-ownership rule (skip pull while OTel runtime active), dual OTLP+APM zero double-counting, throwing-observer isolation, `jobObserver` receiving `tenantId` while OTel queue metrics carry zero tenant labels, `registerWorkerTelemetryStarter` / `startWorkerTelemetryObservers` concurrency matrix (concurrent `Promise.all` calls, duplicate `id` overwrite warning + reference-checked disposer, late-registered `id` still executing, rejected fatal promise caching/disposal), and end-to-end `initTelemetry()` → `withTelemetryTracingSuppressed()` suppressing child spans when OTel is active while acting as a direct pass-through when OTel is off.
 
-### Phase 2: Core API Dispatcher Wiring & Documentation
-1. Update `packages/core/src/api/dispatcher.ts`: capture `startedPerfMs`, extend `AdmittedRouteTelemetryContext` (`moduleId`, `tenantId`, `skipApm`), add `skipApmTracking` to `MethodMetadata` + `extractMethodMetadata`, and replace the single `recordHttpDuration` call with `recordTelemetryHttpDuration(...)`.
-2. Extend `apps/mercato/src/__tests__/api-telemetry.test.ts` to verify: one `recordTelemetryHttpDuration` call per exit (success, `CrudHttpError`, `401/403/429/503`, thrown `5xx`, admission rejection), 404 exits unrecorded, `moduleId` and `tenantId` populated on `TelemetryHttpEvent`, `skipApmTracking` suppressing only the HTTP observer while OTLP still records, and observer throws isolated without breaking responses or calling `reportError`.
-3. Update `packages/shared/AGENTS.md` with the observer seams and APM-only collector-pull obligation.
+### Phase 2: Core API Dispatcher Wiring, Existing Test Mocks & Documentation
+1. Update `packages/core/src/api/dispatcher.ts`: capture `startedPerfMs`, extend `AdmittedRouteTelemetryContext` (`moduleId`, `tenantId`, `skipApm`), add `skipApmTracking` to `MethodMetadata` + `extractMethodMetadata`, extract `methodMetadata` / set `routeContext.skipApm` right after `normalizeLoadedMetadata` (before `beforeAuth`), and replace the single `recordHttpDuration` call with `recordTelemetryHttpDuration(...)`.
+2. Update the 5 existing dispatcher test mocks in `apps/mercato` (`mfa-enrollment-admission.test.ts`, `request-after-interceptors.test.ts`, `rate-limit-admission.test.ts`, `scim-admission.test.ts`, `api-request-lifetime.test.ts`) and sync their 5 mirrors in `packages/create-app/template` (`yarn template:sync:fix`) so `@open-mercato/shared/lib/telemetry/runtime` mocks include `recordTelemetryHttpDuration` (or spread `jest.requireActual`).
+3. Extend `apps/mercato/src/__tests__/api-telemetry.test.ts` to verify: one `recordTelemetryHttpDuration` call per exit (success, `CrudHttpError`, `401/403/429/503`, `beforeAuth` early return, thrown `5xx`, admission rejection), 404 exits unrecorded, `moduleId` and `tenantId` populated on `TelemetryHttpEvent`, `skipApmTracking` suppressing only the HTTP observer (including on `beforeAuth` returns) while OTLP still records, and observer throws isolated without breaking responses or calling `reportError`.
+4. Update `packages/shared/AGENTS.md` with the observer seams and APM-only collector-pull obligation.
 
 ### Integration Test Coverage
 
@@ -286,9 +290,11 @@ No API or UI path changes observable behavior unless an in-process observer is r
 
 | File | Action | Purpose |
 |---|---|---|
-| `packages/shared/src/lib/telemetry/runtime.ts` | Modify | Single-slot metric, HTTP & job observers, `hasTelemetryMetricConsumer()`, `recordTelemetryHttpDuration()`, `recordTelemetryJobExecution()`, `registerWorkerTelemetryStarter()`, `startWorkerTelemetryObservers()`, `withTelemetryTracingSuppressed()`, `resetTelemetryObserversForTests()` |
-| `packages/telemetry/src/provider/otlp-provider.ts` | Modify | Implement optional `TelemetryRuntime.withTracingSuppressed(fn)` via `@opentelemetry/core` `suppressTracing` |
-| `packages/shared/src/lib/commands/command-bus.ts` | Modify | Gate on `hasTelemetryMetricConsumer()`, emit via `recordTelemetryMetric`, span only with OTel runtime |
+| `packages/shared/src/lib/telemetry/runtime.ts` | Modify | Browser-safe single-slot metric, HTTP & job observers, `hasTelemetryMetricConsumer()`, `recordTelemetryHttpDuration()`, `recordTelemetryJobExecution()`, per-`id` `registerWorkerTelemetryStarter()` / `startWorkerTelemetryObservers()`, `withTelemetryTracingSuppressed()`, `resetTelemetryObserversForTests()` |
+| `packages/telemetry/src/types.ts` | Modify | Add optional `withTracingSuppressed?<T>(fn: () => T): T` on `TelemetryProvider` |
+| `packages/telemetry/src/init.ts` | Modify | Forward `withTracingSuppressed` in `createRuntime(provider)` |
+| `packages/telemetry/src/provider/otlp-provider.ts` | Modify | Implement optional `TelemetryProvider.withTracingSuppressed(fn)` via `@opentelemetry/core` `suppressTracing` |
+| `packages/shared/src/lib/commands/command-bus.ts` | Modify | Gate on `hasTelemetryMetricConsumer()`, emit via `recordTelemetryMetric`, call `run(NOOP_COMMAND_SPAN)` in APM-only mode (span only with OTel runtime) |
 | `packages/shared/src/lib/crud/enricher-runner.ts` | Modify | Emit `om.enricher.duration` via `recordTelemetryMetric` |
 | `packages/shared/src/lib/encryption/metrics.ts` | Modify | Gate `isEncryptionMetricsActive()` & `recordDekCacheMetric` on `hasTelemetryMetricConsumer()` + boolean `collectorRegistered` |
 | `packages/core/src/bootstrap.ts` | Modify | Gate `CacheOperationObserver.isEnabled()` on `hasTelemetryMetricConsumer()` |
@@ -296,10 +302,11 @@ No API or UI path changes observable behavior unless an in-process observer is r
 | `packages/queue-provider-bullmq/src/strategy.ts` | Modify | Pass `tenantId: readJobTenant(jobData.metadata) ?? null` to `recordJobExecution` |
 | `packages/queue-provider-local/src/strategy.ts` | Modify | Pass `tenantId: readJobTenant(job.metadata) ?? null` to `recordJobExecution` |
 | `packages/queue/src/driver-runtime.ts` | Modify | Pass `tenantId: readJobTenant(metadata) ?? null` to `recordJobExecution` |
-| `packages/queue/src/worker/runner.ts` | Modify | Invoke `await startWorkerTelemetryObservers()` once right after `initTelemetry()` |
-| `packages/core/src/api/dispatcher.ts` | Modify | `moduleId`/`tenantId`/`skipApm` on `routeContext`, `skipApmTracking` allowlist, swap single `recordHttpDuration` call to `recordTelemetryHttpDuration` |
-| `apps/mercato/src/__tests__/api-telemetry.test.ts` | Modify | HTTP observer, `tenantId`/`moduleId`, `skipApmTracking`, and error-isolation coverage |
-| `packages/shared/src/lib/telemetry/__tests__/*` & `packages/queue/src/__tests__/job-execution-metrics.test.ts` | Create / Modify | Fan-out, emitter parity, pull-ownership, and `jobObserver` coverage |
+| `packages/queue/src/worker/runner.ts` | Modify | Invoke `await startWorkerTelemetryObservers()` right after `initTelemetry()` |
+| `packages/core/src/api/dispatcher.ts` | Modify | `moduleId`/`tenantId`/`skipApm` on `routeContext`, extract `methodMetadata` before `beforeAuth`, `skipApmTracking` allowlist, swap single `recordHttpDuration` call to `recordTelemetryHttpDuration` |
+| `apps/mercato/src/__tests__/api-telemetry.test.ts` | Modify | HTTP observer, `tenantId`/`moduleId`, `skipApmTracking` (incl. `beforeAuth`), and error-isolation coverage |
+| `apps/mercato/src/{app/api/__tests__/{mfa-enrollment-admission,request-after-interceptors,rate-limit-admission,scim-admission},__tests__/api-request-lifetime}.test.ts` & `packages/create-app/template` mirrors | Modify | Update partial `@open-mercato/shared/lib/telemetry/runtime` mocks to include `recordTelemetryHttpDuration` (`yarn template:sync:fix`) |
+| `packages/shared/src/lib/telemetry/__tests__/*`, `packages/telemetry/src/__tests__/*`, `packages/queue/src/__tests__/job-execution-metrics.test.ts` | Create / Modify | Fan-out, emitter parity, pull-ownership, worker starter concurrency, `initTelemetry()` → `withTelemetryTracingSuppressed()` end-to-end, and `jobObserver` coverage |
 | `packages/shared/AGENTS.md` | Modify | Document observer seams and APM-only `collectTelemetryMetrics()` pull obligation |
 
 ---
@@ -356,16 +363,29 @@ No API or UI path changes observable behavior unless an in-process observer is r
 
 | Rule Source | Rule | Status | Notes |
 |---|---|---|---|
-| root `AGENTS.md` | Keep changes minimal, focused; zero Enterprise/OTel coupling in OSS | Compliant | 10 small implementation/test files; zero `@open-mercato/enterprise` or `@opentelemetry/*` imports |
-| root `AGENTS.md` | Follow `BACKWARD_COMPATIBILITY.md` before touching contract surfaces | Compliant | Strictly additive exports on `telemetry/runtime.ts` and optional `tenantId` on `RecordJobExecutionInput`; zero moved or deprecated paths |
-| `packages/shared/AGENTS.md` | Zero domain dependencies; no `any` in exported interfaces | Compliant | Narrow readonly TypeScript types only |
-| `packages/telemetry/AGENTS.md` | Keep metric labels low-cardinality (never tenant/org/user IDs); cross-bundle state on `globalThis` | Compliant | `tenantId` never reaches OTel runtime or OTel metric labels; all slots live on `globalThis[Symbol.for(...)]` |
+| root `AGENTS.md` | Keep changes minimal, focused; zero Enterprise/OTel coupling in OSS | Compliant | Minimal OSS seam/bridge surface (18 manifest entries incl. mirrored test mocks); zero `@open-mercato/enterprise` imports; zero `@opentelemetry/*` imports outside `packages/telemetry/src/provider/otlp-provider.ts` |
+| root `AGENTS.md` | Follow `BACKWARD_COMPATIBILITY.md` before touching contract surfaces | Compliant | Strictly additive exports on `telemetry/runtime.ts`, optional `withTracingSuppressed?` on `TelemetryProvider` (§2 STABLE) and `TelemetryRuntime`, and optional `tenantId` on `RecordJobExecutionInput`; zero moved or deprecated paths |
+| `packages/shared/AGENTS.md` | Zero domain dependencies; no `any` in exported interfaces; browser-safe shared runtime | Compliant | Narrow readonly TypeScript types only; zero `node:*` imports in `runtime.ts` |
+| `packages/telemetry/AGENTS.md` | Keep metric labels low-cardinality (never tenant/org/user IDs); cross-bundle state on `globalThis`; `@opentelemetry/*` restricted to `otlp-provider.ts` | Compliant | `tenantId` never reaches OTel runtime or OTel metric labels; all slots live on `globalThis[Symbol.for(...)]`; `suppressTracing` stays inside `otlp-provider.ts` |
 | `packages/telemetry/AGENTS.md` | Report every recorded error via `reportError` | Compliant (exempted) | Observer catches explicitly exempt `reportTelemetryError` to prevent sink recursion (matching `telemetry/runtime.ts:144` and `queue-provider-kit/src/metrics.ts:73`) |
 | `packages/queue/AGENTS.md` | Treat `metadata._tenant` as observability-only; emit queue metrics via `recordJobExecution` | Compliant | `readJobTenant` forwarded solely to `jobObserver`; `recordJobExecution` keeps closed OTel labels |
+| `packages/create-app/AGENTS.md` | Keep mirrored template test files in sync (`yarn template:sync:fix`) | Compliant | All 5 updated dispatcher test mocks in `apps/mercato` mirrored to `packages/create-app/template` |
 | `packages/core/AGENTS.md` | API routes / UI / Encryption rules | N/A | No new API routes, UI pages, or DB entities |
 
+### Internal Consistency Check
+
+| Check | Status | Notes |
+|---|---|---|
+| Data models match API contracts | Pass | In-memory DTOs (`TelemetryHttpEvent`, `TelemetryJobEvent`, `RecordTelemetryHttpDurationOptions`) match dispatcher, queue, and runtime signatures |
+| Bridges wired end-to-end across packages | Pass | `TelemetryProvider.withTracingSuppressed?` → `init.ts` `createRuntime` → `TelemetryRuntime` → `withTelemetryTracingSuppressed`; `registerWorkerTelemetryStarter` → `worker/runner.ts` |
+| Risks cover all runtime hooks | Pass | Collector pull ownership, tenant-label isolation, and throwing-observer isolation covered |
+| Commands / Cache strategy | N/A | Zero persistent mutations or read APIs in this spec |
+
+### Non-Compliant Items
+None.
+
 ### Verdict
-- **Ready for review and implementation** (trimmed to match `.ai/analysis/enterprise-apm-brief.md`; prerequisite #12701 is already merged on `main`).
+- **Ready for review and implementation** (trimmed to match `.ai/analysis/enterprise-apm-brief.md` and revised for all 6 findings from the `om-pre-implement-spec` audit on `e3f9d7588df`; prerequisite #12701 is already merged on `main`).
 
 ## Changelog
 
@@ -375,6 +395,13 @@ No API or UI path changes observable behavior unless an in-process observer is r
   - Added lightweight `registerTelemetryJobObserver` / `recordTelemetryJobExecution` forwarding `metadata._tenant` (#12314) for per-tenant queue job health without leaking tenant IDs into OTel metrics.
   - Updated HTTP dispatcher target from `apps/mercato/src/app/api/[...slug]/route.ts` (+ template mirror + `telemetry init` codemod) to `packages/core/src/api/dispatcher.ts` (following `createApiDispatcher` extraction and #12701 on `main`).
   - Added two small OSS bridges requested by the Enterprise APM spec review (#13410) so the Enterprise PR stays out of `packages/shared`, `packages/queue`, and `packages/telemetry`: generic `registerWorkerTelemetryStarter` / `startWorkerTelemetryObservers` (invoked in `packages/queue/src/worker/runner.ts`) and `withTelemetryTracingSuppressed` (implemented in `packages/telemetry/src/provider/otlp-provider.ts`).
+- **Revision — 2026-12-20 (`om-pre-implement-spec` audit on `e3f9d7588df`):**
+  - Wired `withTracingSuppressed?` end-to-end across `TelemetryProvider` (`packages/telemetry/src/types.ts`), `createRuntime(provider)` (`packages/telemetry/src/init.ts`), and `OtlpProvider`, with BC note and end-to-end `initTelemetry()` test.
+  - Fixed `command-bus.ts` APM-only path to invoke `run(NOOP_COMMAND_SPAN)` instead of `fn(NOOP_COMMAND_SPAN)` so `om.command.duration` is recorded.
+  - Added the 5 existing `apps/mercato` dispatcher test mocks and their 5 `packages/create-app/template` mirrors (`yarn template:sync:fix`) to Phase 2 and the File Manifest.
+  - Specified per-`id` single-flight, duplicate-`id` overwrite/disposal, error caching, and `Promise.all` semantics for `registerWorkerTelemetryStarter` / `startWorkerTelemetryObservers`.
+  - Moved `extractMethodMetadata` / `routeContext.skipApm` ahead of `beforeAuth` in `packages/core/src/api/dispatcher.ts`.
+  - Qualified `@opentelemetry/*` import boundary (`otlp-provider.ts`), updated file and metric counts (27 built-in / 26 supported incl. `om.cache.sealing_issues` and `om.retention.*`), added `Internal Consistency Check`, and documented browser-safety for `runtime.ts`.
 
 ### 2026-12-15
 - Initial specification and three pre-implementation audit revisions (`f05e632`..`05159c3`), preserving the audited `metricObserver`, `httpObserver`, 5-emitter gating parity (including `recordDekCacheMetric`), and consumer-owned `collectTelemetryMetrics()` pull rule.
