@@ -8,7 +8,7 @@ import { startIsolatedAppInstance, type IsolatedAppInstance } from '@open-mercat
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 
-export const integrationMeta = { requiredModules: ['auth', 'customer_accounts'] }
+export const integrationMeta = { requiredModules: ['auth', 'customer_accounts', 'dashboards'] }
 
 const creation = { algorithm: 'argon2id' as const, version: 19 as const, memoryCost: 19456, timeCost: 2, parallelism: 1, saltLength: 16, outputLength: 32 }
 const audit = { ...creation, memoryCost: 2048, timeCost: 3 }
