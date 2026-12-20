@@ -47,6 +47,31 @@ describe('PostgresSearchTokenProvider read & predicate builders', () => {
   const key1: SearchTokenKeyMaterial = { key: Buffer.alloc(32, 1), keyVersion: 1, scope: 'tenant', domain: 'plaintext' }
   const key2: SearchTokenKeyMaterial = { key: Buffer.alloc(32, 2), keyVersion: 2, scope: 'tenant', domain: 'encrypted' }
 
+  it('passes a single-source token select to the scoped ID reader with its original tenant and organization', async () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('legacy_v1')
+    const tenantId = '00000000-0000-4000-8000-000000000001'
+    const organizationId = '00000000-0000-4000-8000-000000000010'
+    const searchedId = '00000000-0000-4000-8000-000000000100'
+    const lookup = await provider.findEntityIdsAcrossSources(db, {
+      sources: [{ entityType: 'customers:customer_deal', fields: ['title'] }],
+      tokens: ['offer'],
+      legacyHashes: ['legacy_offer'],
+      scope: { tenantId, organizationIds: [organizationId] },
+      maxCrossTenantScopes: 500,
+      readScopedIds: async (executor, statement, column) => {
+        expect(executor).toBe(db)
+        expect(column).toBe('entity_id')
+        const compiled = sql`${statement}`.compile(db)
+        expect(compiled.sql).toContain('"tenant_id" =')
+        expect(compiled.sql).toContain('"organization_id" in')
+        expect(compiled.parameters).toEqual(expect.arrayContaining([tenantId, organizationId, 'title', 'legacy_offer']))
+        return [searchedId]
+      },
+    })
+    expect(lookup).toEqual({ matched: true, ids: [searchedId] })
+  })
+
   it('builds compact_v2 positive subquery with native uuid comparison and distinct fast-path for 1 word', () => {
     const provider = createPostgresSearchTokenProvider(createMockHost())
     const readContext: SearchTokenReadContext = {

@@ -54,6 +54,7 @@ import type {
   CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { lockReplayAuthorizationState } from '@open-mercato/core/modules/auth/lib/commandReplay'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -1094,7 +1095,7 @@ describe('auth command replay authorization', () => {
     expect(harness.actionLogService.log).not.toHaveBeenCalled()
   })
 
-  it.each(['Asia/Tokyo', null, undefined])('restores the personal time zone %s when undoing a hard delete and permits redo', async (timezone) => {
+  it.each(['Asia/Tokyo', null, undefined])('restores the email lookup hash and personal time zone %s when undoing a hard delete and permits redo', async (timezone) => {
     const harness = makeHarness({ user: null })
     const before = userSnapshot({ timezone })
     const handler = commandRegistry.get('auth.users.delete') as CommandHandler
@@ -1113,7 +1114,7 @@ describe('auth command replay authorization', () => {
 
     expect(harness.state.user?.timezone).toBe(timezone ?? null)
     expect(harness.dataEngine.createOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ timezone: timezone ?? null }),
+      data: expect.objectContaining({ emailHash: computeEmailHash(before.email), timezone: timezone ?? null }),
     }))
     await expect(handler.authorizeReplay!({
       operation: 'redo',

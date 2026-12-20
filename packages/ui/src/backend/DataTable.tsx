@@ -53,7 +53,7 @@ import { serializeExport, defaultExportFilename, type PreparedExport } from '@op
 import { apiCall, withScopedApiRequestHeaders } from './utils/apiCall'
 import { buildOptimisticLockHeader } from './utils/optimisticLock'
 import { useGuardedMutation } from './injection/useGuardedMutation'
-import { raiseCrudError } from './utils/serverErrors'
+import { raiseCrudError, readJsonSafe } from './utils/serverErrors'
 import { computeMenuViewportShiftX } from './utils/viewport'
 import { PerspectiveSidebar } from './PerspectiveSidebar'
 import { Popover, PopoverTrigger, PopoverContent } from '../primitives/popover'
@@ -118,6 +118,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { clearAllPerspectiveState, PERSPECTIVE_COOKIE_PREFIX, PERSPECTIVE_STORAGE_PREFIX } from './perspectiveState'
 import { diffPerspectiveSettings } from './perspectiveDirty'
 import type { DataTableViewDirtyState, DataTableViewSettingKey } from './perspectiveDirty'
@@ -1188,6 +1189,20 @@ function shouldSkipTruncation(columnId: string): boolean {
   return skipColumns.includes(columnId.toLowerCase())
 }
 
+function downloadExport(blob: Blob, filename: string) {
+  const href = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = href
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  try {
+    anchor.click()
+  } finally {
+    anchor.remove()
+    URL.revokeObjectURL(href)
+  }
+}
+
 function ExportMenu({ config, sections }: { config: DataTableExportConfig; sections: ResolvedExportSection[] }) {
   const t = useT()
   const { label } = config
@@ -1195,6 +1210,7 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
   const disabled = Boolean(config.disabled)
   const hasSections = sections.length > 0
   const [open, setOpen] = React.useState(false)
+  const [exporting, setExporting] = React.useState(false)
   const [menuOffsetX, setMenuOffsetX] = React.useState(0)
   const buttonRef = React.useRef<HTMLButtonElement>(null)
   const menuRef = React.useRef<HTMLDivElement>(null)
@@ -1247,6 +1263,10 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
   if (!hasSections) return null
 
   const handleSelect = async (section: ResolvedExportSection, format: DataTableExportFormat) => {
+    if (exporting) return
+    setOpen(false)
+    setExporting(true)
+    const failureMessage = t('ui.dataTable.export.failed', 'Could not export the data. Please try again.')
     try {
       if (section.prepare) {
         const preparedResult = await section.prepare(format)
@@ -1260,25 +1280,51 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
           ?? defaultExportFilename(section.filenameBase, format)
         if (typeof window !== 'undefined') {
           const blob = new Blob([serialized.body], { type: serialized.contentType })
-          const href = URL.createObjectURL(blob)
-          const a = document.createElement('a')
-          a.href = href
-          a.download = filename
-          document.body.appendChild(a)
-          a.click()
-          document.body.removeChild(a)
-          URL.revokeObjectURL(href)
+          downloadExport(blob, filename)
         }
       } else if (section.getUrl) {
-        const url = section.getUrl(format)
-        if (url && typeof window !== 'undefined') {
-          window.open(url, '_blank', 'noopener,noreferrer')
+        const href = section.getUrl(format)
+        if (!href || typeof window === 'undefined') return
+        const url = new URL(href, window.location.href)
+        const isFullCrudExport = url.origin === window.location.origin
+          && url.pathname.startsWith('/api/')
+          && url.searchParams.get('exportScope') === 'full'
+          && url.searchParams.get('all') === 'true'
+          && url.searchParams.get('format') === format
+        if (!isFullCrudExport) {
+          window.open(href, '_blank', 'noopener,noreferrer')
+          return
         }
+        const { ok, status, result, response } = await apiCall<{ code?: string }>(url, { mode: 'same-origin', redirect: 'manual' }, {
+          parse: async (source) => {
+            if (source.status === 422) return readJsonSafe<{ code?: string }>(source, null)
+            void source.body?.cancel().catch(() => undefined)
+            return null
+          },
+        })
+        if (response.type === 'opaqueredirect') {
+          window.open(href, '_blank', 'noopener,noreferrer')
+          return
+        }
+        if (!ok) {
+          const message = status === 422 && result?.code === 'EXPORT_SORT_ROW_CAP_EXCEEDED'
+            ? t('ui.dataTable.export.sortCapExceeded', 'Too many rows to export with this sort. Narrow your filters or sort by a non-encrypted column, such as ID.')
+            : failureMessage
+          flash(message, 'error')
+          return
+        }
+        const disposition = response.headers.get('content-disposition') ?? ''
+        const filename = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition)?.[1]
+          ?? section.filename?.(format)
+          ?? config.filename?.(format)
+          ?? defaultExportFilename(section.filenameBase, format)
+        downloadExport(await response.blob(), filename)
       }
-    } catch {
-      // ignore export errors
+    } catch (error) {
+      reportTelemetryError(error, { module: 'ui', code: 'ui.data_table_export_failed' })
+      flash(failureMessage, 'error')
     } finally {
-      setOpen(false)
+      setExporting(false)
     }
   }
 
@@ -1289,12 +1335,13 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
         variant="outline"
         type="button"
         onClick={() => {
-          if (disabled) return
+          if (disabled || exporting) return
           setOpen((prev) => !prev)
         }}
+        aria-busy={exporting}
         aria-haspopup="menu"
         aria-expanded={open}
-        disabled={disabled}
+        disabled={disabled || exporting}
       >
         {defaultLabel}
       </Button>
@@ -4307,7 +4354,7 @@ function DataTableImpl<T extends RowData>({
   const hasToolbar = builtToolbar != null
   const hasToolbarInjection = Boolean(toolbarInjectionSpotId)
   const shouldRenderActionsWrapper = hasActions || hasRefreshButton || shouldReserveActionsSpace || hasExport || hasToolbarInjection
-  const renderToolbarInline = embedded && hasToolbar
+  const renderToolbarInline = (embedded || !hasTitle) && hasToolbar
   const shouldRenderToolbarBelow = hasToolbar && !renderToolbarInline
   const shouldRenderHeader = hasTitle || renderToolbarInline || shouldRenderActionsWrapper || shouldRenderToolbarBelow
   const containerClassName = embedded ? '' : 'rounded-lg border bg-card mx-1 sm:mx-2'

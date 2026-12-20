@@ -96,11 +96,19 @@ export function createMeilisearchDriver(
   }
 
   async function deleteByFilter(tenantId: string, filter: string): Promise<void> {
+    const meiliClient = getClient()
+    const indexName = buildIndexName(tenantId)
+    let enqueued: { taskUid?: unknown } | null | undefined
     try {
-      await getClient().index(buildIndexName(tenantId)).deleteDocuments({ filter })
+      enqueued = await meiliClient.index(indexName).deleteDocuments({ filter })
     } catch (error: unknown) {
-      if ((error as { code?: string }).code !== 'index_not_found') throw error
+      if (getMeilisearchErrorCode(error) === 'index_not_found') {
+        initializedIndexes.delete(indexName)
+        return
+      }
+      throw error
     }
+    await waitForDeletionTask(meiliClient, enqueued, 'deleteByFilter', indexName)
   }
 
   function buildFilters(options: FullTextSearchQuery): string[] {
