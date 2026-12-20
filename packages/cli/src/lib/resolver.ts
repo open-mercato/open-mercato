@@ -725,6 +725,33 @@ function discoverPackagesInNodeModules(rootDir: string, appDir: string = rootDir
   return packages
 }
 
+function sameRealPath(left: string, right: string): boolean {
+  try {
+    return fs.realpathSync(left) === fs.realpathSync(right)
+  } catch {
+    return false
+  }
+}
+
+function hasAppDirectoryMarkers(appDir: string): boolean {
+  try {
+    if (!fs.statSync(path.join(appDir, 'package.json')).isFile()) return false
+    if (!fs.statSync(path.join(appDir, 'src')).isDirectory()) return false
+  } catch {
+    return false
+  }
+  return true
+}
+
+function isInvokingWorkspaceAppDirectory(cwd: string, rootDir: string): boolean {
+  const resolvedCwd = path.resolve(cwd)
+  const invokingParent = path.dirname(resolvedCwd)
+  const appsDir = path.join(path.resolve(rootDir), 'apps')
+  if (invokingParent !== appsDir && !sameRealPath(invokingParent, appsDir)) return false
+  if (!hasAppDirectoryMarkers(resolvedCwd)) return false
+  return true
+}
+
 function detectAppDir(rootDir: string, isMonorepo: boolean): string {
   if (!isMonorepo) {
     // Production mode: app is at root
@@ -1071,17 +1098,19 @@ export function createResolver(cwd: string = process.cwd()): PackageResolver {
     _isMonorepo || (nodeModulesRoot !== null && path.resolve(nodeModulesRoot) !== path.resolve(cwd))
 
   // The app directory depends on context:
+  // - When cwd is itself an app directory under <rootDir>/apps, prefer it over workspace fallbacks
   // - In monorepo: use detectAppDir to find apps/mercato or similar
   // - When symlinks not detected (e.g. Docker volume node_modules): still use apps/mercato if present at rootDir
   // - Otherwise: app is at cwd
-  const candidateAppDir = shouldResolveAppFromRoot && !workspace ? detectAppDir(rootDir, true) : rootDir
-  const appDir = workspace?.appDir ?? (
-    _isMonorepo
+  const invokingAppDir = isInvokingWorkspaceAppDirectory(cwd, rootDir) ? path.resolve(cwd) : null
+  const appDir = invokingAppDir ?? workspace?.appDir ?? (() => {
+    const candidateAppDir = shouldResolveAppFromRoot ? detectAppDir(rootDir, true) : rootDir
+    return _isMonorepo
       ? candidateAppDir
       : shouldResolveAppFromRoot && candidateAppDir !== rootDir && fs.existsSync(candidateAppDir)
         ? candidateAppDir
         : cwd
-  )
+  })()
 
   const useLegacyWorkspacePaths = _isMonorepo && !workspace
   const workspacePackages = _isMonorepo ? workspace?.packages : undefined

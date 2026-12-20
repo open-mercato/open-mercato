@@ -226,6 +226,181 @@ describe('resolveEnvironment', () => {
     })
   })
 
+  describe('multi-app workspace invoking app selection', () => {
+    function writeFixtureAt(root: string, relativePath: string, contents: string): void {
+      const target = path.join(root, relativePath)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, contents)
+    }
+
+    function writeFixture(relativePath: string, contents: string): void {
+      writeFixtureAt(tempRoot, relativePath, contents)
+    }
+
+    function writeAppAt(root: string, app: string): void {
+      writeFixtureAt(root, `apps/${app}/package.json`, JSON.stringify({ name: `@acme/${app}`, private: true }))
+      writeFixtureAt(root, `apps/${app}/src/index.ts`, '')
+    }
+
+    async function createWorkspace(root = tempRoot, apps: string[] = ['app', 'web']): Promise<void> {
+      await makeDir(root, 'node_modules', '@open-mercato', 'core')
+      writeFixtureAt(
+        root,
+        'node_modules/@open-mercato/core/package.json',
+        JSON.stringify({ name: '@open-mercato/core', version: '0.0.0' }),
+      )
+      await makeDir(root, 'packages', 'core', 'src', 'modules')
+      for (const app of apps) writeAppAt(root, app)
+    }
+
+    it('selects the invoking app directory even when a default app exists', async () => {
+      await createWorkspace()
+      const webAppDir = path.join(tempRoot, 'apps', 'web')
+
+      const resolver = createResolver(webAppDir)
+      expect(resolver.isMonorepo()).toBe(true)
+      expect(resolver.isInstalledCoreWorkspace()).toBe(false)
+      expect(normalizePath(resolver.getAppDir())).toBe(normalizePath(webAppDir))
+      expect(normalizePath(resolver.getPackageRoot('@open-mercato/core'))).toBe(
+        normalizePath(path.join(tempRoot, 'packages', 'core')),
+      )
+
+      const env = resolveEnvironment(webAppDir)
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(webAppDir))
+    })
+
+    it('selects the invoking app directory through a symlinked workspace path', async () => {
+      const workspaceRoot = await makeDir(tempRoot, 'workspace')
+      await makeDir(workspaceRoot, 'packages', 'core')
+      writeFixtureAt(
+        workspaceRoot,
+        'packages/core/package.json',
+        JSON.stringify({ name: '@open-mercato/core', version: '0.0.0' }),
+      )
+      const nmOpen = await makeDir(workspaceRoot, 'node_modules', '@open-mercato')
+      await linkDirectory(path.join(workspaceRoot, 'packages', 'core'), path.join(nmOpen, 'core'))
+      writeAppAt(workspaceRoot, 'app')
+      writeAppAt(workspaceRoot, 'web')
+      const aliasRoot = path.join(tempRoot, 'alias')
+      await linkDirectory(workspaceRoot, aliasRoot)
+
+      const aliasWebAppDir = path.join(aliasRoot, 'apps', 'web')
+      const aliasResolver = createResolver(aliasWebAppDir)
+      expect(aliasResolver.isMonorepo()).toBe(true)
+      expect(aliasResolver.isInstalledCoreWorkspace()).toBe(false)
+      expect(normalizePath(aliasResolver.getRootDir())).toBe(normalizePath(workspaceRoot))
+      expect(normalizePath(aliasResolver.getAppDir())).toBe(normalizePath(aliasWebAppDir))
+      expect(normalizePath(aliasResolver.getPackageRoot('@open-mercato/core'))).toBe(
+        normalizePath(path.join(workspaceRoot, 'packages', 'core')),
+      )
+
+      const aliasEnv = resolveEnvironment(aliasWebAppDir)
+      expect(aliasEnv.mode).toBe('monorepo')
+      expect(normalizePath(aliasEnv.rootDir)).toBe(normalizePath(workspaceRoot))
+      expect(normalizePath(aliasEnv.appDir)).toBe(normalizePath(aliasWebAppDir))
+
+      const physicalWebAppDir = path.join(workspaceRoot, 'apps', 'web')
+      const physicalEnv = resolveEnvironment(physicalWebAppDir)
+      expect(physicalEnv.mode).toBe('monorepo')
+      expect(normalizePath(physicalEnv.rootDir)).toBe(normalizePath(workspaceRoot))
+      expect(normalizePath(physicalEnv.appDir)).toBe(normalizePath(physicalWebAppDir))
+    })
+
+    it('keeps the documented fallback app when invoked from the workspace root', async () => {
+      await createWorkspace()
+
+      const env = resolveEnvironment(tempRoot)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(path.join(tempRoot, 'apps', 'app')))
+    })
+
+    it('keeps the fallback app when invoked from a marked non-app child directory', async () => {
+      await createWorkspace()
+      writeFixture('tools/package.json', JSON.stringify({ name: '@acme/tools', private: true }))
+      writeFixture('tools/src/index.ts', '')
+      const childDir = path.join(tempRoot, 'tools')
+
+      const env = resolveEnvironment(childDir)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(path.join(tempRoot, 'apps', 'app')))
+    })
+
+    it('keeps the fallback app when invoked from a marked nested directory under an app', async () => {
+      await createWorkspace()
+      writeFixture('apps/web/nested/package.json', JSON.stringify({ name: '@acme/web-nested', private: true }))
+      writeFixture('apps/web/nested/src/index.ts', '')
+      const nestedDir = path.join(tempRoot, 'apps', 'web', 'nested')
+
+      const env = resolveEnvironment(nestedDir)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(path.join(tempRoot, 'apps', 'app')))
+    })
+
+    it('selects the invoking app directory when the path has a trailing separator', async () => {
+      await createWorkspace()
+      const webAppDir = path.join(tempRoot, 'apps', 'web')
+
+      const env = resolveEnvironment(`${webAppDir}${path.sep}`)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(webAppDir))
+    })
+
+    it('does not select an app directory with malformed markers', async () => {
+      await createWorkspace()
+      const malformedDir = await makeDir(tempRoot, 'apps', 'malformed')
+      await makeDir(malformedDir, 'package.json')
+      writeFixture('apps/malformed/src', '')
+
+      const resolver = createResolver(malformedDir)
+      const env = resolveEnvironment(malformedDir)
+
+      expect(env.mode).toBe('monorepo')
+      expect(normalizePath(env.rootDir)).toBe(normalizePath(tempRoot))
+      expect(normalizePath(env.appDir)).toBe(normalizePath(path.join(tempRoot, 'apps', 'app')))
+      expect(normalizePath(resolver.getAppDir())).toBe(normalizePath(path.join(tempRoot, 'apps', 'app')))
+    })
+
+    it('skips fallback app discovery when the invoking app directory is valid', async () => {
+      const workspaceRoot = await makeDir(tempRoot, 'workspace')
+      await createWorkspace(workspaceRoot, ['web'])
+      const appsDir = path.join(workspaceRoot, 'apps')
+      const realReaddirSync = fs.readdirSync
+      const readdirSpy = jest.spyOn(fs, 'readdirSync').mockImplementation(((...args: unknown[]) => {
+        if (String(args[0]) === appsDir) {
+          const error = new Error(`EACCES: permission denied, scandir '${appsDir}'`) as NodeJS.ErrnoException
+          error.code = 'EACCES'
+          throw error
+        }
+        return (realReaddirSync as (...innerArgs: unknown[]) => unknown)(...args)
+      }) as unknown as typeof fs.readdirSync)
+
+      try {
+        const webAppDir = path.join(workspaceRoot, 'apps', 'web')
+        const resolver = createResolver(webAppDir)
+        expect(resolver.isMonorepo()).toBe(true)
+        expect(normalizePath(resolver.getAppDir())).toBe(normalizePath(webAppDir))
+
+        const env = resolveEnvironment(webAppDir)
+        expect(env.mode).toBe('monorepo')
+        expect(normalizePath(env.rootDir)).toBe(normalizePath(workspaceRoot))
+        expect(normalizePath(env.appDir)).toBe(normalizePath(webAppDir))
+        expect(readdirSpy.mock.calls.some(([targetPath]) => String(targetPath) === appsDir)).toBe(false)
+      } finally {
+        readdirSpy.mockRestore()
+      }
+    })
+  })
+
   describe('monorepo — private module workspaces with installed core', () => {
     function writeFixture(relativePath: string, contents: string): void {
       const target = path.join(tempRoot, relativePath)
@@ -300,6 +475,7 @@ describe('resolveEnvironment', () => {
 
       const resolver = createResolver(appDir)
       expect(resolver.isMonorepo()).toBe(true)
+      expect(resolver.isInstalledCoreWorkspace()).toBe(true)
       expect(normalizePath(resolver.getPackageRoot('@acme/orders'))).toBe(
         normalizePath(path.join(tempRoot, 'packages', 'orders')),
       )
