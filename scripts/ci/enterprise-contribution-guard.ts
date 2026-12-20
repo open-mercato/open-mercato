@@ -225,7 +225,8 @@ export async function evaluateCoreModules({
   allowedLogins,
 }: CoreModulesEvaluateDeps): Promise<CoreModulesEvaluateResult> {
   const changes = await listFileChanges()
-  const addedFiles = [...new Set(changes.filter(isNewCoreModuleFile).map((c) => c.filename))].sort()
+  const addedFiles = [...new Set(changes.filter(isNewCoreModuleFile).map((change) => change.filename))]
+    .sort((leftPath, rightPath) => (leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0))
   if (addedFiles.length === 0) {
     return { addedFiles, prAuthorViolation: null, violations: [] }
   }

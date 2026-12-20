@@ -24,7 +24,7 @@ export const metadata: WorkerMeta = {
 type EventJobPayload = {
   event: string
   payload: unknown
-  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'allowAllTenants'>
+  options?: Pick<EmitOptions, 'tenantId' | 'organizationId' | 'organizationIds' | 'allowAllTenants'>
   scopeProvenance?: number
   /**
    * Producer stamp: the emitting process already ran the persistent subscribers
@@ -144,6 +144,7 @@ export default async function handle(
   const dispatchOptions = {
     tenantId: options?.tenantId,
     organizationId: options?.organizationId,
+    organizationIds: options?.organizationIds,
     allowAllTenants: options?.allowAllTenants,
     ...(inferredTenant || unprovenLegacyTenant ? databaseTenantInferred : {}),
   }

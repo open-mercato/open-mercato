@@ -1248,7 +1248,7 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
         await Promise.all([
           mockSharedService.delete('probe', readinessConfig),
           mockSharedService.delete(proxyIp, { ...ipConfig, requireShared: true }),
-          mockSharedService.delete(`identifier:${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...ipConfig, requireShared: true }),
+          mockSharedService.delete(RATE_LIMIT_FALLBACK_KEY, { ...ipConfig, requireShared: true }),
           mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
         ])
@@ -1464,7 +1464,7 @@ describe('POST /api/auth/login device identity cookie', () => {
     const firstSetCookie = first.headers.get('set-cookie') ?? ''
     const match = firstSetCookie.match(new RegExp(`${AUTH_DEVICE_COOKIE}=([^;,]+)`))
     expect(match).toBeTruthy()
-    expect(firstSetCookie).toMatch(/om_device_id=v1\.[a-f0-9]{32}\.[a-f0-9]{64};.*Path=\/api\/auth;.*HttpOnly;.*SameSite=lax/i)
+    expect(firstSetCookie).toMatch(/om_device_id=v1\.[a-f0-9]{32}\.[a-f0-9]{64};.*Path=\/api;.*HttpOnly;.*SameSite=lax/i)
     const firstDeviceId = match![1].split('.')[1]
     expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.success',
@@ -1516,5 +1516,58 @@ describe('POST /api/auth/login device identity cookie', () => {
     }))
     expect(failed.status).toBe(401)
     expect(failed.headers.get('set-cookie')).toBeNull()
+  })
+
+  test('defers om_device_id cookie and omits deviceId from auth.login.success while MFA is pending', async () => {
+    registerApiInterceptors([
+      {
+        moduleId: 'security',
+        interceptors: [
+          {
+            id: 'security.auth.login.mfa-challenge',
+            targetRoute: 'auth/login',
+            methods: ['POST'],
+            async after() {
+              return {
+                replace: {
+                  ok: true,
+                  mfa_required: true,
+                  challenge_id: 'challenge-1',
+                  token: 'mfa-pending-token',
+                },
+              }
+            },
+          },
+        ],
+      },
+    ])
+
+    const pending = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'user-agent': 'Firefox/132 on Linux' },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(pending.status).toBe(200)
+    const setCookie = pending.headers.get('set-cookie') ?? ''
+    expect(setCookie).not.toContain(`${AUTH_DEVICE_COOKIE}=`)
+    const successCall = jest.mocked(emitAuthEvent).mock.calls.find(([ev]) => ev === 'auth.login.success')
+    expect(successCall).toBeDefined()
+    expect(successCall![1]).toMatchObject({ mfaPending: true })
+    expect(successCall![1]).not.toHaveProperty('deviceId')
+
+    jest.mocked(emitAuthEvent).mockClear()
+    const existing = createAuthDeviceToken()!
+    const returningPending = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'user-agent': 'Firefox/132 on Linux',
+        cookie: `${AUTH_DEVICE_COOKIE}=${existing.token}`,
+      },
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(returningPending.status).toBe(200)
+    expect(returningPending.headers.get('set-cookie') ?? '').not.toContain(`${AUTH_DEVICE_COOKIE}=`)
+    const returningCall = jest.mocked(emitAuthEvent).mock.calls.find(([ev]) => ev === 'auth.login.success')
+    expect(returningCall![1]).toMatchObject({ mfaPending: true, deviceId: existing.deviceId })
   })
 })

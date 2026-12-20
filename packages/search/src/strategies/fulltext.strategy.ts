@@ -8,6 +8,7 @@ import type {
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { extractSearchableFields, FulltextProviderError, type EncryptionMapEntry, type FulltextProviderCapabilities, type FullTextSearchDriverConfig } from '@open-mercato/shared/lib/search/fulltext-provider'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
+import { STRATEGY_AVAILABILITY_CACHE_KEY, type StrategyAvailabilityCacheKey } from '../service'
 import type {
   FullTextSearchDriver,
   FullTextSearchDocument,
@@ -32,6 +33,11 @@ export class FullTextSearchStrategy implements SearchStrategy {
     readonly capabilities?: FulltextProviderCapabilities,
     private readonly probe?: () => Promise<{ status: string }>,
   ) {}
+
+  /** @internal */
+  [STRATEGY_AVAILABILITY_CACHE_KEY](): StrategyAvailabilityCacheKey {
+    return { target: this.probe ?? this.driver }
+  }
 
   async isAvailable(): Promise<boolean> {
     return this.probe ? (await this.probe()).status === 'ready' : this.driver.isHealthy()

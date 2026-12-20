@@ -182,6 +182,22 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     expect(contextJson.extensions.erp.supplier).toBe(snapshot)
   })
 
+  it('keeps the in-flight redo state out of the public action log response', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    mockActionLogs.list.mockResolvedValue({
+      items: [makeActionLogEntry({ executionState: 'redoing', undoToken: null })],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toMatchObject({ items: [{ executionState: 'redone', undoToken: null }] })
+  })
+
   // Regression for issue #8887 — the route used to serialize decrypted CRM
   // interaction snapshots verbatim, exposing private email subjects/bodies to
   // any viewer with audit_logs.view_tenant regardless of CRM ownership.
@@ -1109,6 +1125,78 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       id: 'action-active',
       strippedAt: null,
     })
+  })
+
+  it('localizes stored actionLabel values into the viewer locale (#11909)', async () => {
+    const {
+      invalidateDictionaryCache,
+      registerAppDictionaryLoader,
+    } = await import('@open-mercato/shared/lib/i18n/server')
+    const prevForceLocale = process.env.OM_FORCE_LOCALE
+    try {
+      registerAppDictionaryLoader(async (locale) => {
+        if (locale === 'en') {
+          return {
+            'catalog.audit.products.update': 'Update product',
+            'audit_logs.actions.dataExport': 'Data export',
+            'workflows.tasks.complete': 'Complete task',
+          }
+        }
+        if (locale === 'pl') {
+          return {
+            'catalog.audit.products.update': 'Zaktualizuj produkt',
+            'audit_logs.actions.dataExport': 'Eksport danych',
+            'workflows.tasks.complete': 'Zakończ zadanie',
+          }
+        }
+        return {}
+      })
+      process.env.OM_FORCE_LOCALE = 'pl'
+
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      mockActionLogs.list.mockResolvedValue({
+        items: [
+          makeActionLogEntry({
+            id: 'action-en-written',
+            commandId: 'catalog.products.update',
+            actionLabel: 'Update product',
+          }),
+          makeActionLogEntry({
+            id: 'action-export-en',
+            commandId: 'data.export',
+            actionLabel: 'Data export',
+          }),
+          makeActionLogEntry({
+            id: 'action-key-stored',
+            commandId: 'workflows.tasks.complete',
+            actionLabel: 'workflows.tasks.complete',
+          }),
+        ],
+        total: 3,
+        page: 1,
+        pageSize: 50,
+        totalPages: 1,
+      })
+
+      const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+      expect(res.status).toBe(200)
+      const data = await res.json()
+      expect(data.items.map((item: { actionLabel: string | null }) => item.actionLabel)).toEqual([
+        'Zaktualizuj produkt',
+        'Eksport danych',
+        'Zakończ zadanie',
+      ])
+    } finally {
+      if (prevForceLocale === undefined) delete process.env.OM_FORCE_LOCALE
+      else process.env.OM_FORCE_LOCALE = prevForceLocale
+      registerAppDictionaryLoader(async () => ({}))
+      invalidateDictionaryCache()
+    }
   })
 })
 

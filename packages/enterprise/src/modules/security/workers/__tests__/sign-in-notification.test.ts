@@ -16,6 +16,7 @@ const intent = {
   knownDeviceId: 'device',
   sourceAttemptId: 'attempt',
   status: 'pending',
+  createdAt: new Date(),
 }
 
 function fixture() {
@@ -58,4 +59,16 @@ test('retries with the same group after a delivery error before acknowledgement'
   await deliverSignInNotification(em, candidate, service)
   expect(createBatch.mock.calls[0][0].groupKey).toBe(createBatch.mock.calls[1][0].groupKey)
   expect(transactionalIntent.status).toBe('delivered')
+})
+
+test('keeps an unexpired intent pending until its sign-in attempt arrives', async () => {
+  const { em, service, transactionalIntent, createBatch } = fixture()
+  jest.mocked(findOneWithDecryption).mockResolvedValueOnce(transactionalIntent).mockResolvedValueOnce(null)
+  await deliverSignInNotification(em, candidate, service)
+  expect(transactionalIntent.status).toBe('pending')
+  expect(createBatch).not.toHaveBeenCalled()
+
+  await deliverSignInNotification(em, candidate, service)
+  expect(transactionalIntent.status).toBe('delivered')
+  expect(createBatch).toHaveBeenCalledTimes(1)
 })

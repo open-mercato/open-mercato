@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { CustomerUser } from '../../data/entities'
+import { verifyCustomerEmail } from '../../lib/verifyCustomerEmail'
 import { POST as verifyEmail } from '../email/verify'
 import { POST as verifyMagicLink } from '../magic-link/verify'
 
@@ -69,7 +70,7 @@ test('email verification without a new password clears the prior digest and sess
   const response = await verifyEmail(request('email/verify'))
 
   expect(response.status).toBe(200)
-  expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx)
+  expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx, expect.any(Function))
   expect(mockFindUser).toHaveBeenCalledWith(
     mockTx,
     CustomerUser,
@@ -135,6 +136,7 @@ test('staff-initiated email change verification preserves existing password hash
   const response = await verifyEmail(request('email/verify'))
 
   expect(response.status).toBe(200)
+  expect(mockVerifyToken).toHaveBeenCalledWith('verification-fixture', 'email_verification', undefined, mockTx, expect.any(Function))
   expect(mockTx.nativeUpdate).toHaveBeenCalledWith(CustomerUser, scope, {
     emailVerifiedAt: expect.any(Date),
   })
@@ -142,4 +144,32 @@ test('staff-initiated email change verification preserves existing password hash
   expect(mockEmit).toHaveBeenCalledWith('customer_accounts.email.verified', expect.objectContaining({
     userId: identity.userId, tenantId: identity.tenantId, organizationId,
   }), { tenantId: identity.tenantId, organizationId })
+})
+
+test.each([
+  { reset: false, updatesPassword: false },
+  { reset: true, updatesPassword: true },
+])('reverification updates credentials only through password reset (reset: $reset)', async ({ reset, updatesPassword }) => {
+  const existingUser = {
+    ...signup,
+    createdAt: new Date(0),
+    lastLoginAt: null,
+    sessionsRevokedAt: new Date(),
+    passwordHash: 'existing-digest',
+  }
+  mockFindUser.mockResolvedValueOnce(existingUser)
+
+  const em = mockTx as unknown as Parameters<typeof verifyCustomerEmail>[0]
+  const sessions = { revokeAllUserSessions: mockRevoke } as Parameters<typeof verifyCustomerEmail>[2]
+  const users = { updatePassword: mockUpdatePassword } as NonNullable<Parameters<typeof verifyCustomerEmail>[3]>['users']
+  const result = await verifyCustomerEmail(em, { ...identity, organizationId }, sessions, {
+    password: 'Password-fixture1',
+    users,
+    reset,
+  })
+
+  expect(result).toEqual({ user: existingUser, newlyVerified: true })
+  expect(mockUpdatePassword).toHaveBeenCalledTimes(updatesPassword ? 1 : 0)
+  expect(mockTx.nativeUpdate).toHaveBeenCalledWith(CustomerUser, scope, { emailVerifiedAt: expect.any(Date) })
+  expect(mockRevoke).toHaveBeenCalledWith(identity.userId, mockTx)
 })

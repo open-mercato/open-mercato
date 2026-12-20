@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { buildPasswordSchema, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { normalizeHostname } from '@open-mercato/core/modules/customer_accounts/lib/hostname'
+import { MAX_VERIFIABLE_HOSTNAME_LENGTH } from '../lib/domainMappingLifecycle'
 
 const emailField = z.string().email().max(255)
 const passwordPolicy = getPasswordPolicy()
@@ -120,6 +121,10 @@ export const adminUpdateUserSchema = z.object({
   roleIds: z.array(z.string().uuid()).optional(),
 })
 
+export const adminRecordSchema = z.object({ id: z.string().uuid() })
+export const adminUserUpdateCommandSchema = adminUpdateUserSchema.extend(adminRecordSchema.shape)
+export const adminRoleUpdateCommandSchema = updateRoleSchema.extend(adminRecordSchema.shape)
+
 export const adminResetPasswordSchema = z.object({
   newPassword: passwordField,
 })
@@ -166,7 +171,7 @@ export const hostnameSchema = z
   })
 
 export const registerDomainSchema = z.object({
-  hostname: hostnameSchema,
+  hostname: hostnameSchema.refine((hostname) => hostname.length <= MAX_VERIFIABLE_HOSTNAME_LENGTH, 'customer_accounts.domainMapping.dns.txtNameTooLong'),
   organizationId: z.string().uuid(),
   replacesDomainId: z.string().uuid().optional(),
 })

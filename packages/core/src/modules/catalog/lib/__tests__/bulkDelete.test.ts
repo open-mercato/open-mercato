@@ -46,6 +46,35 @@ describe('deleteCatalogProductsWithProgress', () => {
     jest.clearAllMocks()
   })
 
+  it('preserves API-key auth metadata so bulk-deleted products remain undoable by the API key (#7010)', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { productId: 'prod-1' } })
+    const { container } = buildContainer(execute)
+    const keyUuid = '11111111-1111-4111-8111-111111111111'
+
+    await deleteCatalogProductsWithProgress({
+      container,
+      progressJobId: 'job-api-key',
+      ids: ['prod-1'],
+      scope: {
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        userId: `api_key:${keyUuid}`,
+      },
+    })
+
+    expect(execute).toHaveBeenCalledWith('catalog.products.delete', {
+      input: { body: { id: 'prod-1' } },
+      ctx: expect.objectContaining({
+        auth: expect.objectContaining({
+          sub: `api_key:${keyUuid}`,
+          isApiKey: true,
+          keyId: keyUuid,
+        }),
+      }),
+      skipCacheInvalidation: true,
+    })
+  })
+
   it('invalidates prices from completed deletions when a later deletion fails', async () => {
     const failure = new Error('[internal] Product deletion failed')
     const execute = jest.fn()

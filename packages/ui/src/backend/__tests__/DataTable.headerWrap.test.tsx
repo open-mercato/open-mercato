@@ -108,4 +108,31 @@ describe('DataTable header row wrapping', () => {
       queryClient.clear()
     }
   })
+
+  it('inlines the toolbar in the header row when title is omitted on a non-embedded table (#12078)', () => {
+    const columns: ColumnDef<Row>[] = [{ accessorKey: 'title', header: 'Title' }]
+    const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0 } } })
+    try {
+      const { container, getByPlaceholderText } = render(
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider locale="en" dict={{}}>
+            <DataTable
+              columns={columns}
+              data={[{ id: '1', title: 'Solar rollout' }]}
+              searchValue=""
+              onSearchChange={() => {}}
+              searchPlaceholder="Search rows..."
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      )
+      const { headerContent, titleSlot } = headerParts(container)
+      expect(headerContent).not.toBeNull()
+      const searchInput = getByPlaceholderText('Search rows...')
+      expect(titleSlot?.contains(searchInput)).toBe(true)
+      expect(container.querySelector('.mt-3.pt-3.border-t')).toBeNull()
+    } finally {
+      queryClient.clear()
+    }
+  })
 })

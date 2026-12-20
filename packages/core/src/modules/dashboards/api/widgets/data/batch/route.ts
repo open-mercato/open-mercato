@@ -22,6 +22,7 @@ import {
   runWidgetDataBatch,
   type EntityOrganizationAccessResult,
 } from '../../../../lib/widgetDataBatch'
+import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import type { AnalyticsRegistry } from '../../../../services/analyticsRegistry'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../../openapi'
@@ -188,7 +189,7 @@ export async function POST(req: Request) {
           : (await resolveEntityOrgAccess(request.entityType)).organizationIds
         const effectiveInterceptorOrgId =
           entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : (rbacOrganizationId ?? '')
-        const intercepted = await runWidgetDataBeforeInterceptors(req, request, {
+        const interceptorContext: InterceptorContext = {
           em,
           container,
           userId: auth.sub,
@@ -197,7 +198,16 @@ export async function POST(req: Request) {
           organizationIds: entityOrganizationIds ?? null,
           auth,
           userFeatures,
-        })
+          metadata: {
+            authenticatedScope: {
+              auth,
+              organizationScope: { ...scope, filterIds: entityOrganizationIds ?? null },
+              selectedOrganizationId: entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : null,
+              organizationIds: entityOrganizationIds,
+            },
+          },
+        }
+        const intercepted = await runWidgetDataBeforeInterceptors(req, request, interceptorContext)
         if (!intercepted.ok) {
           const message = intercepted.body?.error
           throw new WidgetDataValidationError(typeof message === 'string' && message.length > 0 ? message : 'Forbidden')
@@ -205,6 +215,7 @@ export async function POST(req: Request) {
         const service = getServiceForOrgScope(entityOrganizationIds)
         return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api', module: 'dashboards' })
       },
+
       describeError: (error) =>
         error instanceof WidgetDataValidationError
         || error instanceof WidgetDataScanLimitError

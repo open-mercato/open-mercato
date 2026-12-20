@@ -12,6 +12,7 @@ import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 
 const { withScopedPayload, parseScopedCommandInput } = createScopedApiHelpers({
   messages: {
@@ -47,6 +48,7 @@ type SearchTokenSourcesInput = {
   ctx: CrudCtx
   sources: SearchTokenSource[]
   query: string
+  readScopedIds?: ScopedIdRead
 }
 
 function resolveSearchOrganizationIds(ctx: CrudCtx): string[] | null {
@@ -121,14 +123,21 @@ async function lookupSearchTokensAcrossSources({
   ctx,
   sources,
   query,
-}: SearchTokenSourcesInput): Promise<SearchTokenLookupResult> {
+  readScopedIds,
+}: SearchTokenSourcesInput, sourceCache?: Map<string, Promise<SearchTokenSource[]>>): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
 
   const organizationIds = resolveSearchOrganizationIds(ctx)
   if (organizationIds && organizationIds.length === 0) return { matched: true, ids: [] }
 
-  const enrichedSources = await enrichSearchSourcesWithCustomFieldTokens(ctx, sources)
+  const sourceKey = sourceCache ? JSON.stringify([ctx.auth?.tenantId, organizationIds, sources]) : undefined
+  let enriched = sourceKey ? sourceCache?.get(sourceKey) : undefined
+  if (!enriched) {
+    enriched = enrichSearchSourcesWithCustomFieldTokens(ctx, sources)
+    if (sourceKey) sourceCache?.set(sourceKey, enriched)
+  }
+  const enrichedSources = await enriched
   const em = ctx.container.resolve('em') as EntityManager
   return findEntityIdsBySearchTokensAcrossSources({
     db: em.getKysely<SearchTokenDatabase>(),
@@ -139,15 +148,26 @@ async function lookupSearchTokensAcrossSources({
       organizationIds: organizationIds ?? undefined,
     },
     keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
+    ...(readScopedIds ? { readScopedIds } : {}),
   })
 }
 
-export async function findMatchingEntityIdsBySearchTokensAcrossSources(
+async function findMatchingSearchTokenIds(
   input: SearchTokenSourcesInput,
+  sourceCache?: Map<string, Promise<SearchTokenSource[]>>,
 ): Promise<string[] | null> {
-  const lookup = await lookupSearchTokensAcrossSources(input)
+  const lookup = await lookupSearchTokensAcrossSources(input, sourceCache)
   if (lookup.matched) return lookup.ids
   return lookup.reason === 'empty-query' ? null : []
+}
+
+export function findMatchingEntityIdsBySearchTokensAcrossSources(input: SearchTokenSourcesInput): Promise<string[] | null> {
+  return findMatchingSearchTokenIds(input)
+}
+
+export function createRequestSearchTokenLookup(): typeof findMatchingEntityIdsBySearchTokensAcrossSources {
+  const sourceCache = new Map<string, Promise<SearchTokenSource[]>>()
+  return (input) => findMatchingSearchTokenIds(input, sourceCache)
 }
 
 async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Promise<boolean> {

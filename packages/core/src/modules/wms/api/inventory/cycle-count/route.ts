@@ -49,7 +49,11 @@ export const openApi: OpenApiRouteDoc = {
           description: 'The reviewed on-hand has changed (stale_balance) or the counted quantity is below reserved + allocated stock (insufficient_stock)',
           schema: errorSchema.extend({ currentOnHand: z.string().optional() }),
         },
-        { status: 422, description: 'Invalid or inactive location or catalog variant for a new balance', schema: errorSchema },
+        {
+          status: 422,
+          description: 'Invalid or inactive location, invalid catalog variant or lot, or lot/serial required for a tracked variant (invalid_location, catalog_variant_not_found, invalid_lot, lot_required, serial_required)',
+          schema: errorSchema,
+        },
       ],
     },
   },

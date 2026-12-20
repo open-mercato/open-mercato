@@ -1,10 +1,25 @@
 {
   "assisted_selling.audit.settings.save": "Guardar la configuración de venta asistida",
+  "assisted_selling.errors.assisted_selling_unavailable": "La venta asistida no está disponible para esta tienda.",
+  "assisted_selling.errors.cart_not_active": "Este carrito ya no está activo.",
+  "assisted_selling.errors.cart_not_found": "No se encontró el carrito.",
+  "assisted_selling.errors.cart_read_unavailable": "No se pueden leer los carritos en este momento. Inténtalo más tarde.",
   "assisted_selling.errors.conflict": "Otra persona ha modificado este registro. Actualiza e inténtalo de nuevo.",
+  "assisted_selling.errors.forbidden": "No tienes permiso para hacer esto.",
   "assisted_selling.errors.invalidInput": "Entrada no válida",
   "assisted_selling.errors.invalid_store_id": "ID de tienda no válido",
+  "assisted_selling.errors.list_failed": "No se pudieron cargar las conversaciones de venta.",
   "assisted_selling.errors.load_failed": "No se pudo cargar la configuración de venta asistida.",
+  "assisted_selling.errors.organization_scope_unavailable": "No se pudo comprobar el acceso de tu organización. Inténtalo más tarde.",
   "assisted_selling.errors.save_failed": "No se pudo guardar la configuración de venta asistida.",
   "assisted_selling.errors.store_not_found": "Tienda no encontrada",
-  "assisted_selling.errors.unauthorized": "No autorizado"
+  "assisted_selling.errors.store_required": "Este carrito no está vinculado a ninguna tienda.",
+  "assisted_selling.errors.thread_already_open": "Ya hay una conversación abierta para este carrito.",
+  "assisted_selling.errors.unauthorized": "No autorizado",
+  "assisted_selling.errors.unexpected": "Algo salió mal. Inténtalo de nuevo.",
+  "assisted_selling.optionalRequires.scheduler": "Cierre horario de conversaciones de venta inactivas y borrado diario de las caducadas",
+  "assisted_selling.upgradeActions.schedules.cta": "Programar la limpieza de conversaciones",
+  "assisted_selling.upgradeActions.schedules.loading": "Programando la limpieza de conversaciones…",
+  "assisted_selling.upgradeActions.schedules.message": "Registra en esta organización el cierre horario de las conversaciones de venta inactivas y el borrado diario tras el período de conservación.",
+  "assisted_selling.upgradeActions.schedules.success": "La limpieza de las conversaciones de venta está programada."
 }

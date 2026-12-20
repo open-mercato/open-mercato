@@ -24,6 +24,7 @@ import {
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { loadAuditLogDisplayMaps } from '../../display'
 import { canViewTenantAuditLogs, requireResolvedTenantScope, validateAuditLogOrganizationIdBeforeNormalization } from '../../readScope'
 import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
@@ -36,8 +37,10 @@ export const metadata = {
 const ACTION_TYPE_TOKENS = ACTION_LOG_FILTER_TYPES
 const SORT_FIELDS = ['createdAt', 'user', 'action', 'field', 'source'] as const
 const SORT_DIRECTIONS = ['asc', 'desc'] as const
+const csvDelimiterSchema = z.enum(['comma', 'semicolon'])
 
 const exportQuerySchema = z.object({
+  csvDelimiter: csvDelimiterSchema.describe('CSV separator; semicolon includes a UTF-8 BOM for regional spreadsheet opening. Defaults to comma.').optional(),
   organizationId: z.string().uuid().describe('Limit results to a specific organization').optional(),
   actorUserId: z
     .string()
@@ -131,6 +134,11 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const url = new URL(req.url)
+  const csvDelimiter = csvDelimiterSchema.optional().safeParse(url.searchParams.get('csvDelimiter') ?? undefined)
+  if (!csvDelimiter.success || url.searchParams.getAll('csvDelimiter').length > 1) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('audit_logs.export.invalid_delimiter') }, { status: 400 })
+  }
   const queryOrgId = url.searchParams.get('organizationId')
   const { scope: readScope, organizationId, featureContext } = await resolveReadScope({
     container,
@@ -219,13 +227,17 @@ export async function GET(req: Request) {
     throw err
   }
 
-  const { translate } = await resolveTranslations()
+  const { locale, dict, translate } = await resolveTranslations()
   const displayMaps = await loadAuditLogDisplayMaps(em, entries, { translate })
+  const hasSystemEntries = entries.some((entry) => deriveActionLogActionType(entry) === 'system')
+  const localizeActionLabel = hasSystemEntries
+    ? await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
+    : (entry: { commandId: string; actionLabel: string | null }) => entry.actionLabel
 
   const rows = entries.flatMap((entry) => {
     const actionType = deriveActionLogActionType(entry)
     const actionLabel = actionType === 'system'
-      ? entry.actionLabel ?? 'System'
+      ? localizeActionLabel({ commandId: entry.commandId, actionLabel: entry.actionLabel }) ?? 'System'
       : actionType.charAt(0).toUpperCase() + actionType.slice(1)
     const baseRow = {
       when: entry.createdAt?.toISOString?.() ?? '',
@@ -269,7 +281,9 @@ export async function GET(req: Request) {
     rows,
   }
 
-  const serialized = serializeExport(prepared, 'csv')
+  const serialized = serializeExport(prepared, 'csv', csvDelimiter.data === 'semicolon'
+    ? { delimiter: ';', utf8Bom: true }
+    : undefined)
   const filename = defaultExportFilename('changelog-export', 'csv')
 
   const filtered = Boolean(

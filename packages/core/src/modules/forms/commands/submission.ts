@@ -17,72 +17,40 @@
  * phase 2b along with the rest of the compliance machinery.
  */
 
-import {
-  registerCommand,
-  type CommandHandler,
-  type CommandRuntimeContext,
-} from '@open-mercato/shared/lib/commands'
+import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { AwilixContainer } from 'awilix'
-import type { SubmissionService } from '../services/submission-service'
+import type { SubmissionCommandContext } from '../lib/submission-commands'
+import type {
+  AssignActorArgs,
+  ReopenArgs,
+  RevokeActorArgs,
+  SaveArgs,
+  StartArgs,
+  SubmissionService,
+  SubmitArgs,
+} from '../services/submission-service'
 
-type Scope = {
-  tenantId: string
-  organizationId: string
+const requestBoundFields = [
+  'tenantId', 'organizationId', 'submissionId', 'actorId', 'subjectId', 'subjectType',
+  'formKey', 'initialRole', 'pinnedVersionId', 'startedBy', 'savedBy', 'submittedBy',
+  'submittedByPortalCustomer', 'reopenedBy', 'assignedBy', 'revokedBy',
+]
+
+function resolveSubmissionService(ctx: SubmissionCommandContext, input: Record<string, unknown>): SubmissionService {
+  const target = ctx.submissionTarget
+  if (target && requestBoundFields.some((field) => input[field] !== target[field])) throw forbidden()
+  return ctx.container.resolve<SubmissionService>('formsSubmissionService')
 }
 
-type StartInput = Scope & {
-  formKey: string
-  subjectType: string
-  subjectId: string
-  startedBy: string
-  initialRole?: string | null
-}
-
-type SaveInput = Scope & {
-  submissionId: string
-  baseRevisionId: string
-  patch: Record<string, unknown>
-  savedBy: string
-  changeSummary?: string | null
-  changeSource?: 'user' | 'admin' | 'system'
-}
-
-type SubmitInput = Scope & {
-  submissionId: string
-  baseRevisionId: string
-  submittedBy: string
-  submitMetadata?: Record<string, unknown> | null
-}
-
-type ReopenInput = Scope & {
-  submissionId: string
-  reopenedBy: string
-}
-
-type AssignActorInput = Scope & {
-  submissionId: string
-  userId: string
-  role: string
-  assignedBy: string
-}
-
-type RevokeActorInput = Scope & {
-  submissionId: string
-  actorId: string
-  revokedBy: string
-}
-
-function resolveSubmissionService(ctx: CommandRuntimeContext): SubmissionService {
-  return (ctx.container as AwilixContainer).resolve('formsSubmissionService') as SubmissionService
-}
-
-const startHandler: CommandHandler<StartInput, { submissionId: string; revisionId: string }> = {
+const startHandler: CommandHandler<StartArgs, { submissionId: string; revisionId: string }> = {
   id: 'forms.submission.start',
   isUndoable: true,
-  async execute(input, ctx) {
-    const service = resolveSubmissionService(ctx)
+  async execute(input, ctx: SubmissionCommandContext) {
+    const service = resolveSubmissionService(ctx, input)
+    await ctx.beforeSubmissionWrite?.()
     const view = await service.start(input)
+    if (ctx.submissionResults) ctx.submissionResults.start = view
     return { submissionId: view.submission.id, revisionId: view.revision.id }
   },
   async buildLog({ input, result }) {
@@ -102,12 +70,13 @@ const startHandler: CommandHandler<StartInput, { submissionId: string; revisionI
   },
 }
 
-const saveHandler: CommandHandler<SaveInput, { revisionId: string; coalesced: boolean }> = {
+const saveHandler: CommandHandler<SaveArgs, { revisionId: string; coalesced: boolean }> = {
   id: 'forms.submission.save',
   isUndoable: false,
-  async execute(input, ctx) {
-    const service = resolveSubmissionService(ctx)
+  async execute(input, ctx: SubmissionCommandContext) {
+    const service = resolveSubmissionService(ctx, input)
     const outcome = await service.save(input)
+    if (ctx.submissionResults) ctx.submissionResults.save = outcome
     return { revisionId: outcome.revision.id, coalesced: outcome.coalesced }
   },
   async buildLog({ input, result }) {
@@ -123,12 +92,14 @@ const saveHandler: CommandHandler<SaveInput, { revisionId: string; coalesced: bo
   },
 }
 
-const submitHandler: CommandHandler<SubmitInput, { submissionId: string }> = {
+const submitHandler: CommandHandler<SubmitArgs, { submissionId: string }> = {
   id: 'forms.submission.submit',
   isUndoable: true,
-  async execute(input, ctx) {
-    const service = resolveSubmissionService(ctx)
+  async execute(input, ctx: SubmissionCommandContext) {
+    const service = resolveSubmissionService(ctx, input)
+    await ctx.beforeSubmissionWrite?.()
     const submission = await service.submit(input)
+    if (ctx.submissionResults) ctx.submissionResults.submit = submission
     return { submissionId: submission.id }
   },
   async buildLog({ input }) {
@@ -143,12 +114,13 @@ const submitHandler: CommandHandler<SubmitInput, { submissionId: string }> = {
   },
 }
 
-const reopenHandler: CommandHandler<ReopenInput, { submissionId: string }> = {
+const reopenHandler: CommandHandler<ReopenArgs, { submissionId: string }> = {
   id: 'forms.submission.reopen',
   isUndoable: true,
-  async execute(input, ctx) {
-    const service = resolveSubmissionService(ctx)
+  async execute(input, ctx: SubmissionCommandContext) {
+    const service = resolveSubmissionService(ctx, input)
     const submission = await service.reopen(input)
+    if (ctx.submissionResults) ctx.submissionResults.reopen = submission
     return { submissionId: submission.id }
   },
   async buildLog({ input }) {
@@ -163,12 +135,13 @@ const reopenHandler: CommandHandler<ReopenInput, { submissionId: string }> = {
   },
 }
 
-const assignActorHandler: CommandHandler<AssignActorInput, { actorId: string }> = {
+const assignActorHandler: CommandHandler<AssignActorArgs, { actorId: string }> = {
   id: 'forms.submission.assign_actor',
   isUndoable: true,
-  async execute(input, ctx) {
-    const service = resolveSubmissionService(ctx)
+  async execute(input, ctx: SubmissionCommandContext) {
+    const service = resolveSubmissionService(ctx, input)
     const actor = await service.assignActor(input)
+    if (ctx.submissionResults) ctx.submissionResults.assign_actor = actor
     return { actorId: actor.id }
   },
   async buildLog({ input, result }) {
@@ -186,12 +159,13 @@ const assignActorHandler: CommandHandler<AssignActorInput, { actorId: string }> 
   },
 }
 
-const revokeActorHandler: CommandHandler<RevokeActorInput, { ok: true }> = {
+const revokeActorHandler: CommandHandler<RevokeActorArgs, { ok: true }> = {
   id: 'forms.submission.revoke_actor',
   isUndoable: true,
-  async execute(input, ctx) {
-    const service = resolveSubmissionService(ctx)
+  async execute(input, ctx: SubmissionCommandContext) {
+    const service = resolveSubmissionService(ctx, input)
     await service.revokeActor(input)
+    if (ctx.submissionResults) ctx.submissionResults.revoke_actor = undefined
     return { ok: true }
   },
   async buildLog({ input }) {

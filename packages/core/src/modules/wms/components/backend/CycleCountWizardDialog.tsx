@@ -36,6 +36,7 @@ import {
   buildInventoryMutationReferenceId,
   computeCycleCountVariance,
   formatSignedQuantity,
+  parseInventoryQuantity,
 } from '../../lib/inventoryMutationUi'
 import {
   BalanceLookupError,
@@ -50,6 +51,7 @@ import {
   loadAssigneeOptions,
   loadBinLocationOptions,
   loadCatalogVariantOptions,
+  loadInventoryProfileForVariant,
   loadLocationOptions,
   loadLotOptionsByIds,
   loadLotOptionsForBalanceLocation,
@@ -91,6 +93,7 @@ type CycleCountFormState = {
   locationId: string
   catalogVariantId: string
   lotId: string
+  serialNumber: string
   countedQuantity: number
   setupNotes: string
   countNotes: string
@@ -108,6 +111,7 @@ const EMPTY_FORM: CycleCountFormState = {
   locationId: '',
   catalogVariantId: '',
   lotId: '',
+  serialNumber: '',
   countedQuantity: 0,
   setupNotes: '',
   countNotes: '',
@@ -205,17 +209,37 @@ export function CycleCountWizardDialog({
   const [linesPosted, setLinesPosted] = React.useState(0)
   const [autoAdjust, setAutoAdjust] = React.useState(true)
   const [referenceId, setReferenceId] = React.useState(() => buildInventoryMutationReferenceId())
-  const balanceScopeKey = JSON.stringify([
-    referenceId, access.tenantId, access.organizationId,
-    form.warehouseId.trim(), form.locationId.trim(), form.catalogVariantId.trim(), form.lotId.trim(),
-  ])
+  const buildBalanceScopeKey = React.useCallback(
+    (input: {
+      warehouseId: string
+      locationId: string
+      catalogVariantId: string
+      lotId?: string | null
+      serialNumber?: string | null
+    }) =>
+      JSON.stringify([
+        referenceId,
+        access.tenantId,
+        access.organizationId,
+        input.warehouseId.trim(),
+        input.locationId.trim(),
+        input.catalogVariantId.trim(),
+        (input.lotId ?? '').trim(),
+        (input.serialNumber ?? '').trim(),
+      ]),
+    [access.organizationId, access.tenantId, referenceId],
+  )
   const reportedBalanceRef = React.useRef<{ scopeKey: string; quantity: string } | null>(null)
-  const loadReviewedOnHand = React.useCallback(async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
-    const reported = reportedBalanceRef.current
-    if (reported?.scopeKey === balanceScopeKey) return reported.quantity
-    reportedBalanceRef.current = null
-    return fetchCycleCountOnHand(input)
-  }, [balanceScopeKey])
+  const loadReviewedOnHand = React.useCallback(
+    async (input: Parameters<typeof fetchCycleCountOnHand>[0]) => {
+      const scopeKey = buildBalanceScopeKey(input)
+      const reported = reportedBalanceRef.current
+      if (reported?.scopeKey === scopeKey) return reported.quantity
+      reportedBalanceRef.current = null
+      return fetchCycleCountOnHand(input)
+    },
+    [buildBalanceScopeKey],
+  )
   const [optionLabelByValue, setOptionLabelByValue] = React.useState<Record<string, string>>({})
   const [loadingScopeEstimate, setLoadingScopeEstimate] = React.useState(false)
   const [scopeStats, setScopeStats] = React.useState<{ expectedSkus: number; binCount: number } | null>(
@@ -224,6 +248,10 @@ export function CycleCountWizardDialog({
   const [expectedSkusTouched, setExpectedSkusTouched] = React.useState(false)
   const [zoneSuggestions, setZoneSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
   const [lotSuggestions, setLotSuggestions] = React.useState<Array<{ value: string; label: string }>>([])
+  const [trackSerial, setTrackSerial] = React.useState(false)
+  const [loadedProfileVariantId, setLoadedProfileVariantId] = React.useState<string | null>(null)
+  const [lookupSerialNumber, setLookupSerialNumber] = React.useState('')
+  const [settledBalanceKey, setSettledBalanceKey] = React.useState<string | null>(null)
   const [assigneeCanListUsers, setAssigneeCanListUsers] = React.useState(true)
   const [scopeEstimateError, setScopeEstimateError] = React.useState<string | null>(null)
   const [balanceError, setBalanceError] = React.useState<string | null>(null)
@@ -319,6 +347,7 @@ export function CycleCountWizardDialog({
         locationId: z.string().uuid(),
         catalogVariantId: z.string().uuid(),
         lotId: z.string().uuid().optional().or(z.literal('')),
+        serialNumber: z.string().trim().max(120).optional(),
         countedQuantity: z.coerce.number().min(0),
         countNotes: z.string().trim().max(500).optional(),
       }),
@@ -349,6 +378,11 @@ export function CycleCountWizardDialog({
     setExpectedSkusTouched(false)
     setZoneSuggestions([])
     setLotSuggestions([])
+    setTrackSerial(false)
+    setLoadedProfileVariantId(null)
+    setLookupSerialNumber('')
+    setSettledBalanceKey(null)
+    reportedBalanceRef.current = null
     setAssigneeCanListUsers(true)
     setScopeEstimateError(null)
     setBalanceError(null)
@@ -375,6 +409,9 @@ export function CycleCountWizardDialog({
     setBalanceError(null)
     setAutoAdjust(true)
     setFinishConfirmPending(false)
+    setSettledBalanceKey(null)
+    reportedBalanceRef.current = null
+    setLookupSerialNumber(nextItem?.serialNumber ?? '')
 
     if (nextItem) {
       setScopeQueueIndex(nextIndex)
@@ -383,6 +420,7 @@ export function CycleCountWizardDialog({
         locationId: nextItem.locationId,
         catalogVariantId: nextItem.catalogVariantId,
         lotId: nextItem.lotId ?? '',
+        serialNumber: nextItem.serialNumber ?? '',
         countedQuantity: 0,
         countNotes: '',
         reason: '',
@@ -393,6 +431,7 @@ export function CycleCountWizardDialog({
         locationId: '',
         catalogVariantId: '',
         lotId: '',
+        serialNumber: '',
         countedQuantity: 0,
         countNotes: '',
         reason: '',
@@ -635,14 +674,38 @@ export function CycleCountWizardDialog({
     ])
   }, [form.zoneId, open, registerOptionLabels, scopeStats])
 
+  const trimmedCatalogVariantId = form.catalogVariantId.trim()
+  const profilePending =
+    open && Boolean(trimmedCatalogVariantId) && loadedProfileVariantId !== trimmedCatalogVariantId
+  const balanceLookupKey = buildBalanceScopeKey({
+    warehouseId: form.warehouseId,
+    locationId: form.locationId,
+    catalogVariantId: trimmedCatalogVariantId,
+    lotId: form.lotId,
+    serialNumber: lookupSerialNumber,
+  })
+  const needsBalanceLookup =
+    open &&
+    step === 2 &&
+    Boolean(form.warehouseId.trim() && form.locationId.trim() && trimmedCatalogVariantId) &&
+    !profilePending &&
+    !(trackSerial && !lookupSerialNumber)
+
   React.useEffect(() => {
     if (!open || step !== 2) return
     const warehouseId = form.warehouseId.trim()
     const locationId = form.locationId.trim()
-    const catalogVariantId = form.catalogVariantId.trim()
+    const catalogVariantId = trimmedCatalogVariantId
     if (!warehouseId || !locationId || !catalogVariantId) {
       setSystemOnHand('0')
       setBalanceError(null)
+      return
+    }
+    if (profilePending) return
+    if (trackSerial && !lookupSerialNumber) {
+      setSystemOnHand('0')
+      setBalanceError(null)
+      setLoadingBalance(false)
       return
     }
 
@@ -654,6 +717,7 @@ export function CycleCountWizardDialog({
       locationId,
       catalogVariantId,
       lotId: form.lotId.trim() || null,
+      serialNumber: lookupSerialNumber || null,
     })
       .then((value) => {
         if (!cancelled) {
@@ -681,23 +745,59 @@ export function CycleCountWizardDialog({
         )
       })
       .finally(() => {
-        if (!cancelled) setLoadingBalance(false)
+        if (!cancelled) {
+          setLoadingBalance(false)
+          setSettledBalanceKey(balanceLookupKey)
+        }
       })
 
     return () => {
       cancelled = true
     }
   }, [
-    form.catalogVariantId,
+    balanceLookupKey,
     form.locationId,
     form.lotId,
     form.warehouseId,
     loadReviewedOnHand,
+    lookupSerialNumber,
     open,
+    profilePending,
     seedLotSuggestionsFromCandidates,
     step,
     t,
+    trackSerial,
+    trimmedCatalogVariantId,
   ])
+
+  React.useEffect(() => {
+    const timer = setTimeout(() => setLookupSerialNumber(form.serialNumber.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [form.serialNumber])
+
+  React.useEffect(() => {
+    const catalogVariantId = trimmedCatalogVariantId
+    setTrackSerial(false)
+    if (!open || !catalogVariantId) {
+      setLoadedProfileVariantId(null)
+      return
+    }
+    let cancelled = false
+    void loadInventoryProfileForVariant(catalogVariantId)
+      .then((profile) => {
+        if (!cancelled) {
+          setTrackSerial(profile?.track_serial === true)
+          setLoadedProfileVariantId(catalogVariantId)
+        }
+      })
+      .catch((error: unknown) => {
+        reportTelemetryError(error, { module: 'wms', code: 'wms.cycle_count_profile_load_failed' })
+        if (!cancelled) setLoadedProfileVariantId(catalogVariantId)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, trimmedCatalogVariantId])
 
   const applyValidationErrors = React.useCallback((issues: z.ZodIssue[]) => {
     const nextErrors: Record<string, string> = {}
@@ -769,11 +869,13 @@ export function CycleCountWizardDialog({
 
           if (queue.length > 0) {
             const first = queue[0]
+            setLookupSerialNumber(first.serialNumber ?? '')
             setForm((current) => ({
               ...current,
               locationId: first.locationId,
               catalogVariantId: first.catalogVariantId,
               lotId: first.lotId ?? '',
+              serialNumber: first.serialNumber ?? '',
             }))
           }
         })
@@ -821,13 +923,25 @@ export function CycleCountWizardDialog({
   ])
 
   const handleCountContinue = React.useCallback(async () => {
+    if (profilePending) return
     const parsed = countSchema.safeParse({
       ...form,
       lotId: form.lotId.trim() || undefined,
+      serialNumber: form.serialNumber.trim() || undefined,
       countNotes: form.countNotes.trim() || undefined,
     })
     if (!parsed.success) {
       applyValidationErrors(parsed.error.issues)
+      return
+    }
+
+    if (trackSerial && !parsed.data.serialNumber) {
+      setFieldErrors({
+        serialNumber: t(
+          'wms.backend.inventory.cycleCount.errors.serialRequired',
+          'Serial number is required for this variant.',
+        ),
+      })
       return
     }
 
@@ -838,6 +952,7 @@ export function CycleCountWizardDialog({
         locationId: parsed.data.locationId,
         catalogVariantId: parsed.data.catalogVariantId,
         lotId: parsed.data.lotId ?? null,
+        serialNumber: parsed.data.serialNumber || null,
       })
       setSystemOnHand(onHand)
       setStep(3)
@@ -861,7 +976,7 @@ export function CycleCountWizardDialog({
     } finally {
       setLoadingBalance(false)
     }
-  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, seedLotSuggestionsFromCandidates, t])
+  }, [applyValidationErrors, countSchema, form, loadReviewedOnHand, profilePending, seedLotSuggestionsFromCandidates, t, trackSerial])
 
   const handlePost = React.useCallback(async () => {
     const parsed = commitSchema.safeParse({ reason: form.reason })
@@ -873,6 +988,17 @@ export function CycleCountWizardDialog({
     if (!form.warehouseId || !form.locationId || !form.catalogVariantId) {
       flash(
         t('wms.backend.inventory.cycleCount.errors.scope', 'Complete setup and select a count location.'),
+        'error',
+      )
+      return
+    }
+
+    if (trackSerial && !form.serialNumber.trim()) {
+      flash(
+        t(
+          'wms.backend.inventory.cycleCount.errors.serialRequired',
+          'Serial number is required for this variant.',
+        ),
         'error',
       )
       return
@@ -926,11 +1052,16 @@ export function CycleCountWizardDialog({
         performedBy: form.assigneeId.trim() || access.userId,
       }
       if (form.lotId.trim()) payload.lotId = form.lotId.trim()
+      if (form.serialNumber.trim()) payload.serialNumber = form.serialNumber.trim()
       if (notes || Object.values(setupMetadata).some((value) => value !== null && value !== 0)) {
         payload.metadata = { notes: notes || undefined, setup: setupMetadata }
       }
 
-      await runMutation({
+      const postResult = await runMutation<{
+        ok?: boolean
+        adjustmentDelta?: string
+        movementId?: string | null
+      }>({
         operation: async () => {
           const call = await apiCall<{
             ok?: boolean
@@ -949,8 +1080,15 @@ export function CycleCountWizardDialog({
             if (call.response.status === 409 && errorBody?.error === 'stale_balance') {
               balanceIsCurrent = false
               const currentOnHand = decimalStringSchema.safeParse(errorBody.currentOnHand)
+              const postedScopeKey = buildBalanceScopeKey({
+                warehouseId: form.warehouseId,
+                locationId: form.locationId,
+                catalogVariantId: form.catalogVariantId,
+                lotId: form.lotId,
+                serialNumber: form.serialNumber,
+              })
               reportedBalanceRef.current = currentOnHand.success
-                ? { scopeKey: balanceScopeKey, quantity: currentOnHand.data }
+                ? { scopeKey: postedScopeKey, quantity: currentOnHand.data }
                 : null
             }
             if (errorBody?.error === 'insufficient_stock') {
@@ -960,6 +1098,16 @@ export function CycleCountWizardDialog({
                   'Counted quantity is below the {committed} units reserved or allocated here. Release the affected reservations before posting this count.',
                   { committed: errorBody.committedQuantity ?? '' },
                 ),
+              )
+            }
+            if (errorBody?.error === 'lot_required') {
+              throw new Error(
+                t('wms.backend.inventory.receive.errors.lotRequired', 'Lot number is required for this variant.'),
+              )
+            }
+            if (errorBody?.error === 'serial_required') {
+              throw new Error(
+                t('wms.backend.inventory.receive.errors.serialRequired', 'Serial number is required for this variant.'),
               )
             }
             await raiseCrudError(
@@ -973,8 +1121,13 @@ export function CycleCountWizardDialog({
         mutationPayload: payload,
         isCurrent: () => balanceIsCurrent,
       })
+      setReferenceId(buildInventoryMutationReferenceId())
 
-      const deltaLabel = formatSignedQuantity(variance)
+      const recordedDelta =
+        typeof postResult.adjustmentDelta === 'string' && postResult.adjustmentDelta.trim()
+          ? Number(postResult.adjustmentDelta)
+          : Number.NaN
+      const deltaLabel = formatSignedQuantity(Number.isFinite(recordedDelta) ? recordedDelta : variance)
       flash(
         t('wms.backend.inventory.cycleCount.flash.success', 'Cycle count posted ({delta})', {
           delta: deltaLabel,
@@ -1002,7 +1155,7 @@ export function CycleCountWizardDialog({
     access,
     applyValidationErrors,
     autoAdjust,
-    balanceScopeKey,
+    buildBalanceScopeKey,
     commitSchema,
     form,
     mutationContext,
@@ -1012,10 +1165,26 @@ export function CycleCountWizardDialog({
     runMutation,
     systemOnHand,
     t,
+    trackSerial,
     variance,
   ])
 
+  const isQueueActive = scopeQueueReady && scopeQueue.length > 0
+  const isQueueComplete = isQueueActive && scopeQueueIndex >= scopeQueue.length
+  const queueCurrent = scopeQueueIndex + 1
+  const queueTotal = scopeQueue.length
+
+  const primaryDisabled =
+    submitting ||
+    (step === 2 &&
+      (loadingBalance ||
+        profilePending ||
+        (needsBalanceLookup && settledBalanceKey !== balanceLookupKey) ||
+        scopeQueueLoading ||
+        isQueueComplete))
+
   const handlePrimaryAction = React.useCallback(() => {
+    if (primaryDisabled) return
     if (step === 1) {
       handleSetupContinue()
       return
@@ -1025,7 +1194,7 @@ export function CycleCountWizardDialog({
       return
     }
     void handlePost()
-  }, [handleCountContinue, handlePost, handleSetupContinue, step])
+  }, [handleCountContinue, handlePost, handleSetupContinue, primaryDisabled, step])
 
   const handleDialogKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1036,11 +1205,11 @@ export function CycleCountWizardDialog({
       }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
-        if (submitting || loadingBalance) return
+        if (primaryDisabled) return
         handlePrimaryAction()
       }
     },
-    [closeDialog, handlePrimaryAction, loadingBalance, submitting],
+    [closeDialog, handlePrimaryAction, primaryDisabled],
   )
 
   const adjustCounted = React.useCallback((delta: -1 | 1) => {
@@ -1059,11 +1228,6 @@ export function CycleCountWizardDialog({
     }))
     setFieldErrors({})
   }, [])
-
-  const isQueueActive = scopeQueueReady && scopeQueue.length > 0
-  const isQueueComplete = isQueueActive && scopeQueueIndex >= scopeQueue.length
-  const queueCurrent = scopeQueueIndex + 1
-  const queueTotal = scopeQueue.length
 
   const stepSubtitle = React.useMemo(() => {
     if (step === 1) {
@@ -1111,10 +1275,6 @@ export function CycleCountWizardDialog({
   const locationLabel = form.locationId ? resolveOptionLabel(form.locationId) : '—'
   const variantLabel = form.catalogVariantId ? resolveOptionLabel(form.catalogVariantId) : '—'
   const lotLabel = form.lotId ? resolveOptionLabel(form.lotId) : '—'
-
-  const primaryDisabled =
-    submitting ||
-    (step === 2 && (loadingBalance || scopeQueueLoading || isQueueComplete))
 
   const loadRangeFilteredLocationOptions = React.useCallback(
     async (query?: string) => {
@@ -1624,7 +1784,9 @@ export function CycleCountWizardDialog({
                           patchForm({
                             catalogVariantId: next.trim(),
                             lotId: '',
+                            serialNumber: '',
                           })
+                          setLookupSerialNumber('')
                           setLotSuggestions([])
                         }}
                         loadSuggestions={async (query) => {
@@ -1655,7 +1817,8 @@ export function CycleCountWizardDialog({
                         <ComboboxInput
                           value={form.locationId}
                           onChange={(next) => {
-                            patchForm({ locationId: next.trim(), lotId: '' })
+                            patchForm({ locationId: next.trim(), lotId: '', serialNumber: '' })
+                            setLookupSerialNumber('')
                             setLotSuggestions([])
                           }}
                           loadSuggestions={loadRangeFilteredLocationOptions}
@@ -1693,6 +1856,27 @@ export function CycleCountWizardDialog({
                         />
                       </FormField>
                     </div>
+
+                    {trackSerial || form.serialNumber ? (
+                      <FormField
+                        label={t('wms.backend.inventory.cycleCount.form.serial', 'Serial number')}
+                        required={trackSerial}
+                        error={fieldErrors.serialNumber}
+                      >
+                        <Input
+                          value={form.serialNumber}
+                          onChange={(event) => patchForm({ serialNumber: event.target.value })}
+                          placeholder={t(
+                            trackSerial
+                              ? 'wms.backend.inventory.cycleCount.form.serialRequiredPlaceholder'
+                              : 'wms.backend.inventory.cycleCount.form.serialPlaceholder',
+                            trackSerial ? 'Enter serial number' : 'Optional — for serial-tracked variants',
+                          )}
+                          maxLength={120}
+                          disabled={submitting || !form.catalogVariantId || !form.locationId}
+                        />
+                      </FormField>
+                    ) : null}
 
                     <FormField
                       label={t('wms.backend.inventory.cycleCount.form.counted', 'Counted')}
@@ -1853,6 +2037,7 @@ export function CycleCountWizardDialog({
                       <p className="text-xs text-muted-foreground">
                         {locationLabel} · {variantLabel}
                         {form.lotId ? ` · ${lotLabel}` : ''}
+                        {form.serialNumber.trim() ? ` · ${form.serialNumber.trim()}` : ''}
                       </p>
                       <div className="rounded-md border bg-background px-3 py-2.5 text-sm text-foreground">
                         {t(
