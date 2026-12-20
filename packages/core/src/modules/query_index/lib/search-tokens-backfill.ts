@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, type Transaction, sql } from 'kysely'
 import type { EventBus } from '@open-mercato/events'
+import { currentDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { createKmsService, describeKmsMode, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -2982,6 +2983,7 @@ export async function rekeySearchTokens(
 export type PurgeSearchTokensOptions = {
   entityTypes: readonly string[]
   tenantId?: string | null
+  allTenants?: boolean
   organizationId?: string | null
   includeIndex?: boolean
   batchSize?: number
@@ -3143,13 +3145,25 @@ export async function purgeSearchTokens(
   em: EntityManager,
   options: PurgeSearchTokensOptions,
 ): Promise<PurgeSearchTokensResult> {
+  const allTenants = options.allTenants === true
+  if (allTenants && options.tenantId !== undefined) {
+    throw new Error('purgeSearchTokens cannot combine allTenants with tenantId')
+  }
+  if (!allTenants && options.tenantId === undefined) {
+    throw new Error('purgeSearchTokens requires an explicit tenantId (UUID or null) or allTenants: true')
+  }
+  if (isDatabaseRuntimeEnabled() && (allTenants || options.tenantId === null)) {
+    if (currentDatabaseExecutionContext()?.kind !== 'maintenance') {
+      throw new Error('[internal] Global search-tokens purge requires a classified maintenance context')
+    }
+  }
   const db = em.getKysely<PurgeSearchTokensDatabase>()
   const storageMode = await detectSearchTokenStorageMode(db)
   const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_PURGE_BATCH, 1, 2_147_483_647)
   const includeIndex = options.includeIndex === true
   const dryRun = options.dryRun === true
   const scope = {
-    tenantId: options.tenantId,
+    tenantId: allTenants ? undefined : options.tenantId,
     organizationId: options.organizationId,
   }
   const uniqueEntityTypes = Array.from(

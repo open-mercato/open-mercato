@@ -1,6 +1,7 @@
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { currentDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
@@ -1810,7 +1811,7 @@ const searchTokensPurge: ModuleCli = {
     if (!entity && !excluded) {
       console.error(
         'Usage: mercato query_index search-tokens:purge (--entity <module:entity> | --excluded) ' +
-        '[--tenant <uuid|null>] [--org <uuid|null>] [--include-index] [--batch <n>] [--dry-run]',
+        '(--tenant <uuid|null> | --all-tenants) [--org <uuid|null>] [--include-index] [--batch <n>] [--dry-run]',
       )
       process.exitCode = 1
       return
@@ -1819,6 +1820,19 @@ const searchTokensPurge: ModuleCli = {
     const hasTenantOption = Object.prototype.hasOwnProperty.call(args, 'tenant')
       || Object.prototype.hasOwnProperty.call(args, 'tenantId')
     const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    const allTenants = flagEnabled(args, 'all-tenants', 'allTenants', 'global')
+    if (allTenants && (hasTenantOption || tenantArg !== undefined)) {
+      console.error('Cannot combine --all-tenants/--global with --tenant. Pass either --tenant <uuid|null> or --all-tenants.')
+      process.exitCode = 1
+      return
+    }
+    if (!allTenants && !hasTenantOption && tenantArg === undefined) {
+      console.error(
+        'Missing required --tenant <uuid|null> (or pass --all-tenants for a deliberate maintenance-only global purge).',
+      )
+      process.exitCode = 1
+      return
+    }
     if (hasTenantOption && !tenantArg) {
       console.error('Invalid --tenant: expected a valid UUID or "null".')
       process.exitCode = 1
@@ -1829,7 +1843,14 @@ const searchTokensPurge: ModuleCli = {
       process.exitCode = 1
       return
     }
-    const tenantId = tenantArg === undefined ? undefined : (tenantArg === 'null' ? null : tenantArg)
+    const tenantId = allTenants ? undefined : (tenantArg === 'null' ? null : tenantArg!)
+    if (isDatabaseRuntimeEnabled() && (allTenants || tenantId === null)) {
+      if (currentDatabaseExecutionContext()?.kind !== 'maintenance') {
+        console.error('Refusing unscoped/global search-tokens:purge outside a classified maintenance database context.')
+        process.exitCode = 1
+        return
+      }
+    }
 
     const hasOrgOption = Object.prototype.hasOwnProperty.call(args, 'org')
       || Object.prototype.hasOwnProperty.call(args, 'organizationId')
@@ -1871,6 +1892,7 @@ const searchTokensPurge: ModuleCli = {
       const result = await purgeSearchTokens(em, {
         entityTypes: targetEntityTypes,
         tenantId,
+        ...(allTenants ? { allTenants: true } : {}),
         organizationId,
         includeIndex,
         batchSize,

@@ -11,6 +11,7 @@ import {
   type QueryResult,
 } from 'kysely'
 import * as containerModule from '@open-mercato/shared/lib/di/container'
+import * as dbRuntimeModule from '@open-mercato/shared/lib/db/runtime'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import { getReservedSystemEntityTypes } from '@open-mercato/shared/lib/entities/system-entities'
@@ -24,6 +25,7 @@ import {
   SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE,
 } from '../lib/search-tokens-backfill'
 import cliCommands from '../cli'
+import coverageRefreshHandler from '../subscribers/coverage_refresh'
 
 const mockUpsertIndexRow = jest.fn()
 const mockReindexSearchTokensForRecord = jest.fn()
@@ -482,6 +484,7 @@ describe('purgeSearchTokens helper & search-tokens:purge CLI', () => {
 
     const result = await purgeSearchTokens(em, {
       entityTypes: ['messages:message'],
+      allTenants: true,
       includeIndex: true,
       dryRun: true,
     })
@@ -580,11 +583,11 @@ describe('purgeSearchTokens helper & search-tokens:purge CLI', () => {
 
     const purgeCmd = cliCommands.find((cmd) => cmd.command === 'search-tokens:purge')!
 
-    // Valid --entity --dry-run
-    await purgeCmd.run(['--entity', 'messages:message', '--dry-run'])
+    // Valid --entity --tenant --dry-run
+    await purgeCmd.run(['--entity', 'messages:message', '--tenant', TENANT_ID, '--dry-run'])
     expect(purgeSpy).toHaveBeenCalledWith(fakeEm, {
       entityTypes: ['messages:message'],
-      tenantId: undefined,
+      tenantId: TENANT_ID,
       organizationId: undefined,
       includeIndex: false,
       batchSize: SEARCH_TOKENS_DEFAULT_PURGE_BATCH,
@@ -593,15 +596,51 @@ describe('purgeSearchTokens helper & search-tokens:purge CLI', () => {
     expect(logSpy).toHaveBeenCalledWith(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE)
     expect(process.exitCode).toBeUndefined()
 
+    // Valid deliberate global purge via --all-tenants
+    purgeSpy.mockClear()
+    await purgeCmd.run(['--entity', 'messages:message', '--all-tenants', '--dry-run'])
+    expect(purgeSpy).toHaveBeenCalledWith(fakeEm, {
+      entityTypes: ['messages:message'],
+      tenantId: undefined,
+      allTenants: true,
+      organizationId: undefined,
+      includeIndex: false,
+      batchSize: SEARCH_TOKENS_DEFAULT_PURGE_BATCH,
+      dryRun: true,
+    })
+    expect(process.exitCode).toBeUndefined()
+
+    // Regression: omitting --tenant without --all-tenants must never trigger an unscoped purge
+    purgeSpy.mockClear()
+    process.exitCode = undefined
+    await purgeCmd.run(['--entity', 'messages:message'])
+    expect(purgeSpy).not.toHaveBeenCalled()
+    expect(process.exitCode).toBe(1)
+
+    // Regression: omitting --tenant with --excluded must also fail closed
+    purgeSpy.mockClear()
+    process.exitCode = undefined
+    await purgeCmd.run(['--excluded'])
+    expect(purgeSpy).not.toHaveBeenCalled()
+    expect(process.exitCode).toBe(1)
+
+    // Invalid: combining --all-tenants with --tenant
+    purgeSpy.mockClear()
+    process.exitCode = undefined
+    await purgeCmd.run(['--entity', 'messages:message', '--all-tenants', '--tenant', TENANT_ID])
+    expect(purgeSpy).not.toHaveBeenCalled()
+    expect(process.exitCode).toBe(1)
+
     // Invalid: neither --entity nor --excluded
     purgeSpy.mockClear()
+    process.exitCode = undefined
     await purgeCmd.run([])
     expect(purgeSpy).not.toHaveBeenCalled()
     expect(process.exitCode).toBe(1)
 
     // Invalid: both --entity and --excluded
     process.exitCode = undefined
-    await purgeCmd.run(['--entity', 'messages:message', '--excluded'])
+    await purgeCmd.run(['--entity', 'messages:message', '--excluded', '--tenant', TENANT_ID])
     expect(purgeSpy).not.toHaveBeenCalled()
     expect(process.exitCode).toBe(1)
 
@@ -613,10 +652,89 @@ describe('purgeSearchTokens helper & search-tokens:purge CLI', () => {
 
     // Invalid: non-positive --batch
     process.exitCode = undefined
-    await purgeCmd.run(['--entity', 'messages:message', '--batch', '0'])
+    await purgeCmd.run(['--entity', 'messages:message', '--tenant', TENANT_ID, '--batch', '0'])
+    expect(purgeSpy).not.toHaveBeenCalled()
+    expect(process.exitCode).toBe(1)
+
+    // Maintenance-only guard: refuse --all-tenants outside maintenance context when database runtime is enabled
+    purgeSpy.mockClear()
+    process.exitCode = undefined
+    jest.spyOn(dbRuntimeModule, 'isDatabaseRuntimeEnabled').mockReturnValue(true)
+    jest.spyOn(dbRuntimeModule, 'currentDatabaseExecutionContext').mockReturnValue({
+      kind: 'tenant',
+      tenantId: TENANT_ID,
+      source: 'cli',
+      operation: 'query_index:search-tokens:purge',
+    })
+    await purgeCmd.run(['--entity', 'messages:message', '--all-tenants'])
     expect(purgeSpy).not.toHaveBeenCalled()
     expect(process.exitCode).toBe(1)
 
     expect(errorSpy).toHaveBeenCalled()
+  })
+
+  it('rejects direct purgeSearchTokens calls without explicit tenantId or allTenants, and enforces maintenance context for global purges', async () => {
+    setSearchTokenStorageModeForTests('compact_v2')
+    const { em, statements } = createFakePurgeDb({
+      dictionary: { 'messages:message': 7 },
+    })
+
+    await expect(
+      purgeSearchTokens(em, {
+        entityTypes: ['messages:message'],
+      }),
+    ).rejects.toThrow(/requires an explicit tenantId/i)
+    expect(statements).toHaveLength(0)
+
+    await expect(
+      purgeSearchTokens(em, {
+        entityTypes: ['messages:message'],
+        tenantId: TENANT_ID,
+        allTenants: true,
+      }),
+    ).rejects.toThrow(/cannot combine allTenants with tenantId/i)
+
+    jest.spyOn(dbRuntimeModule, 'isDatabaseRuntimeEnabled').mockReturnValue(true)
+    jest.spyOn(dbRuntimeModule, 'currentDatabaseExecutionContext').mockReturnValue({
+      kind: 'tenant',
+      tenantId: TENANT_ID,
+      source: 'cli',
+      operation: 'query_index:search-tokens:purge',
+    })
+    await expect(
+      purgeSearchTokens(em, {
+        entityTypes: ['messages:message'],
+        allTenants: true,
+      }),
+    ).rejects.toThrow(/classified maintenance context/i)
+    expect(statements).toHaveLength(0)
+  })
+})
+
+describe('query_index coverage_refresh subscriber exclusion & reserved-entity guards', () => {
+  const originalBlocklist = process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+
+  afterEach(() => {
+    if (originalBlocklist === undefined) delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = originalBlocklist
+    jest.restoreAllMocks()
+  })
+
+  it('skips coverage refresh for blocklisted and reserved system entities without resolving em', async () => {
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = 'customers:customer_comment'
+    const resolve = jest.fn(() => {
+      throw new Error('em must not be resolved for excluded or reserved entities')
+    })
+
+    await coverageRefreshHandler(
+      { entityType: 'customers:customer_comment', tenantId: '11111111-1111-4111-8111-111111111111', organizationId: null, delayMs: 0 },
+      { resolve },
+    )
+    await coverageRefreshHandler(
+      { entityType: 'query_index:entity_index_row', tenantId: null, organizationId: null, delayMs: 0 },
+      { resolve },
+    )
+
+    expect(resolve).not.toHaveBeenCalled()
   })
 })
