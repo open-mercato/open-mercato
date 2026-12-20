@@ -4,7 +4,9 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import type { OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
 import { Currency } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
@@ -148,9 +150,42 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
+  const organizationScopeService = container.resolve('organizationScopeService') as OrganizationScopeService
   let organizationId: string | null
   try {
-    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req, allowAllOrganizations: true })
+    if (organizationScopeService.resolveAuthorizedOrganizationIdForRequest) {
+      organizationId = await organizationScopeService.resolveAuthorizedOrganizationIdForRequest({
+        auth,
+        request: req,
+        allowAllOrganizations: true,
+      })
+    } else if (isSuperAdminAuth(auth)) {
+      organizationId = auth.orgId ?? null
+    } else {
+      const scope = await organizationScopeService.resolveForRequest({ auth, request: req })
+      if (isExplicitlyEmptyOrganizationScope(scope)) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+      if (scope.selectionRejected) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          {
+            error: translate(
+              'directory.errors.organizationSelectionInvalid',
+              'Your selected organization is no longer available. Please re-select an organization and try again.',
+            ),
+            code: 'organization_selection_invalid',
+          },
+          { status: 422 },
+        )
+      }
+      const allowedIds = scope.allowedIds ?? null
+      const authOrgId = auth.orgId ?? null
+      organizationId = scope.selectedId
+        ?? (authOrgId && (!Array.isArray(allowedIds) || allowedIds.includes(authOrgId)) ? authOrgId : null)
+        ?? (Array.isArray(allowedIds) && allowedIds.length ? allowedIds[0] : null)
+    }
   } catch (error) {
     if (!isCrudHttpError(error)) throw error
     return NextResponse.json(error.body, { status: error.status, ...(error.headers ? { headers: error.headers } : {}) })

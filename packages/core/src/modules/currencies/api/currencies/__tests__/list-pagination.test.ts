@@ -1,15 +1,24 @@
 /** @jest-environment node */
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const orgId = '22222222-2222-4222-8222-222222222222'
+const otherOrgId = '33333333-3333-4333-8333-333333333333'
 
 const em = {
   findAndCount: jest.fn(),
 } as { findAndCount: jest.Mock }
 
+const organizationScopeService = {
+  resolveForRequest: jest.fn(),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => orgId as string | null),
+}
+
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
+    if (name === 'organizationScopeService') return organizationScopeService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -47,6 +56,7 @@ const makeRow = (i: number) => ({
 describe('GET /api/currencies/currencies pagination', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    organizationScopeService.resolveAuthorizedOrganizationIdForRequest.mockResolvedValue(orgId)
   })
 
   it('pushes limit and offset to findAndCount instead of slicing in memory', async () => {
@@ -95,5 +105,46 @@ describe('GET /api/currencies/currencies pagination', () => {
     )
     const body = (await res.json()) as { items: { id: string }[] }
     expect(body.items.map((it) => it.id)).toEqual(rows.map((r) => r.id))
+  })
+
+  it('uses the authorized organization returned by organizationScopeService', async () => {
+    organizationScopeService.resolveAuthorizedOrganizationIdForRequest.mockResolvedValue(otherOrgId)
+    em.findAndCount.mockResolvedValue([[], 0])
+    const res = await GET(
+      new Request('http://localhost/api/currencies/currencies?page=1&pageSize=50'),
+    )
+    expect(res.status).toBe(200)
+    expect(organizationScopeService.resolveAuthorizedOrganizationIdForRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({ tenantId, orgId }),
+        request: expect.any(Request),
+        allowAllOrganizations: true,
+      }),
+    )
+    expect(em.findAndCount).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId, organizationId: otherOrgId, deletedAt: null }),
+      expect.anything(),
+    )
+  })
+
+  it('surfaces CrudHttpError status, body, and headers from organizationScopeService', async () => {
+    organizationScopeService.resolveAuthorizedOrganizationIdForRequest.mockRejectedValue(
+      new CrudHttpError(
+        422,
+        { error: 'Invalid organization selection', code: 'organization_selection_invalid' },
+        { headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' } },
+      ),
+    )
+    const res = await GET(
+      new Request('http://localhost/api/currencies/currencies?page=1&pageSize=50'),
+    )
+    expect(res.status).toBe(422)
+    expect(res.headers.get('set-cookie')).toContain('om_selected_org=')
+    await expect(res.json()).resolves.toEqual({
+      error: 'Invalid organization selection',
+      code: 'organization_selection_invalid',
+    })
+    expect(em.findAndCount).not.toHaveBeenCalled()
   })
 })
