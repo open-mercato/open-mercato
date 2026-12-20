@@ -6,7 +6,7 @@ import type { ReferenceUnitCode } from "@open-mercato/shared/lib/units/unitCodes
 import {
   CATALOG_CONFIGURABLE_PRODUCT_TYPES,
   CATALOG_SKU_MAX_LENGTH,
-  CATALOG_SKU_PATTERN,
+  isCatalogSkuFormatValid,
   type CatalogProductOptionSchema,
   type CatalogProductType,
 } from "../../data/types";
@@ -221,8 +221,8 @@ export const productFormSchema = z
       .optional(),
     sku: z
       .string()
+      .refine(isCatalogSkuFormatValid, "catalog.products.validation.skuFormat")
       .trim()
-      .regex(CATALOG_SKU_PATTERN, "catalog.products.validation.skuFormat")
       .max(CATALOG_SKU_MAX_LENGTH)
       .optional(),
     productType: z.string().optional(),

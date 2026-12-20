@@ -9,7 +9,7 @@ import {
   CATALOG_SERVICE_WORK_ALLOCATION_MODES,
   CATALOG_SERVICE_WORK_TARGET_TYPES,
   CATALOG_SKU_MAX_LENGTH,
-  CATALOG_SKU_PATTERN,
+  isCatalogSkuFormatValid,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
 import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
@@ -61,17 +61,17 @@ const handleSchema = z
   .regex(/^[a-z0-9\-_]+$/, 'handle must contain lowercase letters, digits, hyphen, or underscore')
   .max(150)
 
-const SKU_FORMAT_FALLBACK = 'SKU must not contain control characters, tabs, or line breaks.'
+const SKU_FORMAT_FALLBACK = 'SKU must not contain control characters, invisible formatting characters, or line breaks.'
 
 const skuSchema = z
   .string()
-  .trim()
-  .min(1)
-  .max(CATALOG_SKU_MAX_LENGTH)
-  .refine((value) => CATALOG_SKU_PATTERN.test(value), {
+  .refine(isCatalogSkuFormatValid, {
     message: SKU_FORMAT_FALLBACK,
     params: { i18nKey: 'catalog.products.validation.skuFormat', i18nFallback: SKU_FORMAT_FALLBACK },
   })
+  .trim()
+  .min(1)
+  .max(CATALOG_SKU_MAX_LENGTH)
 
 const variantOptionValuesSchema = z
   .record(

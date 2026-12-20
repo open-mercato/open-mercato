@@ -16,7 +16,18 @@ const externalSkus = ['AB-150/5', '1A2B3C#ABB', 'KIT-2+BASE', 'AB 150 5', 'ÄÖ-
 const legacySkus = ['AB-150-5', 'sku_1.2', 'ABC']
 const controlCharacterSkus = ['AB\n150', 'AB\t150', 'AB\r150', 'AB\u0000150', 'AB\u007f150']
 
-describe('catalog SKU validation (issue #11343)', () => {
+const invalidSkus = [
+  ...controlCharacterSkus,
+  'AB\u200B150',
+  'AB\u202E150',
+  'AB\u2028150',
+  'AB\u2029150',
+  '\uFEFFAB-150',
+  '\u2028AB-150',
+  'AB-150\u2029',
+]
+
+describe('catalog SKU validation', () => {
   it.each([...externalSkus, ...legacySkus])('accepts %p on product create and update', (sku) => {
     expect(productCreateSchema.safeParse({ ...scope, title: 'Product', sku }).success).toBe(true)
     expect(productUpdateSchema.safeParse({ ...scope, id: productId, sku }).success).toBe(true)
@@ -27,14 +38,17 @@ describe('catalog SKU validation (issue #11343)', () => {
     expect(variantUpdateSchema.safeParse({ ...scope, id: variantId, sku }).success).toBe(true)
   })
 
-  it.each(controlCharacterSkus)('rejects control characters in %p with a translated message', (sku) => {
-    const product = productCreateSchema.safeParse({ ...scope, title: 'Product', sku })
-    const variant = variantCreateSchema.safeParse({ ...scope, productId, name: 'Variant', sku })
-    expect(product.success).toBe(false)
-    expect(variant.success).toBe(false)
+  it.each(invalidSkus)('rejects invalid SKU %p with a translated message', (sku) => {
+    const results = [
+      productCreateSchema.safeParse({ ...scope, title: 'Product', sku }),
+      productUpdateSchema.safeParse({ ...scope, id: productId, sku }),
+      variantCreateSchema.safeParse({ ...scope, productId, name: 'Variant', sku }),
+      variantUpdateSchema.safeParse({ ...scope, id: variantId, sku }),
+    ]
     const translateEnglish = createFallbackTranslator(english)
     const translatePolish = createFallbackTranslator(polish)
-    for (const result of [product, variant]) {
+    for (const result of results) {
+      expect(result.success).toBe(false)
       if (result.success) continue
       const issue = result.error.issues[0]
       expect(issue?.path).toEqual(['sku'])
@@ -42,7 +56,7 @@ describe('catalog SKU validation (issue #11343)', () => {
       const translation = issue ? getZodIssueTranslation(issue) : null
       expect(translation?.key).toBe('catalog.products.validation.skuFormat')
       expect(translation && translateEnglish(translation.key, translation.fallback)).toBe(
-        'SKU must not contain control characters, tabs, or line breaks.',
+        english['catalog.products.validation.skuFormat'],
       )
       expect(translation && translatePolish(translation.key, translation.fallback)).toBe(
         polish['catalog.products.validation.skuFormat'],
@@ -58,11 +72,18 @@ describe('catalog SKU validation (issue #11343)', () => {
     expect(variantCreateSchema.safeParse({ ...scope, productId, sku: '   ' }).success).toBe(false)
   })
 
-  it('applies the same rule in the backend product form', () => {
-    for (const sku of [...externalSkus, ...legacySkus, '']) {
-      expect(productFormSchema.safeParse({ title: 'Product', sku }).success).toBe(true)
-    }
-    const invalid = productFormSchema.safeParse({ title: 'Product', sku: 'AB\t150' })
+  it('allows updates that omit the SKU', () => {
+    expect(productUpdateSchema.safeParse({ ...scope, id: productId, title: 'Updated product' }).success).toBe(true)
+    expect(variantUpdateSchema.safeParse({ ...scope, id: variantId, name: 'Updated variant' }).success).toBe(true)
+  })
+
+  it.each([...externalSkus, ...legacySkus, '', '  AB-150/5\n'])('accepts %p in the backend product form', (sku) => {
+    const result = productFormSchema.safeParse({ title: 'Product', sku })
+    expect(result.success && result.data.sku).toBe(sku.trim())
+  })
+
+  it.each(invalidSkus)('rejects invalid SKU %p in the backend product form', (sku) => {
+    const invalid = productFormSchema.safeParse({ title: 'Product', sku })
     expect(invalid.success).toBe(false)
     if (!invalid.success) {
       expect(invalid.error.issues.find((issue) => issue.path[0] === 'sku')?.message).toBe(

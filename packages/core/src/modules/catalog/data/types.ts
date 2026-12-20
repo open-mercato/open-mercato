@@ -57,7 +57,13 @@ export type CatalogGtinType = (typeof CATALOG_GTIN_TYPES)[number]
 
 export const CATALOG_SKU_MAX_LENGTH = 191
 
-export const CATALOG_SKU_PATTERN = /^[^\p{Cc}]*$/u
+export const CATALOG_SKU_PATTERN = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u
+
+const SKU_TRIMMED_INVISIBLE_CHARACTERS = /[\uFEFF\p{Zl}\p{Zp}]/u
+
+export function isCatalogSkuFormatValid(value: string): boolean {
+  return !SKU_TRIMMED_INVISIBLE_CHARACTERS.test(value) && CATALOG_SKU_PATTERN.test(value.trim())
+}
 
 export type CatalogProductOptionChoice = {
   code: string
