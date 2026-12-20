@@ -50,7 +50,7 @@ test('TC-SALES-13082: a foreign carrier requires explicit scoped charges before 
       baseRateNet: '10', baseRateGross: '12.30', isActive: true,
     })
     const otherMethodName = marker + ' non-provider'
-    await create('/api/sales/shipping-methods', { name: otherMethodName, code: marker + '-manual', providerKey: null, currencyCode: 'USD', baseRateNet: '10', baseRateGross: '12.30', isActive: true })
+    await create('/api/sales/shipping-methods', { name: otherMethodName, code: marker + '-manual', currencyCode: 'USD', baseRateNet: '10', baseRateGross: '12.30', isActive: true })
     const taxName = marker + ' VAT'
     await create('/api/sales/tax-rates', { name: taxName, code: marker, rate: 23, isActive: true })
     const nativeQuote = { id: methodId, providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '10', baseRateGross: '12.30' }
