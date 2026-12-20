@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import type { TextItem } from 'pdfjs-dist/types/src/display/api'
+import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api'
 import { openPdfDocument } from '../../pdfJsLoader'
 import type {
   DocumentBlock,
@@ -22,6 +22,9 @@ const DEFAULT_MAX_STRUCTURE_PAGES = 1000
 const DEFAULT_OCR_MIN_CHARS_PER_PAGE = 40
 const MAX_OUTLINE_ENTRIES = 10_000
 const MAX_OUTLINE_DEPTH = 16
+const MAX_LAYOUT_TEXT_CHARS = 4_000_000
+const MAX_LAYOUT_TEXT_RUNS = 200_000
+const MAX_LAYOUT_TEXT_RUNS_PER_PAGE = 8_000
 const PDF_MIME_TYPES = new Set(['application/pdf', 'application/x-pdf'])
 
 const ROW_TOLERANCE_RATIO = 0.4
@@ -77,7 +80,13 @@ export type PdfLayoutEngineOptions = {
   maxBytes?: () => number
   maxPages?: () => number
   ocrMinCharsPerPage?: () => number
+  maxTextChars?: number
+  maxTextRuns?: number
 }
+
+type PdfLayoutTextBudget = { chars: number; runs: number }
+
+class PdfLayoutTextBudgetExceededError extends Error {}
 
 type LayoutFragment = {
   text: string
@@ -456,12 +465,60 @@ function readFontWeights(page: PDFPageProxy, fontNames: ReadonlySet<string>): Ma
   return weights
 }
 
-async function readPdfJsPage(pdfDocument: PDFDocumentProxy, pageNumber: number): Promise<PdfLayoutPage> {
+async function readPdfTextItems(
+  page: PDFPageProxy,
+  budget: PdfLayoutTextBudget,
+  signal?: AbortSignal,
+): Promise<TextItem[]> {
+  const stream = page.streamTextContent() as ReadableStream<TextContent>
+  const reader = stream.getReader()
+  const items: TextItem[] = []
+  let finished = false
+  let cancellation: Promise<void> | undefined
+  const cancel = () => {
+    cancellation ??= reader.cancel().catch(() => undefined)
+  }
+  signal?.addEventListener('abort', cancel, { once: true })
+  try {
+    while (true) {
+      throwIfDocumentStructureAborted(signal)
+      const { done, value } = await reader.read()
+      throwIfDocumentStructureAborted(signal)
+      if (done) {
+        finished = true
+        return items
+      }
+      for (const item of value.items) {
+        if (!isTextItem(item) || !item.str.trim()) continue
+        if (item.str.length > budget.chars || budget.runs === 0 || items.length === MAX_LAYOUT_TEXT_RUNS_PER_PAGE) {
+          throw new PdfLayoutTextBudgetExceededError()
+        }
+        budget.chars -= item.str.length
+        budget.runs -= 1
+        items.push(item)
+      }
+    }
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+    if (!finished) cancel()
+    await cancellation
+    reader.releaseLock()
+  }
+}
+
+async function readPdfJsPage(
+  pdfDocument: PDFDocumentProxy,
+  pageNumber: number,
+  budget: PdfLayoutTextBudget,
+  signal?: AbortSignal,
+): Promise<PdfLayoutPage> {
+  throwIfDocumentStructureAborted(signal)
+  if (budget.chars === 0 || budget.runs === 0) throw new PdfLayoutTextBudgetExceededError()
   const page = await pdfDocument.getPage(pageNumber)
   try {
+    throwIfDocumentStructureAborted(signal)
     const viewport = page.getViewport({ scale: 1 })
-    const textContent = await page.getTextContent()
-    const items = textContent.items.filter(isTextItem).filter((item) => item.str.trim().length > 0)
+    const items = await readPdfTextItems(page, budget, signal)
     let weights = new Map<string, boolean>()
     if (items.length > 0) {
       try {
@@ -539,7 +596,19 @@ async function readPdfJsOutline(pdfDocument: PDFDocumentProxy): Promise<Document
   return entries
 }
 
-export const loadPdfJsLayoutSource: PdfLayoutSourceLoader = async (data) => {
+async function openPdfJsLayoutSource(
+  data: Uint8Array,
+  { maxTextChars = MAX_LAYOUT_TEXT_CHARS, maxTextRuns = MAX_LAYOUT_TEXT_RUNS }: PdfLayoutEngineOptions = {},
+  signal?: AbortSignal,
+): Promise<PdfLayoutSource> {
+  const budget = {
+    chars: Number.isSafeInteger(maxTextChars) && maxTextChars > 0
+      ? Math.min(MAX_LAYOUT_TEXT_CHARS, maxTextChars)
+      : MAX_LAYOUT_TEXT_CHARS,
+    runs: Number.isSafeInteger(maxTextRuns) && maxTextRuns > 0
+      ? Math.min(MAX_LAYOUT_TEXT_RUNS, maxTextRuns)
+      : MAX_LAYOUT_TEXT_RUNS,
+  }
   const loadingTask = await openPdfDocument(data)
   let pdfDocument: PDFDocumentProxy
   try {
@@ -551,11 +620,13 @@ export const loadPdfJsLayoutSource: PdfLayoutSourceLoader = async (data) => {
   }
   return {
     numPages: pdfDocument.numPages,
-    readPage: (pageNumber) => readPdfJsPage(pdfDocument, pageNumber),
+    readPage: (pageNumber) => readPdfJsPage(pdfDocument, pageNumber, budget, signal),
     readOutline: () => readPdfJsOutline(pdfDocument),
     close: () => loadingTask.destroy(),
   }
 }
+
+export const loadPdfJsLayoutSource: PdfLayoutSourceLoader = (data) => openPdfJsLayoutSource(data)
 
 function resolvePageLimit(numPages: number, configuredMax: number, requestedMax?: number): number {
   const requested = requestedMax !== undefined && Number.isFinite(requestedMax) && requestedMax > 0
@@ -565,7 +636,6 @@ function resolvePageLimit(numPages: number, configuredMax: number, requestedMax?
 }
 
 export function createPdfLayoutEngine(options: PdfLayoutEngineOptions = {}): DocumentStructureEngine {
-  const loadSource = options.loadSource ?? loadPdfJsLayoutSource
   const resolveMaxBytes = options.maxBytes ?? resolveMaxDocumentStructureBytes
   const resolveMaxPages = options.maxPages ?? resolveMaxDocumentStructurePages
   const resolveOcrThreshold = options.ocrMinCharsPerPage ?? resolveOcrMinCharsPerPage
@@ -582,7 +652,9 @@ export function createPdfLayoutEngine(options: PdfLayoutEngineOptions = {}): Doc
       if (stats.size > maxBytes) throw new DocumentStructureFileTooLargeError(stats.size, maxBytes)
       const data = new Uint8Array(await fs.readFile(input.filePath))
       throwIfDocumentStructureAborted(input.signal)
-      const source = await loadSource(data)
+      const source = await (options.loadSource
+        ? options.loadSource(data)
+        : openPdfJsLayoutSource(data, options, input.signal))
       try {
         const pageLimit = resolvePageLimit(source.numPages, resolveMaxPages(), input.maxPages)
         const ocrThreshold = resolveOcrThreshold()
@@ -591,17 +663,27 @@ export function createPdfLayoutEngine(options: PdfLayoutEngineOptions = {}): Doc
         const unreadablePages: number[] = []
         for (let pageNumber = 1; pageNumber <= pageLimit; pageNumber += 1) {
           throwIfDocumentStructureAborted(input.signal)
-          const page = await source.readPage(pageNumber)
+          let page: PdfLayoutPage
+          try {
+            page = await source.readPage(pageNumber)
+          } catch (error) {
+            if (error instanceof PdfLayoutTextBudgetExceededError) break
+            throw error
+          }
+          throwIfDocumentStructureAborted(input.signal)
           const charCount = countPageChars(page.runs)
           pageCharCounts.push(charCount)
           if (charCount < ocrThreshold) unreadablePages.push(pageNumber)
           blocks.push(...layoutPdfPage(page))
         }
+        throwIfDocumentStructureAborted(input.signal)
+        const outline = await source.readOutline()
+        throwIfDocumentStructureAborted(input.signal)
         return {
           blocks,
           pageCount: source.numPages,
           pageCharCounts,
-          outline: await source.readOutline(),
+          outline,
           ocrPageCount: 0,
           unreadablePages,
         }

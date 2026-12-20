@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PDFDocument, PDFName, PDFString, StandardFonts, type PDFFont, type PDFPage, type PDFRef } from 'pdf-lib'
+import type { TextContent } from 'pdfjs-dist/types/src/display/api'
+import { openPdfDocument } from '../../../pdfJsLoader'
 import {
   DocumentStructurePdfEncryptedError,
   createPdfLayoutEngine,
@@ -17,6 +19,8 @@ import {
 import { DocumentStructureAbortedError, DocumentStructureFileTooLargeError } from '../../engines/text'
 import { structureDocument } from '../../structurer'
 import { documentEngineResultSchema, type DocumentEngineResult } from '../../types'
+
+jest.mock('../../../pdfJsLoader', () => ({ openPdfDocument: jest.fn() }))
 
 const CORE_PACKAGE_ROOT = path.resolve(__dirname, '../../../../../../../..')
 const ENGINE_MODULE_PATH = path.resolve(__dirname, '../../engines/pdfLayout.ts')
@@ -413,6 +417,136 @@ describe('pdf layout engine', () => {
     writeFileSync(filePath, '%PDF-1.7 placeholder')
     return filePath
   }
+
+  function mockPdfPage(...chunks: string[][]) {
+    const cancel = jest.fn()
+    const stream = new ReadableStream<TextContent>({
+      pull(controller) {
+        const words = chunks.shift()
+        if (!words) {
+          controller.close()
+          return
+        }
+        controller.enqueue({
+          items: words.map((str, index) => ({
+            str,
+            dir: 'ltr',
+            width: str.length * 5,
+            height: BODY_SIZE,
+            transform: [BODY_SIZE, 0, 0, BODY_SIZE, 72 + 40 * index, 100],
+            fontName: 'regular',
+            hasEOL: false,
+          })),
+          styles: {},
+          lang: null,
+        })
+      },
+      cancel,
+    }, { highWaterMark: 0 })
+    return {
+      stream,
+      cancel,
+      page: {
+        streamTextContent: jest.fn(() => stream),
+        getViewport: () => ({
+          width: PAGE_WIDTH,
+          height: PAGE_HEIGHT,
+          convertToViewportPoint: (x: number, y: number) => [x, PAGE_HEIGHT - y],
+        }),
+        getOperatorList: jest.fn(async () => undefined),
+        commonObjs: new Map(),
+        cleanup: jest.fn(),
+      },
+    }
+  }
+
+  function mockPdfDocument(...pages: ReturnType<typeof mockPdfPage>['page'][]) {
+    const getPage = jest.fn(async (pageNumber: number) => pages[pageNumber - 1])
+    const destroy = jest.fn(async () => undefined)
+    const task = { promise: Promise.resolve({ numPages: pages.length, getPage, getOutline: async () => null }), destroy }
+    jest.mocked(openPdfDocument).mockResolvedValueOnce(task as unknown as Awaited<ReturnType<typeof openPdfDocument>>)
+    return { getPage, destroy }
+  }
+
+  it.each([
+    { maxTextChars: 11 },
+    { maxTextRuns: 2 },
+  ])('stops at the document text budget (%p) and keeps complete pages', async (budget) => {
+    const first = mockPdfPage(['Hello'])
+    const second = mockPdfPage(['Good'], ['morning'], ['team'])
+    const third = mockPdfPage(['Welcome'])
+    const { getPage, destroy } = mockPdfDocument(first.page, second.page, third.page)
+    const engine = createPdfLayoutEngine({ ...budget, ocrMinCharsPerPage: () => 1 })
+
+    const result = await engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf' })
+
+    expect(result).toMatchObject({
+      pageCount: 3,
+      pageCharCounts: [5],
+      unreadablePages: [],
+      blocks: [{ text: 'Hello', page: 1, x: 72, y: PAGE_HEIGHT - 100, fontSize: BODY_SIZE }],
+    })
+    expect(getPage.mock.calls).toEqual([[1], [2]])
+    expect(first.cancel).not.toHaveBeenCalled()
+    expect(second.cancel).toHaveBeenCalledTimes(1)
+    expect(second.page.getOperatorList).not.toHaveBeenCalled()
+    expect(first.page.cleanup).toHaveBeenCalledTimes(1)
+    expect(second.page.cleanup).toHaveBeenCalledTimes(1)
+    expect(first.stream.locked).toBe(false)
+    expect(second.stream.locked).toBe(false)
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a complete page that exactly uses the remaining budget', async () => {
+    const first = mockPdfPage(['Hello', 'world'])
+    const second = mockPdfPage(['Welcome'])
+    const { getPage, destroy } = mockPdfDocument(first.page, second.page)
+    const engine = createPdfLayoutEngine({ maxTextChars: 10, maxTextRuns: 2, ocrMinCharsPerPage: () => 1 })
+
+    const result = await engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf' })
+
+    expect(result.pageCharCounts).toEqual([10])
+    expect(result.blocks.map((block) => block.text)).toEqual(['Hello world'])
+    expect(getPage.mock.calls).toEqual([[1]])
+    expect(first.cancel).not.toHaveBeenCalled()
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels a pending text read when extraction is aborted', async () => {
+    const { page } = mockPdfPage()
+    const { destroy } = mockPdfDocument(page)
+    const controller = new AbortController()
+    const cancel = jest.fn()
+    const stream = new ReadableStream<TextContent>({
+      pull() { controller.abort() },
+      cancel,
+    }, { highWaterMark: 0 })
+    page.streamTextContent.mockReturnValue(stream)
+    const engine = createPdfLayoutEngine()
+
+    await expect(
+      engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf', signal: controller.signal }),
+    ).rejects.toBeInstanceOf(DocumentStructureAbortedError)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(stream.locked).toBe(false)
+    expect(page.cleanup).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases the reader, page, and document when the text stream fails', async () => {
+    const { page } = mockPdfPage()
+    const { destroy } = mockPdfDocument(page)
+    const failure = new Error('[internal] text read failed')
+    const stream = new ReadableStream<TextContent>({
+      pull() { throw failure },
+    }, { highWaterMark: 0 })
+    page.streamTextContent.mockReturnValue(stream)
+
+    await expect(createPdfLayoutEngine().extract({ filePath: pdfFile(), mimeType: 'application/pdf' })).rejects.toBe(failure)
+    expect(stream.locked).toBe(false)
+    expect(page.cleanup).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
 
   it('supports PDF by mime type or extension only', () => {
     const engine = createPdfLayoutEngine({ loadSource: async () => fakeSource([]) })
