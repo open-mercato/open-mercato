@@ -45,9 +45,9 @@ Implement the opt-in commercial Enterprise APM module (`packages/enterprise/src/
 
 ### Phase 3: Superadmin Read-Only API & Single-Screen Settings UI
 
-- [ ] 3.1 Implement authorization, health evaluator, `GET /api/apm/overview` & `GET /api/apm/probe` with DI cache, `UNSEALED_GLOBAL_CACHE_KEY_PATTERNS`, and dispatcher no-store backstop
-- [ ] 3.2 Add `ComposedSeriesChart` in `@open-mercato/ui/backend/charts`, `eslint.ds.config.mjs` APM override, auth ACL i18n, APM 5-locale i18n, server-rooted page, formatters, and 4 lean client islands
-- [ ] 3.3 Add Phase 3 unit tests, Playwright integration specs (`meta.ts`, `TC-APM-001`, `TC-APM-002`), upgrade note, and run static DS/i18n/client-boundary verification
+- [x] 3.1 Implement authorization, health evaluator, `GET /api/apm/overview` & `GET /api/apm/probe` with DI cache, `UNSEALED_GLOBAL_CACHE_KEY_PATTERNS`, and dispatcher no-store backstop — 9be46edd107
+- [x] 3.2 Add `ComposedSeriesChart` in `@open-mercato/ui/backend/charts`, `eslint.ds.config.mjs` APM override, auth ACL i18n, APM 5-locale i18n, server-rooted page, formatters, and 4 lean client islands — 9be46edd107
+- [x] 3.3 Add Phase 3 unit tests, Playwright integration specs (`meta.ts`, `TC-APM-001`, `TC-APM-002`), upgrade note, and run static DS/i18n/client-boundary verification — 9be46edd107
 
 ### Phase 4: Release Gate Verification & Full Validation
 
