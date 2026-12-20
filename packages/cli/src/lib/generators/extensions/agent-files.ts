@@ -14,6 +14,7 @@ export type AgentFilesResolver = {
   getRootDir(): string
   getAppDir(): string
   getOutputDir(): string
+  isInstalledCoreWorkspace?(): boolean
 }
 
 /**
@@ -1064,17 +1065,21 @@ function resolveAgentFilesTargets(
   resolver: AgentFilesResolver | undefined,
   fallbackRepoRoot: string | null,
 ): AgentFilesTargets | null {
-  if (resolver && !resolver.isMonorepo()) {
+  if (resolver) {
     const appDir = resolver.getAppDir()
-    return {
-      layout: 'standalone',
-      manifestPath: path.join(resolver.getOutputDir(), 'file-agents.generated.ts'),
-      dockerAgentsDir: path.join(appDir, 'docker', 'opencode', 'agents'),
-      dockerSkillsDir: path.join(appDir, 'docker', 'opencode', 'skills'),
+    const usesSourceCheckoutLayout = resolver.isMonorepo() && !resolver.isInstalledCoreWorkspace?.()
+    if (!usesSourceCheckoutLayout) {
+      return {
+        layout: 'standalone',
+        manifestPath: path.join(resolver.getOutputDir(), 'file-agents.generated.ts'),
+        dockerAgentsDir: path.join(appDir, 'docker', 'opencode', 'agents'),
+        dockerSkillsDir: path.join(appDir, 'docker', 'opencode', 'skills'),
+      }
     }
   }
-  // Monorepo. Prefer the resolver's root, falling back to the walk-up probe so
-  // unit tests that construct the extension without a resolver keep working.
+  // Monorepo source checkout. Prefer the resolver's root, falling back to the
+  // walk-up probe so unit tests that construct the extension without a resolver
+  // keep working.
   const repoRoot = resolver?.getRootDir() ?? fallbackRepoRoot
   if (!repoRoot) return null
   return {

@@ -10,6 +10,22 @@ function createTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'entity-ids-test-'))
 }
 
+function snapshotTree(root: string): Record<string, string> {
+  if (!fs.existsSync(root)) return {}
+  const snapshot: Record<string, string> = {}
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const entryPath = path.join(root, entry.name)
+    if (entry.isDirectory()) {
+      for (const [relativePath, contents] of Object.entries(snapshotTree(entryPath))) {
+        snapshot[path.join(entry.name, relativePath)] = contents
+      }
+    } else if (entry.isFile()) {
+      snapshot[entry.name] = fs.readFileSync(entryPath, 'utf8')
+    }
+  }
+  return snapshot
+}
+
 function createMockResolver(tmpRoot: string, enabled: ModuleEntry[]): PackageResolver {
   const outputDir = path.join(tmpRoot, 'app', '.mercato', 'generated')
   fs.mkdirSync(outputDir, { recursive: true })
@@ -293,5 +309,78 @@ export { Organization, Tenant }
     expect(fs.readFileSync(organizationPath, 'utf8')).toContain('export const name = "name"')
     expect(fs.readFileSync(organizationPath, 'utf8')).toContain('export const tenant = "tenant"')
     expect(fs.readFileSync(packageOrganizationPath, 'utf8')).toContain("export const tenant = 'tenant'")
+  })
+
+  it('does not write generated output into installed packages in a mixed workspace', async () => {
+    const installedRoot = path.join(tmpDir, 'node_modules', '@open-mercato', 'core')
+    const installedGeneratedRoot = path.join(installedRoot, 'dist', 'generated')
+    const installedIdsFile = path.join(installedGeneratedRoot, 'entities.ids.generated.js')
+    const installedOrganizationFile = path.join(installedGeneratedRoot, 'entities', 'organization', 'index.js')
+    fs.mkdirSync(path.dirname(installedIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(installedOrganizationFile), { recursive: true })
+    fs.writeFileSync(path.join(installedRoot, 'package.json'), JSON.stringify({ name: '@open-mercato/core', version: '0.0.0' }))
+    fs.writeFileSync(
+      installedIdsFile,
+      'const M = { "directory": "directory" }, E = { "directory": { "organization": "directory:organization" } };\nexport { M, E }\n',
+    )
+    fs.writeFileSync(
+      installedOrganizationFile,
+      'const id = "id", name = "name", tenant = "tenant";\nexport { id, name, tenant }\n',
+    )
+    const installedModulesDir = path.join(installedRoot, 'dist', 'modules')
+    fs.mkdirSync(path.join(installedModulesDir, 'directory'), { recursive: true })
+    fs.writeFileSync(path.join(installedModulesDir, 'directory', 'index.js'), '')
+    const installedBefore = snapshotTree(installedRoot)
+
+    const workspacePackageRoot = path.join(tmpDir, 'packages', 'orders')
+    const workspaceModulesDir = path.join(workspacePackageRoot, 'src', 'modules')
+    const workspaceEntitiesFile = path.join(workspaceModulesDir, 'orders', 'data', 'entities.ts')
+    fs.mkdirSync(path.dirname(workspaceEntitiesFile), { recursive: true })
+    fs.writeFileSync(workspaceEntitiesFile, 'export class SalesOrder { id!: string\n totalGross!: number\n}\n')
+    fs.writeFileSync(path.join(workspacePackageRoot, 'package.json'), JSON.stringify({ name: '@acme/orders', version: '1.0.0' }))
+
+    const outputDir = path.join(tmpDir, 'app', '.mercato', 'generated')
+    fs.mkdirSync(outputDir, { recursive: true })
+    const resolver: PackageResolver = {
+      isMonorepo: () => true,
+      getRootDir: () => tmpDir,
+      getAppDir: () => path.join(tmpDir, 'app'),
+      getOutputDir: () => outputDir,
+      getModulesConfigPath: () => path.join(tmpDir, 'app', 'src', 'modules.ts'),
+      discoverPackages: () => [],
+      loadEnabledModules: () => [
+        { id: 'directory', from: '@open-mercato/core' },
+        { id: 'orders', from: '@acme/orders' },
+      ],
+      getModulePaths: (entry: ModuleEntry) => ({
+        appBase: path.join(tmpDir, 'app', 'src', 'modules', entry.id),
+        pkgBase: entry.from === '@open-mercato/core'
+          ? path.join(installedModulesDir, entry.id)
+          : path.join(workspaceModulesDir, entry.id),
+      }),
+      getModuleImportBase: (entry: ModuleEntry) => ({
+        appBase: `@/modules/${entry.id}`,
+        pkgBase: `${entry.from || '@open-mercato/core'}/modules/${entry.id}`,
+      }),
+      getPackageOutputDir: (packageName: string) => packageName === '@app'
+        ? outputDir
+        : packageName === '@open-mercato/core'
+          ? path.join(installedRoot, 'generated')
+          : path.join(workspacePackageRoot, 'generated'),
+      getPackageRoot: (from?: string) => from === '@open-mercato/core' ? installedRoot : workspacePackageRoot,
+      isWorkspacePackage: (packageName: string) => packageName === '@acme/orders',
+    }
+
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    expect(snapshotTree(installedRoot)).toEqual(installedBefore)
+    const consolidated = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(consolidated).toContain('"organization": "directory:organization"')
+    expect(consolidated).toContain('"sales_order": "orders:sales_order"')
+    expect(fs.readFileSync(
+      path.join(workspacePackageRoot, 'generated', 'entities.ids.generated.ts'),
+      'utf8',
+    )).toContain('"sales_order": "orders:sales_order"')
   })
 })
