@@ -92,7 +92,9 @@ async function mockRunCrudAction(action: MockCrudAction | undefined, request: Re
         container: mockContainer as unknown as CrudCtx['container'],
         selectedOrganizationId: auth?.orgId ?? null,
         organizationIds: auth?.orgId ? [auth.orgId] : null,
-        organizationScope: null,
+        organizationScope: request.method === 'DELETE'
+          ? await mockResolveOrganizationScopeForRequest({ container: mockContainer, auth, request })
+          : null,
       } })
     }
     return new Response(JSON.stringify({ id: 'created-id' }), {
@@ -1721,6 +1723,19 @@ describe('GET /api/auth/users', () => {
 
     expect(response.status).toBe(403)
     expect(body.error).toContain('super administrator')
+  })
+
+  test('rejects a user deletion before target reads when the resolved organization scope is missing', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(null)
+
+    const response = await DELETE(new Request(`http://localhost/api/auth/users?id=${roleId}`, {
+      method: 'DELETE',
+    }))
+
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockEm.findOne).not.toHaveBeenCalled()
   })
 
   test('rejects non-super admin actors deleting a super admin target user', async () => {

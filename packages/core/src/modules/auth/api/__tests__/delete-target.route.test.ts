@@ -1,5 +1,6 @@
-import { DELETE as deleteRole } from '@open-mercato/core/modules/auth/api/roles/route'
-import { DELETE as deleteUser } from '@open-mercato/core/modules/auth/api/users/route'
+import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi/generator'
+import { DELETE as deleteRole, openApi as roleOpenApi } from '@open-mercato/core/modules/auth/api/roles/route'
+import { DELETE as deleteUser, openApi as userOpenApi } from '@open-mercato/core/modules/auth/api/users/route'
 import { resolveAuthDeleteInput } from '@open-mercato/core/modules/auth/lib/deleteTarget'
 import { requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { createOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock'
@@ -124,4 +125,17 @@ describe.each([
     expect(mockReadVersion).toHaveBeenCalledWith(mockEm, expect.objectContaining({ resourceId: targetId }))
     expect(mockExecute).not.toHaveBeenCalled()
   })
+})
+
+test.each([
+  { path: '/auth/users', handler: deleteUser, docs: userOpenApi },
+  { path: '/auth/roles', handler: deleteRole, docs: roleOpenApi },
+])('keeps query-only DELETE clients valid in the generated $path contract', ({ path, handler, docs }) => {
+  const document = buildOpenApiDocument([{ id: 'auth', apis: [{ path, handlers: { DELETE: handler }, docs }] }])
+  const operation = document.paths[path]?.delete
+
+  expect(operation).toBeDefined()
+  expect(operation?.requestBody).toBeUndefined()
+  expect(operation?.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'id', in: 'query' })]))
+  expect(operation?.description).toContain('JSON body ID')
 })

@@ -422,10 +422,6 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Delete role',
       description: 'Deletes a role by identifier. Accepts a query ID, a JSON body ID, or matching IDs in both; conflicting or invalid IDs return HTTP 400. Fails when users remain assigned.',
       query: z.object({ id: z.string().uuid().optional().describe('Role identifier; required when absent from the JSON body') }),
-      requestBody: {
-        contentType: 'application/json',
-        schema: z.object({ id: z.string().uuid() }),
-      },
       responses: [
         { status: 200, description: 'Role deleted', schema: okResponseSchema },
       ],

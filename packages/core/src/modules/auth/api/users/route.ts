@@ -229,6 +229,8 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
           conflicting: translate('auth.delete.errors.conflictingIds'),
         })
         if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized') })
+        const organizationScope = ctx.organizationScope
+        if (!organizationScope) throw new CrudHttpError(403, { error: translate('api.errors.forbidden') })
         const targetContext = {
           em: ctx.container.resolve('em') as EntityManager,
           rbacService: ctx.container.resolve('rbacService') as RbacService,
@@ -240,7 +242,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
         await assertActorCanAccessUserTarget({
           ...targetContext,
           targetUserId: input.id,
-          organizationScope: ctx.organizationScope,
+          organizationScope,
         })
         return input
       },
@@ -872,10 +874,6 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Delete user',
       description: 'Deletes a user by identifier. Accepts a query ID, a JSON body ID, or matching IDs in both; conflicting or invalid IDs return HTTP 400. Rejected when the target is the last active holder of a protected role in the tenant. Undo support is provided via the command bus.',
       query: z.object({ id: z.string().uuid().optional().describe('User identifier; required when absent from the JSON body') }),
-      requestBody: {
-        contentType: 'application/json',
-        schema: z.object({ id: z.string().uuid() }),
-      },
       responses: [
         { status: 200, description: 'User deleted', schema: okResponseSchema },
       ],
