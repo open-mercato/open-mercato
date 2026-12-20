@@ -107,6 +107,10 @@ Key events follow the standard pattern in `events.ts`:
 - `catalog.product.created/updated/deleted` — CRUD events
 - `catalog.pricing.resolve.before/after` — pricing lifecycle (excluded from workflow triggers)
 
+## CLI Commands
+
+- `mercato catalog seed-perf` — deterministic performance-test dataset seeder (`lib/perfSeed/`), intended for dedicated test tenants (refuses non-empty tenants with `catalog_products > 0` unless `--allow-non-empty` or `--resume` is passed). It bulk-inserts rows (honoring `TenantDataEncryptionService` when enabled) and writes `manifest.json` + `catalog.json`, without running reindexing; run `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards.
+
 ## AI Agents in This Module
 
 Two typed AI agents ship from `ai-agents.ts`. See `/framework/ai-assistant/agents` for the full guide. Copy `packages/core/src/modules/customers/ai-agents.ts` + `ai-tools.ts` first; use this module's agents as the catalog-specific reference.
