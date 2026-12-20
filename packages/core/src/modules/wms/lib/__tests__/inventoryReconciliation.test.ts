@@ -7,9 +7,14 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { recomputeBalanceFromMovements, repairBalanceDrift, type BalanceDriftRow } from '../inventoryReconciliation'
-import type { InventoryBalance, InventoryMovement } from '../../data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  recomputeBalanceFromMovements,
+  repairBalanceDrift,
+  verifyBalances,
+  type BalanceDriftRow,
+} from '../inventoryReconciliation'
+import { InventoryBalance, InventoryMovement } from '../../data/entities'
 
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
 
@@ -73,6 +78,7 @@ function makeMovement(input: {
 describe('inventoryReconciliation', () => {
   beforeEach(() => {
     jest.mocked(findOneWithDecryption).mockReset()
+    jest.mocked(findWithDecryption).mockReset()
   })
 
   it('recomputes on-hand quantities from signed movement locations', () => {
@@ -122,5 +128,59 @@ describe('inventoryReconciliation', () => {
     expect(liveBalance.quantityOnHand).toBe('10')
     expect(repaired).toBe(1)
     expect(jest.mocked(findOneWithDecryption).mock.calls[0]?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
+  })
+
+  it('reports drift for ledger stock whose bucket has no balance row', async () => {
+    const movement = makeMovement({
+      warehouseId: 'warehouse-1',
+      locationToId: 'location-1',
+      catalogVariantId: 'variant-1',
+      quantity: '7',
+      lotId: 'lot-1',
+      serialNumber: 'SN::1',
+    })
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) =>
+      entity === InventoryMovement ? [movement] : [],
+    )
+
+    const rows = await verifyBalances(makeEm(), scope)
+
+    expect(rows).toEqual([
+      {
+        balanceId: null,
+        bucket: {
+          warehouseId: 'warehouse-1',
+          locationId: 'location-1',
+          catalogVariantId: 'variant-1',
+          lotId: 'lot-1',
+          serialNumber: 'SN::1',
+        },
+        storedOnHand: 0,
+        expectedOnHand: 7,
+        storedReserved: 0,
+        expectedReserved: 0,
+        storedAllocated: 0,
+        expectedAllocated: 0,
+      },
+    ])
+  })
+
+  it('ignores a ledger bucket without a balance row when its stock nets to zero', async () => {
+    const movements = [
+      makeMovement({ warehouseId: 'warehouse-1', locationToId: 'location-1', catalogVariantId: 'variant-1', quantity: '4' }),
+      makeMovement({ warehouseId: 'warehouse-1', locationFromId: 'location-1', catalogVariantId: 'variant-1', quantity: '4' }),
+    ]
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) =>
+      entity === InventoryMovement ? movements : [],
+    )
+
+    await expect(verifyBalances(makeEm(), scope)).resolves.toEqual([])
+  })
+
+  it('leaves a bucket without a balance row for manual review when repairing', async () => {
+    const repaired = await repairBalanceDrift(makeEm(), scope, [makeDriftRow({ balanceId: null, storedOnHand: 0, expectedOnHand: 7 })])
+
+    expect(repaired).toBe(0)
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 })

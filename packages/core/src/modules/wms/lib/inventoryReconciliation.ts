@@ -35,7 +35,7 @@ export type BalanceBucketKey = {
 }
 
 export type BalanceDriftRow = {
-  balanceId: string
+  balanceId: string | null
   bucket: BalanceBucketKey
   storedOnHand: number
   expectedOnHand: number
@@ -66,6 +66,18 @@ function buildBucketKey(bucket: BalanceBucketKey): string {
     bucket.lotId ?? '',
     bucket.serialNumber ?? '',
   ].join('::')
+}
+
+function parseBucketKey(key: string): BalanceBucketKey {
+  const [warehouseId, locationId, catalogVariantId, lotId, ...serialParts] = key.split('::')
+  const serialNumber = serialParts.join('::')
+  return {
+    warehouseId,
+    locationId,
+    catalogVariantId,
+    lotId: lotId || null,
+    serialNumber: serialNumber || null,
+  }
 }
 
 function resolveRelationId(value: { id?: string } | string | null | undefined): string | null {
@@ -198,6 +210,7 @@ export async function verifyBalances(
   const { reservedByBucket, allocatedByBucket } = recomputeReservedAllocatedFromReservations(reservations)
 
   const driftRows: BalanceDriftRow[] = []
+  const coveredKeys = new Set<string>()
   for (const balance of balances) {
     const warehouseId = resolveRelationId(balance.warehouse)
     const locationId = resolveRelationId(balance.location)
@@ -211,6 +224,7 @@ export async function verifyBalances(
       serialNumber: balance.serialNumber ?? null,
     }
     const key = buildBucketKey(bucket)
+    coveredKeys.add(key)
     const expectedOnHand = onHandByBucket.get(key) ?? 0
     const expectedReserved = reservedByBucket.get(key) ?? 0
     const expectedAllocated = allocatedByBucket.get(key) ?? 0
@@ -232,6 +246,20 @@ export async function verifyBalances(
       expectedReserved,
       storedAllocated,
       expectedAllocated,
+    })
+  }
+
+  for (const [key, expectedOnHand] of onHandByBucket) {
+    if (coveredKeys.has(key) || !quantitiesDiffer(expectedOnHand, 0)) continue
+    driftRows.push({
+      balanceId: null,
+      bucket: parseBucketKey(key),
+      storedOnHand: 0,
+      expectedOnHand,
+      storedReserved: 0,
+      expectedReserved: reservedByBucket.get(key) ?? 0,
+      storedAllocated: 0,
+      expectedAllocated: allocatedByBucket.get(key) ?? 0,
     })
   }
 
@@ -274,6 +302,7 @@ export async function repairBalanceDrift(
 ): Promise<number> {
   let repaired = 0
   for (const row of driftRows) {
+    if (row.balanceId === null) continue
     const applied = await em.transactional((trx) => repairBalanceDriftRow(trx, scope, row), { clear: true })
     if (applied) repaired += 1
   }

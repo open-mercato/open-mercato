@@ -218,4 +218,26 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
     expect(await readOnHand(fixture)).toEqual([15])
     await expect(verifyBalances(activeOrm().em.fork(), fixture.scope)).resolves.toEqual([])
   })
+
+  it('reports ledger stock whose bucket has no balance row and leaves it for manual review', async () => {
+    const fixture = await seedFixture(null, '7')
+
+    const driftRows = await verifyBalances(activeOrm().em.fork(), fixture.scope)
+    expect(driftRows).toEqual([
+      expect.objectContaining({
+        balanceId: null,
+        bucket: {
+          warehouseId: fixture.warehouseId,
+          locationId: fixture.locationId,
+          catalogVariantId: fixture.catalogVariantId,
+          lotId: null,
+          serialNumber: null,
+        },
+        storedOnHand: 0,
+        expectedOnHand: 7,
+      }),
+    ])
+    await expect(repairBalanceDrift(activeOrm().em.fork(), fixture.scope, driftRows)).resolves.toBe(0)
+    expect(await readOnHand(fixture)).toEqual([])
+  })
 })

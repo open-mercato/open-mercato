@@ -67,9 +67,13 @@ const verifyBalancesCommand: ModuleCli = {
 
       const repaired = await repairBalanceDrift(em, scope, driftRows)
       console.log(`🔧 Repaired ${repaired} balance row(s).`)
-      const skipped = driftRows.length - repaired
+      const missing = driftRows.filter((row) => row.balanceId === null).length
+      const skipped = driftRows.length - repaired - missing
       if (skipped > 0) {
         console.log(`Skipped ${skipped} balance row(s) that changed or were removed since the scan. Run again to re-check them.`)
+      }
+      if (missing > 0) {
+        console.log(`Left ${missing} bucket(s) with ledger stock but no balance row for manual review; --repair does not create balance rows.`)
       }
     } finally {
       const disposable = container as unknown as { dispose?: () => Promise<void> }
