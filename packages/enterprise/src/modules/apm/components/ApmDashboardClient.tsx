@@ -241,6 +241,11 @@ export function ApmDashboardClient() {
           {t('apm.alerts.sharedCluster', 'Development notice: the monitoring database shares the same PostgreSQL cluster as the main application database. Use a separate server in production.')}
         </Alert>
       ) : null}
+      {warnings.clusterIdentityUnverified ? (
+        <Alert status="warning" style="lighter">
+          {t('apm.alerts.clusterIdentityUnverified', 'PostgreSQL cluster identity could not be verified with the current database role. Grant read access to pg_control_system() or use a distinct APM database name.')}
+        </Alert>
+      ) : null}
       {completeness.hasLoss ? (
         <Alert status="warning" style="lighter">
           {t('apm.alerts.telemetryLoss', 'Some telemetry samples were dropped or delayed in this window (dropped: {{dropped}}, flush failures: {{failures}}).', {

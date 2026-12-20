@@ -153,7 +153,10 @@ export class ApmFlusher {
     this.started = true
     this.scheduleNextFlushTick()
 
-    if (this.storage.getIsolationState() === 'unverified_pending_probe') {
+    if (
+      this.storage.getIsolationState() === 'unverified_pending_probe'
+      || this.storage.getIsolationState() === 'migration_pending'
+    ) {
       this.scheduleIndependentProbe()
     }
 
@@ -276,22 +279,32 @@ export class ApmFlusher {
     }
 
     try {
-      if (state === 'unverified_pending_probe') {
-        const verified = await withTimeout(
-          this.storage.verifyIsolation({ deferOnUnavailable: true }),
-          this.flushTimeoutMs,
-          'APM deferred isolation check',
-        )
-        if (this.storage.getIsolationState() === 'permanently_disabled_isolation_violation') {
-          this.clearRingOnPermanentDisable()
-          return false
-        }
-        if (!verified) {
-          this.openBreaker()
-          return false
+      if (state === 'unverified_pending_probe' || state === 'migration_pending') {
+        if (state === 'unverified_pending_probe') {
+          const verified = await withTimeout(
+            this.storage.verifyIsolation({ deferOnUnavailable: true }),
+            this.flushTimeoutMs,
+            'APM deferred isolation check',
+          )
+          if (this.storage.getIsolationState() === 'permanently_disabled_isolation_violation') {
+            this.clearRingOnPermanentDisable()
+            return false
+          }
+          if (!verified) {
+            this.openBreaker()
+            return false
+          }
         }
         if (this.autoMigrate && !this.migratedAfterDeferredVerify) {
-          await withTimeout(this.storage.migrate(), this.flushTimeoutMs * 2, 'APM deferred migration')
+          const migRes = await withTimeout(
+            this.storage.migrate({ mode: 'try', timeoutMs: this.flushTimeoutMs * 2 }),
+            this.flushTimeoutMs * 2,
+            'APM deferred migration',
+          )
+          if (!migRes.lockAcquired) {
+            this.openBreaker()
+            return false
+          }
           this.migratedAfterDeferredVerify = true
         }
       } else {
@@ -335,8 +348,8 @@ export class ApmFlusher {
       stoppedAtIso: options.stoppedAtIso,
     })
 
-    // While isolation is still pending or breaker is open, keep buffered in ring without writing
-    if (state === 'unverified_pending_probe' || this.breakerOpen) {
+    // While isolation or migration is still pending or breaker is open, keep buffered in ring without writing
+    if (state === 'unverified_pending_probe' || state === 'migration_pending' || this.breakerOpen) {
       this.enqueueWindow(payload)
       if (!this.probeTimer && !this.stopped) {
         this.scheduleIndependentProbe()
@@ -350,7 +363,7 @@ export class ApmFlusher {
 
   async drainRingBuffer(): Promise<void> {
     if (this.flushing) return
-    if (this.storage.getIsolationState() !== 'verified') return
+    if (this.storage.getIsolationState() !== 'ready') return
 
     this.flushing = true
     try {
@@ -393,7 +406,7 @@ export class ApmFlusher {
 
   private async runMaintenanceTick(): Promise<void> {
     if (this.stopped || this.breakerOpen) return
-    if (this.storage.getIsolationState() !== 'verified') return
+    if (this.storage.getIsolationState() !== 'ready') return
     try {
       await this.storage.runMaintenance(this.now())
     } catch (error) {
@@ -428,7 +441,7 @@ export class ApmFlusher {
 
     const stoppedAtIso = new Date(this.now()).toISOString()
 
-    if (this.storage.getIsolationState() === 'verified' && !this.breakerOpen) {
+    if (this.storage.getIsolationState() === 'ready' && !this.breakerOpen) {
       const markStoppedPromise = withTimeout(
         this.storage.markInstanceStopped(this.collector.instanceId, stoppedAtIso),
         1_000,

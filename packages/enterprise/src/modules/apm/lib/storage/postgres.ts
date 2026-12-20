@@ -1,4 +1,4 @@
-import { Pool } from 'pg'
+import { Client, Pool } from 'pg'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError, withTelemetryTracingSuppressed } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -7,6 +7,7 @@ import { normalizeHistogramArray } from '../histogram'
 import { getSanitizedApmErrorDetail, sanitizeApmError } from '../redact'
 import {
   buildApmPgSslOption,
+  destroyPgClientQuietly,
   queryFingerprintWithClient,
   verifyApmIsolationGuards,
   type PgIdentityFingerprint,
@@ -14,10 +15,13 @@ import {
 import { APM_SQL_MIGRATIONS } from './migrations'
 import {
   isApmStartupFatalError,
+  type ApmClusterIdentityStatus,
   type ApmInstanceHeartbeatInput,
   type ApmInstanceRole,
   type ApmIsolationCheckResult,
   type ApmIsolationState,
+  type ApmMigrateOptions,
+  type ApmMigrateResult,
   type ApmNormalizedCompletenessTotals,
   type ApmNormalizedEndpointRow,
   type ApmNormalizedHttpSeriesRow,
@@ -39,8 +43,11 @@ type PgQueryResultLike = {
   rowCount?: number | null
 }
 
-type PgClientLike = {
+type PgQueryClientLike = {
   query(sql: string, params?: unknown[]): Promise<PgQueryResultLike>
+}
+
+type PgClientLike = PgQueryClientLike & {
   release(): void
 }
 
@@ -244,18 +251,23 @@ export function normalizeCompletenessRow(row: Record<string, unknown> | undefine
 export type PostgresApmStorageOptions = {
   config: ApmConfig
   env?: NodeJS.ProcessEnv
-  readMainFingerprint?: () => Promise<PgIdentityFingerprint | null>
+  readMainFingerprint?: (timeoutMs?: number) => Promise<PgIdentityFingerprint | null>
   poolMax?: number
   queryTimeoutMs?: number
+  requireMigration?: boolean
 }
 
 export class PostgresApmStorage implements ApmStorage {
   private readonly config: ApmConfig
   private readonly env: NodeJS.ProcessEnv
-  private readonly readMainFingerprint?: () => Promise<PgIdentityFingerprint | null>
+  private readonly readMainFingerprint?: (timeoutMs?: number) => Promise<PgIdentityFingerprint | null>
+  private readonly requireMigration: boolean
   private readonly pool: PgPoolLike | null
   private isolationState: ApmIsolationState
   private sharedClusterWarning = false
+  private clusterIdentity: ApmClusterIdentityStatus = 'unverifiable'
+  private clusterIdentityVerified: boolean | null = null
+  private migrated = false
   private readonly ensuredPartitionKeys = new Set<string>()
   private closed = false
 
@@ -263,6 +275,7 @@ export class PostgresApmStorage implements ApmStorage {
     this.config = options.config
     this.env = options.env ?? process.env
     this.readMainFingerprint = options.readMainFingerprint
+    this.requireMigration = options.requireMigration ?? false
     this.isolationState = options.config.databaseUrl ? 'unverified_pending_probe' : 'unconfigured'
 
     if (options.config.databaseUrl) {
@@ -271,7 +284,7 @@ export class PostgresApmStorage implements ApmStorage {
         ssl: buildApmPgSslOption(options.config),
         max: options.poolMax ?? 5,
         idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 3_000,
+        connectionTimeoutMillis: options.config.startupTimeoutMs,
         query_timeout: options.queryTimeoutMs ?? 3_000,
         ...getPgSessionConfig(this.env),
       }) as unknown as PgPoolLike
@@ -293,6 +306,10 @@ export class PostgresApmStorage implements ApmStorage {
     return this.sharedClusterWarning
   }
 
+  isClusterIdentityVerified(): boolean | null {
+    return this.clusterIdentityVerified
+  }
+
   private assertPool(): PgPoolLike {
     if (!this.pool || this.closed) {
       throw new Error('[internal] APM PostgreSQL pool is not available')
@@ -312,8 +329,51 @@ export class PostgresApmStorage implements ApmStorage {
     })
   }
 
+  private async withDedicatedClient<T>(
+    timeoutMs: number,
+    label: string,
+    fn: (client: PgQueryClientLike) => Promise<T>,
+  ): Promise<T> {
+    if (!this.config.databaseUrl || this.closed) {
+      throw new Error('[internal] APM PostgreSQL database URL is not available')
+    }
+    const boundedMs = Math.max(50, Math.floor(timeoutMs))
+    return withTelemetryTracingSuppressed(async () => {
+      const client = new Client({
+        connectionString: this.config.databaseUrl!,
+        ssl: buildApmPgSslOption(this.config),
+        connectionTimeoutMillis: boundedMs,
+        query_timeout: boundedMs,
+        ...getPgSessionConfig(this.env),
+      })
+      let timedOut = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          destroyPgClientQuietly(client)
+          reject(new Error(`${label} timed out after ${boundedMs}ms`))
+        }, boundedMs)
+        timer.unref?.()
+      })
+      try {
+        const work = (async () => {
+          await client.connect()
+          await client.query(`SET statement_timeout = '${boundedMs}ms'`)
+          return fn(client as unknown as PgQueryClientLike)
+        })()
+        return await Promise.race([work, timeoutPromise])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+        if (!timedOut) {
+          await client.end().catch(() => undefined)
+        }
+      }
+    })
+  }
+
   async verifyIsolation(
-    options: { deferOnUnavailable?: boolean } = {},
+    options: { deferOnUnavailable?: boolean; timeoutMs?: number } = {},
   ): Promise<ApmIsolationCheckResult | null> {
     if (!this.config.databaseUrl || !this.pool) {
       this.isolationState = 'unconfigured'
@@ -322,22 +382,32 @@ export class PostgresApmStorage implements ApmStorage {
     if (this.isolationState === 'permanently_disabled_isolation_violation') {
       throw new Error('[internal] APM storage is permanently disabled due to an isolation violation')
     }
-    if (this.isolationState === 'verified') {
-      return { ok: true, sharedClusterWarning: this.sharedClusterWarning }
+    if (this.isolationState === 'ready' || this.isolationState === 'migration_pending') {
+      return {
+        ok: true,
+        sharedClusterWarning: this.sharedClusterWarning,
+        clusterIdentity: this.clusterIdentity,
+        clusterIdentityVerified: this.clusterIdentityVerified ?? false,
+      }
     }
 
     try {
       const result = await verifyApmIsolationGuards({
         config: this.config,
         env: this.env,
-        readApmFingerprint: () =>
-          this.withClient((client) =>
+        timeoutMs: options.timeoutMs ?? this.config.startupTimeoutMs,
+        readApmFingerprint: (remainingMs) =>
+          this.withDedicatedClient(remainingMs, 'APM database isolation check', (client) =>
             queryFingerprintWithClient((sql) => client.query(sql)),
           ),
-        readMainFingerprint: this.readMainFingerprint,
+        readMainFingerprint: this.readMainFingerprint
+          ? (remainingMs) => this.readMainFingerprint!(remainingMs)
+          : undefined,
       })
-      this.isolationState = 'verified'
       this.sharedClusterWarning = result.sharedClusterWarning
+      this.clusterIdentity = result.clusterIdentity
+      this.clusterIdentityVerified = result.clusterIdentityVerified
+      this.isolationState = this.requireMigration && !this.migrated ? 'migration_pending' : 'ready'
       return result
     } catch (error) {
       if (isApmStartupFatalError(error)) {
@@ -363,7 +433,7 @@ export class PostgresApmStorage implements ApmStorage {
     }
   }
 
-  private async ensureDailyPartition(client: PgClientLike, tableName: string, dayStartMs: number): Promise<boolean> {
+  private async ensureDailyPartition(client: PgQueryClientLike, tableName: string, dayStartMs: number): Promise<boolean> {
     const suffix = formatUtcDaySuffix(dayStartMs)
     const cacheKey = `${tableName}:${suffix}`
     if (this.ensuredPartitionKeys.has(cacheKey)) {
@@ -387,7 +457,7 @@ $$`
     return true
   }
 
-  private async ensurePartitionsForDays(client: PgClientLike, dayStartsMs: readonly number[], tables: readonly PartitionedTableSpec[] = PARTITIONED_TABLES): Promise<number> {
+  private async ensurePartitionsForDays(client: PgQueryClientLike, dayStartsMs: readonly number[], tables: readonly PartitionedTableSpec[] = PARTITIONED_TABLES): Promise<number> {
     let created = 0
     for (const dayStart of dayStartsMs) {
       for (const table of tables) {
@@ -398,62 +468,102 @@ $$`
     return created
   }
 
-  async migrate(): Promise<{ appliedVersions: string[] }> {
-    if (this.isolationState !== 'verified') {
-      await this.verifyIsolation({ deferOnUnavailable: false })
+  private async applyMigrationsWithHeldLock(client: PgQueryClientLike): Promise<string[]> {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS apm_schema_migrations (
+        version text PRIMARY KEY,
+        applied_at timestamptz NOT NULL DEFAULT now()
+      )
+    `)
+    const existingRes = await client.query(
+      'SELECT version FROM apm_schema_migrations',
+    )
+    const existing = new Set(existingRes.rows.map((r) => String(r.version ?? '')))
+    const appliedVersions: string[] = []
+
+    for (const migration of APM_SQL_MIGRATIONS) {
+      if (existing.has(migration.version)) continue
+      await client.query('BEGIN')
+      try {
+        for (const stmt of migration.statements) {
+          await client.query(stmt)
+        }
+        await client.query(
+          'INSERT INTO apm_schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING',
+          [migration.version],
+        )
+        await client.query('COMMIT')
+        appliedVersions.push(migration.version)
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined)
+        throw sanitizeApmError(error, `APM migration ${migration.version} failed`)
+      }
     }
 
-    return this.withClient(async (client) => {
-      await client.query('SELECT pg_advisory_lock(hashtext($1))', [MIGRATE_LOCK_KEY])
-      try {
-        await client.query(`
-          CREATE TABLE IF NOT EXISTS apm_schema_migrations (
-            version text PRIMARY KEY,
-            applied_at timestamptz NOT NULL DEFAULT now()
-          )
-        `)
-        const existingRes = await client.query(
-          'SELECT version FROM apm_schema_migrations',
+    // Pre-create daily partitions for yesterday through +3 days ahead (UTC)
+    const todayStart = startOfUtcDayMs(Date.now())
+    const days: number[] = []
+    for (let offset = -1; offset <= PARTITION_HORIZON_DAYS; offset += 1) {
+      days.push(todayStart + offset * DAY_MS)
+    }
+    await this.ensurePartitionsForDays(client, days)
+
+    return appliedVersions
+  }
+
+  async migrate(options: ApmMigrateOptions = {}): Promise<ApmMigrateResult> {
+    const mode = options.mode ?? 'blocking'
+    const timeoutMs = options.timeoutMs !== undefined ? Math.max(50, Math.floor(options.timeoutMs)) : undefined
+
+    if (this.isolationState !== 'ready' && this.isolationState !== 'migration_pending') {
+      await this.verifyIsolation({ deferOnUnavailable: false, timeoutMs })
+    }
+
+    if (mode === 'try') {
+      const effectiveTimeoutMs = timeoutMs ?? this.config.startupTimeoutMs
+      return this.withDedicatedClient(effectiveTimeoutMs, 'APM startup auto-migration', async (client) => {
+        const lockRes = await client.query(
+          'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+          [MIGRATE_LOCK_KEY],
         )
-        const existing = new Set(existingRes.rows.map((r) => String(r.version ?? '')))
-        const appliedVersions: string[] = []
-
-        for (const migration of APM_SQL_MIGRATIONS) {
-          if (existing.has(migration.version)) continue
-          await client.query('BEGIN')
-          try {
-            for (const stmt of migration.statements) {
-              await client.query(stmt)
-            }
-            await client.query(
-              'INSERT INTO apm_schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING',
-              [migration.version],
-            )
-            await client.query('COMMIT')
-            appliedVersions.push(migration.version)
-          } catch (error) {
-            await client.query('ROLLBACK').catch(() => undefined)
-            throw sanitizeApmError(error, `APM migration ${migration.version} failed`)
+        if (!lockRes.rows[0]?.locked) {
+          if (this.requireMigration && !this.migrated) {
+            this.isolationState = 'migration_pending'
           }
+          return { appliedVersions: [], lockAcquired: false }
         }
-
-        // Pre-create daily partitions for yesterday through +3 days ahead (UTC)
-        const todayStart = startOfUtcDayMs(Date.now())
-        const days: number[] = []
-        for (let offset = -1; offset <= PARTITION_HORIZON_DAYS; offset += 1) {
-          days.push(todayStart + offset * DAY_MS)
+        try {
+          const appliedVersions = await this.applyMigrationsWithHeldLock(client)
+          this.migrated = true
+          this.isolationState = 'ready'
+          return { appliedVersions, lockAcquired: true }
+        } finally {
+          await client.query('SELECT pg_advisory_unlock(hashtext($1))', [MIGRATE_LOCK_KEY]).catch(() => undefined)
         }
-        await this.ensurePartitionsForDays(client, days)
+      })
+    }
 
-        return { appliedVersions }
+    const lockTimeoutMs = Math.max(250, Math.floor(options.lockTimeoutMs ?? 10_000))
+    return this.withClient(async (client) => {
+      await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'`)
+      try {
+        await client.query('SELECT pg_advisory_lock(hashtext($1))', [MIGRATE_LOCK_KEY])
+        try {
+          const appliedVersions = await this.applyMigrationsWithHeldLock(client)
+          this.migrated = true
+          this.isolationState = 'ready'
+          return { appliedVersions, lockAcquired: true }
+        } finally {
+          await client.query('SELECT pg_advisory_unlock(hashtext($1))', [MIGRATE_LOCK_KEY]).catch(() => undefined)
+        }
       } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [MIGRATE_LOCK_KEY]).catch(() => undefined)
+        await client.query('RESET lock_timeout').catch(() => undefined)
       }
     })
   }
 
   async writeWindow(payload: ApmWindowPayload): Promise<ApmWriteWindowResult> {
-    if (this.isolationState !== 'verified') {
+    if (this.isolationState !== 'ready') {
       throw new Error(`APM storage write refused in isolation state "${this.isolationState}"`)
     }
 
@@ -622,14 +732,14 @@ $$`
   }
 
   async upsertHeartbeat(heartbeat: ApmInstanceHeartbeatInput): Promise<void> {
-    if (this.isolationState !== 'verified') return
+    if (this.isolationState !== 'ready') return
     await this.withClient(async (client) => {
       await this.upsertHeartbeatOnClient(client, heartbeat)
     })
   }
 
   async markInstanceStopped(instanceId: string, stoppedAtIso: string): Promise<void> {
-    if (this.isolationState !== 'verified') return
+    if (this.isolationState !== 'ready') return
     await this.withClient(async (client) => {
       await client.query(
         `UPDATE apm_instance_heartbeats
@@ -643,7 +753,7 @@ $$`
   async runMaintenance(
     nowMs = Date.now(),
   ): Promise<{ lockAcquired: boolean; partitionsCreated: number; partitionsDropped: number }> {
-    if (this.isolationState !== 'verified') {
+    if (this.isolationState !== 'ready') {
       return { lockAcquired: false, partitionsCreated: 0, partitionsDropped: 0 }
     }
 
@@ -998,6 +1108,7 @@ $$`
         ok: false,
         latencyMs: 0,
         isolationState: 'unconfigured',
+        clusterIdentityVerified: null,
         partitionHorizonDays: null,
       }
     }
@@ -1009,6 +1120,7 @@ $$`
         ok: false,
         latencyMs: 0,
         isolationState: this.isolationState,
+        clusterIdentityVerified: this.clusterIdentityVerified,
         partitionHorizonDays: null,
         detail: 'APM storage disabled due to database isolation violation',
       }
@@ -1018,18 +1130,31 @@ $$`
       if (this.isolationState === 'unverified_pending_probe') {
         await this.verifyIsolation({ deferOnUnavailable: true })
         const nextState = this.getIsolationState()
-        if (nextState !== 'verified') {
+        if (nextState !== 'ready' && nextState !== 'migration_pending') {
           return {
             configured: true,
             ok: false,
             latencyMs: Date.now() - startedAt,
             isolationState: nextState,
+            clusterIdentityVerified: this.clusterIdentityVerified,
             partitionHorizonDays: null,
             detail:
               nextState === 'permanently_disabled_isolation_violation'
                 ? 'APM storage disabled due to database isolation violation'
                 : 'APM database isolation check pending',
           }
+        }
+      }
+
+      if (this.isolationState === 'migration_pending') {
+        return {
+          configured: true,
+          ok: false,
+          latencyMs: Date.now() - startedAt,
+          isolationState: this.isolationState,
+          clusterIdentityVerified: this.clusterIdentityVerified,
+          partitionHorizonDays: null,
+          detail: 'APM database migration pending',
         }
       }
 
@@ -1062,6 +1187,7 @@ $$`
         ok: true,
         latencyMs: Date.now() - startedAt,
         isolationState: this.isolationState,
+        clusterIdentityVerified: this.clusterIdentityVerified,
         partitionHorizonDays,
       }
     } catch (error) {
@@ -1070,6 +1196,7 @@ $$`
         ok: false,
         latencyMs: Date.now() - startedAt,
         isolationState: this.isolationState,
+        clusterIdentityVerified: this.clusterIdentityVerified,
         partitionHorizonDays: null,
         detail: getSanitizedApmErrorDetail(error, 'APM storage probe failed'),
       }
@@ -1080,7 +1207,7 @@ $$`
     if (this.isolationState === 'unverified_pending_probe') {
       await this.verifyIsolation({ deferOnUnavailable: true })
     }
-    if (this.isolationState !== 'verified') {
+    if (this.isolationState !== 'ready' && this.isolationState !== 'migration_pending') {
       throw new Error(`[internal] APM storage unavailable (state: ${this.isolationState})`)
     }
 

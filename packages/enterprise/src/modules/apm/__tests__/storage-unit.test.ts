@@ -12,7 +12,11 @@ import {
   sanitizeApmError,
 } from '../lib/redact'
 import {
+  determineClusterIdentity,
   evaluateIsolationFingerprints,
+  isSameNormalizedConnectionTarget,
+  normalizePgConnectionTarget,
+  queryFingerprintWithClient,
   type PgIdentityFingerprint,
 } from '../lib/storage/guard'
 import {
@@ -33,6 +37,7 @@ function makeFingerprint(overrides: Partial<PgIdentityFingerprint> = {}): PgIden
   return {
     dbName: 'open-mercato-apm',
     dbOid: '20001',
+    systemIdentifier: '7400000000000000001',
     postmasterStart: '2026-12-20 10:00:00+00',
     pgVersion: 'PostgreSQL 17.2',
     serverAddr: '127.0.0.1',
@@ -107,7 +112,12 @@ describe('Enterprise APM Phase 1 unit tests', () => {
         main,
         config: loadApmConfig({ NODE_ENV: 'development' }),
       })
-      expect(devResult).toEqual({ ok: true, sharedClusterWarning: true })
+      expect(devResult).toEqual({
+        ok: true,
+        sharedClusterWarning: true,
+        clusterIdentity: 'same',
+        clusterIdentityVerified: true,
+      })
 
       const prodOptIn = evaluateIsolationFingerprints({
         apm,
@@ -117,19 +127,133 @@ describe('Enterprise APM Phase 1 unit tests', () => {
           OM_APM_ALLOW_SHARED_PG_CLUSTER: 'true',
         }),
       })
-      expect(prodOptIn).toEqual({ ok: true, sharedClusterWarning: false })
+      expect(prodOptIn).toEqual({
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'same',
+        clusterIdentityVerified: true,
+      })
     })
 
-    it('passes cleanly with zero warning on distinct clusters', () => {
-      const main = makeFingerprint({ dbName: 'open-mercato', serverPort: 5432 })
-      const apm = makeFingerprint({ dbName: 'open-mercato-apm', serverPort: 5433 })
+    it('passes cleanly with zero warning on distinct clusters even when database name and OID match', () => {
+      const main = makeFingerprint({
+        dbName: 'postgres',
+        dbOid: '5',
+        systemIdentifier: '7400000000000000001',
+        serverPort: 5432,
+      })
+      const apm = makeFingerprint({
+        dbName: 'postgres',
+        dbOid: '5',
+        systemIdentifier: '7400000000000000002',
+        serverPort: 5433,
+      })
 
       const result = evaluateIsolationFingerprints({
         apm,
         main,
         config: loadApmConfig({ NODE_ENV: 'production' }),
       })
-      expect(result).toEqual({ ok: true, sharedClusterWarning: false })
+      expect(result).toEqual({
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'distinct',
+        clusterIdentityVerified: true,
+      })
+    })
+
+    it('falls back to secondary cluster tuple when pg_control_system() is denied and supports unverifiable role without false-positive name/OID refusal', async () => {
+      // Secondary fallback with denied pg_control_system(): matching start time + version + null addr/port (Unix socket) -> same cluster
+      const fpA = await queryFingerprintWithClient(async (sql) => {
+        if (sql.includes('pg_control_system')) {
+          throw new Error('permission denied for function pg_control_system (42501)')
+        }
+        if (sql.includes('pg_postmaster_start_time')) {
+          return {
+            rows: [{
+              postmaster_start: '2026-12-20 10:00:00+00',
+              pg_version: 'PostgreSQL 17.2',
+              server_addr: null,
+              server_port: null,
+            }],
+          }
+        }
+        return { rows: [{ db_name: 'app', db_oid: '16384', has_app_tables: false }] }
+      })
+      expect(fpA.systemIdentifier).toBeNull()
+      expect(fpA.postmasterStart).toBe('2026-12-20 10:00:00+00')
+      expect(determineClusterIdentity(fpA, { ...fpA })).toBe('same')
+      expect(determineClusterIdentity(fpA, { ...fpA, postmasterStart: '2026-12-20 11:00:00+00' })).toBe('distinct')
+
+      // Hardened role where both pg_control_system() and secondary probes fail -> unverifiable
+      const unverifiableApm = await queryFingerprintWithClient(async (sql) => {
+        if (sql.includes('pg_control_system') || sql.includes('pg_postmaster_start_time')) {
+          throw new Error('permission denied (42501)')
+        }
+        return { rows: [{ db_name: 'open-mercato', db_oid: '16384', has_app_tables: false }] }
+      })
+      const unverifiableMain = makeFingerprint({
+        dbName: 'open-mercato',
+        dbOid: '16384',
+        systemIdentifier: null,
+        postmasterStart: null,
+        pgVersion: null,
+        serverAddr: null,
+        serverPort: null,
+      })
+
+      // Distinct URLs + no app tables + unverifiable cluster identity MUST NOT false-positive on matching (name, oid)
+      const unverifiableRes = evaluateIsolationFingerprints({
+        apm: unverifiableApm,
+        main: unverifiableMain,
+        config: loadApmConfig({ NODE_ENV: 'production' }),
+        apmUrl: 'postgres://apm:secret@apm-host:5433/open-mercato',
+        mainUrl: 'postgres://app:secret@app-host:5432/open-mercato',
+      })
+      expect(unverifiableRes).toEqual({
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'unverifiable',
+        clusterIdentityVerified: false,
+      })
+
+      // Normalized connection-target equality STILL hard-blocks even when cluster identity is unverifiable
+      expect(normalizePgConnectionTarget('postgresql://u2:p2@DB.INTERNAL/app?sslmode=require')).toEqual({
+        host: 'db.internal',
+        port: 5432,
+        database: 'app',
+      })
+      expect(
+        isSameNormalizedConnectionTarget(
+          'postgres://u1:p1@db.internal:5432/app',
+          'postgresql://u2:p2@DB.INTERNAL/app?sslmode=require',
+        ),
+      ).toBe(true)
+      expect(() =>
+        evaluateIsolationFingerprints({
+          apm: unverifiableApm,
+          main: unverifiableMain,
+          config: loadApmConfig({ NODE_ENV: 'development', OM_APM_ALLOW_SHARED_PG_CLUSTER: 'true' }),
+          apmUrl: 'postgresql://apm_ro:pw@DB.INTERNAL/open-mercato?sslmode=require',
+          mainUrl: 'postgres://app:pw@db.internal:5432/open-mercato',
+        }),
+      ).toThrow(ApmStartupFatalError)
+
+      // Main-app tables STILL hard-block even when cluster identity is unverifiable
+      expect(() =>
+        evaluateIsolationFingerprints({
+          apm: { ...unverifiableApm, hasAppTables: true },
+          main: unverifiableMain,
+          config: loadApmConfig({ NODE_ENV: 'development', OM_APM_ALLOW_SHARED_PG_CLUSTER: 'true' }),
+        }),
+      ).toThrow(ApmStartupFatalError)
+    })
+
+    it('parses and clamps OM_APM_STARTUP_TIMEOUT_MS to 500..15000 ms with 3000 ms default', () => {
+      expect(loadApmConfig({}).startupTimeoutMs).toBe(3_000)
+      expect(loadApmConfig({ OM_APM_STARTUP_TIMEOUT_MS: '100' }).startupTimeoutMs).toBe(500)
+      expect(loadApmConfig({ OM_APM_STARTUP_TIMEOUT_MS: '45000' }).startupTimeoutMs).toBe(15_000)
+      expect(loadApmConfig({ OM_APM_STARTUP_TIMEOUT_MS: '4500' }).startupTimeoutMs).toBe(4_500)
     })
   })
 

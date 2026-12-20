@@ -11,6 +11,7 @@ import { getActiveApmRuntime } from '../bootstrap'
 import { loadApmConfig, type ApmConfig } from './config'
 import {
   buildUnconfiguredOverview,
+  enforceRuntimeCollectionState,
   evaluateApmOverview,
   type ApmOverviewResponse,
 } from './health'
@@ -69,7 +70,7 @@ function getOrCreateReadStorage(config: ApmConfig, env: NodeJS.ProcessEnv): ApmS
   if (existing) {
     void existing.storage.close().catch(() => undefined)
   }
-  const storage = createPostgresApmStorage({ config, env, poolMax: 3 })
+  const storage = createPostgresApmStorage({ config, env, poolMax: 3, requireMigration: false })
   scope[GLOBAL_READER_KEY] = { dbKeyHash, storage }
   registerDeferredShutdownHook(
     'enterprise-apm-read-storage',
@@ -163,14 +164,15 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
   }
 
   const dbKeyHash = hashApmDbKey(config.databaseUrl ?? 'injected')
-  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}`
+  const collectionState = config.collectionEnabled ? 'enabled' : 'paused'
+  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}:${collectionState}`
   const cache = tryResolve<CacheStrategy>(options.container, 'cache')
 
   if (cache) {
     try {
       const cached = (await runWithCacheTenant(null, () => cache.get(cacheKey))) as ApmOverviewResponse | null
       if (cached && typeof cached === 'object' && cached.configured === true) {
-        return cached
+        return enforceRuntimeCollectionState(cached, config.collectionEnabled)
       }
     } catch (error) {
       logger.warn('Failed to read APM overview from DI cache', {
@@ -209,6 +211,7 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
     breakerOpen: activeRuntime?.isBreakerOpen() ?? false,
     sharedClusterWarning: storage.hasSharedClusterWarning(),
     isolationViolation: storage.getIsolationState() === 'permanently_disabled_isolation_violation',
+    clusterIdentityUnverified: storage.isClusterIdentityVerified() === false,
     tenantNamesById: tenantLookup.namesById,
     activeTenantCountFromMainDb: tenantLookup.activeTenantCount,
   })
@@ -250,6 +253,7 @@ export async function runApmProbe(options: {
       ok: false,
       latencyMs: 0,
       isolationState: 'unconfigured',
+      clusterIdentityVerified: null,
       partitionHorizonDays: null,
     }
   }
@@ -261,6 +265,7 @@ export async function runApmProbe(options: {
       ok: false,
       latencyMs: 0,
       isolationState: 'unconfigured',
+      clusterIdentityVerified: null,
       partitionHorizonDays: null,
     }
   }

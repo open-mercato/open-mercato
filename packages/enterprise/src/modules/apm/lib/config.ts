@@ -10,6 +10,7 @@ export type ApmConfig = {
   databaseSsl: boolean
   databaseSslRejectUnauthorized: boolean
   autoMigrate: boolean
+  startupTimeoutMs: number
   allowSharedPgCluster: boolean
   tenantAttribution: ApmTenantAttributionMode
   sloLatencyMs: number
@@ -76,6 +77,7 @@ export function loadApmConfig(env: NodeJS.ProcessEnv = process.env): ApmConfig {
     databaseSsl: parseBooleanWithDefault(env.OM_APM_DATABASE_SSL, isProduction),
     databaseSslRejectUnauthorized: parseBooleanWithDefault(env.OM_APM_DATABASE_SSL_REJECT_UNAUTHORIZED, true),
     autoMigrate: parseBooleanWithDefault(env.OM_APM_AUTO_MIGRATE, true),
+    startupTimeoutMs: readPositiveInt(env.OM_APM_STARTUP_TIMEOUT_MS, 3_000, { min: 500, max: 15_000 }),
     allowSharedPgCluster: parseBooleanWithDefault(env.OM_APM_ALLOW_SHARED_PG_CLUSTER, false),
     tenantAttribution,
     sloLatencyMs: readPositiveInt(env.OM_APM_SLO_LATENCY_MS, 500, { min: 10, max: 600_000 }),

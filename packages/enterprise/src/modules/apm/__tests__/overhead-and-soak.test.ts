@@ -52,10 +52,16 @@ describe('Enterprise APM Phase 4: memory ceiling and prolonged fail-open outage 
     let dbDown = true
     const written: ApmWindowPayload[] = []
     const storage: ApmStorage = {
-      getIsolationState: () => 'verified',
+      getIsolationState: () => 'ready',
       hasSharedClusterWarning: () => false,
-      verifyIsolation: async () => ({ ok: true, sharedClusterWarning: false }),
-      migrate: async () => ({ appliedVersions: [] }),
+      isClusterIdentityVerified: () => true,
+      verifyIsolation: async () => ({
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'distinct',
+        clusterIdentityVerified: true,
+      }),
+      migrate: async () => ({ appliedVersions: [], lockAcquired: true }),
       writeWindow: async (payload) => {
         if (dbDown) throw new Error('APM DB outage')
         written.push(payload)
@@ -68,7 +74,8 @@ describe('Enterprise APM Phase 4: memory ceiling and prolonged fail-open outage 
         configured: true,
         ok: !dbDown,
         latencyMs: 2,
-        isolationState: 'verified',
+        isolationState: 'ready',
+        clusterIdentityVerified: true,
         partitionHorizonDays: 3,
       }),
       queryOverview: async () => {

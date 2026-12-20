@@ -16,8 +16,11 @@ export type ApmInstanceRole = 'server' | 'worker'
 export type ApmIsolationState =
   | 'unconfigured'
   | 'unverified_pending_probe'
-  | 'verified'
+  | 'migration_pending'
+  | 'ready'
   | 'permanently_disabled_isolation_violation'
+
+export type ApmClusterIdentityStatus = 'same' | 'distinct' | 'unverifiable'
 
 export type ApmFatalCode = 'same_as_app_database' | 'same_pg_cluster'
 
@@ -130,6 +133,8 @@ export type ApmWriteWindowResult = {
 export type ApmIsolationCheckResult = {
   ok: true
   sharedClusterWarning: boolean
+  clusterIdentity: ApmClusterIdentityStatus
+  clusterIdentityVerified: boolean
 }
 
 export type ApmProbeResult = {
@@ -137,6 +142,7 @@ export type ApmProbeResult = {
   ok: boolean
   latencyMs: number
   isolationState: ApmIsolationState
+  clusterIdentityVerified: boolean | null
   partitionHorizonDays: number | null
   detail?: string
 }
@@ -238,11 +244,23 @@ export type ApmOverviewRawData = {
   usedColdStartFallback: boolean
 }
 
+export type ApmMigrateOptions = {
+  mode?: 'blocking' | 'try'
+  timeoutMs?: number
+  lockTimeoutMs?: number
+}
+
+export type ApmMigrateResult = {
+  appliedVersions: string[]
+  lockAcquired: boolean
+}
+
 export interface ApmStorage {
   getIsolationState(): ApmIsolationState
   hasSharedClusterWarning(): boolean
-  verifyIsolation(options?: { deferOnUnavailable?: boolean }): Promise<ApmIsolationCheckResult | null>
-  migrate(): Promise<{ appliedVersions: string[] }>
+  isClusterIdentityVerified(): boolean | null
+  verifyIsolation(options?: { deferOnUnavailable?: boolean; timeoutMs?: number }): Promise<ApmIsolationCheckResult | null>
+  migrate(options?: ApmMigrateOptions): Promise<ApmMigrateResult>
   writeWindow(payload: ApmWindowPayload): Promise<ApmWriteWindowResult>
   upsertHeartbeat(heartbeat: ApmInstanceHeartbeatInput): Promise<void>
   markInstanceStopped(instanceId: string, stoppedAtIso: string): Promise<void>

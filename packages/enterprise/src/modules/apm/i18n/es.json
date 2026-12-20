@@ -3,6 +3,7 @@
   "apm.actions.refresh": "Actualizar",
   "apm.actions.testConnection": "Probar conexión",
   "apm.actions.testingConnection": "Probando conexión...",
+  "apm.alerts.clusterIdentityUnverified": "No se pudo verificar la identidad del clúster de PostgreSQL con el rol de base de datos actual. Conceda acceso de lectura a pg_control_system() o utilice un nombre de base de datos APM distinto.",
   "apm.alerts.isolationViolation": "La recolección está desactivada porque la base de datos configurada falló la verificación de aislamiento.",
   "apm.alerts.pausedDescription": "Mostrando datos históricos de rendimiento. Active OM_APM_ENABLED=true para reanudar métricas en vivo.",
   "apm.alerts.pausedTitle": "La recolección está pausada actualmente.",

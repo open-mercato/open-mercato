@@ -145,6 +145,7 @@ export type ApmOverviewResponse = {
   warnings: {
     sharedClusterWarning: boolean
     isolationViolation: boolean
+    clusterIdentityUnverified: boolean
   }
 }
 
@@ -280,6 +281,7 @@ export function buildUnconfiguredOverview(config: ApmConfig): ApmOverviewRespons
     warnings: {
       sharedClusterWarning: false,
       isolationViolation: false,
+      clusterIdentityUnverified: false,
     },
   }
 }
@@ -292,6 +294,7 @@ export type EvaluateOverviewInput = {
   breakerOpen?: boolean
   sharedClusterWarning?: boolean
   isolationViolation?: boolean
+  clusterIdentityUnverified?: boolean
   tenantNamesById?: ReadonlyMap<string, string> | null
   activeTenantCountFromMainDb?: number | null
 }
@@ -305,6 +308,7 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
     breakerOpen = false,
     sharedClusterWarning = false,
     isolationViolation = false,
+    clusterIdentityUnverified = false,
     tenantNamesById = null,
     activeTenantCountFromMainDb = null,
   } = input
@@ -754,6 +758,78 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
     warnings: {
       sharedClusterWarning,
       isolationViolation,
+      clusterIdentityUnverified,
+    },
+  }
+}
+
+/**
+ * Defense-in-depth post-read enforcement for cached overview payloads:
+ * ensures pausing collection (OM_APM_ENABLED=false) immediately returns `paused`
+ * with trailing paused window slices and suppresses stale green / missing-heartbeat
+ * statuses even when a warm cache entry is read across a config flip or rolling deploy.
+ */
+export function enforceRuntimeCollectionState(
+  overview: ApmOverviewResponse,
+  collectionEnabled: boolean,
+): ApmOverviewResponse {
+  if (!overview.configured) {
+    return overview
+  }
+  if (collectionEnabled) {
+    return overview
+  }
+
+  const slices = [...overview.health.windowSlices]
+  let lastDataIdx = -1
+  for (let i = slices.length - 1; i >= 0; i -= 1) {
+    if (slices[i] !== 'idle' && slices[i] !== 'paused') {
+      lastDataIdx = i
+      break
+    }
+  }
+  if (lastDataIdx === -1) {
+    for (let i = 0; i < slices.length; i += 1) {
+      slices[i] = 'paused'
+    }
+  } else {
+    for (let i = lastDataIdx + 1; i < slices.length; i += 1) {
+      slices[i] = 'paused'
+    }
+    if (slices.length > 0 && slices[slices.length - 1] !== 'paused') {
+      slices[slices.length - 1] = 'paused'
+    }
+  }
+
+  const filteredReasons = overview.health.reasons.filter(
+    (reason) =>
+      reason !== 'collection_paused'
+      && reason !== 'instance_missing_heartbeat'
+      && reason !== 'no_traffic',
+  )
+
+  return {
+    ...overview,
+    collectionEnabled: false,
+    health: {
+      ...overview.health,
+      status: 'paused',
+      reasons: ['collection_paused', ...filteredReasons],
+      windowSlices: slices,
+      activeInstances: {
+        server: 0,
+        worker: 0,
+        missing: 0,
+      },
+    },
+    instances: overview.instances.map((inst) => ({
+      ...inst,
+      status: 'stopped',
+    })),
+    warnings: {
+      sharedClusterWarning: Boolean(overview.warnings?.sharedClusterWarning),
+      isolationViolation: Boolean(overview.warnings?.isolationViolation),
+      clusterIdentityUnverified: Boolean(overview.warnings?.clusterIdentityUnverified),
     },
   }
 }
@@ -799,7 +875,7 @@ function buildWindowSlices(
   }
 
   return sliceBuckets.map((slice, idx) => {
-    if (!collectionEnabled && idx > lastDataSliceIndex) {
+    if (!collectionEnabled && (idx > lastDataSliceIndex || idx === SLICE_COUNT - 1)) {
       return 'paused'
     }
     if (slice.reqCount === 0) {

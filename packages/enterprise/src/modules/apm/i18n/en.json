@@ -3,6 +3,7 @@
   "apm.actions.refresh": "Refresh",
   "apm.actions.testConnection": "Test connection",
   "apm.actions.testingConnection": "Testing connection...",
+  "apm.alerts.clusterIdentityUnverified": "PostgreSQL cluster identity could not be verified with the current database role. Grant read access to pg_control_system() or use a distinct APM database name.",
   "apm.alerts.isolationViolation": "Monitoring collection is disabled because the configured monitoring database failed the database isolation guard.",
   "apm.alerts.pausedDescription": "Showing historical performance data. Re-enable OM_APM_ENABLED=true to resume live metrics.",
   "apm.alerts.pausedTitle": "Collection is currently paused.",

@@ -22,6 +22,7 @@ import {
 const logger = createLogger('apm').child({ component: 'bootstrap' })
 
 const GLOBAL_APM_RUNTIME_KEY = Symbol.for('@open-mercato/enterprise.apmRuntime')
+const DEFAULT_RETRY_BACKOFF_MS = [30_000, 60_000, 120_000, 240_000, 300_000] as const
 
 export type ApmRuntimeHandle = {
   readonly role: ApmInstanceRole
@@ -33,6 +34,8 @@ export type ApmRuntimeHandle = {
   getIsolationState(): ApmIsolationState
   hasSharedClusterWarning(): boolean
   isBreakerOpen(): boolean
+  isCollectionActive(): boolean
+  runDeferredStartupRetry(): Promise<boolean>
   stop(): Promise<void>
 }
 
@@ -62,10 +65,35 @@ function safeReportLifecycleError(error: unknown, code: string): void {
   }
 }
 
+async function raceWithDeadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  const boundedMs = Math.max(1, Math.floor(timeoutMs))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${boundedMs}ms`))
+    }, boundedMs)
+    timer.unref?.()
+  })
+  // Prevent unhandled rejection if the inner promise rejects after timeout wins the race.
+  promise.catch(() => undefined)
+  try {
+    return await Promise.race([promise, timeoutPromise])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 export type StartApmRuntimeOptions = {
   role: ApmInstanceRole
   env?: NodeJS.ProcessEnv
   storage?: ApmStorage
+  startupTimeoutMs?: number
+  retryBackoffScheduleMs?: readonly number[]
+  random?: () => number
   samplerIntervalMs?: number
   flushTimeoutMs?: number
   jitterMaxMs?: number
@@ -92,39 +120,81 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     return null
   }
 
-  const storage = options.storage ?? createPostgresApmStorage({ config, env })
+  const startupTimeoutMs = Math.max(50, Math.floor(options.startupTimeoutMs ?? config.startupTimeoutMs))
+  const retrySchedule = options.retryBackoffScheduleMs ?? DEFAULT_RETRY_BACKOFF_MS
+  const random = options.random ?? Math.random
+  const deadlineAt = Date.now() + startupTimeoutMs
+  const getRemainingMs = () => Math.max(0, deadlineAt - Date.now())
 
-  // Verify Guard L1/L2 at startup:
-  // - Explicit Guard L1 or production Guard L2 violation throws ApmStartupFatalError (fail-fast exit 1).
-  // - Transient DB unavailability degrades fail-open into unverified_pending_probe.
+  const storage = options.storage ?? createPostgresApmStorage({
+    config,
+    env,
+    requireMigration: config.autoMigrate,
+  })
+
+  // Phase 1 of startup (bounded by OM_APM_STARTUP_TIMEOUT_MS):
+  // - Completed Guard L1 or production Guard L2 violation throws ApmStartupFatalError (fail-fast exit 1).
+  // - Transient DB unavailability or deadline expiry degrades fail-open into deferred collection.
   let isolationVerified = false
+  let migrationReady = !config.autoMigrate
+  let permanentlyDisabled = false
+
   try {
-    const check = await storage.verifyIsolation({ deferOnUnavailable: false })
+    const remaining = getRemainingMs()
+    if (remaining <= 0) {
+      throw new Error(`[internal] APM startup isolation check timed out after ${startupTimeoutMs}ms`)
+    }
+    const check = await raceWithDeadline(
+      storage.verifyIsolation({ deferOnUnavailable: false, timeoutMs: remaining }),
+      remaining,
+      'APM startup isolation check',
+    )
     isolationVerified = check !== null
   } catch (error) {
     if (isApmStartupFatalError(error)) {
       await storage.close().catch(() => undefined)
       throw error
     }
-    // Transient outage at startup: defer isolation verification to background probe (fail-open)
-    logger.warn('APM database unreachable at startup; entering fail-open unverified_pending_probe mode', {
+    logger.warn('APM database unreachable or exceeded startup deadline; deferring collection fail-open', {
+      startupTimeoutMs,
       err: sanitizeApmError(error, 'apm_startup_db_unreachable'),
     })
     safeReportLifecycleError(error, 'apm.startup_db_unreachable')
   }
 
+  // Phase 2 of startup (within the SAME startup deadline):
+  // Use non-blocking pg_try_advisory_lock so startup readiness is never stalled by another replica.
   if (isolationVerified && config.autoMigrate) {
-    try {
-      await storage.migrate()
-    } catch (error) {
-      if (isApmStartupFatalError(error)) {
-        await storage.close().catch(() => undefined)
-        throw error
-      }
-      logger.warn('APM auto-migration failed at startup; continuing fail-open', {
-        err: sanitizeApmError(error, 'apm_startup_migrate_failed'),
+    const remaining = getRemainingMs()
+    if (remaining <= 0) {
+      logger.warn('APM startup deadline reached before auto-migration; deferring collection fail-open', {
+        startupTimeoutMs,
       })
-      safeReportLifecycleError(error, 'apm.startup_migrate_failed')
+    } else {
+      try {
+        const migRes = await raceWithDeadline(
+          storage.migrate({ mode: 'try', timeoutMs: remaining }),
+          remaining,
+          'APM startup auto-migration',
+        )
+        if (migRes.lockAcquired) {
+          migrationReady = true
+        } else {
+          logger.warn('APM startup migration lock held by another instance; deferring collection fail-open', {
+            startupTimeoutMs,
+          })
+        }
+      } catch (error) {
+        if (isApmStartupFatalError(error)) {
+          await storage.close().catch(() => undefined)
+          throw error
+        }
+        logger.warn('APM auto-migration failed or exceeded startup deadline; deferring collection fail-open', {
+          startupTimeoutMs,
+          err: sanitizeApmError(error, 'apm_startup_migrate_failed'),
+        })
+        safeReportLifecycleError(error, 'apm.startup_migrate_failed')
+      }
     }
   }
 
@@ -142,43 +212,189 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     maintenanceIntervalMs: options.maintenanceIntervalMs,
   })
 
-  const unregisterMetric = registerTelemetryMetricObserver((point) => {
-    collector.recordMetric(point)
-  })
-  const unregisterHttp = registerTelemetryHttpObserver((event) => {
-    collector.recordHttp(event)
-  })
-  const unregisterJob = registerTelemetryJobObserver((event) => {
-    collector.recordJob(event)
-  })
-
   let stopped = false
+  let collectionActivated = false
+  let unregisterMetric: (() => void) | null = null
+  let unregisterHttp: (() => void) | null = null
+  let unregisterJob: (() => void) | null = null
   let unregisterShutdown: (() => void) | null = null
+  let deferredRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryStep = 0
+  let retryInFlight = false
+
+  const clearDeferredRetryTimer = () => {
+    if (deferredRetryTimer) {
+      clearTimeout(deferredRetryTimer)
+      deferredRetryTimer = null
+    }
+  }
+
+  const activateCollection = () => {
+    if (stopped || collectionActivated || permanentlyDisabled) return
+    collectionActivated = true
+    clearDeferredRetryTimer()
+    unregisterMetric = registerTelemetryMetricObserver((point) => {
+      collector.recordMetric(point)
+    })
+    unregisterHttp = registerTelemetryHttpObserver((event) => {
+      collector.recordHttp(event)
+    })
+    unregisterJob = registerTelemetryJobObserver((event) => {
+      collector.recordJob(event)
+    })
+    sampler.start()
+    flusher.start()
+  }
+
+  const scheduleDeferredRetry = () => {
+    if (stopped || collectionActivated || permanentlyDisabled) return
+    clearDeferredRetryTimer()
+    const baseDelay = retrySchedule[Math.min(retryStep, retrySchedule.length - 1)] ?? 300_000
+    const jitterFactor = 0.85 + random() * 0.3
+    const delayMs = Math.max(10, Math.round(baseDelay * jitterFactor))
+    deferredRetryTimer = setTimeout(() => {
+      deferredRetryTimer = null
+      void runDeferredStartupRetry()
+    }, delayMs)
+    deferredRetryTimer.unref?.()
+  }
+
+  const runDeferredStartupRetry = async (): Promise<boolean> => {
+    if (stopped || permanentlyDisabled) return false
+    if (collectionActivated) return true
+    if (retryInFlight) return false
+    retryInFlight = true
+    try {
+      if (!isolationVerified) {
+        try {
+          const check = await raceWithDeadline(
+            storage.verifyIsolation({ deferOnUnavailable: true, timeoutMs: startupTimeoutMs }),
+            startupTimeoutMs,
+            'APM deferred isolation check',
+          )
+          if (storage.getIsolationState() === 'permanently_disabled_isolation_violation') {
+            permanentlyDisabled = true
+            clearDeferredRetryTimer()
+            return false
+          }
+          if (!check) {
+            retryStep = Math.min(retryStep + 1, retrySchedule.length - 1)
+            scheduleDeferredRetry()
+            return false
+          }
+          isolationVerified = true
+        } catch (error) {
+          if (isApmStartupFatalError(error)) {
+            permanentlyDisabled = true
+            clearDeferredRetryTimer()
+            logger.error('APM deferred isolation check detected violation; permanently disabling APM', {
+              code: error.code,
+              err: sanitizeApmError(error, error.code),
+            })
+            safeReportLifecycleError(error, `apm.isolation_${error.code}`)
+            return false
+          }
+          logger.warn('APM deferred isolation retry failed; will retry with backoff', {
+            err: sanitizeApmError(error, 'apm_deferred_verify_failed'),
+          })
+          retryStep = Math.min(retryStep + 1, retrySchedule.length - 1)
+          scheduleDeferredRetry()
+          return false
+        }
+      }
+
+      if (config.autoMigrate && !migrationReady) {
+        const migrateTimeoutMs = Math.max(startupTimeoutMs * 2, 1_000)
+        try {
+          const migRes = await raceWithDeadline(
+            storage.migrate({ mode: 'try', timeoutMs: migrateTimeoutMs }),
+            migrateTimeoutMs,
+            'APM deferred auto-migration',
+          )
+          if (!migRes.lockAcquired) {
+            retryStep = Math.min(retryStep + 1, retrySchedule.length - 1)
+            scheduleDeferredRetry()
+            return false
+          }
+          migrationReady = true
+        } catch (error) {
+          if (isApmStartupFatalError(error)) {
+            permanentlyDisabled = true
+            clearDeferredRetryTimer()
+            logger.error('APM deferred migration detected isolation violation; permanently disabling APM', {
+              code: error.code,
+              err: sanitizeApmError(error, error.code),
+            })
+            safeReportLifecycleError(error, `apm.isolation_${error.code}`)
+            return false
+          }
+          logger.warn('APM deferred auto-migration failed; will retry with backoff', {
+            err: sanitizeApmError(error, 'apm_deferred_migrate_failed'),
+          })
+          retryStep = Math.min(retryStep + 1, retrySchedule.length - 1)
+          scheduleDeferredRetry()
+          return false
+        }
+      }
+
+      if (isolationVerified && migrationReady) {
+        activateCollection()
+        return true
+      }
+      return false
+    } finally {
+      retryInFlight = false
+    }
+  }
+
+  const getIsolationState = (): ApmIsolationState => {
+    const storageState = storage.getIsolationState()
+    if (permanentlyDisabled || storageState === 'permanently_disabled_isolation_violation') {
+      return 'permanently_disabled_isolation_violation'
+    }
+    if (storageState === 'unconfigured') {
+      return 'unconfigured'
+    }
+    if (!isolationVerified) {
+      return 'unverified_pending_probe'
+    }
+    if (config.autoMigrate && !migrationReady) {
+      return 'migration_pending'
+    }
+    return 'ready'
+  }
 
   const stop = async (): Promise<void> => {
     if (stopped) return
     stopped = true
+    clearDeferredRetryTimer()
     const scope = getGlobalScope()
     if (scope[GLOBAL_APM_RUNTIME_KEY] === handle) {
       scope[GLOBAL_APM_RUNTIME_KEY] = null
     }
-    try {
-      unregisterMetric()
-    } catch (error) {
-      logger.warn('Failed to unregister APM metric observer', { err: sanitizeApmError(error, 'apm_unregister_metric') })
-      safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
+    if (unregisterMetric) {
+      try {
+        unregisterMetric()
+      } catch (error) {
+        logger.warn('Failed to unregister APM metric observer', { err: sanitizeApmError(error, 'apm_unregister_metric') })
+        safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
+      }
     }
-    try {
-      unregisterHttp()
-    } catch (error) {
-      logger.warn('Failed to unregister APM HTTP observer', { err: sanitizeApmError(error, 'apm_unregister_http') })
-      safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
+    if (unregisterHttp) {
+      try {
+        unregisterHttp()
+      } catch (error) {
+        logger.warn('Failed to unregister APM HTTP observer', { err: sanitizeApmError(error, 'apm_unregister_http') })
+        safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
+      }
     }
-    try {
-      unregisterJob()
-    } catch (error) {
-      logger.warn('Failed to unregister APM job observer', { err: sanitizeApmError(error, 'apm_unregister_job') })
-      safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
+    if (unregisterJob) {
+      try {
+        unregisterJob()
+      } catch (error) {
+        logger.warn('Failed to unregister APM job observer', { err: sanitizeApmError(error, 'apm_unregister_job') })
+        safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
+      }
     }
     try {
       unregisterShutdown?.()
@@ -186,24 +402,25 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
       logger.warn('Failed to unregister APM shutdown hook', { err: sanitizeApmError(error, 'apm_unregister_shutdown') })
       safeReportLifecycleError(error, 'apm.shutdown_unregister_failed')
     }
-    try {
-      sampler.stop()
-    } catch (error) {
-      logger.warn('Failed to stop APM sampler', { err: sanitizeApmError(error, 'apm_sampler_stop') })
-      safeReportLifecycleError(error, 'apm.shutdown_sampler_failed')
+    if (collectionActivated) {
+      try {
+        sampler.stop()
+      } catch (error) {
+        logger.warn('Failed to stop APM sampler', { err: sanitizeApmError(error, 'apm_sampler_stop') })
+        safeReportLifecycleError(error, 'apm.shutdown_sampler_failed')
+      }
+      try {
+        await flusher.shutdown()
+      } catch (error) {
+        logger.warn('Failed to flush APM on shutdown', { err: sanitizeApmError(error, 'apm_flusher_shutdown') })
+        safeReportLifecycleError(error, 'apm.shutdown_flush_failed')
+      }
     }
     try {
-      await flusher.shutdown()
+      await storage.close()
     } catch (error) {
-      logger.warn('Failed to flush APM on shutdown', { err: sanitizeApmError(error, 'apm_flusher_shutdown') })
-      safeReportLifecycleError(error, 'apm.shutdown_flush_failed')
-    } finally {
-      try {
-        await storage.close()
-      } catch (error) {
-        logger.warn('Failed to close APM storage pool', { err: sanitizeApmError(error, 'apm_storage_close') })
-        safeReportLifecycleError(error, 'apm.shutdown_storage_close_failed')
-      }
+      logger.warn('Failed to close APM storage pool', { err: sanitizeApmError(error, 'apm_storage_close') })
+      safeReportLifecycleError(error, 'apm.shutdown_storage_close_failed')
     }
   }
 
@@ -214,9 +431,11 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     sampler,
     flusher,
     storage,
-    getIsolationState: () => storage.getIsolationState(),
+    getIsolationState,
     hasSharedClusterWarning: () => storage.hasSharedClusterWarning(),
     isBreakerOpen: () => flusher.isBreakerOpen(),
+    isCollectionActive: () => collectionActivated,
+    runDeferredStartupRetry,
     stop,
   }
 
@@ -228,8 +447,11 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     { deadlineMs: 2_500 },
   )
 
-  sampler.start()
-  flusher.start()
+  if (isolationVerified && migrationReady) {
+    activateCollection()
+  } else {
+    scheduleDeferredRetry()
+  }
 
   return handle
 }

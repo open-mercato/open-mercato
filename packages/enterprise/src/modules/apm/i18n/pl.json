@@ -3,6 +3,7 @@
   "apm.actions.refresh": "Odśwież",
   "apm.actions.testConnection": "Testuj połączenie",
   "apm.actions.testingConnection": "Testowanie połączenia...",
+  "apm.alerts.clusterIdentityUnverified": "Nie udało się zweryfikować tożsamości klastra PostgreSQL przy użyciu bieżącej roli bazy danych. Nadaj uprawnienie odczytu pg_control_system() lub użyj osobnej nazwy bazy APM.",
   "apm.alerts.isolationViolation": "Zbieranie danych jest wyłączone, ponieważ skonfigurowana baza nie przeszła kontroli izolacji.",
   "apm.alerts.pausedDescription": "Wyświetlane są dane historyczne. Ustaw OM_APM_ENABLED=true, aby wznowić zbieranie na żywo.",
   "apm.alerts.pausedTitle": "Zbieranie metryk jest obecnie wstrzymane.",

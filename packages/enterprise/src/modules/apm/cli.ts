@@ -29,12 +29,12 @@ export async function runApmMigrateCommand(options: RunApmMigrateOptions = {}): 
     throw new Error(errorText)
   }
 
-  const storage = createPostgresApmStorage({ config, env })
+  const storage = createPostgresApmStorage({ config, env, requireMigration: true })
   try {
     // Enforce Guard L1 hard block and Guard L2 production policy BEFORE acquiring
-    // pg_advisory_lock or executing any DDL.
+    // bounded lock_timeout pg_advisory_lock or executing any DDL.
     await storage.verifyIsolation({ deferOnUnavailable: false })
-    const result = await storage.migrate()
+    const result = await storage.migrate({ mode: 'blocking', lockTimeoutMs: 10_000 })
     if (result.appliedVersions.length === 0) {
       stdout('APM schema is up to date (0 migrations applied).\n')
     } else {

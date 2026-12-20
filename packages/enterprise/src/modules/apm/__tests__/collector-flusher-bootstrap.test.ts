@@ -41,7 +41,7 @@ function createMockStorage(overrides: Partial<ApmStorage> & { initialState?: Apm
   closed: boolean
   setIsolationState: (s: ApmIsolationState) => void
 } {
-  let isolationState: ApmIsolationState = overrides.initialState ?? 'verified'
+  let isolationState: ApmIsolationState = overrides.initialState ?? 'ready'
   const writtenPayloads: ApmWindowPayload[] = []
   const stoppedInstances: { instanceId: string; stoppedAtIso: string }[] = []
   const tracker = { closed: false }
@@ -49,11 +49,20 @@ function createMockStorage(overrides: Partial<ApmStorage> & { initialState?: Apm
   const storage: ApmStorage = {
     getIsolationState: () => isolationState,
     hasSharedClusterWarning: () => false,
+    isClusterIdentityVerified: () => true,
     verifyIsolation: async () => {
-      isolationState = 'verified'
-      return { ok: true, sharedClusterWarning: false }
+      isolationState = 'ready'
+      return {
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'distinct',
+        clusterIdentityVerified: true,
+      }
     },
-    migrate: async () => ({ appliedVersions: [] }),
+    migrate: async () => {
+      isolationState = 'ready'
+      return { appliedVersions: [], lockAcquired: true }
+    },
     writeWindow: async (payload) => {
       writtenPayloads.push(payload)
       return { conflictDroppedRows: 0 }
@@ -65,9 +74,10 @@ function createMockStorage(overrides: Partial<ApmStorage> & { initialState?: Apm
     runMaintenance: async () => ({ lockAcquired: true, partitionsCreated: 0, partitionsDropped: 0 }),
     probe: async () => ({
       configured: true,
-      ok: isolationState === 'verified',
+      ok: isolationState === 'ready',
       latencyMs: 1,
       isolationState,
+      clusterIdentityVerified: true,
       partitionHorizonDays: 3,
     }),
     queryOverview: async () => {
@@ -330,7 +340,8 @@ describe('Enterprise APM Phase 2: collector, sampler, flusher, and two-entrypoin
         configured: true,
         ok: !shouldFail,
         latencyMs: 2,
-        isolationState: 'verified',
+        isolationState: 'ready',
+        clusterIdentityVerified: true,
         partitionHorizonDays: 3,
       }),
     })
@@ -506,6 +517,169 @@ describe('Enterprise APM Phase 2: collector, sampler, flusher, and two-entrypoin
       }),
     ).rejects.toThrow(ApmStartupFatalError)
     expect(mock.closed).toBe(true)
+  })
+
+  it('bounds slow startup isolation check under OM_APM_STARTUP_TIMEOUT_MS, defers collection until retry succeeds, and activates cleanly', async () => {
+    let verifyAttempt = 0
+    const mock = createMockStorage({
+      initialState: 'unverified_pending_probe',
+      verifyIsolation: async () => {
+        verifyAttempt += 1
+        if (verifyAttempt === 1) {
+          // Simulate slow DB exceeding startup deadline
+          await new Promise((resolve) => setTimeout(resolve, 400))
+        }
+        mock.setIsolationState('migration_pending')
+        return {
+          ok: true,
+          sharedClusterWarning: false,
+          clusterIdentity: 'distinct',
+          clusterIdentityVerified: true,
+        }
+      },
+      migrate: async (opts) => {
+        expect(opts?.mode).toBe('try')
+        mock.setIsolationState('ready')
+        return { appliedVersions: ['001_init'], lockAcquired: true }
+      },
+    })
+
+    const startedAt = Date.now()
+    const handle = await startApmRuntime({
+      role: 'server',
+      env: {
+        OM_ENABLE_ENTERPRISE_MODULES: 'true',
+        OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+        OM_APM_ENABLED: 'true',
+        OM_APM_AUTO_MIGRATE: 'true',
+        OM_APM_DATABASE_URL: 'postgres://localhost:5433/apm',
+      },
+      storage: mock.storage,
+      startupTimeoutMs: 80,
+      retryBackoffScheduleMs: [60_000],
+      samplerIntervalMs: 60_000,
+    })
+    const elapsedMs = Date.now() - startedAt
+
+    expect(handle).not.toBeNull()
+    expect(elapsedMs).toBeLessThan(350)
+    expect(handle!.isCollectionActive()).toBe(false)
+    expect(handle!.getIsolationState()).toBe('unverified_pending_probe')
+    expect(hasTelemetryHttpObserver()).toBe(false)
+    expect(hasTelemetryMetricObserver()).toBe(false)
+    expect(hasTelemetryJobObserver()).toBe(false)
+    expect(mock.writtenPayloads).toHaveLength(0)
+
+    // Deferred retry completes verification + non-blocking migration and activates collection
+    const activated = await handle!.runDeferredStartupRetry()
+    expect(activated).toBe(true)
+    expect(handle!.isCollectionActive()).toBe(true)
+    expect(handle!.getIsolationState()).toBe('ready')
+    expect(hasTelemetryHttpObserver()).toBe(true)
+    expect(hasTelemetryMetricObserver()).toBe(true)
+    expect(hasTelemetryJobObserver()).toBe(true)
+  })
+
+  it('defers collection in migration_pending when another replica holds the advisory lock and activates once lock is released', async () => {
+    let lockHeldByOtherReplica = true
+    const migrateCalls: Array<string | undefined> = []
+    const mock = createMockStorage({
+      initialState: 'unverified_pending_probe',
+      verifyIsolation: async () => {
+        mock.setIsolationState('migration_pending')
+        return {
+          ok: true,
+          sharedClusterWarning: false,
+          clusterIdentity: 'distinct',
+          clusterIdentityVerified: true,
+        }
+      },
+      migrate: async (opts) => {
+        migrateCalls.push(opts?.mode)
+        if (lockHeldByOtherReplica) {
+          mock.setIsolationState('migration_pending')
+          return { appliedVersions: [], lockAcquired: false }
+        }
+        mock.setIsolationState('ready')
+        return { appliedVersions: [], lockAcquired: true }
+      },
+    })
+
+    const handle = await startApmRuntime({
+      role: 'worker',
+      env: {
+        OM_ENABLE_ENTERPRISE_MODULES: 'true',
+        OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+        OM_APM_ENABLED: 'true',
+        OM_APM_AUTO_MIGRATE: 'true',
+        OM_APM_DATABASE_URL: 'postgres://localhost:5433/apm',
+      },
+      storage: mock.storage,
+      startupTimeoutMs: 200,
+      retryBackoffScheduleMs: [60_000],
+      samplerIntervalMs: 60_000,
+    })
+
+    expect(handle).not.toBeNull()
+    expect(migrateCalls).toEqual(['try'])
+    expect(handle!.getIsolationState()).toBe('migration_pending')
+    expect(handle!.isCollectionActive()).toBe(false)
+    expect(hasTelemetryHttpObserver()).toBe(false)
+    expect(hasTelemetryJobObserver()).toBe(false)
+
+    // Still contended on first retry -> stays deferred
+    expect(await handle!.runDeferredStartupRetry()).toBe(false)
+    expect(handle!.getIsolationState()).toBe('migration_pending')
+    expect(handle!.isCollectionActive()).toBe(false)
+
+    // Other replica releases lock -> retry succeeds and activates collection
+    lockHeldByOtherReplica = false
+    expect(await handle!.runDeferredStartupRetry()).toBe(true)
+    expect(handle!.getIsolationState()).toBe('ready')
+    expect(handle!.isCollectionActive()).toBe(true)
+    expect(hasTelemetryHttpObserver()).toBe(true)
+    expect(hasTelemetryJobObserver()).toBe(true)
+  })
+
+  it('permanently disables APM without crashing or attaching observers when deferred probe discovers Guard L1 violation', async () => {
+    let attempt = 0
+    const mock = createMockStorage({
+      initialState: 'unverified_pending_probe',
+      verifyIsolation: async (opts) => {
+        attempt += 1
+        if (attempt === 1) {
+          throw new Error('ECONNREFUSED')
+        }
+        if (opts?.deferOnUnavailable) {
+          mock.setIsolationState('permanently_disabled_isolation_violation')
+          return null
+        }
+        throw new ApmStartupFatalError('same_as_app_database', 'Guard L1 violation')
+      },
+    })
+
+    const handle = await startApmRuntime({
+      role: 'server',
+      env: {
+        OM_ENABLE_ENTERPRISE_MODULES: 'true',
+        OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+        OM_APM_ENABLED: 'true',
+        OM_APM_DATABASE_URL: 'postgres://localhost:5433/app',
+      },
+      storage: mock.storage,
+      startupTimeoutMs: 200,
+      retryBackoffScheduleMs: [60_000],
+      samplerIntervalMs: 60_000,
+    })
+
+    expect(handle).not.toBeNull()
+    expect(handle!.getIsolationState()).toBe('unverified_pending_probe')
+    expect(handle!.isCollectionActive()).toBe(false)
+
+    expect(await handle!.runDeferredStartupRetry()).toBe(false)
+    expect(handle!.getIsolationState()).toBe('permanently_disabled_isolation_violation')
+    expect(handle!.isCollectionActive()).toBe(false)
+    expect(hasTelemetryHttpObserver()).toBe(false)
   })
 
   it('register-worker.ts has zero eager pg or collector imports and delegates withTelemetryTracingSuppressed cleanly', () => {

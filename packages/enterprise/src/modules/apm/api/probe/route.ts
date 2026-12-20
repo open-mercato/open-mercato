@@ -21,6 +21,7 @@ const probeResponseSchema = z.object({
   ok: z.boolean(),
   latencyMs: z.number(),
   isolationState: z.string(),
+  clusterIdentityVerified: z.boolean().nullable(),
   partitionHorizonDays: z.number().nullable(),
   detail: z.string().optional(),
 })

@@ -3,6 +3,7 @@
   "apm.actions.refresh": "Aktualisieren",
   "apm.actions.testConnection": "Verbindung testen",
   "apm.actions.testingConnection": "Verbindung wird getestet...",
+  "apm.alerts.clusterIdentityUnverified": "Die PostgreSQL-Cluster-Identität konnte mit der aktuellen Datenbankrolle nicht überprüft werden. Gewähren Sie Lesezugriff auf pg_control_system() oder verwenden Sie einen eindeutigen APM-Datenbanknamen.",
   "apm.alerts.isolationViolation": "Die Erfassung wurde deaktiviert, da die konfigurierte Datenbank die Isolationsprüfung nicht bestanden hat.",
   "apm.alerts.pausedDescription": "Es werden historische Leistungsdaten angezeigt. Aktivieren Sie OM_APM_ENABLED=true für Live-Metriken.",
   "apm.alerts.pausedTitle": "Die Erfassung ist derzeit pausiert.",

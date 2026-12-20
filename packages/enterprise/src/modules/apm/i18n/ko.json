@@ -3,6 +3,7 @@
   "apm.actions.refresh": "새로고침",
   "apm.actions.testConnection": "연결 테스트",
   "apm.actions.testingConnection": "연결 테스트 중...",
+  "apm.alerts.clusterIdentityUnverified": "현재 데이터베이스 역할로 PostgreSQL 클러스터 ID를 확인할 수 없습니다. pg_control_system() 읽기 권한을 부여하거나 별도의 APM 데이터베이스 이름을 사용하세요.",
   "apm.alerts.isolationViolation": "구성된 모니터링 DB가 격리 가드 검사에 실패하여 수집이 비활성화되었습니다.",
   "apm.alerts.pausedDescription": "과거 성능 데이터를 표시하고 있습니다. 실시간 수집을 재개하려면 OM_APM_ENABLED=true로 설정하세요.",
   "apm.alerts.pausedTitle": "현재 메트릭 수집이 일시중지되었습니다.",

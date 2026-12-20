@@ -349,10 +349,16 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
 
     const emptyRaw = makeSampleRaw({ httpSeries: [], topEndpoints: [], tenantHealth: [] })
     const fakeStorage: ApmStorage = {
-      getIsolationState: () => 'verified',
+      getIsolationState: () => 'ready',
       hasSharedClusterWarning: () => false,
-      verifyIsolation: async () => ({ ok: true, sharedClusterWarning: false }),
-      migrate: async () => ({ appliedVersions: [] }),
+      isClusterIdentityVerified: () => false,
+      verifyIsolation: async () => ({
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'unverifiable',
+        clusterIdentityVerified: false,
+      }),
+      migrate: async () => ({ appliedVersions: [], lockAcquired: true }),
       writeWindow: async () => ({ conflictDroppedRows: 0 }),
       upsertHeartbeat: async () => undefined,
       markInstanceStopped: async () => undefined,
@@ -362,6 +368,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
         ok: false,
         latencyMs: 4,
         isolationState: 'unverified_pending_probe',
+        clusterIdentityVerified: false,
         partitionHorizonDays: null,
         detail: 'Connection refused postgres://db:5433/apm',
       }),
@@ -381,8 +388,9 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       storage: fakeStorage,
     })
     expect(overview.health.status).toBe('no_traffic')
+    expect(overview.warnings.clusterIdentityUnverified).toBe(true)
     expect(cacheSetCalls).toHaveLength(1)
-    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:/)
+    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:[a-f0-9]+:24h:enabled$/)
     expect(cacheSetCalls[0].ttl).toBeLessThanOrEqual(5_000)
 
     const probe = await runApmProbe({
@@ -390,11 +398,135 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       storage: fakeStorage,
     })
     expect(probe.ok).toBe(false)
+    expect(probe.clusterIdentityVerified).toBe(false)
     expect(probe.detail).not.toContain('secret')
 
     // Verify 'apm:*' is whitelisted in UNSEALED_GLOBAL_CACHE_KEY_PATTERNS in core bootstrap
     const coreBootstrapPath = path.resolve(__dirname, '../../../../../core/src/bootstrap.ts')
     const bootstrapSrc = fs.readFileSync(coreBootstrapPath, 'utf8')
     expect(bootstrapSrc).toContain("'apm:*'")
+  })
+
+  it('partitions overview cache by collection state and enforces runtime paused status on warm caches and mixed rolling-rollout pods', async () => {
+    const cacheStore = new Map<string, unknown>()
+    const fakeContainer = {
+      resolve: (name: string) => {
+        if (name === 'cache') {
+          return {
+            get: async (key: string) => cacheStore.get(key) ?? null,
+            set: async (key: string, val: unknown) => {
+              cacheStore.set(key, val)
+            },
+          }
+        }
+        return undefined
+      },
+    } as unknown as AppContainer
+
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z')
+    const liveRaw = makeSampleRaw()
+    const fakeStorage: ApmStorage = {
+      getIsolationState: () => 'ready',
+      hasSharedClusterWarning: () => false,
+      isClusterIdentityVerified: () => true,
+      verifyIsolation: async () => ({
+        ok: true,
+        sharedClusterWarning: false,
+        clusterIdentity: 'distinct',
+        clusterIdentityVerified: true,
+      }),
+      migrate: async () => ({ appliedVersions: [], lockAcquired: true }),
+      writeWindow: async () => ({ conflictDroppedRows: 0 }),
+      upsertHeartbeat: async () => undefined,
+      markInstanceStopped: async () => undefined,
+      runMaintenance: async () => ({ lockAcquired: true, partitionsCreated: 0, partitionsDropped: 0 }),
+      probe: async () => ({
+        configured: true,
+        ok: true,
+        latencyMs: 2,
+        isolationState: 'ready',
+        clusterIdentityVerified: true,
+        partitionHorizonDays: 3,
+      }),
+      queryOverview: async () => liveRaw,
+      close: async () => undefined,
+    }
+
+    const enabledEnv: NodeJS.ProcessEnv = {
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+      OM_APM_ENABLED: 'true',
+      OM_APM_DATABASE_URL: 'postgres://user:secret@localhost:5433/apm',
+    }
+    const pausedEnv: NodeJS.ProcessEnv = {
+      ...enabledEnv,
+      OM_APM_ENABLED: 'false',
+    }
+
+    // 1. Warm the shared cache from an enabled pod
+    const enabledRes = await getApmOverview({
+      range: '24h',
+      container: fakeContainer,
+      nowMs,
+      env: enabledEnv,
+      storage: fakeStorage,
+    })
+    expect(enabledRes.collectionEnabled).toBe(true)
+    expect(enabledRes.health.status).toBe('healthy')
+
+    // 2. Immediately query a paused pod sharing the SAME warm cache -> MUST return paused, NOT stale green
+    const pausedRes = await getApmOverview({
+      range: '24h',
+      container: fakeContainer,
+      nowMs,
+      env: pausedEnv,
+      storage: fakeStorage,
+    })
+    expect(pausedRes.collectionEnabled).toBe(false)
+    expect(pausedRes.health.status).toBe('paused')
+    expect(pausedRes.health.reasons).toContain('collection_paused')
+    expect(pausedRes.health.reasons).not.toContain('instance_missing_heartbeat')
+    expect(pausedRes.health.windowSlices[pausedRes.health.windowSlices.length - 1]).toBe('paused')
+
+    // 3. Enabled pod during mixed rolling rollout is NOT clobbered by the paused pod's cache entry
+    const enabledKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled'))
+    const pausedKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:paused'))
+    expect(enabledKeys).toHaveLength(1)
+    expect(pausedKeys).toHaveLength(1)
+
+    const enabledAgain = await getApmOverview({
+      range: '24h',
+      container: fakeContainer,
+      nowMs,
+      env: enabledEnv,
+      storage: fakeStorage,
+    })
+    expect(enabledAgain.collectionEnabled).toBe(true)
+    expect(enabledAgain.health.status).toBe('healthy')
+
+    // 4. Defense-in-depth: even if the paused cache entry contains a stale green/missing-heartbeat payload,
+    // post-read enforcement immediately coerces it to paused.
+    cacheStore.set(pausedKeys[0], {
+      ...enabledRes,
+      collectionEnabled: true,
+      health: {
+        ...enabledRes.health,
+        status: 'healthy',
+        reasons: ['instance_missing_heartbeat'],
+      },
+    })
+    const enforcedPaused = await getApmOverview({
+      range: '24h',
+      container: fakeContainer,
+      nowMs,
+      env: pausedEnv,
+      storage: fakeStorage,
+    })
+    expect(enforcedPaused.collectionEnabled).toBe(false)
+    expect(enforcedPaused.health.status).toBe('paused')
+    expect(enforcedPaused.health.reasons).toContain('collection_paused')
+    expect(enforcedPaused.health.reasons).not.toContain('instance_missing_heartbeat')
+    expect(enforcedPaused.health.windowSlices[enforcedPaused.health.windowSlices.length - 1]).toBe('paused')
+    expect(enforcedPaused.instances.every((i) => i.status === 'stopped')).toBe(true)
   })
 })
