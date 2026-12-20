@@ -117,6 +117,7 @@ New query parameter:
 - Additive columns and indexes only.
 - New events and notification types are additive.
 - Existing API consumers unaffected; `locationId` is optional.
+- `BalanceDriftRow.balanceId` is `string | null`; `null` marks ledger stock in a bucket with no live balance row. `verifyBalances` and `repairBalanceDrift` open their own transactions, so callers pass a plain entity manager.
 
 ## Changelog
 
@@ -136,3 +137,7 @@ New query parameter:
 ### 2026-12-16
 - Catalog product and variant deletion recheck WMS balances and active reservations after locking the affected variants. Stock writes and new reservations hold a shared lock on the same scoped variant row until their transaction commits.
 - New stock receipts and positive adjustments require a live catalog variant. Existing movement replays, reductions, and relocation of legacy stock still work after variant deletion.
+
+### 2026-12-20
+- `verify-balances` reads balances, movements and reservations from one REPEATABLE READ snapshot. `--repair` locks each balance row in its own transaction and skips rows whose quantities changed since the scan, so concurrent stock writes are kept.
+- `verify-balances` reports buckets where the movement ledger shows on-hand stock but no live balance row exists; `--repair` leaves them for manual review.
