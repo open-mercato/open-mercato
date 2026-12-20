@@ -5,10 +5,8 @@ import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
-import { registerEventModuleConfigs } from '@open-mercato/shared/modules/events'
 import '../../../commands/tags'
 import { CustomerTag } from '../../../data/entities'
-import { eventsConfig } from '../../../events'
 import { PUT } from '../route'
 
 const tenantId = 'c0ffee00-cafe-4000-8000-000000000011'
@@ -32,8 +30,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
 
-beforeAll(() => registerEventModuleConfigs([eventsConfig]))
-afterAll(() => registerEventModuleConfigs([]))
 afterEach(async () => {
   registerMutationGuards([])
   registerApiInterceptors([])
@@ -100,6 +96,7 @@ it.each([
       trace.push('after')
       afterResponses.push({ status: response.statusCode, label: persisted.label })
       if (outcome === 'response rejection') throw new Error('[internal] Fixture rejected the tag response')
+      return {}
     },
   }] }])
 
