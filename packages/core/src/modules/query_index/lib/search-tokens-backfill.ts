@@ -60,6 +60,7 @@ import {
   type CompactSearchTokenRow,
 } from './search-tokens'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
+import { COVERAGE_ORG_PLACEHOLDER } from './coverage'
 import { isTenantGlobalEntityType } from './tenant-global'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens-backfill' })
@@ -81,6 +82,12 @@ export const SEARCH_TOKENS_DEFAULT_PARTITIONS = 1
 export const SEARCH_TOKENS_MAX_PARTITIONS = 32_767
 export const SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS = 5_000
 export const SEARCH_TOKENS_DEFAULT_SWAP_RETRIES = 3
+export const SEARCH_TOKENS_DEFAULT_PURGE_BATCH = 10_000
+export const SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE =
+  'Post-purge maintenance: if you run VACUUM FULL search_tokens (or VACUUM FULL entity_indexes / pg_repack) ' +
+  'to reclaim disk space, you MUST follow it with plain VACUUM and ANALYZE (for example: ' +
+  'VACUUM ANALYZE search_tokens;) so PostgreSQL populates the Visibility Map (relallvisible) and ' +
+  'Index Only Scan on search_tokens_covering_lookup_idx does not degrade to heap fetches.'
 
 const INSERT_CHUNK_SIZE = 500
 export const SHADOW_INDEX_SPECS = [
@@ -2969,5 +2976,337 @@ export async function rekeySearchTokens(
     recordsRekeyed,
     remainingStaleRows,
     remainingStaleEntityTypes,
+  }
+}
+
+export type PurgeSearchTokensOptions = {
+  entityTypes: readonly string[]
+  tenantId?: string | null
+  organizationId?: string | null
+  includeIndex?: boolean
+  batchSize?: number
+  dryRun?: boolean
+  onBatch?: (info: {
+    entityType: string
+    table: 'search_tokens' | 'search_tokens_v2' | 'entity_indexes'
+    deleted: number
+    totalDeleted: number
+  }) => void
+}
+
+export type PurgeSearchTokensEntityResult = {
+  entityType: string
+  storageMode: SearchTokenStorageMode
+  dictionaryEntityTypeId: number | null
+  tokensMatched: number
+  tokensDeleted: number
+  shadowTokensMatched: number
+  shadowTokensDeleted: number
+  indexRowsMatched: number
+  indexRowsDeleted: number
+  coverageRowsMatched: number
+  coverageRowsDeleted: number
+  batches: number
+}
+
+export type PurgeSearchTokensResult = {
+  storageMode: SearchTokenStorageMode
+  dryRun: boolean
+  includeIndex: boolean
+  batchSize: number
+  entities: PurgeSearchTokensEntityResult[]
+  totalTokensMatched: number
+  totalTokensDeleted: number
+  totalShadowTokensMatched: number
+  totalShadowTokensDeleted: number
+  totalIndexRowsMatched: number
+  totalIndexRowsDeleted: number
+  totalCoverageRowsMatched: number
+  totalCoverageRowsDeleted: number
+}
+
+type PurgeScopedTableRow = {
+  entity_type: string | number
+  tenant_id: string | null
+  organization_id: string | null
+}
+
+type PurgeSearchTokensDatabase = {
+  search_tokens: PurgeScopedTableRow
+  search_tokens_v2: PurgeScopedTableRow
+  entity_indexes: PurgeScopedTableRow
+  entity_index_coverage: PurgeScopedTableRow
+}
+
+async function countScopedTableRows(
+  db: Kysely<PurgeSearchTokensDatabase>,
+  tableName: keyof PurgeSearchTokensDatabase,
+  entityTypeValue: string | number,
+  scope: { tenantId?: string | null; organizationId?: string | null },
+): Promise<number> {
+  let query = db
+    .selectFrom(tableName)
+    .select(sql<string>`count(*)`.as('count'))
+    .where('entity_type', '=', entityTypeValue)
+  if (scope.tenantId !== undefined) {
+    query = scope.tenantId === null
+      ? query.where('tenant_id', 'is', null)
+      : query.where('tenant_id', '=', scope.tenantId)
+  }
+  if (scope.organizationId !== undefined) {
+    if (scope.organizationId === null) {
+      query = tableName === 'entity_index_coverage'
+        ? query.where((eb) => eb.or([
+            eb('organization_id', 'is', null),
+            eb('organization_id', '=', COVERAGE_ORG_PLACEHOLDER),
+          ]))
+        : query.where('organization_id', 'is', null)
+    } else {
+      query = query.where('organization_id', '=', scope.organizationId)
+    }
+  }
+  const row = await query.executeTakeFirst()
+  const parsed = Number(row?.count ?? 0)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
+
+async function deleteScopedTableInBatches(
+  db: Kysely<PurgeSearchTokensDatabase>,
+  tableName: 'search_tokens' | 'search_tokens_v2' | 'entity_indexes',
+  entityType: string,
+  entityTypeValue: string | number,
+  scope: { tenantId?: string | null; organizationId?: string | null },
+  batchSize: number,
+  onBatch?: PurgeSearchTokensOptions['onBatch'],
+): Promise<{ deleted: number; batches: number }> {
+  const conditions = [sql<boolean>`entity_type = ${entityTypeValue}`]
+  if (scope.tenantId !== undefined) {
+    conditions.push(
+      scope.tenantId === null
+        ? sql<boolean>`tenant_id is null`
+        : sql<boolean>`tenant_id = ${scope.tenantId}`,
+    )
+  }
+  if (scope.organizationId !== undefined) {
+    conditions.push(
+      scope.organizationId === null
+        ? sql<boolean>`organization_id is null`
+        : sql<boolean>`organization_id = ${scope.organizationId}`,
+    )
+  }
+  const whereClause = sql.join(conditions, sql` and `)
+  let totalDeleted = 0
+  let batches = 0
+  while (true) {
+    const result = await db
+      .deleteFrom(tableName)
+      .where(sql<boolean>`ctid in (select ctid from ${sql.table(tableName)} where ${whereClause} limit ${batchSize})`)
+      .executeTakeFirst()
+    const deleted = Number(result?.numDeletedRows ?? 0)
+    if (!Number.isFinite(deleted) || deleted <= 0) break
+    batches += 1
+    totalDeleted += deleted
+    onBatch?.({ entityType, table: tableName, deleted, totalDeleted })
+  }
+  return { deleted: totalDeleted, batches }
+}
+
+async function deleteScopedCoverageRows(
+  db: Kysely<PurgeSearchTokensDatabase>,
+  entityType: string,
+  scope: { tenantId?: string | null; organizationId?: string | null },
+): Promise<number> {
+  let query = db
+    .deleteFrom('entity_index_coverage')
+    .where('entity_type', '=', entityType)
+  if (scope.tenantId !== undefined) {
+    query = scope.tenantId === null
+      ? query.where('tenant_id', 'is', null)
+      : query.where('tenant_id', '=', scope.tenantId)
+  }
+  if (scope.organizationId !== undefined) {
+    if (scope.organizationId === null) {
+      query = query.where((eb) => eb.or([
+        eb('organization_id', 'is', null),
+        eb('organization_id', '=', COVERAGE_ORG_PLACEHOLDER),
+      ]))
+    } else {
+      query = query.where('organization_id', '=', scope.organizationId)
+    }
+  }
+  const result = await query.executeTakeFirst()
+  const deleted = Number(result?.numDeletedRows ?? 0)
+  return Number.isFinite(deleted) && deleted > 0 ? deleted : 0
+}
+
+export async function purgeSearchTokens(
+  em: EntityManager,
+  options: PurgeSearchTokensOptions,
+): Promise<PurgeSearchTokensResult> {
+  const db = em.getKysely<PurgeSearchTokensDatabase>()
+  const storageMode = await detectSearchTokenStorageMode(db)
+  const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_PURGE_BATCH, 1, 2_147_483_647)
+  const includeIndex = options.includeIndex === true
+  const dryRun = options.dryRun === true
+  const scope = {
+    tenantId: options.tenantId,
+    organizationId: options.organizationId,
+  }
+  const uniqueEntityTypes = Array.from(
+    new Set(
+      (options.entityTypes ?? [])
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter((value) => value.length > 0),
+    ),
+  )
+
+  const entities: PurgeSearchTokensEntityResult[] = []
+  let totalTokensMatched = 0
+  let totalTokensDeleted = 0
+  let totalShadowTokensMatched = 0
+  let totalShadowTokensDeleted = 0
+  let totalIndexRowsMatched = 0
+  let totalIndexRowsDeleted = 0
+  let totalCoverageRowsMatched = 0
+  let totalCoverageRowsDeleted = 0
+
+  for (const entityType of uniqueEntityTypes) {
+    let dictionaryEntityTypeId: number | null = null
+    let tokensMatched = 0
+    let tokensDeleted = 0
+    let shadowTokensMatched = 0
+    let shadowTokensDeleted = 0
+    let indexRowsMatched = 0
+    let indexRowsDeleted = 0
+    let coverageRowsMatched = 0
+    let coverageRowsDeleted = 0
+    let batches = 0
+
+    if (storageMode === 'compact_v2') {
+      dictionaryEntityTypeId = await lookupSearchTokenEntityTypeId(db, entityType, { bypassNegativeCache: true })
+      if (dictionaryEntityTypeId !== null) {
+        if (dryRun) {
+          tokensMatched = await countScopedTableRows(db, 'search_tokens', dictionaryEntityTypeId, scope)
+        } else {
+          const batchResult = await deleteScopedTableInBatches(
+            db,
+            'search_tokens',
+            entityType,
+            dictionaryEntityTypeId,
+            scope,
+            batchSize,
+            options.onBatch,
+          )
+          tokensDeleted = batchResult.deleted
+          tokensMatched = batchResult.deleted
+          batches += batchResult.batches
+        }
+      }
+    } else {
+      if (dryRun) {
+        tokensMatched = await countScopedTableRows(db, 'search_tokens', entityType, scope)
+      } else {
+        const batchResult = await deleteScopedTableInBatches(
+          db,
+          'search_tokens',
+          entityType,
+          entityType,
+          scope,
+          batchSize,
+          options.onBatch,
+        )
+        tokensDeleted = batchResult.deleted
+        tokensMatched = batchResult.deleted
+        batches += batchResult.batches
+      }
+
+      if (storageMode === 'legacy_v1_with_shadow') {
+        dictionaryEntityTypeId = await lookupSearchTokenEntityTypeId(db, entityType, { bypassNegativeCache: true })
+        if (dictionaryEntityTypeId !== null) {
+          if (dryRun) {
+            shadowTokensMatched = await countScopedTableRows(db, 'search_tokens_v2', dictionaryEntityTypeId, scope)
+          } else {
+            const shadowResult = await deleteScopedTableInBatches(
+              db,
+              'search_tokens_v2',
+              entityType,
+              dictionaryEntityTypeId,
+              scope,
+              batchSize,
+              options.onBatch,
+            )
+            shadowTokensDeleted = shadowResult.deleted
+            shadowTokensMatched = shadowResult.deleted
+            batches += shadowResult.batches
+          }
+        }
+      }
+    }
+
+    if (includeIndex) {
+      if (dryRun) {
+        indexRowsMatched = await countScopedTableRows(db, 'entity_indexes', entityType, scope)
+        coverageRowsMatched = await countScopedTableRows(db, 'entity_index_coverage', entityType, scope)
+      } else {
+        const indexBatchResult = await deleteScopedTableInBatches(
+          db,
+          'entity_indexes',
+          entityType,
+          entityType,
+          scope,
+          batchSize,
+          options.onBatch,
+        )
+        indexRowsDeleted = indexBatchResult.deleted
+        indexRowsMatched = indexBatchResult.deleted
+        batches += indexBatchResult.batches
+        coverageRowsDeleted = await deleteScopedCoverageRows(db, entityType, scope)
+        coverageRowsMatched = coverageRowsDeleted
+      }
+    }
+
+    entities.push({
+      entityType,
+      storageMode,
+      dictionaryEntityTypeId,
+      tokensMatched,
+      tokensDeleted,
+      shadowTokensMatched,
+      shadowTokensDeleted,
+      indexRowsMatched,
+      indexRowsDeleted,
+      coverageRowsMatched,
+      coverageRowsDeleted,
+      batches,
+    })
+
+    totalTokensMatched += tokensMatched
+    totalTokensDeleted += tokensDeleted
+    totalShadowTokensMatched += shadowTokensMatched
+    totalShadowTokensDeleted += shadowTokensDeleted
+    totalIndexRowsMatched += indexRowsMatched
+    totalIndexRowsDeleted += indexRowsDeleted
+    totalCoverageRowsMatched += coverageRowsMatched
+    totalCoverageRowsDeleted += coverageRowsDeleted
+  }
+
+  if (!dryRun && (totalTokensDeleted > 0 || totalShadowTokensDeleted > 0)) {
+    invalidateAllSearchTokenSchemaCaches()
+  }
+
+  return {
+    storageMode,
+    dryRun,
+    includeIndex,
+    batchSize,
+    entities,
+    totalTokensMatched,
+    totalTokensDeleted,
+    totalShadowTokensMatched,
+    totalShadowTokensDeleted,
+    totalIndexRowsMatched,
+    totalIndexRowsDeleted,
+    totalCoverageRowsMatched,
+    totalCoverageRowsDeleted,
   }
 }
