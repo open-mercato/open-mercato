@@ -311,5 +311,7 @@
   "promotions.tree.saveError": "Der Regelbaum konnte nicht gespeichert werden",
   "promotions.tree.saved": "Regelbaum gespeichert",
   "promotions.tree.title": "Regeln & Vorteile",
-  "promotions.tree.unsavedHint": "Ungespeicherte Änderungen"
+  "promotions.tree.unsavedHint": "Ungespeicherte Änderungen",
+  "promotions.codes.errors.undoHasUsage": "Dieser Aktionscode wurde bereits eingelöst und seine Erstellung kann nicht rückgängig gemacht werden.",
+  "promotions.codes.errors.undoStale": "Dieser Aktionscode wurde seit der Aktion, die Sie rückgängig machen möchten, geändert. Das Rückgängigmachen wurde abgelehnt."
 }

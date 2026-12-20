@@ -311,5 +311,7 @@
   "promotions.tree.saveError": "Nie udało się zapisać drzewa reguł",
   "promotions.tree.saved": "Drzewo reguł zapisane",
   "promotions.tree.title": "Reguły i korzyści",
-  "promotions.tree.unsavedHint": "Niezapisane zmiany"
+  "promotions.tree.unsavedHint": "Niezapisane zmiany",
+  "promotions.codes.errors.undoHasUsage": "Ten kod promocyjny został już użyty i nie można cofnąć jego utworzenia.",
+  "promotions.codes.errors.undoStale": "Ten kod promocyjny został zmieniony po operacji, którą próbujesz cofnąć. Cofnięcie zostało odrzucone."
 }

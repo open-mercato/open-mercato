@@ -311,5 +311,7 @@
   "promotions.tree.saveError": "No se pudo guardar el árbol de reglas",
   "promotions.tree.saved": "Árbol de reglas guardado",
   "promotions.tree.title": "Reglas y beneficios",
-  "promotions.tree.unsavedHint": "Cambios sin guardar"
+  "promotions.tree.unsavedHint": "Cambios sin guardar",
+  "promotions.codes.errors.undoHasUsage": "Este código promocional ya ha sido canjeado y no se puede deshacer su creación.",
+  "promotions.codes.errors.undoStale": "Este código promocional cambió desde la acción que estás deshaciendo. Se rechazó deshacerla."
 }
