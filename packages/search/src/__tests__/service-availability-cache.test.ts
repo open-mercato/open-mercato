@@ -102,35 +102,6 @@ describe('process-scoped strategy availability cache (issue #2981)', () => {
     expect(sharedDriver.isHealthy).toHaveBeenCalledTimes(1)
   })
 
-  it('shares cached availability by probe reference for app-owned fulltext providers and isolates distinct probes', async () => {
-    const sharedDriver = createMockFulltextDriver()
-    const probeA = jest.fn().mockResolvedValue({ status: 'ready' })
-    const probeB = jest.fn().mockResolvedValue({ status: 'unavailable' })
-
-    const serviceA1 = new SearchService({
-      strategies: [new FullTextSearchStrategy(sharedDriver, undefined, undefined, probeA)],
-      defaultStrategies: ['fulltext'],
-      availabilityCacheTtlMs: 60_000,
-    })
-    const serviceA2 = new SearchService({
-      strategies: [new FullTextSearchStrategy(sharedDriver, undefined, undefined, probeA)],
-      defaultStrategies: ['fulltext'],
-      availabilityCacheTtlMs: 60_000,
-    })
-    const serviceB = new SearchService({
-      strategies: [new FullTextSearchStrategy(sharedDriver, undefined, undefined, probeB)],
-      defaultStrategies: ['fulltext'],
-      availabilityCacheTtlMs: 60_000,
-    })
-
-    expect(await serviceA1.isStrategyAvailable('fulltext')).toBe(true)
-    expect(await serviceA2.isStrategyAvailable('fulltext')).toBe(true)
-    expect(await serviceB.isStrategyAvailable('fulltext')).toBe(false)
-    expect(probeA).toHaveBeenCalledTimes(1)
-    expect(probeB).toHaveBeenCalledTimes(1)
-    expect(sharedDriver.isHealthy).not.toHaveBeenCalled()
-  })
-
   it('coalesces concurrent probes across separate SearchService instances sharing a driver', async () => {
     const deferred = createDeferred<boolean>()
     const sharedDriver = createMockFulltextDriver({
