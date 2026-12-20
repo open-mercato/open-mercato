@@ -6,7 +6,9 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
 import { createScopedEventBusFactory, type EventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService, describeCacheSelection } from '@open-mercato/cache'
-import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheStrategy } from '@open-mercato/cache'
+import { readCacheSealingMode } from '@open-mercato/cache/record-sealing'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheSealingIssue, CacheStrategy } from '@open-mercato/cache'
 import {
   formatCacheProviderStrategyLabel,
   isCacheProviderError,
@@ -198,10 +200,81 @@ function createMemoryFallbackObserver(
   }
 }
 
+const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
+  'content:legal-documents:*',
+  'content:legal-document-domains:*',
+  'domain_routing:*',
+  'sso:scim-admission:*',
+  'database_usage:*',
+  'module-config:*',
+  'rbac:*',
+  'customer_rbac:*',
+  'org-scope:*',
+  'nav:sidebar:*',
+  'crud:cf-def-index:*',
+  'query_index:cf-defs:*',
+  'query_index:cf-kinds:*',
+  'communication_channels:poll-lease:*',
+  'inbox_ops:rate_limit:*',
+]
+const CACHE_SEALING_LOG_INTERVAL_MS = 60_000
+const cacheSealingLoggedAt = new Map<string, number>()
+let cacheSealingWithoutEncryptionWarned = false
+
+function reportCacheSealingIssue(issue: CacheSealingIssue): void {
+  const labels = { operation: issue.operation, reason: issue.reason, strategy: issue.strategy }
+  try {
+    recordTelemetryMetric({ kind: 'counter', name: 'om.cache.sealing_issues', value: 1, unit: '{issue}', labels })
+    if (issue.error !== undefined) {
+      reportTelemetryError(issue.error, {
+        module: 'cache',
+        code: issue.operation === 'seal' ? 'cache.seal_failed' : 'cache.open_failed',
+        attributes: labels,
+      })
+    }
+    if (issue.reason === 'unscoped') return
+    const throttleKey = `${issue.operation}:${issue.reason}:${issue.strategy}`
+    const now = Date.now()
+    if (now - (cacheSealingLoggedAt.get(throttleKey) ?? 0) < CACHE_SEALING_LOG_INTERVAL_MS) return
+    cacheSealingLoggedAt.set(throttleKey, now)
+    const message = issue.operation === 'seal'
+      ? 'Persistent cache fill skipped because the record could not be sealed'
+      : 'Sealed persistent cache record could not be opened; serving a miss'
+    logger.warn(message, issue.error === undefined ? labels : { ...labels, err: issue.error })
+  } catch {
+    // Observability must never break cache operations.
+  }
+}
+
+function createTenantCacheRecordSealerForApp() {
+  return createTenantCacheRecordSealer(async () => {
+    await prepareSelectedKmsDriver()
+    const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+    const orm = await getOrm()
+    return new TenantDataEncryptionService(orm.em, { kms: createKmsService(), defaultEncryptionMaps: [] })
+  })
+}
+
+function warnOnSealingWithoutEncryption(sealingMode: 'read-only' | 'write'): void {
+  if (sealingMode !== 'write' || cacheSealingWithoutEncryptionWarned || isTenantDataEncryptionEnabled()) return
+  cacheSealingWithoutEncryptionWarned = true
+  logger.warn(
+    'CACHE_PERSISTENCE_ENCRYPTION_MODE=write needs TENANT_DATA_ENCRYPTION; tenant cache fills are skipped until it is enabled',
+  )
+}
+
 function createObservedCacheService(): CacheStrategy {
   const observer = createCacheTelemetryObserver()
+  const sealingMode = readCacheSealingMode()
   try {
-    return createCacheService({ observer })
+    if (sealingMode === 'off') return createCacheService({ observer })
+    warnOnSealingWithoutEncryption(sealingMode)
+    return createCacheService({
+      observer,
+      recordSealer: createTenantCacheRecordSealerForApp(),
+      onSealingIssue: reportCacheSealingIssue,
+      unsealedGlobalKeyPatterns: UNSEALED_GLOBAL_CACHE_KEY_PATTERNS,
+    })
   } catch (err) {
     if (isCacheProviderError(err)) throw err
     const configuredStrategy = resolveConfiguredStrategyLabelForFallback()
