@@ -39,9 +39,9 @@ Implement the opt-in commercial Enterprise APM module (`packages/enterprise/src/
 
 ### Phase 2: Collector Engine, 10 s Sampler, Heartbeat, Breaker & Two-Entrypoint Startup
 
-- [ ] 2.1 Implement collector pre-aggregator, 10 s runtime/collector sampler, heartbeat tracker, fail-open circuit breaker/flusher, and deferred shutdown hook
-- [ ] 2.2 Wire two-entrypoint startup (`apps/mercato` + template `modules.ts`/`instrumentation.ts`, zero-dep `register-worker.ts`/`generators.ts`, and `bootstrap.ts`)
-- [ ] 2.3 Add Phase 2 unit tests covering `PoC-1..6`, dual OTel+APM dedup/suppression, OSS unit conversions, Tenant Health, runtime-disabled no-op, shutdown isolation, and template parity
+- [x] 2.1 Implement collector pre-aggregator, 10 s runtime/collector sampler, heartbeat tracker, fail-open circuit breaker/flusher, and deferred shutdown hook — 726cb24b98e
+- [x] 2.2 Wire two-entrypoint startup (`apps/mercato` + template `modules.ts`/`instrumentation.ts`, zero-dep `register-worker.ts`/`generators.ts`, and `bootstrap.ts`) — 726cb24b98e
+- [x] 2.3 Add Phase 2 unit tests covering `PoC-1..6`, dual OTel+APM dedup/suppression, OSS unit conversions, Tenant Health, runtime-disabled no-op, shutdown isolation, and template parity — 726cb24b98e
 
 ### Phase 3: Superadmin Read-Only API & Single-Screen Settings UI
 
