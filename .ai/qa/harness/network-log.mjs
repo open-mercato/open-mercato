@@ -53,7 +53,7 @@ export function readRefusalProblem(expectedError, refusal) {
   }
   const tests = refusal.existingTests
   if (!Array.isArray(tests) || tests.some((test) => !isFilled(test?.file) || !TEST_EXPECTATIONS.includes(test?.expects))) {
-    return `refusals["${expectedError}"] needs existingTests: every test that sends this request, as { "file", "expects": "success" | "refusal" } (an empty list when there is none)`
+    return `refusals["${expectedError}"] needs existingTests: every test that sends this request in the shape the PR now refuses, as { "file", "expects": "success" | "refusal" } (an empty list when there is none)`
   }
   return null
 }

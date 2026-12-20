@@ -61,7 +61,8 @@ is open: its background requests then fail with 401s that your script caused.
 
 A production build sets the `auth_token` cookie as `Secure`, so `qaApi()` over
 plain HTTP gets a 401 even after a UI sign-in. Read the cookie from
-`context.cookies()` and send it as `headers: { Authorization: 'Bearer <token>' }`.
+`context.cookies()` with no URL argument (a plain-HTTP URL filters `Secure`
+cookies out) and send it as `headers: { Authorization: 'Bearer <token>' }`.
 Never print or store the token.
 
 Do not wait for `networkidle`: signed-in pages keep an event stream open
