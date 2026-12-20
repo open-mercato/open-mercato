@@ -1492,7 +1492,15 @@ No existing spec contracts are broken. The updates are additive cross-references
 
 ---
 
+### Custom header visibility and updates
+
+Treat every outbound custom header value, including legacy values, as a secret. The string map has no visibility metadata. Detail and update responses preserve names and return `••••••••` for every value unless the caller has `webhooks.secrets` for the webhook organization. An ordinary edit can omit the map or echo the markers. When changing the URL without that permission, replace or remove every retained value. Delivery still uses the stored values.
+
+TC-WEBHOOK-013 covers detail, update, editor round trips and destination changes. TC-WEBHOOK-017 covers organization-specific access.
+
 ## 15. Changelog
+
+2026-12-20 — Protect all outbound custom header values, including legacy headers (#13443).
 
 | Date | Change |
 |------|--------|
