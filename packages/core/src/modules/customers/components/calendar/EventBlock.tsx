@@ -217,22 +217,8 @@ export const EventBlock = React.forwardRef<HTMLButtonElement, EventBlockProps>(f
       {...buttonProps}
     >
       <EventAccentBar color={tone.accentColor ?? null} />
-<<<<<<< HEAD
-      <span className={cn('w-full text-xs font-semibold leading-4', wrapTitle || compact ? 'line-clamp-2' : 'truncate', tone.titleClassName)}>
+      <span className={cn('w-full text-xs font-semibold leading-4', canWrapTitle ? 'line-clamp-2' : 'truncate', tone.titleClassName)}>
         {title}
-=======
-      <span className={cn('flex w-full items-center gap-1 text-xs font-semibold leading-4', tone.titleClassName)}>
-        {ExternalGlyph ? (
-          <ExternalGlyph
-            className="size-3.5 shrink-0 text-muted-foreground"
-            aria-label={externalSourceLabel}
-            aria-hidden={externalSourceLabel ? undefined : true}
-          />
-        ) : null}
-        <span className={cn('min-w-0 flex-1', canWrapTitle ? 'line-clamp-2' : 'truncate')}>
-          {title}
-        </span>
->>>>>>> 80aff22d64 (fix(customers): fix calendar week-view clipping, overflow names, narrow labels, focus ring, and Polish plurals (#8878) (#13298))
       </span>
       {showTime ? (
         <span className={cn('w-full truncate text-overline tracking-wide', tone.subClassName)}>

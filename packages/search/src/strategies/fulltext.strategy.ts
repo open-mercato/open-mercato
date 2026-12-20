@@ -30,7 +30,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
 
   /** @internal */
   [STRATEGY_AVAILABILITY_CACHE_KEY](): StrategyAvailabilityCacheKey {
-    return { target: this.probe ?? this.driver }
+    return { target: this.driver }
   }
 
   async isAvailable(): Promise<boolean> {

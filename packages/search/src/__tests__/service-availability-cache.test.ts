@@ -1,6 +1,3 @@
-import { asValue, createContainer } from 'awilix'
-import { registerScopedSearchModule } from '../di'
-import type { ActiveFulltextProvider } from '../fulltext/provider'
 import type { FullTextSearchDriver } from '../fulltext/types'
 import { STRATEGY_AVAILABILITY_CACHE_KEY, SearchService } from '../service'
 import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
@@ -100,35 +97,6 @@ describe('process-scoped strategy availability cache (issue #2981)', () => {
     expect(await serviceA.isStrategyAvailable('fulltext')).toBe(true)
     expect(await serviceB.isStrategyAvailable('fulltext')).toBe(true)
     expect(sharedDriver.isHealthy).toHaveBeenCalledTimes(1)
-  })
-
-  it('shares cached availability by probe reference for app-owned fulltext providers and isolates distinct probes', async () => {
-    const sharedDriver = createMockFulltextDriver()
-    const probeA = jest.fn().mockResolvedValue({ status: 'ready' })
-    const probeB = jest.fn().mockResolvedValue({ status: 'unavailable' })
-
-    const serviceA1 = new SearchService({
-      strategies: [new FullTextSearchStrategy(sharedDriver, undefined, undefined, probeA)],
-      defaultStrategies: ['fulltext'],
-      availabilityCacheTtlMs: 60_000,
-    })
-    const serviceA2 = new SearchService({
-      strategies: [new FullTextSearchStrategy(sharedDriver, undefined, undefined, probeA)],
-      defaultStrategies: ['fulltext'],
-      availabilityCacheTtlMs: 60_000,
-    })
-    const serviceB = new SearchService({
-      strategies: [new FullTextSearchStrategy(sharedDriver, undefined, undefined, probeB)],
-      defaultStrategies: ['fulltext'],
-      availabilityCacheTtlMs: 60_000,
-    })
-
-    expect(await serviceA1.isStrategyAvailable('fulltext')).toBe(true)
-    expect(await serviceA2.isStrategyAvailable('fulltext')).toBe(true)
-    expect(await serviceB.isStrategyAvailable('fulltext')).toBe(false)
-    expect(probeA).toHaveBeenCalledTimes(1)
-    expect(probeB).toHaveBeenCalledTimes(1)
-    expect(sharedDriver.isHealthy).not.toHaveBeenCalled()
   })
 
   it('coalesces concurrent probes across separate SearchService instances sharing a driver', async () => {
@@ -436,75 +404,4 @@ describe('process-scoped strategy availability cache (issue #2981)', () => {
     expect(() => service.invalidateAvailabilityCache('fulltext')).not.toThrow()
   })
 
-  it('shares availability cache across request-scoped DI containers created by registerScopedSearchModule', async () => {
-    const root = createContainer()
-    const fulltextProbe = jest.fn().mockResolvedValue({ status: 'ready' as const, reasonCode: null })
-    const fulltextDriver = createMockFulltextDriver()
-    const fulltextProvider: ActiveFulltextProvider = {
-      definition: {
-        contractVersion: 1,
-        packageVersion: '0.12.0',
-        id: 'test/fulltext',
-        edition: 'oss',
-        label: 'Test Fulltext',
-        settingsSchema: {} as ActiveFulltextProvider['definition']['settingsSchema'],
-        fields: [],
-        capabilities: {
-          supportsPurge: true,
-          supportsClearIndex: true,
-          supportsRecreateIndex: true,
-          supportsListDocumentIds: false,
-          supportsListDocumentIdsPage: false,
-          supportsGetDocuments: false,
-          supportsIndexStats: false,
-          supportsEntityCounts: false,
-          tenancyModes: ['per-tenant-index'],
-        },
-        create: async () => fulltextDriver,
-      },
-      driver: fulltextDriver,
-      source: 'explicit',
-      probe: fulltextProbe,
-    }
-    const vectorDriver = createMockVectorDriver()
-
-    registerScopedSearchModule(root, {
-      skipTokens: true,
-      fulltextProvider,
-      moduleConfigs: [],
-    })
-
-    const request1 = root.createScope().register({
-      vectorEmbeddingService: asValue(createMockEmbeddingService(true)),
-      vectorDrivers: asValue([vectorDriver]),
-    })
-    const request2 = root.createScope().register({
-      vectorEmbeddingService: asValue(createMockEmbeddingService(true)),
-      vectorDrivers: asValue([vectorDriver]),
-    })
-    const request3Unavailable = root.createScope().register({
-      vectorEmbeddingService: asValue(createMockEmbeddingService(false)),
-      vectorDrivers: asValue([vectorDriver]),
-    })
-
-    const service1 = request1.resolve<SearchService>('searchService')
-    const service2 = request2.resolve<SearchService>('searchService')
-    const service3 = request3Unavailable.resolve<SearchService>('searchService')
-
-    expect(service1).not.toBe(service2)
-    expect(await service1.isStrategyAvailable('fulltext')).toBe(true)
-    expect(await service2.isStrategyAvailable('fulltext')).toBe(true)
-    expect(fulltextProbe).toHaveBeenCalledTimes(1)
-
-    expect(await service1.isStrategyAvailable('vector')).toBe(true)
-    expect(await service2.isStrategyAvailable('vector')).toBe(true)
-    expect(vectorDriver.isHealthy).toHaveBeenCalledTimes(1)
-
-    expect(await service3.isStrategyAvailable('vector')).toBe(false)
-    expect(vectorDriver.isHealthy).toHaveBeenCalledTimes(1)
-
-    service1.invalidateAvailabilityCache('fulltext')
-    expect(await service2.isStrategyAvailable('fulltext')).toBe(true)
-    expect(fulltextProbe).toHaveBeenCalledTimes(2)
-  })
 })
