@@ -744,7 +744,7 @@ describe('document currency integrity at persistence boundaries', () => {
 
   it('persists an explicit PLN shipping charge and PLN totals on a PLN order', async () => {
     const line = buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '123', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '369' })
-    Object.assign(line, { currencyCode: 'PLN' })
+    Object.assign(line, { currencyCode: 'PLN', taxRate: '23', taxAmount: '69' })
     const document = setWorld([line])
     document.currencyCode = 'PLN'
     const quote = { providerKey: 'test-foreign-carrier', currencyCode: 'USD', baseRateNet: '10', baseRateGross: '12.3' }
