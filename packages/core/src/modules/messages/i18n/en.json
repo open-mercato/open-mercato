@@ -143,6 +143,7 @@
   "messages.errors.senderRequiresExternalRecipient": "A sender mailbox can only be used for a message addressed to an external recipient.",
   "messages.errors.senderUnavailable": "Sending from your own mailbox is not available.",
   "messages.errors.stateChangeFailed": "Failed to update message state.",
+  "messages.errors.terminalActionNotUndoable": "This action cannot be undone.",
   "messages.errors.uploadAttachmentFailed": "Failed to upload attachment.",
   "messages.externalEmail": "External email",
   "messages.externalName": "External name",
