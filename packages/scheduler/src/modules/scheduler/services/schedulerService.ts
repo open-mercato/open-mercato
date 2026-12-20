@@ -7,6 +7,8 @@ import type { BullMQSchedulerService } from './bullmqSchedulerService.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createInvalidScheduleValueError } from '@open-mercato/shared/lib/schedule/invalidScheduleValue'
 import { clearScheduleSyncDeferred, markScheduleSyncDeferred } from '../lib/deferredScheduleSync.js'
+import { emitScheduledJobWriteSideEffects, type ScheduledJobWriteAction } from '../lib/scheduledJobSideEffects.js'
+import type { AwilixContainer } from 'awilix'
 
 const logger = createLogger('scheduler')
 
@@ -120,7 +122,16 @@ export class SchedulerService {
   constructor(
     private em: () => EntityManager,
     private bullmqService?: BullMQSchedulerService,
+    private container?: AwilixContainer,
   ) {}
+
+  private async emitWriteSideEffects(
+    action: ScheduledJobWriteAction,
+    schedule: ScheduledJob,
+    reason: string,
+  ): Promise<void> {
+    await emitScheduledJobWriteSideEffects(this.container, action, schedule, reason)
+  }
 
   /**
    * Register a new schedule (upsert)
@@ -154,6 +165,7 @@ export class SchedulerService {
     
     // Check if schedule already exists
     let schedule = await em.findOne(ScheduledJob, { id: registration.id })
+    const writeAction: ScheduledJobWriteAction = schedule ? 'updated' : 'created'
     const nextTenantId = registration.tenantId || null
     const nextSourceType = registration.sourceType ?? 'module'
     const nextIsEnabled = registration.isEnabled !== undefined ? registration.isEnabled : (schedule?.isEnabled ?? true)
@@ -247,6 +259,7 @@ export class SchedulerService {
           await this.syncScheduleWithBullMQ(committedSchedule)
         } finally {
           clearScheduleSyncDeferred(committedSchedule)
+          await this.emitWriteSideEffects(writeAction, committedSchedule, 'scheduler:register')
         }
       })
       return
@@ -258,6 +271,7 @@ export class SchedulerService {
       logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
       // Don't throw - DB is source of truth, BullMQ sync is best-effort
     }
+    await this.emitWriteSideEffects(writeAction, schedule, 'scheduler:register')
   }
 
   /**
@@ -439,27 +453,33 @@ export class SchedulerService {
         clearScheduleSyncDeferred(schedule)
       }
     }
-    if (!schedule || !syncRequired) return
+    if (!schedule || (!syncRequired && !this.container)) return
 
+    const writeAction: ScheduledJobWriteAction = created ? 'created' : 'updated'
     const syncOptions = { skipNextRunUpdate: !created && !cadenceChanged }
     if (deferSync && options.afterCommit) {
       const committedSchedule = schedule
+      const deferredSyncRequired = syncRequired
       options.afterCommit(async () => {
         try {
-          await this.syncScheduleWithBullMQ(committedSchedule, syncOptions)
+          if (deferredSyncRequired) await this.syncScheduleWithBullMQ(committedSchedule, syncOptions)
         } finally {
-          clearScheduleSyncDeferred(committedSchedule)
+          if (deferredSyncRequired) clearScheduleSyncDeferred(committedSchedule)
+          await this.emitWriteSideEffects(writeAction, committedSchedule, 'scheduler:ensureModuleSchedule')
         }
       })
       return
     }
 
-    try {
-      await this.syncScheduleWithBullMQ(schedule, syncOptions)
-    } catch (error: unknown) {
-      reportTelemetryError(error, { module: 'scheduler', code: 'scheduler.module_schedule_sync_failed' })
-      logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
+    if (syncRequired) {
+      try {
+        await this.syncScheduleWithBullMQ(schedule, syncOptions)
+      } catch (error: unknown) {
+        reportTelemetryError(error, { module: 'scheduler', code: 'scheduler.module_schedule_sync_failed' })
+        logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
+      }
     }
+    await this.emitWriteSideEffects(writeAction, schedule, 'scheduler:ensureModuleSchedule')
   }
 
   private async syncScheduleWithBullMQ(
@@ -496,6 +516,7 @@ export class SchedulerService {
           logger.error('Failed to unregister from BullMQ', { scheduleId, err: error })
         }
       }
+      await this.emitWriteSideEffects('deleted', schedule, 'scheduler:unregister')
     }
   }
 
@@ -606,6 +627,7 @@ export class SchedulerService {
         logger.error('Failed to sync update with BullMQ', { scheduleId, err: error })
       }
     }
+    await this.emitWriteSideEffects('updated', schedule, 'scheduler:update')
   }
 
   /**
