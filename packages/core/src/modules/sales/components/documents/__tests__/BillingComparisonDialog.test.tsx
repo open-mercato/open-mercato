@@ -29,14 +29,14 @@ it('loads permitted references, submits signed terms, and renders a three-way di
   await dialog.findByText('Line 1 · Support package')
   for (const [label, value] of Object.entries({
     'Currency code': 'USD',
-    'Total discount': '0',
+    'Total discount (whole order)': '0',
     'Line number': '1',
     'Item name': 'Support package',
     'Quantity': '2',
     'Net unit price': '42.10',
-    'Line discount': '0',
+    'Line discount (whole line)': '0',
   })) {
-    fireEvent.change(dialog.getByLabelText(new RegExp(`^${label}(?:\\s*\\*)?$`)), { target: { value } })
+    fireEvent.change(dialog.getByLabelText(new RegExp(`^${label.replace(/[()]/g, '\\$&')}(?:\\s*\\*)?$`)), { target: { value } })
   }
   fireEvent.click(dialog.getByRole('button', { name: 'Compare', exact: true }))
   const row = within(await dialog.findByRole('row', { name: /Line 1.*Quantity/ }))

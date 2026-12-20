@@ -53,12 +53,12 @@ test('TC-SALES-BILLING-COMPARISON compares converted quote, signed line, and cur
     const dialog = page.getByRole('dialog', { name: 'Compare billing terms' })
     await expect(dialog.getByText(`Line 1 · ${name}`, { exact: true })).toHaveCount(2)
     await dialog.getByLabel('Currency code').fill('USD')
-    await dialog.getByLabel('Total discount').fill('0')
+    await dialog.getByLabel('Total discount (whole order)').fill('0')
     await dialog.getByLabel('Line number').fill('1')
     await dialog.getByLabel('Item name').fill(name)
     await dialog.getByLabel('Quantity', { exact: true }).fill('2')
     await dialog.getByLabel('Net unit price').fill('50.25')
-    await dialog.getByLabel('Line discount').fill('0')
+    await dialog.getByLabel('Line discount (whole line)').fill('0')
     const response = page.waitForResponse((candidate) =>
       new URL(candidate.url()).pathname === path && candidate.request().method() === 'POST',
     )
