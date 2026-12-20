@@ -38,6 +38,8 @@ Add zero-dependency MIT OSS observer seams in `@open-mercato/shared`, `@open-mer
 
 ## Progress
 
+PR: #13440
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Runtime Observer Seams, Bridges & Emitter Gating Parity
@@ -50,7 +52,7 @@ Add zero-dependency MIT OSS observer seams in `@open-mercato/shared`, `@open-mer
 
 ### Phase 2: Core API Dispatcher Wiring, Existing Test Mocks & Documentation
 
-- [ ] 2.1 Wire `recordTelemetryHttpDuration` and `skipApmTracking` in `packages/core/src/api/dispatcher.ts`
-- [ ] 2.2 Update the 5 dispatcher test mocks in `apps/mercato` and sync mirrors in `packages/create-app/template`
-- [ ] 2.3 Extend `apps/mercato/src/__tests__/api-telemetry.test.ts` with HTTP observer and `skipApmTracking` coverage
-- [ ] 2.4 Document observer seams and APM-only collector-pull obligation in `packages/shared/AGENTS.md`
+- [x] 2.1 Wire `recordTelemetryHttpDuration` and `skipApmTracking` in `packages/core/src/api/dispatcher.ts` — e1f83c3e9b1
+- [x] 2.2 Update the 5 dispatcher test mocks in `apps/mercato` and sync mirrors in `packages/create-app/template` — c70f352d736
+- [x] 2.3 Extend `apps/mercato/src/__tests__/api-telemetry.test.ts` with HTTP observer and `skipApmTracking` coverage — bab4cc1a47a
+- [x] 2.4 Document observer seams and APM-only collector-pull obligation in `packages/shared/AGENTS.md` — f5736ab21f8
