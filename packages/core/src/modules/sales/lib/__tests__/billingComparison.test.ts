@@ -34,6 +34,24 @@ const signed = {
 }
 
 describe('quote, signed terms and billing basis', () => {
+  it.each([
+    ['quantity', { lines: [{ ...signed.lines[0], quantity: '-2' }] }],
+    ['unit price', { lines: [{ ...signed.lines[0], unitPrice: { amount: '-50', currencyCode: 'USD' } }] }],
+    ['line discount', { lines: [{ ...signed.lines[0], discount: { amount: '-0.01', currencyCode: 'USD' } }] }],
+    ['total discount', { discountTotal: { amount: '-7', currencyCode: 'USD' } }],
+  ])('rejects a negative signed %s', (_field, override) => {
+    expect(signedBillingTermsSchema.safeParse({ ...signed, ...override }).success).toBe(false)
+  })
+
+  it('accepts zero signed amounts', () => {
+    const zero = { amount: '0', currencyCode: 'USD' }
+    expect(signedBillingTermsSchema.safeParse({
+      ...signed,
+      discountTotal: zero,
+      lines: [{ ...signed.lines[0], quantity: '0', unitPrice: zero, discount: zero }],
+    }).success).toBe(true)
+  })
+
   it('matches equivalent decimal representations without rounding', async () => {
     const record = billingComparisonSource.parse(source)
     expect(compareBillingTerms(record, signedBillingTermsSchema.parse(signed), record, await currencies())).toEqual([])

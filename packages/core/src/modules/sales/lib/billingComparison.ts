@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { decimalToString, isDecimalInput, isNegativeDecimal } from '@open-mercato/shared/lib/decimal'
 import { createMoney, moneyInputSchema, type Currency } from '@open-mercato/shared/lib/money'
 import { resolveAnchorDay, type RecurrenceSchedule } from './recurrence'
 import { recurrenceInputSchema } from './recurrenceInput'
@@ -8,6 +8,8 @@ export const billingComparisonLineLimit = 200
 const currencyCode = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/)
 const exactDecimal = z.string().refine(isDecimalInput).transform((value) => decimalToString(value))
 const lineNumber = z.number().int().min(0).max(2147483647)
+const nonNegativeDecimal = exactDecimal.refine((value) => !isNegativeDecimal(value))
+const nonNegativeMoney = moneyInputSchema.refine((money) => !isNegativeDecimal(money.amount))
 const storedLine = z.object({
   id: z.string().uuid(),
   lineNumber,
@@ -39,15 +41,15 @@ export const billingComparisonQuote = z.object({
 
 export const signedBillingTermsSchema = z.object({
   currencyCode,
-  discountTotal: moneyInputSchema,
+  discountTotal: nonNegativeMoney,
   recurrence: recurrenceInputSchema.nullable(),
   lines: z.array(z.object({
     lineNumber,
     name: z.string().trim().min(1).max(300),
     quantityUnit: z.string().trim().max(60).optional(),
-    quantity: exactDecimal,
-    unitPrice: moneyInputSchema,
-    discount: moneyInputSchema,
+    quantity: nonNegativeDecimal,
+    unitPrice: nonNegativeMoney,
+    discount: nonNegativeMoney,
   })).min(1).max(billingComparisonLineLimit),
 }).refine(({ lines }) => new Set(lines.map((line) => line.lineNumber)).size === lines.length)
   .refine(({ currencyCode: code, discountTotal, lines }) => (

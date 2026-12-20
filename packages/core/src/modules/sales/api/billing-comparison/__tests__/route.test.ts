@@ -214,6 +214,9 @@ it('does not treat omitted or inaccessible lines as matching terms', async () =>
 
 it('rejects invalid signed terms before reading the order', async () => {
   expect((await POST(request({ orderId, signed: { ...signed, lines: [] } }))).status).toBe(400)
+  const negative = await POST(request({ orderId, signed: { ...signed, lines: [{ ...signed.lines[0], quantity: '-2' }] } }))
+  expect(negative.status).toBe(400)
+  expect(await negative.json()).toEqual({ code: 'invalid_signed_terms' })
   expect(findOneWithDecryption).not.toHaveBeenCalled()
 })
 
