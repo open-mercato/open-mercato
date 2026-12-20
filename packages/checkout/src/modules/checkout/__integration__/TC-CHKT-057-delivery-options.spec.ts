@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   createCustomerCompanyFixture,
   createCustomerUserFixture,
@@ -20,12 +21,15 @@ import {
 } from '@open-mercato/core/helpers/integration/customerGroupsFixtures'
 import {
   cleanupCartStorefrontFixture,
+  cleanupSecondTenantCartActor,
   createCartStorefrontFixture,
+  createSecondTenantCartActor,
   createStorefrontCart,
   deleteCartRowIfExists,
   uniqueStamp,
   updateStoreLocaleAndCurrency,
   type CartStorefrontFixture,
+  type SecondTenantCartActor,
 } from '@open-mercato/cart/modules/cart/__integration__/helpers'
 import {
   SESSION_CURRENT_PATH,
@@ -63,6 +67,13 @@ async function setStoreShipping(request: APIRequestContext, token: string, store
   expect(response.status(), `store shipping update should be 200 (${await response.text()})`).toBe(200)
 }
 
+async function readStoreShipping(request: APIRequestContext, token: string, storeId: string): Promise<unknown> {
+  const response = await apiRequest(request, 'GET', `${STORES_PATH}?id=${storeId}`, { token })
+  expect(response.status(), await response.text()).toBe(200)
+  const listed = await readJsonSafe<{ items?: Array<{ settings?: { shipping?: unknown } }> }>(response)
+  return listed?.items?.[0]?.settings?.shipping
+}
+
 async function readPrimaryWarehouse(organizationId: string): Promise<Record<string, string | null> | null> {
   return withClient(async (client) => {
     const result = await client.query<Record<string, string | null>>(
@@ -78,8 +89,10 @@ async function readPrimaryWarehouse(organizationId: string): Promise<Record<stri
  * TC-CHKT-057: `GET /api/checkout/sessions/current/delivery-options` (§5.3, §9.2, §9.3). A
  * storefront session gets its store's flat rate in the session currency; a flat rate in another
  * currency or no fallback answers `422 delivery_unavailable`; an unknown token and another buyer's
- * token answer one 404 body; with an enabled carrier integration and a primary warehouse with a
- * full address, carrier rates replace the flat rate.
+ * token answer one 404 body; a valid token of another tenant's storefront answers that same 404
+ * without any rate; a principal without `ecommerce.stores.manage` cannot change `settings.shipping`;
+ * with an enabled carrier integration and a primary warehouse with a full address, carrier rates
+ * replace the flat rate.
  */
 test.describe('TC-CHKT-057: checkout delivery options', () => {
   test.describe.configure({ mode: 'serial' })
@@ -214,6 +227,70 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
     for (const refusal of [foreignBuyer, anonymous]) {
       expect(refusal.status, refusal.text).toBe(404)
       expect(refusal.body).toEqual(unknown.body)
+    }
+  })
+
+  test('a valid session token of another tenant\'s storefront answers the same 404 without any rate', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    let tenantB: SecondTenantCartActor | null = null
+    let storeB: CartStorefrontFixture | null = null
+    const tenantBCartIds: string[] = []
+    try {
+      await setStoreShipping(request, adminToken, store!.storeId, { flatRate: { amount: '9.90', currencyCode: 'EUR' } })
+      tenantB = await createSecondTenantCartActor(request, superadminToken, uniqueStamp())
+      storeB = await createCartStorefrontFixture(request, tenantB.token, {})
+      await setStoreShipping(request, tenantB.token, storeB.storeId, { flatRate: { amount: '7.77', currencyCode: 'EUR' } })
+      const ownSession = await guestSession(store!.hostname)
+      const foreignCart = await createStorefrontCart(storeB.hostname)
+      tenantBCartIds.push(foreignCart.cartId)
+      const foreignSession = await createCheckoutSession(storeB.hostname, foreignCart.token)
+
+      const foreignAtHome = await deliveryOptions(storeB.hostname, foreignSession.token)
+      expect(foreignAtHome.status, foreignAtHome.text).toBe(200)
+      expect((foreignAtHome.body as DeliveryOptionsBody).options).toEqual([
+        expect.objectContaining({ source: 'flat_rate', cost: { amount: '7.77', currencyCode: 'EUR' } }),
+      ])
+      const ownAtHome = await deliveryOptions(store!.hostname, ownSession.token)
+      expect(ownAtHome.status, ownAtHome.text).toBe(200)
+
+      const unknownAtStore = await deliveryOptions(store!.hostname, 'unknown-session-token')
+      const unknownAtStoreB = await deliveryOptions(storeB.hostname, 'unknown-session-token')
+      const foreignAtStore = await deliveryOptions(store!.hostname, foreignSession.token)
+      const ownAtStoreB = await deliveryOptions(storeB.hostname, ownSession.token)
+      expect(unknownAtStore.status, unknownAtStore.text).toBe(404)
+      expect(unknownAtStoreB.status, unknownAtStoreB.text).toBe(404)
+      for (const [refusal, unknown] of [[foreignAtStore, unknownAtStore], [ownAtStoreB, unknownAtStoreB]] as const) {
+        expect(refusal.status, refusal.text).toBe(404)
+        expect(refusal.text).toBe(unknown.text)
+        for (const disclosed of ['7.77', '9.9', 'flat_rate']) expect(refusal.text).not.toContain(disclosed)
+      }
+    } finally {
+      await deleteSessionsForCarts(tenantBCartIds)
+      for (const cartId of tenantBCartIds) await deleteCartRowIfExists(cartId)
+      await cleanupCartStorefrontFixture(request, tenantB?.token ?? null, storeB)
+      await cleanupSecondTenantCartActor(request, superadminToken, tenantB)
+    }
+  })
+
+  test('a principal without ecommerce.stores.manage cannot change the store shipping settings', async ({ request }) => {
+    let viewer: ScopedActor | null = null
+    try {
+      await setStoreShipping(request, adminToken, store!.storeId, { flatRate: { amount: '9.90', currencyCode: 'EUR' }, taxRate: '23' })
+      const before = await readStoreShipping(request, adminToken, store!.storeId)
+      expect(before).toEqual(expect.objectContaining({ flatRate: { amount: '9.9', currencyCode: 'EUR', currencyDecimalPlaces: 2 } }))
+      viewer = await createMinimalRoleUser(request, { features: ['ecommerce.stores.view'], label: 'chkt-057-store-viewer' })
+
+      const visible = await apiRequest(request, 'GET', `${STORES_PATH}?id=${store!.storeId}`, { token: viewer.token })
+      expect(visible.status(), await visible.text()).toBe(200)
+      const refused = await apiRequest(request, 'PUT', STORES_PATH, {
+        token: viewer.token,
+        data: { id: store!.storeId, settings: { shipping: { flatRate: { amount: '0.01', currencyCode: 'EUR' }, taxRate: '0' } } },
+      })
+      expect(refused.status(), await refused.text()).toBe(403)
+
+      expect(await readStoreShipping(request, adminToken, store!.storeId)).toEqual(before)
+    } finally {
+      await viewer?.cleanup()
     }
   })
 
