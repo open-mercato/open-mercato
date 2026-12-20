@@ -1,9 +1,21 @@
+import { NextRequest } from 'next/server'
+
 jest.mock('@/bootstrap-api', () => ({
   bootstrap: jest.fn(() => {
-    const { setGlobalEventBus } = jest.requireActual('@open-mercato/shared/modules/events')
-    const { registerApiRouteManifests } = jest.requireActual('@open-mercato/shared/modules/registry')
+    const { setGlobalEventBus } = jest.requireActual<typeof import('@open-mercato/shared/modules/events')>(
+      '@open-mercato/shared/modules/events',
+    )
+    const { registerApiRouteManifests } = jest.requireActual<typeof import('@open-mercato/shared/modules/registry')>(
+      '@open-mercato/shared/modules/registry',
+    )
     setGlobalEventBus({ emit: async () => {} })
-    registerApiRouteManifests([])
+    registerApiRouteManifests([{
+      moduleId: 'worker-probe',
+      kind: 'route-file',
+      path: '/worker-probe',
+      methods: ['GET'],
+      load: jest.fn(async () => ({})),
+    }])
   }),
 }))
 
@@ -20,14 +32,21 @@ jest.mock('@/.mercato/generated/api-route-shards.generated', () => ({
   }],
 }), { virtual: true })
 
-import { NextRequest } from 'next/server'
-import * as dispatcher from '@open-mercato/core/api/dispatcher'
-import { getApiRouteManifests } from '@open-mercato/shared/modules/registry'
-import { bootstrap } from '@/bootstrap-api'
-import { apiRouteFacades } from '@/.mercato/generated/api-route-shards.generated'
-import * as route from '@/app/api/[...slug]/route'
+async function loadHostRoute() {
+  const dispatcher = await import('@open-mercato/core/api/dispatcher')
+  const registry = await import('@open-mercato/shared/modules/registry')
+  const { bootstrap } = await import('@/bootstrap-api')
+  const { apiRouteFacades } = await import('@/.mercato/generated/api-route-shards.generated')
+  const route = await import('@/app/api/[...slug]/route')
+  return { dispatcher, registry, bootstrap, apiRouteFacades, route }
+}
 
-it('re-exports the core helpers and the same unreadable-tenant sentinel', () => {
+beforeEach(() => {
+  jest.resetModules()
+})
+
+it('re-exports the core helpers and the same unreadable-tenant sentinel', async () => {
+  const { dispatcher, route } = await loadHostRoute()
   expect(route.checkAuthorization).toBe(dispatcher.checkAuthorization)
   expect(route.extractTenantCandidate).toBe(dispatcher.extractTenantCandidate)
   expect(route.extractTenantCandidates).toBe(dispatcher.extractTenantCandidates)
@@ -35,7 +54,8 @@ it('re-exports the core helpers and the same unreadable-tenant sentinel', () => 
 })
 
 it('registers host facades after bootstrap and authorizes lazily loaded routes in core', async () => {
-  expect(getApiRouteManifests()).toEqual(apiRouteFacades)
+  const { registry, bootstrap, apiRouteFacades, route } = await loadHostRoute()
+  expect(registry.getApiRouteManifests()).toEqual(apiRouteFacades)
   expect(apiRouteFacades[0].load).not.toHaveBeenCalled()
 
   const response = await route.GET(new NextRequest('http://localhost/api/probe'), {

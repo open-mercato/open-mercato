@@ -356,6 +356,8 @@
   "catalog.priceKinds.table.title": "Title",
   "catalog.priceKinds.title": "Price kinds",
   "catalog.prices.errors.taxClassUnavailable": "Tax classes are not available.",
+  "catalog.prices.errors.undoRemoved": "This price was already removed, so the action cannot be undone.",
+  "catalog.prices.errors.undoStale": "This price changed since the action you are undoing. Undo was refused.",
   "catalog.prices.flash.created": "Price rule created",
   "catalog.prices.flash.deleted": "Price rule deleted",
   "catalog.prices.flash.updated": "Price rule updated",
