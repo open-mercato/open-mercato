@@ -85,7 +85,7 @@ test.describe('TC-AUTH-11489: existing credentials in an opted-in serving proces
           )
           expect(result.rowCount).toBe(1)
         })
-        expect(await storedHash(actor)).toBe(actor.originalHash)
+        expect(await storedHash(actor) === actor.originalHash, 'fixture hash must remain unchanged').toBe(true)
       }
     }
 
@@ -132,10 +132,22 @@ test.describe('TC-AUTH-11489: existing credentials in an opted-in serving proces
           ? await serving.post('/api/auth/login', { form: { email: actor.email, password: 'Wrong1!Password', tenantId } })
           : await serving.post('/api/customer_accounts/login', { data: { email: actor.email, password: 'Wrong1!Password', tenantId } })
         expect(wrong.status()).toBe(401)
-        expect(wrong.headers()['set-cookie'] ?? '').not.toMatch(/(?:auth_token|session_token)=[^;]/)
-        expect(await storedHash(actor)).toBe(actor.originalHash)
+        expect(/(?:auth_token|session_token)=[^;]/.test(wrong.headers()['set-cookie'] ?? ''), 'wrong password must not issue session cookies').toBe(false)
+        expect(await storedHash(actor) === actor.originalHash, 'wrong password must not migrate the fixture hash').toBe(true)
 
-        for (const attempt of ['first', 'repeat']) {
+        let firstMigratedHash: string | undefined
+        const assertPersistedMigration = async (attempt: 'first' | 'repeat') => {
+          const persistedHash = await storedHash(actor)
+          expect(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/.test(persistedHash), `${attempt} login must persist the creation profile`).toBe(true)
+          expect(persistedHash === actor.originalHash, 'only a current-profile fixture must retain its original hash').toBe(profile.name === 'creation')
+          if (attempt === 'first') firstMigratedHash = persistedHash
+          else {
+            expect(firstMigratedHash !== undefined, 'first-login migration must be checked before repeat').toBe(true)
+            expect(persistedHash === firstMigratedHash, 'repeat login must retain the first migrated hash').toBe(true)
+          }
+        }
+
+        for (const attempt of ['first', 'repeat'] as const) {
           if (kind === 'staff') {
             const response = await serving.post('/api/auth/login', { form: { email: actor.email, password: actor.password, tenantId, remember: '1' } })
             expect(response.status(), `${attempt} correct login`).toBe(200)
@@ -143,6 +155,7 @@ test.describe('TC-AUTH-11489: existing credentials in an opted-in serving proces
             expect(body?.ok).toBe(true)
             expect(body?.token).toBeTruthy()
             expect(body?.refreshToken).toBeTruthy()
+            await assertPersistedMigration(attempt)
             const authenticated = await serving.get('/api/auth/profile', { headers: { Authorization: `Bearer ${body!.token}` } })
             expect(authenticated.status()).toBe(200)
             const identity = await readJsonSafe<{ email?: string }>(authenticated)
@@ -153,16 +166,13 @@ test.describe('TC-AUTH-11489: existing credentials in an opted-in serving proces
             expect(refreshed?.accessToken).toBeTruthy()
           } else {
             const session = await portalLogin(serving, { email: actor.email, password: actor.password, tenantId })
+            await assertPersistedMigration(attempt)
             const authenticated = await serving.get('/api/customer_accounts/portal/sessions', { headers: { Cookie: session.cookieHeader } })
             expect(authenticated.status()).toBe(200)
             const refresh = await serving.post('/api/customer_accounts/portal/sessions-refresh', { headers: { Cookie: session.cookieHeader } })
             expect(refresh.status()).toBe(200)
           }
         }
-        const upgraded = await storedHash(actor)
-        expect(upgraded).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/)
-        if (profile.name !== 'creation') expect(upgraded).not.toBe(actor.originalHash)
-        else expect(upgraded).toBe(actor.originalHash)
       })
     }
   }
