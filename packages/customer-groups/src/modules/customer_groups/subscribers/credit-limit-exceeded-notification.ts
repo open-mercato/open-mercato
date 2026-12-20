@@ -66,9 +66,9 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
       creditAccountId: event.creditAccountId,
       customerId: event.customerId,
       currencyCode: event.creditLimit.currencyCode,
-      requestedAmount: event.requestedAmount.amount,
-      exposure: event.exposure.amount,
-      creditLimit: event.creditLimit.amount,
+      requestedAmount: event.requestedAmount,
+      exposure: event.exposure,
+      creditLimit: event.creditLimit,
       sourceType: event.sourceType,
       sourceId: event.sourceId,
     })

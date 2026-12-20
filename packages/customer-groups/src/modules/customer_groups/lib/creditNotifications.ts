@@ -7,6 +7,7 @@ import type { NotificationService } from '@open-mercato/core/modules/notificatio
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
 import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { creditLimitExceededNotification } from '../notifications'
 import type { CommerceScope, ReserveCreditSourceType } from '../services/customerCreditService'
@@ -21,14 +22,14 @@ type CreditLimitExceededFacts = {
   creditAccountId: string
   customerId: string
   currencyCode: string
-  exposure: string
-  creditLimit: string
+  exposure: MoneySnapshot
+  creditLimit: MoneySnapshot
 }
 
 export type CreditLimitExceededNotificationInput =
   | (CreditLimitExceededFacts & {
       reason: 'refused'
-      requestedAmount: string
+      requestedAmount: MoneySnapshot
       sourceType: ReserveCreditSourceType
       sourceId: string
     })
@@ -82,9 +83,9 @@ async function resolveCreditTabHref(
 }
 
 function bodyOf(input: CreditLimitExceededNotificationInput): { bodyKey?: string; bodyVariables: Record<string, string> } {
-  const common = { exposure: input.exposure, creditLimit: input.creditLimit, currencyCode: input.currencyCode }
+  const common = { exposure: input.exposure.amount, creditLimit: input.creditLimit.amount, currencyCode: input.creditLimit.currencyCode }
   if (input.reason === 'audit') return { bodyKey: CREDIT_LIMIT_EXCEEDED_AUDIT_BODY_KEY, bodyVariables: common }
-  return { bodyVariables: { ...common, requestedAmount: input.requestedAmount } }
+  return { bodyVariables: { ...common, requestedAmount: input.requestedAmount.amount } }
 }
 
 // Two callers share this notification: the limit-exceeded subscriber (a refused

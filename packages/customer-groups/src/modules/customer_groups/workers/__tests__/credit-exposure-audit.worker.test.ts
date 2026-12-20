@@ -131,8 +131,8 @@ describe('credit-exposure-audit worker', () => {
       creditAccountId: accountId(1),
       customerId: account(1).customerId,
       currencyCode: 'EUR',
-      exposure: '1250.5',
-      creditLimit: '1000',
+      exposure: expect.objectContaining({ amount: '1250.5' }),
+      creditLimit: expect.objectContaining({ amount: '1000' }),
     })
   })
 

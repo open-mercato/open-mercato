@@ -96,8 +96,8 @@ async function auditAccount(
     creditAccountId: account.id,
     customerId: account.customerId,
     currencyCode: creditLimit.currency.code,
-    exposure: snapshotMoney(exposure).amount,
-    creditLimit: snapshotMoney(creditLimit).amount,
+    exposure: snapshotMoney(exposure),
+    creditLimit: snapshotMoney(creditLimit),
   })
 }
 

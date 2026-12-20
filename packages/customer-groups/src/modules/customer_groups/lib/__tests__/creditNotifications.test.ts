@@ -28,9 +28,9 @@ const refusal: CreditLimitExceededNotificationInput = {
   creditAccountId: ACCOUNT_ID,
   customerId: CUSTOMER_ID,
   currencyCode: 'EUR',
-  requestedAmount: '179.9982',
-  exposure: '9800.00',
-  creditLimit: '10000.00',
+  requestedAmount: { amount: '179.9982', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+  exposure: { amount: '9800.00', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+  creditLimit: { amount: '10000.00', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
   sourceType: 'checkout',
   sourceId: CHECKOUT_ID,
 }
@@ -40,8 +40,8 @@ const audit: CreditLimitExceededNotificationInput = {
   creditAccountId: ACCOUNT_ID,
   customerId: CUSTOMER_ID,
   currencyCode: 'EUR',
-  exposure: '10250.00',
-  creditLimit: '10000.00',
+  exposure: { amount: '10250.00', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+  creditLimit: { amount: '10000.00', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
 }
 
 type Rows = { kind?: Array<{ kind: string | null }>; manager?: Array<{ user_id: string | null }> }

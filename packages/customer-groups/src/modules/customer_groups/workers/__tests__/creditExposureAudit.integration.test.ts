@@ -238,8 +238,8 @@ describeWithPostgres('credit-exposure-audit worker on PostgreSQL', () => {
       creditAccountId: overLimit.id,
       customerId: overLimit.customerId,
       currencyCode: 'USD',
-      exposure: '900',
-      creditLimit: '500',
+      exposure: expect.objectContaining({ amount: '900' }),
+      creditLimit: expect.objectContaining({ amount: '500' }),
     })
     expect(mockEmitCustomerGroupsEvent.mock.calls.map(([eventId]) => eventId)).not.toContain('customer_groups.credit.limit_exceeded')
   }, 60_000)
