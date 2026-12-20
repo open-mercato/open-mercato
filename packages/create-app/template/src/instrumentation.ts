@@ -14,12 +14,6 @@ export async function register(): Promise<void> {
       assertJwtSecretPolicy()
       const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
       assertEncryptionKeyPolicy()
-      if (process.env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined) {
-        const { getPasswordHasher } = await import('@open-mercato/shared/lib/auth/passwordHasher')
-        const hasher = getPasswordHasher()
-        if (!hasher.prepare) throw new Error('[internal] Configured password verification schedule requires startup preparation support')
-        await hasher.prepare()
-      }
     } catch (err) {
       // Next.js reports a throwing instrumentation hook as an unhandled rejection and then leaves
       // the process running, answering 500s — an orchestrator would read that container as healthy
@@ -28,6 +22,23 @@ export async function register(): Promise<void> {
       // are about to terminate.
       const nodeProcess = process
       nodeProcess.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
+      nodeProcess.exit(1)
+    }
+  }
+
+  if (
+    process.env.NEXT_RUNTIME === 'nodejs'
+    && process.env.NEXT_PHASE !== 'phase-production-build'
+    && process.env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined
+  ) {
+    try {
+      const { getPasswordHasher } = await import('@open-mercato/shared/lib/auth/passwordHasher')
+      const hasher = getPasswordHasher()
+      if (!hasher.prepare) throw new Error('[internal] Configured password verification schedule requires startup preparation support')
+      await hasher.prepare()
+    } catch (error) {
+      const nodeProcess = process
+      nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
       nodeProcess.exit(1)
     }
   }
