@@ -8,6 +8,7 @@ import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitive
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { AvailabilityProductSelect, AvailabilityVariantSelect, isUuid } from '../policies/ScopePickers'
 
 type AvailabilityState = 'in_stock' | 'low_stock' | 'out_of_stock' | 'backorder' | 'preorder' | 'not_tracked'
 
@@ -113,7 +114,23 @@ export default function AvailabilityCheckPage() {
       )
       if (!call.ok) {
         const errorPayload = call.result as { error?: string } | undefined
-        setError(typeof errorPayload?.error === 'string' ? errorPayload.error : t('availability.check.errors.failed'))
+        const invalidRequestMessage = t('availability.errors.invalidCheckRequest')
+        const rawError = typeof errorPayload?.error === 'string' ? errorPayload.error : ''
+        if (call.status === 400 && (!rawError || rawError === invalidRequestMessage)) {
+          if (!isUuid(productId.trim())) {
+            setError(t('availability.policies.form.field.productId.invalidUuid'))
+            return
+          }
+          if (variantId.trim() && !isUuid(variantId.trim())) {
+            setError(t('availability.policies.form.field.variantId.invalidUuid'))
+            return
+          }
+          if (storeId.trim() && !isUuid(storeId.trim())) {
+            setError(t('availability.policies.form.field.storeId.invalidUuid'))
+            return
+          }
+        }
+        setError(rawError || t('availability.check.errors.failed'))
         return
       }
       setResult(call.result ? { response: call.result, quantity: checkedQuantity } : null)
@@ -146,20 +163,54 @@ export default function AvailabilityCheckPage() {
           <div className="grid grid-cols-1 gap-4 rounded-md border p-4 sm:grid-cols-4">
             <div className="space-y-1.5">
               <Label htmlFor="availability-check-product-id">{t('availability.policies.form.field.productId')}</Label>
-              <Input
+              <AvailabilityProductSelect
                 id="availability-check-product-id"
                 value={productId}
-                onChange={(e) => setProductId(e.target.value)}
+                onChange={(nextProductId) => {
+                  setProductId(nextProductId)
+                  if (nextProductId !== productId) setVariantId('')
+                }}
                 autoFocus
+                aria-invalid={productId.trim().length > 0 && !isUuid(productId) ? true : undefined}
+                aria-describedby={productId.trim().length > 0 && !isUuid(productId) ? 'availability-check-product-id-hint' : undefined}
               />
+              {productId.trim().length > 0 && !isUuid(productId) ? (
+                <p id="availability-check-product-id-hint" className="text-xs text-destructive">
+                  {t('availability.policies.form.field.productId.invalidUuid')}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="availability-check-variant-id">{t('availability.policies.form.field.variantId')}</Label>
-              <Input id="availability-check-variant-id" value={variantId} onChange={(e) => setVariantId(e.target.value)} />
+              <AvailabilityVariantSelect
+                id="availability-check-variant-id"
+                productId={productId}
+                value={variantId}
+                onChange={setVariantId}
+                aria-invalid={variantId.trim().length > 0 && !isUuid(variantId) ? true : undefined}
+                aria-describedby={variantId.trim().length > 0 && !isUuid(variantId) ? 'availability-check-variant-id-hint' : undefined}
+              />
+              {variantId.trim().length > 0 && !isUuid(variantId) ? (
+                <p id="availability-check-variant-id-hint" className="text-xs text-destructive">
+                  {t('availability.policies.form.field.variantId.invalidUuid')}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="availability-check-store-id">{t('availability.policies.form.field.storeId')}</Label>
-              <Input id="availability-check-store-id" value={storeId} onChange={(e) => setStoreId(e.target.value)} />
+              <Input
+                id="availability-check-store-id"
+                value={storeId}
+                onChange={(e) => setStoreId(e.target.value)}
+                placeholder={t('availability.policies.form.field.storeId.placeholder')}
+                aria-invalid={storeId.trim().length > 0 && !isUuid(storeId) ? true : undefined}
+                aria-describedby={storeId.trim().length > 0 && !isUuid(storeId) ? 'availability-check-store-id-hint' : undefined}
+              />
+              {storeId.trim().length > 0 && !isUuid(storeId) ? (
+                <p id="availability-check-store-id-hint" className="text-xs text-destructive">
+                  {t('availability.policies.form.field.storeId.invalidUuid')}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="availability-check-quantity">{t('availability.check.field.quantity')}</Label>

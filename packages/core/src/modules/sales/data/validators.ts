@@ -14,7 +14,7 @@ export {
   recurrenceInputSchema,
   type RecurrenceInput,
 } from '../lib/recurrenceInput'
-import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
+import { canonicalizeUnitCode, isValidReferenceUnitCode } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
 
@@ -420,7 +420,14 @@ const uomSnapshotSchema = z.object({
   }),
   unitPriceReference: z.object({
     enabled: z.boolean(),
-    referenceUnitCode: z.enum(REFERENCE_UNIT_CODES).nullable(),
+    referenceUnitCode: z
+      .string()
+      .trim()
+      .min(1)
+      .max(50)
+      .transform((value) => canonicalizeUnitCode(value) ?? value.toLowerCase())
+      .refine((value) => isValidReferenceUnitCode(value))
+      .nullable(),
     baseQuantity: z.string().nullable(),
     grossPerReference: z.string().nullable().optional(),
     netPerReference: z.string().nullable().optional(),

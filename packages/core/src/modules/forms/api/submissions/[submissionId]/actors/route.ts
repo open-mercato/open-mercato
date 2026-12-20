@@ -9,9 +9,11 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { SubmissionService } from '../../../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../../../lib/submission-commands'
+import { withMutationGuard } from '../../../helpers'
 import { assignActorInputSchema } from '../../../../data/validators'
 import { mapSubmissionError, readJsonBody, serializeActor } from '../../../runtime-helpers'
 
@@ -48,18 +50,33 @@ export async function POST(
   }
 
   const container = await createRequestContainer()
-  const service = container.resolve('formsSubmissionService') as SubmissionService
+  const scope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const ctx = submissionContext(container, req, { ...scope, auth })
 
   try {
-    const actor = await service.assignActor({
-      submissionId,
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
-      userId: parsed.data.user_id,
-      role: parsed.data.role,
-      assignedBy: auth.sub,
+    return await withMutationGuard({
+      ctx,
+      ...scope,
+      resourceKind: 'forms.submission',
+      resourceId: submissionId,
+      operation: 'update',
+      request: req,
+      payload: parsed.data,
+      run: async (modifiedPayload) => {
+        const guarded = assignActorInputSchema.safeParse({ ...parsed.data, ...modifiedPayload })
+        if (!guarded.success) {
+          throw new CrudHttpError(422, { error: 'VALIDATION_FAILED', details: guarded.error.flatten() })
+        }
+        const actor = await executeSubmissionCommand(ctx, 'assign_actor', {
+          ...scope,
+          submissionId,
+          userId: guarded.data.user_id,
+          role: guarded.data.role,
+          assignedBy: auth.sub,
+        })
+        return NextResponse.json({ actor: serializeActor(actor) }, { status: 201 })
+      },
     })
-    return NextResponse.json({ actor: serializeActor(actor) }, { status: 201 })
   } catch (error) {
     return mapSubmissionError(error)
   }

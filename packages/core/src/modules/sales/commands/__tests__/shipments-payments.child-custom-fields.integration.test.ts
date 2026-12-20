@@ -21,8 +21,9 @@ import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fiel
 import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import * as salesEntities from '../../data/entities'
-import '../shipments'
-import '../payments'
+import { loadShipmentSnapshot } from '../shipments'
+import { loadPaymentSnapshot } from '../payments'
+import '../documents'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -220,6 +221,50 @@ describeWithPostgres('shipment item / payment allocation custom fields — persi
     await em.flush()
     return { orderId: order.id, lineIds: lines.map((line) => line.id) }
   }
+
+  it('captures the same order children as individual reads with one field query per entity type', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    const { orderId, lineIds } = await createOrderWithLines(em, scope, 2)
+    for (const entityId of [E.sales.sales_shipment_item, E.sales.sales_payment_allocation]) {
+      em.create(CustomFieldDef, { ...scope, entityId, key: 'marker', kind: 'text', isActive: true }, { partial: true })
+    }
+    await em.flush()
+    for (const [index, orderLineId] of lineIds.entries()) {
+      const customFields = { marker: String(index) }
+      const shipment = await handler('sales.shipments.create').execute({
+        ...scope, orderId, items: [{ orderLineId, quantity: 1, customFields }],
+      }, buildCtx(orm.em.fork(), scope)) as { shipmentId: string }
+      if (index === 0) {
+        await em.nativeUpdate(salesEntities.SalesShipment, { ...scope, id: shipment.shipmentId }, { itemsSnapshot: null })
+      }
+      await handler('sales.payments.create').execute({
+        ...scope, orderId, amount: 10, currencyCode: 'USD',
+        allocations: [{ orderId, amount: 10, currencyCode: 'USD', customFields }],
+      }, buildCtx(orm.em.fork(), scope))
+    }
+
+    const readEm = orm.em.fork()
+    const reads = jest.spyOn(readEm, 'find')
+    const singleReads = jest.spyOn(readEm, 'findOne')
+    const prepared = await handler('sales.orders.update').prepare?.({ ...scope, id: orderId, tags: [] }, buildCtx(readEm, scope))
+    const snapshot = prepared?.before as { shipments: { id: string }[]; payments: { id: string }[] }
+    expect(snapshot.shipments).toHaveLength(2)
+    expect(snapshot.payments).toHaveLength(2)
+    for (const entity of [salesEntities.SalesShipment, salesEntities.SalesPayment]) {
+      expect(singleReads.mock.calls.filter(([model]) => model === entity)).toHaveLength(0)
+    }
+    const fieldReads = reads.mock.calls.filter(([model]) => model === CustomFieldValue)
+    for (const entityId of [E.sales.sales_shipment, E.sales.sales_shipment_item, E.sales.sales_payment, E.sales.sales_payment_allocation]) {
+      const calls = fieldReads.filter(([, filter]) => typeof filter === 'object' && filter && 'entityId' in filter && filter.entityId === entityId)
+      expect(calls).toHaveLength(1)
+      expect(calls[0][1]).toMatchObject({ recordId: { $in: [expect.any(String), expect.any(String)] } })
+    }
+    const shipments = await Promise.all(snapshot.shipments.map(({ id }) => loadShipmentSnapshot(orm.em.fork(), id)))
+    const payments = await Promise.all(snapshot.payments.map(({ id }) => loadPaymentSnapshot(orm.em.fork(), id, scope)))
+    expect(JSON.stringify(snapshot.shipments)).toBe(JSON.stringify(shipments))
+    expect(JSON.stringify(snapshot.payments)).toBe(JSON.stringify(payments))
+  }, 30_000)
 
   it('shipment create persists distinguishable custom fields for two items, readable after commit from a fresh connection', async () => {
     const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
