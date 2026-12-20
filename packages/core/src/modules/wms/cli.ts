@@ -60,6 +60,13 @@ const verifyBalancesCommand: ModuleCli = {
         )
       }
 
+      const missing = driftRows.filter((row) => row.balanceId === null).length
+      if (missing > 0) {
+        console.log(`⚠️  ${missing} bucket(s) have ledger stock but no balance row. --repair does not create balance rows, so review them manually.`)
+      }
+      const repairable = driftRows.length - missing
+      if (repairable === 0) return
+
       if (!repair) {
         console.log('Run again with --repair to apply expected values to stored balances.')
         return
@@ -67,13 +74,9 @@ const verifyBalancesCommand: ModuleCli = {
 
       const repaired = await repairBalanceDrift(em, scope, driftRows)
       console.log(`🔧 Repaired ${repaired} balance row(s).`)
-      const missing = driftRows.filter((row) => row.balanceId === null).length
-      const skipped = driftRows.length - repaired - missing
+      const skipped = repairable - repaired
       if (skipped > 0) {
-        console.log(`Skipped ${skipped} balance row(s) that changed or were removed since the scan. Run again to re-check them.`)
-      }
-      if (missing > 0) {
-        console.log(`Left ${missing} bucket(s) with ledger stock but no balance row for manual review; --repair does not create balance rows.`)
+        console.log(`⚠️  Skipped ${skipped} balance row(s) that changed or were removed since the scan. Run again to re-check them.`)
       }
     } finally {
       const disposable = container as unknown as { dispose?: () => Promise<void> }
