@@ -29,6 +29,8 @@ Implement the opt-in commercial Enterprise APM module (`packages/enterprise/src/
 
 ## Progress
 
+PR: #13489
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: External PostgreSQL Storage, Isolation Guards & Migrations
@@ -51,4 +53,4 @@ Implement the opt-in commercial Enterprise APM module (`packages/enterprise/src/
 
 ### Phase 4: Release Gate Verification & Full Validation
 
-- [ ] 4.1 Add automated overhead/RAM/fail-open soak verification tests and run full validation gate
+- [x] 4.1 Add automated overhead/RAM/fail-open soak verification tests and run full validation gate — eb88a85fd8
