@@ -11,6 +11,7 @@ export const acceptedOutboundDeliverySchema = z.object({
   channelId: z.string().uuid(),
   status: z.enum(['sent', 'queued']),
   externalMessageId: providerIdentifier,
+  providerMessageId: providerIdentifier.optional(),
   providerConversationId: providerIdentifier.optional(),
   messageIdHeader: providerIdentifier.optional(),
   providerTimestamp: z.string().datetime(),
