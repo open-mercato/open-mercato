@@ -5,6 +5,7 @@ import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/b
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { Label } from '@open-mercato/ui/primitives/label'
 import { AMOUNT_CURRENCIES } from '@open-mercato/ui/primitives/amount-input'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { parseLocaleDecimal, parseLocaleNumber } from '@open-mercato/shared/lib/number'
@@ -293,7 +294,7 @@ function DefaultServicePriceField({
 
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="space-y-1 text-xs font-medium text-muted-foreground">
+      <Label className="min-w-0 flex-col items-stretch gap-field-label leading-5">
         <span>{t('catalog.services.form.field.defaultPriceAmount', 'Default price')}</span>
         <Input
           id={id}
@@ -304,8 +305,8 @@ function DefaultServicePriceField({
           onChange={(event) => setValue(event.target.value)}
           placeholder={t('catalog.services.form.field.defaultPricePlaceholder', '0.00')}
         />
-      </label>
-      <label className="space-y-1 text-xs font-medium text-muted-foreground">
+      </Label>
+      <Label className="min-w-0 flex-col items-stretch gap-field-label leading-5">
         <span>{t('catalog.services.form.field.defaultPriceCurrencyCode', 'Currency')}</span>
         <DictionaryEntrySelect
           id={`${id}-currency`}
@@ -318,7 +319,7 @@ function DefaultServicePriceField({
           showActiveAppearance={false}
           selectClassName="h-9 w-full"
         />
-      </label>
+      </Label>
     </div>
   )
 }
