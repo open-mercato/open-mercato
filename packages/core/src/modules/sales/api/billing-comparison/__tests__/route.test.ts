@@ -228,11 +228,11 @@ it('previews only permitted line references without accepting signed data', asyn
 })
 
 it('generates request and response documentation for both operations', () => {
-  const module: Module = {
+  const salesModule: Module = {
     id: 'sales',
     apis: [{ path: '/sales/billing-comparison', metadata, handlers: { GET, POST }, docs: openApi }],
   }
-  const doc = buildOpenApiDocument([module])
+  const doc = buildOpenApiDocument([salesModule])
   const route = doc.paths['/sales/billing-comparison']
   expect(route?.get).toMatchObject({
     parameters: [expect.objectContaining({ name: 'orderId', in: 'query', required: true })],
