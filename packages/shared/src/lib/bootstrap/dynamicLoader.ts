@@ -273,6 +273,7 @@ type DynamicLoaderCacheMetadata = {
   inputHash: string
   outputHash: string
   dependencies: Record<string, string>
+  chunks?: string[]
 }
 
 function cacheMetadataPath(jsPath: string): string {
@@ -456,6 +457,9 @@ function readCacheMetadata(metadataPath: string): DynamicLoaderCacheMetadata | n
         inputHash: parsed.inputHash,
         outputHash: parsed.outputHash,
         dependencies: parsed.dependencies as Record<string, string>,
+        ...('chunks' in parsed && Array.isArray(parsed.chunks) && parsed.chunks.every((chunk) => typeof chunk === 'string')
+          ? { chunks: parsed.chunks as string[] }
+          : {}),
       }
     }
   } catch {
@@ -650,6 +654,34 @@ function appValueRegistrar(key: string, value: unknown): BootstrapData['diRegist
 }
 
 const API_ROUTES_WORKER_DIR = 'api-routes-worker'
+const SHARED_CHUNK_DIR = 'chunks'
+const STALE_CHUNK_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+function touchChunks(outdir: string, chunks: string[]): void {
+  const now = new Date()
+  for (const chunk of chunks) {
+    try {
+      fs.utimesSync(path.join(outdir, chunk), now, now)
+    } catch (err) {
+      logger.debug('Could not mark an api-routes chunk as in use', { chunk, err })
+    }
+  }
+}
+
+function pruneStaleChunks(outdir: string, currentChunks: Set<string>): void {
+  const chunkDir = path.join(outdir, SHARED_CHUNK_DIR)
+  if (!fs.existsSync(chunkDir)) return
+  const cutoff = Date.now() - STALE_CHUNK_MIN_AGE_MS
+  for (const fileName of fs.readdirSync(chunkDir)) {
+    const chunkPath = path.resolve(chunkDir, fileName)
+    if (currentChunks.has(chunkPath)) continue
+    try {
+      if (fs.statSync(chunkPath).mtimeMs < cutoff) fs.rmSync(chunkPath, { force: true })
+    } catch (err) {
+      logger.debug('Could not prune a stale api-routes chunk', { chunkPath, err })
+    }
+  }
+}
 
 /**
  * Compile and import `api-routes.generated.ts` into its own code-split bundle so
@@ -744,7 +776,6 @@ async function buildAndImportApiRoutesManifest(
           ...hashFilesRelativeTo(appDir, [...rewrittenPackageManifests]),
           ...hashFilesRelativeTo(appDir, chunkPaths),
         },
-        buildId: crypto.randomUUID(),
         chunks: chunkPaths.map((chunkPath) => path.relative(outdir, chunkPath)),
       }
       fs.writeFileSync(metadataPath, JSON.stringify(metadata))
@@ -758,7 +789,7 @@ async function buildAndImportApiRoutesManifest(
       filePath: tsPath,
       err: error,
     })
-    reportTelemetryError(error, { module: 'shared', code: 'shared.api_routes_load_failed' })
+    getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_routes_load_failed' })
     return { apiRoutes: [] }
   }
 }

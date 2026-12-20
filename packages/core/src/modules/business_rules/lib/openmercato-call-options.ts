@@ -69,14 +69,18 @@ function hasPathSegment(path: string, segment: string): boolean {
   return path.split('/').some((part) => part === segment)
 }
 
-function shouldExposeEndpoint(path: string, method: string, operation: Record<string, any>): boolean {
-  if (!isOpenMercatoCallMethod(method.toUpperCase())) return false
+function isDiscoverableEndpointPath(path: string): boolean {
   if (!path.startsWith('/api/')) return false
   if (path.includes('{')) return false
   if (path.includes('[')) return false
   if (path.startsWith('/api/docs')) return false
   if (hasPathSegment(path, 'options')) return false
-  if (path === '/api/business_rules/openmercato-call-options') return false
+  return path !== '/api/business_rules/openmercato-call-options'
+}
+
+function shouldExposeEndpoint(path: string, method: string, operation: Record<string, any>): boolean {
+  if (!isOpenMercatoCallMethod(method.toUpperCase())) return false
+  if (!isDiscoverableEndpointPath(path)) return false
   if (operation.deprecated === true) return false
   return true
 }
@@ -232,7 +236,7 @@ export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercat
 /**
  * Resolves a single CALL_OPEN_MERCATO endpoint option without eagerly loading
  * every API route module in the manifest. Preserves the same discoverability,
- * exclusion (#11105), and deprecated-method checks as `getCurrentOpenMercatoEndpointOptions`.
+ * and deprecated-method checks as `getCurrentOpenMercatoEndpointOptions`.
  */
 export async function findCurrentOpenMercatoEndpointOption(
   endpoint: string,

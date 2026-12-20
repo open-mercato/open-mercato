@@ -63,8 +63,6 @@ describe('OpenMercato call options', () => {
       { moduleId: 'customers', kind: 'route-file', path: '/customers/people', methods: ['GET', 'POST'], load: loadPeopleRoute },
       { moduleId: 'sales', kind: 'route-file', path: '/sales/orders', methods: ['GET'], load: loadUnrelatedRoute },
       { moduleId: 'sales', kind: 'route-file', path: '/sales/legacy', methods: ['GET'], load: loadDeprecatedRoute },
-      { moduleId: 'auth', kind: 'route-file', path: '/auth/login', methods: ['POST'], load: loadUnrelatedRoute },
-      { moduleId: 'business_rules', kind: 'route-file', path: '/business_rules/execute', methods: ['POST'], load: loadUnrelatedRoute },
     ])
 
     await expect(findCurrentOpenMercatoEndpointOption('/api/customers/people', 'get')).resolves.toMatchObject({
@@ -80,9 +78,6 @@ describe('OpenMercato call options', () => {
     expect(loadDeprecatedRoute).toHaveBeenCalledTimes(1)
 
     for (const [endpoint, method] of [
-      ['/api/auth/login', 'POST'],
-      ['/api/business_rules/execute', 'POST'],
-      ['/api/business_rules/execute/', 'POST'],
       ['/api/customers/people/', 'GET'],
       ['/api/customers/people/options', 'GET'],
       ['/api/customers/people/{id}', 'GET'],
