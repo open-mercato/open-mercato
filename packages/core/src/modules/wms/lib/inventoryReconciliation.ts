@@ -196,7 +196,7 @@ export async function verifyBalances(
   if (filters?.warehouseId) reservationWhere.warehouse = filters.warehouseId
   if (filters?.catalogVariantId) reservationWhere.catalogVariantId = filters.catalogVariantId
 
-  const [balances, movements, reservations] = await em.fork({ clear: true }).transactional(
+  const [balances, movements, reservations] = await em.fork({ clear: true, disableTransactions: false }).transactional(
     (trx) =>
       Promise.all([
         findWithDecryption(trx, InventoryBalance, balanceWhere, undefined, scope),
@@ -303,7 +303,9 @@ export async function repairBalanceDrift(
   let repaired = 0
   for (const row of driftRows) {
     if (row.balanceId === null) continue
-    const applied = await em.transactional((trx) => repairBalanceDriftRow(trx, scope, row), { clear: true })
+    const applied = await em
+      .fork({ clear: true, disableTransactions: false, keepTransactionContext: true })
+      .transactional((trx) => repairBalanceDriftRow(trx, scope, row), { clear: true })
     if (applied) repaired += 1
   }
   return repaired

@@ -145,6 +145,7 @@ describe('inventoryReconciliation', () => {
     expect(repaired).toBe(1)
     expect(jest.mocked(findOneWithDecryption).mock.calls[0]?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
     expect(jest.mocked(em.transactional).mock.calls[0]?.[1]).toEqual({ clear: true })
+    expect(em.fork).toHaveBeenCalledWith({ clear: true, disableTransactions: false, keepTransactionContext: true })
   })
 
   it('reports drift for ledger stock whose bucket has no balance row', async () => {
@@ -167,7 +168,7 @@ describe('inventoryReconciliation', () => {
       isolationLevel: IsolationLevel.REPEATABLE_READ,
       readOnly: true,
     })
-    expect(em.fork).toHaveBeenCalledWith({ clear: true })
+    expect(em.fork).toHaveBeenCalledWith({ clear: true, disableTransactions: false })
     expect(rows).toEqual([
       {
         balanceId: null,
