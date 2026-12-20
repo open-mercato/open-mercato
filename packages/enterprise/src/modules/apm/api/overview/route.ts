@@ -1,5 +1,6 @@
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
 import {
   authorizeApmRequest,
@@ -7,7 +8,7 @@ import {
   buildApmJsonResponse,
 } from '../../lib/authorization'
 import { getApmOverview } from '../../lib/overviewService'
-import { getSanitizedApmErrorDetail } from '../../lib/redact'
+import { getSanitizedApmErrorDetail, sanitizeApmError } from '../../lib/redact'
 
 export const overviewQuerySchema = z.object({
   range: z.enum(['1h', '6h', '24h', '7d', '30d']).default('24h'),
@@ -45,6 +46,14 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
     })
     return buildApmJsonResponse(overview, { status: 200 })
   } catch (error) {
+    try {
+      reportTelemetryError(sanitizeApmError(error, 'apm_overview_unavailable'), {
+        module: 'apm',
+        code: 'apm.overview_unavailable',
+      })
+    } catch {
+      // Telemetry reporter failures must never mask the 503 response.
+    }
     return buildApmJsonResponse(
       {
         error: 'APM storage is currently unavailable.',

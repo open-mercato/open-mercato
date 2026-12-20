@@ -375,7 +375,7 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
       replicaPools.add(s.targetKey || 'replica')
     }
   }
-  const replicas: ApmReplicaKpi[] = Array.from(replicaPools).sort().map((pool) => {
+  const replicas: ApmReplicaKpi[] = Array.from(replicaPools).sort((a, b) => a.localeCompare(b)).map((pool) => {
     const healthyMin = pickSignalMax(
       gaugeSignals,
       'om.db.replica.healthy',

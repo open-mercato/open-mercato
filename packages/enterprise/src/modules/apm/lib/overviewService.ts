@@ -6,6 +6,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getActiveApmRuntime } from '../bootstrap'
 import { loadApmConfig, type ApmConfig } from './config'
 import {
@@ -18,6 +19,17 @@ import { createPostgresApmStorage } from './storage/postgres'
 import type { ApmProbeResult, ApmRange, ApmStorage } from './storage/types'
 
 const logger = createLogger('apm').child({ component: 'overview-service' })
+
+function safeReportOverviewError(error: unknown, code: string): void {
+  try {
+    reportTelemetryError(sanitizeApmError(error, code), {
+      module: 'apm',
+      code,
+    })
+  } catch {
+    // Telemetry reporting must never interrupt best-effort overview degradation.
+  }
+}
 
 const DEFAULT_TENANT_LOOKUP_TIMEOUT_MS = 400
 const SHORT_CACHE_TTL_MS = 15_000
@@ -125,6 +137,7 @@ export async function lookupTenantNamesBestEffort(
     logger.warn('Best-effort main-DB tenant name lookup timed out or failed; falling back to UUIDs', {
       err: sanitizeApmError(error, 'apm_tenant_lookup_failed'),
     })
+    safeReportOverviewError(error, 'apm.tenant_lookup_failed')
     return {
       activeTenantCount: null,
       namesById: null,
@@ -163,6 +176,7 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
       logger.warn('Failed to read APM overview from DI cache', {
         err: sanitizeApmError(error, 'apm_cache_read_failed'),
       })
+      safeReportOverviewError(error, 'apm.cache_read_failed')
     }
   }
 
@@ -217,6 +231,7 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
       logger.warn('Failed to write APM overview to DI cache', {
         err: sanitizeApmError(error, 'apm_cache_write_failed'),
       })
+      safeReportOverviewError(error, 'apm.cache_write_failed')
     }
   }
 
