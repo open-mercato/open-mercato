@@ -182,10 +182,16 @@ test.describe('TC-AUTH-11489: existing credentials in an opted-in serving proces
         expect(response.status()).toBe(200)
         expect(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/.test(await storedHash(actor)), 'first browser request must persist creation-profile migration').toBe(true)
         await expect(page).toHaveURL(/\/backend(?:[/?#]|$)/)
-        const authenticated = await context.request.get('/api/auth/profile')
-        expect(authenticated.status()).toBe(200)
-        const identity = await readJsonSafe<{ email?: string }>(authenticated)
-        expect(identity?.email === actor.email, 'browser cookies must authenticate this fixture').toBe(true)
+        const authenticated = await page.evaluate(async (email) => {
+          const response = await fetch('/api/auth/profile', { credentials: 'same-origin' })
+          const identity: unknown = response.ok ? await response.json() : null
+          return {
+            status: response.status,
+            matchesFixture: typeof identity === 'object' && identity !== null && 'email' in identity && identity.email === email,
+          }
+        }, actor.email)
+        expect(authenticated.status).toBe(200)
+        expect(authenticated.matchesFixture, 'browser cookies must authenticate this fixture').toBe(true)
         expect(await countSessions()).toBe(1)
         expect(loginRequests, 'no second login submission may repair the first attempt').toBe(1)
         await expect(page.locator('form[data-auth-ready="1"]')).toHaveCount(0)
