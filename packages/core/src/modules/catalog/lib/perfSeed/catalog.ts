@@ -191,8 +191,8 @@ export function buildCatalog(ctx: GeneratorContext): PerfCatalog {
     heavy: createReservoirCollector<string>(cap, rng),
     extreme: createReservoirCollector<string>(cap, rng),
   }
-  const hotCollector = createReservoirCollector<string>(ctx.profile.hotProductCount, rng)
-  const hotFallbackCollector = createReservoirCollector<string>(ctx.profile.hotProductCount, rng)
+  const hotCollector = createReservoirCollector<{ id: string; index: number }>(ctx.profile.hotProductCount, rng)
+  const hotFallbackCollector = createReservoirCollector<{ id: string; index: number }>(ctx.profile.hotProductCount, rng)
   const recentCollector = createReservoirCollector<string>(cap, rng)
   const variantIdCollector = createReservoirCollector<string>(cap, rng)
   const variantSkuCollector = createReservoirCollector<string>(cap, rng)
@@ -212,9 +212,9 @@ export function buildCatalog(ctx: GeneratorContext): PerfCatalog {
     const plan = planProduct(ctx, index)
     bucketCollectors[plan.bucket].add(plan.id)
     if (plan.bucket === 'medium' || plan.bucket === 'heavy') {
-      hotCollector.add(plan.id)
+      hotCollector.add({ id: plan.id, index: plan.index })
     } else {
-      hotFallbackCollector.add(plan.id)
+      hotFallbackCollector.add({ id: plan.id, index: plan.index })
     }
     if (plan.isRecent) {
       recentCollector.add(plan.id)
@@ -250,30 +250,21 @@ export function buildCatalog(ctx: GeneratorContext): PerfCatalog {
     serviceIdCollector.add(serviceIdForIndex(ctx, serviceIndex))
   }
 
-  const hotProducts = hotCollector.values.length > 0 ? hotCollector.values : hotFallbackCollector.values
+  const hotEntries = hotCollector.values.length > 0 ? hotCollector.values : hotFallbackCollector.values
+  const hotProducts = hotEntries.map((entry) => entry.id)
   const recentProducts =
     recentCollector.values.length > 0 ? recentCollector.values : newestProductId ? [newestProductId] : []
 
   // Build variants.byProduct for sampled products (always including hot products)
   const byProduct: Record<string, string[]> = {}
-  const hotSet = new Set(hotProducts)
   for (const index of byProductSampleCollector.values) {
     const plan = planProduct(ctx, index)
     byProduct[plan.id] = variantIdsForProduct(ctx, plan)
   }
-  if (hotSet.size > 0) {
-    let missingHot = 0
-    for (const id of hotSet) {
-      if (!(id in byProduct)) missingHot += 1
-    }
-    if (missingHot > 0) {
-      for (let index = 0; index < ctx.productCount && missingHot > 0; index += 1) {
-        const plan = planProduct(ctx, index)
-        if (hotSet.has(plan.id) && !(plan.id in byProduct)) {
-          byProduct[plan.id] = variantIdsForProduct(ctx, plan)
-          missingHot -= 1
-        }
-      }
+  for (const entry of hotEntries) {
+    if (!(entry.id in byProduct)) {
+      const plan = planProduct(ctx, entry.index)
+      byProduct[plan.id] = variantIdsForProduct(ctx, plan)
     }
   }
 

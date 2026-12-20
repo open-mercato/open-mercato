@@ -42,6 +42,7 @@ jest.mock('../setup', () => {
 
 import catalogCli from '../../../cli'
 import { idNamespace } from '../generator'
+import { parseSeedPerfOptions } from '../options'
 import { PERF_V1 } from '../profile'
 import { runPerfSeed, SEED_PERF_EXIT } from '../run'
 import { buildPlaceholderRefs } from '../setup'
@@ -237,6 +238,30 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       expect(fake.dispose).toHaveBeenCalledTimes(1)
     } finally {
       await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects missing values on value-taking CLI options instead of coercing them to true', () => {
+    const required = ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS']
+
+    const missingOutDirBeforeFlag = parseSeedPerfOptions([...required, '--out-dir', '--dry-run'], now, '/tmp')
+    expect(missingOutDirBeforeFlag.ok).toBe(false)
+
+    const missingOutDirAtEnd = parseSeedPerfOptions([...required, '--out-dir'], now, '/tmp')
+    expect(missingOutDirAtEnd.ok).toBe(false)
+
+    const missingOwnersFile = parseSeedPerfOptions([...required, '--owners-file', '--resume'], now, '/tmp')
+    expect(missingOwnersFile.ok).toBe(false)
+
+    const missingBatch = parseSeedPerfOptions([...required, '--batch', '--dry-run'], now, '/tmp')
+    expect(missingBatch.ok).toBe(false)
+
+    const validWithFlags = parseSeedPerfOptions([...required, '--dry-run', '--resume', '--allow-non-empty'], now, '/tmp')
+    expect(validWithFlags.ok).toBe(true)
+    if (validWithFlags.ok) {
+      expect(validWithFlags.options.dryRun).toBe(true)
+      expect(validWithFlags.options.resume).toBe(true)
+      expect(validWithFlags.options.allowNonEmpty).toBe(true)
     }
   })
 })

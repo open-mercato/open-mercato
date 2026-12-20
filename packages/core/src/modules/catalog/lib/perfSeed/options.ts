@@ -42,19 +42,22 @@ const flagSchema = z
     return parsed
   })
 
+const numericOption = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (typeof value === 'boolean' || value === '' ? Number.NaN : value), schema)
+
 const optionsSchema = z.object({
   tenant: z.string().uuid(),
   org: z.string().uuid(),
   tier: z.enum(PERF_TIERS),
   profile: z.enum(PERF_PROFILE_IDS).default('perf-v1'),
-  seed: z.coerce.number().int().min(0).max(2147483647).default(42),
+  seed: numericOption(z.coerce.number().int().min(0).max(2147483647)).default(42),
   anchor: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   'owners-file': z.string().min(1).optional(),
-  batch: z.coerce.number().int().min(1).max(20000).default(1000),
+  batch: numericOption(z.coerce.number().int().min(1).max(20000)).default(1000),
   resume: flagSchema,
   'out-dir': z.string().min(1).optional(),
   'dry-run': flagSchema,
-  scale: z.coerce.number().positive().max(100).default(1),
+  scale: numericOption(z.coerce.number().positive().max(100)).default(1),
   'allow-non-empty': flagSchema,
 })
 
@@ -62,18 +65,22 @@ export type ParseOptionsResult = { ok: true; options: SeedPerfOptions } | { ok: 
 
 export function parseSeedPerfOptions(argv: readonly string[], now: Date, cwd: string): ParseOptionsResult {
   const raw = parseModuleCliOptions(argv, {
-    flagValue: 'true',
+    flagValue: true,
     skipEmptyKeys: true,
     consumeEmptyValues: true,
     advancePastValue: false,
   })
-  const normalized: Record<string, string> = { ...raw }
-  if (!normalized.tenant && raw.tenantId) normalized.tenant = raw.tenantId
-  if (!normalized.org && (raw.organizationId || raw.orgId)) normalized.org = raw.organizationId ?? raw.orgId
-  if (!normalized['out-dir'] && raw.outDir) normalized['out-dir'] = raw.outDir
-  if (!normalized['owners-file'] && raw.ownersFile) normalized['owners-file'] = raw.ownersFile
-  if (!normalized['dry-run'] && raw.dryRun) normalized['dry-run'] = raw.dryRun
-  if (!normalized['allow-non-empty'] && raw.allowNonEmpty) normalized['allow-non-empty'] = raw.allowNonEmpty
+  const normalized: Record<string, string | boolean> = { ...raw }
+  if (normalized.tenant === undefined && raw.tenantId !== undefined) normalized.tenant = raw.tenantId
+  if (normalized.org === undefined && (raw.organizationId !== undefined || raw.orgId !== undefined)) {
+    normalized.org = raw.organizationId ?? raw.orgId
+  }
+  if (normalized['out-dir'] === undefined && raw.outDir !== undefined) normalized['out-dir'] = raw.outDir
+  if (normalized['owners-file'] === undefined && raw.ownersFile !== undefined) normalized['owners-file'] = raw.ownersFile
+  if (normalized['dry-run'] === undefined && raw.dryRun !== undefined) normalized['dry-run'] = raw.dryRun
+  if (normalized['allow-non-empty'] === undefined && raw.allowNonEmpty !== undefined) {
+    normalized['allow-non-empty'] = raw.allowNonEmpty
+  }
   const parsed = optionsSchema.safeParse(normalized)
   if (!parsed.success) {
     const message = parsed.error.issues.map((issue) => `--${issue.path.join('.')}: ${issue.message}`).join('; ')

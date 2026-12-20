@@ -153,4 +153,93 @@ describe('catalog perf seed generator integrity and distributions', () => {
     expect(batch.rows.catalog_product_unit_conversions.length).toBeGreaterThan(200)
     expect(services).toHaveLength(50)
   })
+
+  it('computes exact tax_amount=0.00 for 0% rates and satisfies net + tax === gross on all prices and history', () => {
+    const toMinor = (value: unknown) => Math.round(Number(value) * 100)
+    let zeroTaxPrices = 0
+    let zeroTaxHistory = 0
+
+    for (const row of batch.rows.catalog_product_variant_prices) {
+      const net = toMinor(row.unit_price_net)
+      const tax = toMinor(row.tax_amount)
+      const gross = toMinor(row.unit_price_gross)
+      expect(net + tax).toBe(gross)
+      if (Number(row.tax_rate) === 0) {
+        expect(row.tax_amount).toBe('0.00')
+        expect(row.unit_price_net).toBe(row.unit_price_gross)
+        zeroTaxPrices += 1
+      }
+    }
+
+    for (const row of batch.rows.catalog_price_history_entries) {
+      const net = toMinor(row.unit_price_net)
+      const tax = toMinor(row.tax_amount)
+      const gross = toMinor(row.unit_price_gross)
+      expect(net + tax).toBe(gross)
+      if (Number(row.tax_rate) === 0) {
+        expect(row.tax_amount).toBe('0.00')
+        expect(row.unit_price_net).toBe(row.unit_price_gross)
+        zeroTaxHistory += 1
+      }
+    }
+
+    expect(zeroTaxPrices).toBeGreaterThan(0)
+    expect(zeroTaxHistory).toBeGreaterThan(0)
+  })
+
+  it('assigns every configured PERF_PRICE_KINDS entry across variants without duplicates per variant', () => {
+    const codeById = new Map(ctx.refs.priceKinds.map((kind) => [kind.id, kind.code]))
+    const observedCodes = new Set<string>()
+    const kindsByVariant = new Map<string, Set<string>>()
+
+    for (const row of batch.rows.catalog_product_variant_prices) {
+      const kindId = String(row.price_kind_id)
+      const code = codeById.get(kindId)
+      expect(code).toBeDefined()
+      observedCodes.add(code!)
+
+      const variantId = String(row.variant_id)
+      const seen = kindsByVariant.get(variantId) ?? new Set<string>()
+      expect(seen.has(kindId)).toBe(false)
+      seen.add(kindId)
+      kindsByVariant.set(variantId, seen)
+    }
+
+    const expectedCodes = PERF_V1.priceKinds.map((kind) => kind.code).sort()
+    expect(Array.from(observedCodes).sort()).toEqual(expectedCodes)
+  })
+
+  it('emits monotonic Omnibus price history timestamps within [product.createdAt, anchor] with create before update', () => {
+    const planById = new Map(batch.plans.map((plan) => [plan.id, plan]))
+    const entriesByPrice = new Map<string, Array<{ recordedAt: Date; changeType: string; productId: string }>>()
+
+    for (const row of batch.rows.catalog_price_history_entries) {
+      const priceId = String(row.price_id)
+      const list = entriesByPrice.get(priceId) ?? []
+      list.push({
+        recordedAt: row.recorded_at as Date,
+        changeType: String(row.change_type),
+        productId: String(row.product_id),
+      })
+      entriesByPrice.set(priceId, list)
+    }
+
+    let multiEntryCount = 0
+    for (const entries of entriesByPrice.values()) {
+      if (entries.length >= 3) multiEntryCount += 1
+      const plan = planById.get(entries[0].productId)
+      expect(plan).toBeDefined()
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]
+        expect(entry.changeType).toBe(i === 0 ? 'create' : 'update')
+        expect(entry.recordedAt.getTime()).toBeGreaterThanOrEqual(plan!.createdAt.getTime())
+        expect(entry.recordedAt.getTime()).toBeLessThanOrEqual(ctx.anchor.getTime())
+        if (i > 0) {
+          expect(entry.recordedAt.getTime()).toBeGreaterThanOrEqual(entries[i - 1].recordedAt.getTime())
+        }
+      }
+    }
+
+    expect(multiEntryCount).toBeGreaterThan(0)
+  })
 })

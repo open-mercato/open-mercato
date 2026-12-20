@@ -21,6 +21,7 @@ import {
   emptyProductTableRows,
   type CatalogSeedTable,
   type GeneratorContext,
+  type PriceKindRef,
   type ProductBundle,
   type ProductPlan,
   type ProductTableRows,
@@ -93,7 +94,7 @@ function scopeColumns(ctx: GeneratorContext): { organization_id: string; tenant_
 }
 
 function formatMinorUnits(minorUnits: number): string {
-  const safe = Math.max(1, Math.round(minorUnits))
+  const safe = Math.max(0, Math.round(minorUnits))
   const major = Math.floor(safe / 100)
   const minor = safe % 100
   return `${major}.${String(minor).padStart(2, '0')}`
@@ -109,6 +110,78 @@ function computeTaxSplit(baseNetMinor: number, taxRateStr: string): { net: strin
     tax: formatMinorUnits(taxMinor),
     gross: formatMinorUnits(grossMinor),
   }
+}
+
+function selectVariantPriceKinds(
+  priceKinds: readonly PriceKindRef[],
+  primaryCurrencyCode: string,
+  count: number,
+  rng: Rng,
+): PriceKindRef[] {
+  if (count <= 0 || priceKinds.length === 0) return []
+  const primary =
+    priceKinds.find((kind) => kind.kind === 'regular' && kind.currencyCode === primaryCurrencyCode) ?? priceKinds[0]
+  const selected: PriceKindRef[] = [primary]
+  if (count === 1 || priceKinds.length === 1) return selected
+  const remaining = priceKinds.filter((kind) => kind.id !== primary.id)
+  const picks = Math.min(count - 1, remaining.length)
+  for (let i = 0; i < picks; i += 1) {
+    const swapIdx = rng.int(i, remaining.length - 1)
+    const chosen = remaining[swapIdx]
+    remaining[swapIdx] = remaining[i]
+    remaining[i] = chosen
+    selected.push(chosen)
+  }
+  return selected
+}
+
+function buildPriceHistoryTimestamps(
+  rng: Rng,
+  createdAt: Date,
+  anchor: Date,
+  historyWindowDays: number,
+  historyCount: number,
+): Date[] {
+  const windowEndMs = anchor.getTime()
+  const historyFloorMs = daysBefore(anchor, historyWindowDays).getTime()
+  const windowStartMs = Math.min(windowEndMs, Math.max(createdAt.getTime(), historyFloorMs))
+  const latestFloorMs = Math.max(windowStartMs, daysBefore(anchor, 5).getTime())
+
+  if (historyCount <= 1) {
+    const ms = Math.floor(latestFloorMs + rng.next() * (windowEndMs - latestFloorMs))
+    return [new Date(ms)]
+  }
+
+  const span = windowEndMs - windowStartMs
+  if (span <= 0) {
+    return Array.from({ length: historyCount }, () => new Date(windowEndMs))
+  }
+
+  const windows: Array<[number, number]> = []
+  if (windowStartMs < latestFloorMs) {
+    const earlierCount = historyCount - 1
+    const step = (latestFloorMs - windowStartMs) / earlierCount
+    for (let i = 0; i < earlierCount; i += 1) {
+      windows.push([windowStartMs + step * i, windowStartMs + step * (i + 1)])
+    }
+    windows.push([latestFloorMs, windowEndMs])
+  } else {
+    const step = span / historyCount
+    for (let i = 0; i < historyCount; i += 1) {
+      windows.push([windowStartMs + step * i, windowStartMs + step * (i + 1)])
+    }
+  }
+
+  const timestamps: Date[] = []
+  let prevMs: number | null = null
+  for (const [segStart, segEnd] of windows) {
+    const low = prevMs === null ? segStart : Math.min(segEnd, Math.max(segStart, prevMs + 1))
+    const raw = Math.floor(low + rng.next() * (segEnd - low))
+    const clamped: number = prevMs === null ? raw : Math.max(prevMs, Math.min(windowEndMs, raw))
+    timestamps.push(new Date(clamped))
+    prevMs = clamped
+  }
+  return timestamps
 }
 
 export function encodeUniqueToken(index: number): string {
@@ -478,10 +551,11 @@ export function buildProductBundle(ctx: GeneratorContext, index: number): Produc
       refs.priceKinds.length,
       rng.int(bucketSpec.minPricesPerVariant, bucketSpec.maxPricesPerVariant),
     )
+    const selectedPriceKinds = selectVariantPriceKinds(refs.priceKinds, plan.primaryCurrencyCode, priceCount, rng)
     const variantMultiplier = 1 + (variantOrdinal % 10) * 0.04
 
-    for (let priceOrdinal = 0; priceOrdinal < priceCount; priceOrdinal += 1) {
-      const priceKind = refs.priceKinds[priceOrdinal]
+    for (let priceOrdinal = 0; priceOrdinal < selectedPriceKinds.length; priceOrdinal += 1) {
+      const priceKind = selectedPriceKinds[priceOrdinal]
       const priceId = seedRecordId(ctx, 'price', plan.index, variantOrdinal, priceOrdinal)
       const netMinor = Math.round(baseProductPriceMinor * variantMultiplier * priceKind.priceMultiplier)
       const split = computeTaxSplit(netMinor, priceKind.taxRate)
@@ -519,13 +593,17 @@ export function buildProductBundle(ctx: GeneratorContext, index: number): Produc
       // Omnibus price history entries (1..3 historical points for retail & promo prices)
       if (priceKind.kind === 'regular' || priceKind.isPromotion) {
         const historyCount = Math.max(1, rng.weighted(profile.priceHistoryCountWeights))
+        const recordedTimestamps = buildPriceHistoryTimestamps(
+          rng,
+          plan.createdAt,
+          anchor,
+          profile.priceHistoryWindowDays,
+          historyCount,
+        )
         for (let histOrdinal = 0; histOrdinal < historyCount; histOrdinal += 1) {
           const histId = seedRecordId(ctx, 'price-history', plan.index, variantOrdinal, priceOrdinal, histOrdinal)
           const isLatest = histOrdinal === historyCount - 1
-          const daysAgo = isLatest
-            ? rng.between(0, 5)
-            : rng.between(6 + (historyCount - 1 - histOrdinal) * 10, profile.priceHistoryWindowDays)
-          const recordedAt = daysBefore(anchor, daysAgo)
+          const recordedAt = recordedTimestamps[histOrdinal]
           const histFactor = isLatest ? 1 : 1 + (historyCount - 1 - histOrdinal) * 0.08
           const histSplit = computeTaxSplit(Math.round(netMinor * histFactor), priceKind.taxRate)
 
