@@ -10,19 +10,44 @@ function createTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'entity-ids-test-'))
 }
 
-function snapshotTree(root: string): Record<string, string> {
-  if (!fs.existsSync(root)) return {}
-  const snapshot: Record<string, string> = {}
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const entryPath = path.join(root, entry.name)
-    if (entry.isDirectory()) {
-      for (const [relativePath, contents] of Object.entries(snapshotTree(entryPath))) {
-        snapshot[path.join(entry.name, relativePath)] = contents
+type TreeSnapshotEntry =
+  | { type: 'directory'; mode: number }
+  | { type: 'file'; mode: number; contents: string }
+  | { type: 'symlink'; mode: number; target: string }
+  | { type: 'other'; mode: number }
+
+function snapshotTree(root: string): Record<string, TreeSnapshotEntry> {
+  const snapshot: Record<string, TreeSnapshotEntry> = {}
+  if (!fs.existsSync(root)) return snapshot
+
+  function visit(current: string, relative: string): void {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name)
+      const relativePath = relative ? path.join(relative, entry.name) : entry.name
+      const stats = fs.lstatSync(entryPath)
+      const mode = stats.mode & 0o7777
+      if (stats.isSymbolicLink()) {
+        snapshot[relativePath] = {
+          type: 'symlink',
+          mode,
+          target: fs.readlinkSync(entryPath),
+        }
+      } else if (stats.isDirectory()) {
+        snapshot[relativePath] = { type: 'directory', mode }
+        visit(entryPath, relativePath)
+      } else if (stats.isFile()) {
+        snapshot[relativePath] = {
+          type: 'file',
+          mode,
+          contents: fs.readFileSync(entryPath, 'utf8'),
+        }
+      } else {
+        snapshot[relativePath] = { type: 'other', mode }
       }
-    } else if (entry.isFile()) {
-      snapshot[entry.name] = fs.readFileSync(entryPath, 'utf8')
     }
   }
+
+  visit(root, '')
   return snapshot
 }
 
@@ -82,6 +107,38 @@ function createStandaloneMockResolver(tmpRoot: string, enabled: ModuleEntry[]): 
       from === '@app'
         ? tmpRoot
         : path.join(tmpRoot, 'node_modules', '@open-mercato', 'core'),
+  }
+}
+
+function createAcmeStandaloneMockResolver(
+  tmpRoot: string,
+  enabled: ModuleEntry[],
+  packageName = '@acme/orders',
+): PackageResolver {
+  const outputDir = path.join(tmpRoot, '.mercato', 'generated')
+  const packageRoot = path.join(tmpRoot, 'node_modules', ...packageName.split('/'))
+  fs.mkdirSync(outputDir, { recursive: true })
+
+  return {
+    isMonorepo: () => false,
+    getRootDir: () => tmpRoot,
+    getAppDir: () => tmpRoot,
+    getOutputDir: () => outputDir,
+    getModulesConfigPath: () => path.join(tmpRoot, 'src', 'modules.ts'),
+    discoverPackages: () => [],
+    loadEnabledModules: () => enabled,
+    getModulePaths: (entry: ModuleEntry) => ({
+      appBase: path.join(tmpRoot, 'src', 'modules', entry.id),
+      pkgBase: path.join(packageRoot, 'dist', 'modules', entry.id),
+    }),
+    getModuleImportBase: (entry: ModuleEntry) => ({
+      appBase: `@/modules/${entry.id}`,
+      pkgBase: `${packageName}/modules/${entry.id}`,
+    }),
+    getPackageOutputDir: (name: string) =>
+      name === '@app' ? outputDir : path.join(packageRoot, 'generated'),
+    getPackageRoot: (from?: string) => (from === '@app' ? tmpRoot : packageRoot),
+    isWorkspacePackage: () => false,
   }
 }
 
@@ -382,5 +439,295 @@ export { Organization, Tenant }
       path.join(workspacePackageRoot, 'generated', 'entities.ids.generated.ts'),
       'utf8',
     )).toContain('"sales_order": "orders:sales_order"')
+  })
+
+  it('uses populated dist generated metadata when the source placeholder is empty', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@acme/orders' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@acme', 'orders')
+    const sourceGeneratedRoot = path.join(packageRoot, 'generated')
+    const distGeneratedRoot = path.join(packageRoot, 'dist', 'generated')
+    const sourceIdsFile = path.join(sourceGeneratedRoot, 'entities.ids.generated.ts')
+    const distIdsFile = path.join(distGeneratedRoot, 'entities.ids.generated.js')
+    const orderFieldsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.js')
+    const orderItemFieldsFile = path.join(distGeneratedRoot, 'entities', 'order_item', 'index.js')
+
+    fs.mkdirSync(path.dirname(sourceIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(distIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(orderFieldsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(orderItemFieldsFile), { recursive: true })
+    fs.writeFileSync(sourceIdsFile, '')
+    fs.writeFileSync(
+      distIdsFile,
+      `export const E = {
+  "orders": {
+    "order": "orders:order",
+    "order_item": "orders:order_item"
+  }
+}
+`,
+    )
+    fs.writeFileSync(
+      orderFieldsFile,
+      `export const id = 'id'
+export const totalGross = 'total_gross'
+`,
+    )
+    fs.writeFileSync(
+      orderItemFieldsFile,
+      `export const id = 'id'
+export const name = 'name'
+`,
+    )
+    const packageBefore = snapshotTree(packageRoot)
+
+    const resolver = createAcmeStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    const consolidated = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(consolidated).toContain('"order": "orders:order"')
+    expect(consolidated).toContain('"order_item": "orders:order_item"')
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    expect(registry).toContain('"order": {')
+    expect(registry).toContain('"total_gross": "total_gross"')
+    expect(registry).toContain('"order_item": {')
+    expect(registry).toContain('"name": "name"')
+    expect(snapshotTree(packageRoot)).toEqual(packageBefore)
+  })
+
+  it('prefers populated dist generated metadata over populated source metadata', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@acme/orders' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@acme', 'orders')
+    const sourceGeneratedRoot = path.join(packageRoot, 'generated')
+    const distGeneratedRoot = path.join(packageRoot, 'dist', 'generated')
+    const sourceIdsFile = path.join(sourceGeneratedRoot, 'entities.ids.generated.ts')
+    const sourceOrderFieldsFile = path.join(sourceGeneratedRoot, 'entities', 'source_order', 'index.ts')
+    const distIdsFile = path.join(distGeneratedRoot, 'entities.ids.generated.js')
+    const distOrderFieldsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.js')
+
+    fs.mkdirSync(path.dirname(sourceIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(sourceOrderFieldsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(distIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(distOrderFieldsFile), { recursive: true })
+    fs.writeFileSync(
+      sourceIdsFile,
+      `export const E = {
+  "orders": {
+    "source_order": "orders:source_order"
+  }
+}
+`,
+    )
+    fs.writeFileSync(sourceOrderFieldsFile, "export const sourceField = 'source_field'\n")
+    fs.writeFileSync(
+      distIdsFile,
+      `export const E = {
+  "orders": {
+    "order": "orders:order",
+    "order_item": "orders:order_item"
+  }
+}
+`,
+    )
+    fs.writeFileSync(distOrderFieldsFile, "export const distField = 'dist_field'\n")
+    const packageBefore = snapshotTree(packageRoot)
+
+    const resolver = createAcmeStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    const consolidated = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(consolidated).toContain('"order": "orders:order"')
+    expect(consolidated).toContain('"order_item": "orders:order_item"')
+    expect(consolidated).not.toContain('source_order')
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    expect(registry).toContain('"dist_field": "dist_field"')
+    expect(registry).not.toContain('source_field')
+    expect(snapshotTree(packageRoot)).toEqual(packageBefore)
+  })
+
+  it('rejects truncated dist ids metadata and falls back to valid dist js metadata', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@acme/orders' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@acme', 'orders')
+    const distGeneratedRoot = path.join(packageRoot, 'dist', 'generated')
+    const truncatedIdsFile = path.join(distGeneratedRoot, 'entities.ids.generated.ts')
+    const validIdsFile = path.join(distGeneratedRoot, 'entities.ids.generated.js')
+    const fieldsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.js')
+
+    fs.mkdirSync(path.dirname(truncatedIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(validIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(fieldsFile), { recursive: true })
+    fs.mkdirSync(path.join(packageRoot, 'empty-dir'), { recursive: true })
+    fs.writeFileSync(truncatedIdsFile, 'export const E = { "orders": { "stale": "orders:stale"')
+    fs.writeFileSync(validIdsFile, 'export const E = { "orders": { "order": "orders:order" } }\n')
+    fs.writeFileSync(fieldsFile, "export const id = 'id'\nexport const totalGross = 'total_gross'\n")
+    fs.symlinkSync(
+      path.join('dist', 'generated', 'entities.ids.generated.js'),
+      path.join(packageRoot, 'current-ids.js'),
+    )
+    const packageBefore = snapshotTree(packageRoot)
+
+    const resolver = createAcmeStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    const consolidated = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(consolidated).toContain('"order": "orders:order"')
+    expect(consolidated).not.toContain('stale')
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    expect(registry).toContain('"total_gross": "total_gross"')
+    expect(snapshotTree(packageRoot)).toEqual(packageBefore)
+  })
+
+  it('falls back to source metadata when dist only contains another module', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@acme/orders' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@acme', 'orders')
+    const sourceGeneratedRoot = path.join(packageRoot, 'generated')
+    const distGeneratedRoot = path.join(packageRoot, 'dist', 'generated')
+    const distIdsFile = path.join(distGeneratedRoot, 'entities.ids.generated.ts')
+    const distOrderFieldsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.js')
+    const sourceIdsFile = path.join(sourceGeneratedRoot, 'entities.ids.generated.ts')
+    const sourceOrderFieldsFile = path.join(sourceGeneratedRoot, 'entities', 'order', 'index.ts')
+    const sourceOrderItemFieldsFile = path.join(sourceGeneratedRoot, 'entities', 'order_item', 'index.ts')
+
+    fs.mkdirSync(path.dirname(distIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(distOrderFieldsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(sourceIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(sourceOrderFieldsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(sourceOrderItemFieldsFile), { recursive: true })
+    fs.writeFileSync(distIdsFile, 'export const E = { "shipments": { "shipment": "shipments:shipment" } }\n')
+    fs.writeFileSync(distOrderFieldsFile, "export const distField = 'dist_field'\n")
+    fs.writeFileSync(
+      sourceIdsFile,
+      `export const E = {
+  "orders": {
+    "order": "orders:order",
+    "order_item": "orders:order_item"
+  }
+}
+`,
+    )
+    fs.writeFileSync(sourceOrderFieldsFile, "export const sourceField = 'source_field'\n")
+    fs.writeFileSync(sourceOrderItemFieldsFile, "export const itemField = 'item_field'\n")
+    const packageBefore = snapshotTree(packageRoot)
+
+    const resolver = createAcmeStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    const consolidated = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(consolidated).toContain('"order": "orders:order"')
+    expect(consolidated).toContain('"order_item": "orders:order_item"')
+    expect(consolidated).not.toContain('shipment')
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    expect(registry).toContain('"source_field": "source_field"')
+    expect(registry).toContain('"item_field": "item_field"')
+    expect(registry).not.toContain('dist_field')
+    expect(snapshotTree(packageRoot)).toEqual(packageBefore)
+  })
+
+  it('does not borrow entity fields from the fallback root when the selected root lacks field files', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@acme/orders' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@acme', 'orders')
+    const sourceGeneratedRoot = path.join(packageRoot, 'generated')
+    const distGeneratedRoot = path.join(packageRoot, 'dist', 'generated')
+    const distIdsFile = path.join(distGeneratedRoot, 'entities.ids.generated.js')
+    const sourceIdsFile = path.join(sourceGeneratedRoot, 'entities.ids.generated.ts')
+    const sourceOrderFieldsFile = path.join(sourceGeneratedRoot, 'entities', 'order', 'index.ts')
+
+    fs.mkdirSync(path.dirname(distIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(sourceIdsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(sourceOrderFieldsFile), { recursive: true })
+    fs.writeFileSync(distIdsFile, 'export const E = { "orders": { "order": "orders:order" } }\n')
+    fs.writeFileSync(
+      sourceIdsFile,
+      `export const E = {
+  "orders": {
+    "order": "orders:order",
+    "source_order": "orders:source_order"
+  }
+}
+`,
+    )
+    fs.writeFileSync(sourceOrderFieldsFile, "export const fallbackField = 'fallback_field'\n")
+    const packageBefore = snapshotTree(packageRoot)
+
+    const resolver = createAcmeStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    const consolidated = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(consolidated).toContain('"order": "orders:order"')
+    expect(consolidated).not.toContain('source_order')
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    expect(registry).toMatch(/"order":\s*\{\s*\}/)
+    expect(registry).not.toContain('fallback_field')
+    expect(snapshotTree(packageRoot)).toEqual(packageBefore)
+  })
+
+  it('falls back to valid index.js fields when same-root index.ts is malformed', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@acme/orders' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@acme', 'orders')
+    const distGeneratedRoot = path.join(packageRoot, 'dist', 'generated')
+    const idsFile = path.join(distGeneratedRoot, 'entities.ids.generated.js')
+    const malformedTsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.ts')
+    const validJsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.js')
+
+    fs.mkdirSync(path.dirname(idsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(malformedTsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(validJsFile), { recursive: true })
+    fs.writeFileSync(idsFile, 'export const E = { "orders": { "order": "orders:order" } }\n')
+    fs.writeFileSync(malformedTsFile, "export const id = 'id'\nexport const broken = {\n")
+    fs.writeFileSync(
+      validJsFile,
+      `export const id = 'id'
+export const name = 'name'
+`,
+    )
+    const packageBefore = snapshotTree(packageRoot)
+
+    const resolver = createAcmeStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    const consolidated = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(consolidated).toContain('"order": "orders:order"')
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    expect(registry).toContain('"id": "id"')
+    expect(registry).toContain('"name": "name"')
+    expect(snapshotTree(packageRoot)).toEqual(packageBefore)
+  })
+
+  it('preserves a valid empty index.ts field list instead of falling back to index.js', async () => {
+    const moduleEntry: ModuleEntry = { id: 'orders', from: '@acme/orders' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@acme', 'orders')
+    const distGeneratedRoot = path.join(packageRoot, 'dist', 'generated')
+    const idsFile = path.join(distGeneratedRoot, 'entities.ids.generated.js')
+    const emptyTsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.ts')
+    const validJsFile = path.join(distGeneratedRoot, 'entities', 'order', 'index.js')
+
+    fs.mkdirSync(path.dirname(idsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(emptyTsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(validJsFile), { recursive: true })
+    fs.writeFileSync(idsFile, 'export const E = { "orders": { "order": "orders:order" } }\n')
+    fs.writeFileSync(emptyTsFile, '')
+    fs.writeFileSync(validJsFile, "export const jsOnly = 'js_only'\n")
+    const packageBefore = snapshotTree(packageRoot)
+
+    const resolver = createAcmeStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    const registry = fs.readFileSync(path.join(outputDir, 'entity-fields-registry.ts'), 'utf8')
+    expect(registry).toMatch(/"order":\s*\{\s*\}/)
+    expect(registry).not.toContain('js_only')
+    expect(snapshotTree(packageRoot)).toEqual(packageBefore)
   })
 })
