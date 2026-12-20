@@ -2,7 +2,7 @@ import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleC
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { repairBalanceDrift, verifyBalances } from './lib/inventoryReconciliation'
+import { findBalanceDiscrepancies, repairBalanceDrift } from './lib/inventoryReconciliation'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -34,18 +34,19 @@ const verifyBalancesCommand: ModuleCli = {
     try {
       const em = container.resolve<EntityManager>('em')
       const scope = { tenantId, organizationId }
-      const driftRows = await verifyBalances(em, scope, {
+      const { driftRows, missingRows } = await findBalanceDiscrepancies(em, scope, {
         warehouseId,
         catalogVariantId,
       })
+      const reportedRows = [...driftRows, ...missingRows]
 
-      if (driftRows.length === 0) {
+      if (reportedRows.length === 0) {
         console.log('✅ No balance drift detected.')
         return
       }
 
-      console.log(`⚠️  Detected ${driftRows.length} balance drift row(s):`)
-      for (const row of driftRows) {
+      console.log(`⚠️  Detected ${reportedRows.length} balance drift row(s):`)
+      for (const row of reportedRows) {
         console.log(
           JSON.stringify({
             balanceId: row.balanceId,
@@ -60,12 +61,10 @@ const verifyBalancesCommand: ModuleCli = {
         )
       }
 
-      const missing = driftRows.filter((row) => row.balanceId === null).length
-      if (missing > 0) {
-        console.log(`⚠️  ${missing} bucket(s) have ledger stock but no live balance row. --repair does not create balance rows, so review them manually.`)
+      if (missingRows.length > 0) {
+        console.log(`⚠️  ${missingRows.length} bucket(s) have ledger stock but no live balance row. --repair does not create balance rows, so review them manually.`)
       }
-      const repairable = driftRows.length - missing
-      if (repairable === 0) return
+      if (driftRows.length === 0) return
 
       if (!repair) {
         console.log('Run again with --repair to apply expected values to stored balances.')
@@ -74,7 +73,7 @@ const verifyBalancesCommand: ModuleCli = {
 
       const repaired = await repairBalanceDrift(em, scope, driftRows)
       console.log(`🔧 Repaired ${repaired} balance row(s).`)
-      const skipped = repairable - repaired
+      const skipped = driftRows.length - repaired
       if (skipped > 0) {
         console.log(`⚠️  Skipped ${skipped} balance row(s) that changed or were removed since the scan. Run again to re-check them.`)
       }

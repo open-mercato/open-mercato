@@ -6,7 +6,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { findExactBalanceForUpdate } from '../../commands/shared'
 import * as wmsEntities from '../../data/entities'
 import { InventoryBalance, InventoryMovement, Warehouse, WarehouseLocation } from '../../data/entities'
-import { repairBalanceDrift, verifyBalances } from '../inventoryReconciliation'
+import { findBalanceDiscrepancies, repairBalanceDrift, verifyBalances } from '../inventoryReconciliation'
 
 const mockScanHooks: { beforeBalanceRead: (() => Promise<void>) | null; movementsRead: () => void } = {
   beforeBalanceRead: null,
@@ -297,11 +297,12 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
     await expect(verifyBalances(activeOrm().em.fork(), fixture.scope)).resolves.toEqual([])
   })
 
-  it('reports ledger stock whose bucket has no balance row and leaves it for manual review', async () => {
+  it('reports ledger stock whose bucket has no balance row apart from drift rows', async () => {
     const fixture = await seedFixture(null, '7')
 
-    const driftRows = await verifyBalances(activeOrm().em.fork(), fixture.scope)
-    expect(driftRows).toEqual([
+    const { driftRows, missingRows } = await findBalanceDiscrepancies(activeOrm().em.fork(), fixture.scope)
+    expect(driftRows).toEqual([])
+    expect(missingRows).toEqual([
       expect.objectContaining({
         balanceId: null,
         bucket: {
@@ -315,7 +316,7 @@ describeWithPostgres('wms verify-balances repair on PostgreSQL', () => {
         expectedOnHand: 7,
       }),
     ])
-    await expect(repairBalanceDrift(activeOrm().em.fork(), fixture.scope, driftRows)).resolves.toBe(0)
+    await expect(verifyBalances(activeOrm().em.fork(), fixture.scope)).resolves.toEqual([])
     expect(await readOnHand(fixture)).toEqual([])
   })
 })

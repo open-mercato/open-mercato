@@ -118,7 +118,7 @@ New query parameter:
 - Additive columns and indexes only.
 - New events and notification types are additive.
 - Existing API consumers unaffected; `locationId` is optional.
-- `BalanceDriftRow.balanceId` is `string | null`; `null` marks ledger stock in a bucket with no live balance row. `verifyBalances` always reads from its own snapshot transaction on a forked entity manager, even inside an outer one. `repairBalanceDrift` opens one transaction per row, so callers pass a plain entity manager.
+- `BalanceDriftRow` and the `verifyBalances` result shape are unchanged. The additive `findBalanceDiscrepancies` returns `{ driftRows, missingRows }` from one snapshot; `missingRows` (`MissingBalanceRow`, `balanceId: null`) are buckets with ledger stock and no live balance row. Both scan functions read from their own snapshot transaction on a forked entity manager, even inside an outer one. `repairBalanceDrift` opens one transaction per row, so callers pass a plain entity manager.
 
 ## Changelog
 

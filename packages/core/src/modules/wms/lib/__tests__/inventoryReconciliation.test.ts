@@ -9,6 +9,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { IsolationLevel, LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  findBalanceDiscrepancies,
   recomputeBalanceFromMovements,
   repairBalanceDrift,
   verifyBalances,
@@ -148,7 +149,7 @@ describe('inventoryReconciliation', () => {
     expect(em.fork).toHaveBeenCalledWith({ clear: true, disableTransactions: false, keepTransactionContext: true })
   })
 
-  it('reports drift for ledger stock whose bucket has no balance row', async () => {
+  it('reports ledger stock whose bucket has no balance row apart from drift rows', async () => {
     const movement = makeMovement({
       warehouseId: 'warehouse-1',
       locationToId: 'location-1',
@@ -162,14 +163,15 @@ describe('inventoryReconciliation', () => {
     )
 
     const em = makeEm()
-    const rows = await verifyBalances(em, scope)
+    const { driftRows, missingRows } = await findBalanceDiscrepancies(em, scope)
 
     expect(jest.mocked(em.transactional).mock.calls[0]?.[1]).toEqual({
       isolationLevel: IsolationLevel.REPEATABLE_READ,
       readOnly: true,
     })
     expect(em.fork).toHaveBeenCalledWith({ clear: true, disableTransactions: false })
-    expect(rows).toEqual([
+    expect(driftRows).toEqual([])
+    expect(missingRows).toEqual([
       {
         balanceId: null,
         bucket: {
@@ -187,6 +189,7 @@ describe('inventoryReconciliation', () => {
         expectedAllocated: 0,
       },
     ])
+    await expect(verifyBalances(makeEm(), scope)).resolves.toEqual([])
   })
 
   it('ignores a ledger bucket without a balance row when its stock nets to zero', async () => {
@@ -198,13 +201,6 @@ describe('inventoryReconciliation', () => {
       entity === InventoryMovement ? movements : [],
     )
 
-    await expect(verifyBalances(makeEm(), scope)).resolves.toEqual([])
-  })
-
-  it('leaves a bucket without a balance row for manual review when repairing', async () => {
-    const repaired = await repairBalanceDrift(makeEm(), scope, [makeDriftRow({ balanceId: null, storedOnHand: 0, expectedOnHand: 7 })])
-
-    expect(repaired).toBe(0)
-    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    await expect(findBalanceDiscrepancies(makeEm(), scope)).resolves.toEqual({ driftRows: [], missingRows: [] })
   })
 })

@@ -35,7 +35,7 @@ export type BalanceBucketKey = {
 }
 
 export type BalanceDriftRow = {
-  balanceId: string | null
+  balanceId: string
   bucket: BalanceBucketKey
   storedOnHand: number
   expectedOnHand: number
@@ -43,6 +43,13 @@ export type BalanceDriftRow = {
   expectedReserved: number
   storedAllocated: number
   expectedAllocated: number
+}
+
+export type MissingBalanceRow = Omit<BalanceDriftRow, 'balanceId'> & { balanceId: null }
+
+export type BalanceDiscrepancies = {
+  driftRows: BalanceDriftRow[]
+  missingRows: MissingBalanceRow[]
 }
 
 function toNumber(value: unknown): number {
@@ -163,14 +170,14 @@ function recomputeReservedAllocatedFromReservations(
   return { reservedByBucket, allocatedByBucket }
 }
 
-export async function verifyBalances(
+export async function findBalanceDiscrepancies(
   em: EntityManager,
   scope: Scope,
   filters?: {
     warehouseId?: string
     catalogVariantId?: string
   },
-): Promise<BalanceDriftRow[]> {
+): Promise<BalanceDiscrepancies> {
   const balanceWhere: Record<string, unknown> = {
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
@@ -249,9 +256,10 @@ export async function verifyBalances(
     })
   }
 
+  const missingRows: MissingBalanceRow[] = []
   for (const [key, expectedOnHand] of onHandByBucket) {
     if (coveredKeys.has(key) || !quantitiesDiffer(expectedOnHand, 0)) continue
-    driftRows.push({
+    missingRows.push({
       balanceId: null,
       bucket: parseBucketKey(key),
       storedOnHand: 0,
@@ -263,6 +271,15 @@ export async function verifyBalances(
     })
   }
 
+  return { driftRows, missingRows }
+}
+
+export async function verifyBalances(
+  em: EntityManager,
+  scope: Scope,
+  filters?: Parameters<typeof findBalanceDiscrepancies>[2],
+): Promise<BalanceDriftRow[]> {
+  const { driftRows } = await findBalanceDiscrepancies(em, scope, filters)
   return driftRows
 }
 
@@ -302,7 +319,6 @@ export async function repairBalanceDrift(
 ): Promise<number> {
   let repaired = 0
   for (const row of driftRows) {
-    if (row.balanceId === null) continue
     const applied = await em
       .fork({ clear: true, disableTransactions: false, keepTransactionContext: true })
       .transactional((trx) => repairBalanceDriftRow(trx, scope, row), { clear: true })

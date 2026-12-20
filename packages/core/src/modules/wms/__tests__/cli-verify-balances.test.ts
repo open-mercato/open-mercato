@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import type { BalanceDriftRow } from '../lib/inventoryReconciliation'
+import type { BalanceDriftRow, MissingBalanceRow } from '../lib/inventoryReconciliation'
 
 const em = { name: 'em' }
 const container = { resolve: jest.fn(() => em) }
@@ -9,27 +9,24 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('../lib/inventoryReconciliation', () => ({
-  verifyBalances: jest.fn(),
+  findBalanceDiscrepancies: jest.fn(),
   repairBalanceDrift: jest.fn(),
 }))
 
 import commands from '../cli'
-import { repairBalanceDrift, verifyBalances } from '../lib/inventoryReconciliation'
+import { findBalanceDiscrepancies, repairBalanceDrift } from '../lib/inventoryReconciliation'
 
 const verifyBalancesCommand = commands.find((command) => command.command === 'verify-balances')!
 const baseArgs = ['--tenant', 'tenant-1', '--org', 'org-1']
 
-function makeDriftRow(balanceId: string | null): BalanceDriftRow {
-  return {
-    balanceId,
-    bucket: { warehouseId: 'warehouse-1', locationId: 'location-1', catalogVariantId: 'variant-1', lotId: null, serialNumber: null },
-    storedOnHand: balanceId ? 8 : 0,
-    expectedOnHand: 10,
-    storedReserved: 0,
-    expectedReserved: 0,
-    storedAllocated: 0,
-    expectedAllocated: 0,
-  }
+const bucket = { warehouseId: 'warehouse-1', locationId: 'location-1', catalogVariantId: 'variant-1', lotId: null, serialNumber: null }
+
+function makeDriftRow(balanceId: string): BalanceDriftRow {
+  return { balanceId, bucket, storedOnHand: 8, expectedOnHand: 10, storedReserved: 0, expectedReserved: 0, storedAllocated: 0, expectedAllocated: 0 }
+}
+
+function makeMissingRow(): MissingBalanceRow {
+  return { balanceId: null, bucket, storedOnHand: 0, expectedOnHand: 10, storedReserved: 0, expectedReserved: 0, storedAllocated: 0, expectedAllocated: 0 }
 }
 
 function loggedLines(): string[] {
@@ -38,7 +35,7 @@ function loggedLines(): string[] {
 
 describe('mercato wms verify-balances', () => {
   beforeEach(() => {
-    jest.mocked(verifyBalances).mockReset()
+    jest.mocked(findBalanceDiscrepancies).mockReset()
     jest.mocked(repairBalanceDrift).mockReset()
     jest.spyOn(console, 'log').mockImplementation(() => undefined)
   })
@@ -48,7 +45,7 @@ describe('mercato wms verify-balances', () => {
   })
 
   it('does not offer or run --repair when every drift row lacks a balance row', async () => {
-    jest.mocked(verifyBalances).mockResolvedValue([makeDriftRow(null)])
+    jest.mocked(findBalanceDiscrepancies).mockResolvedValue({ driftRows: [], missingRows: [makeMissingRow()] })
 
     await verifyBalancesCommand.run([...baseArgs, '--repair'])
 
@@ -59,7 +56,7 @@ describe('mercato wms verify-balances', () => {
   })
 
   it('reports missing rows and offers --repair for the repairable ones', async () => {
-    jest.mocked(verifyBalances).mockResolvedValue([makeDriftRow('balance-1'), makeDriftRow(null)])
+    jest.mocked(findBalanceDiscrepancies).mockResolvedValue({ driftRows: [makeDriftRow('balance-1')], missingRows: [makeMissingRow()] })
 
     await verifyBalancesCommand.run(baseArgs)
 
@@ -70,8 +67,8 @@ describe('mercato wms verify-balances', () => {
   })
 
   it('counts rows skipped by the repair separately from buckets without a balance row', async () => {
-    const driftRows = [makeDriftRow('balance-1'), makeDriftRow('balance-2'), makeDriftRow(null)]
-    jest.mocked(verifyBalances).mockResolvedValue(driftRows)
+    const driftRows = [makeDriftRow('balance-1'), makeDriftRow('balance-2')]
+    jest.mocked(findBalanceDiscrepancies).mockResolvedValue({ driftRows, missingRows: [makeMissingRow()] })
     jest.mocked(repairBalanceDrift).mockResolvedValue(1)
 
     await verifyBalancesCommand.run([...baseArgs, '--repair'])
