@@ -420,31 +420,30 @@ describe('pdf layout engine', () => {
 
   function mockPdfPage(...chunks: string[][]) {
     const cancel = jest.fn()
-    const stream = new ReadableStream<TextContent>({
-      pull(controller) {
-        const words = chunks.shift()
-        if (!words) {
-          controller.close()
-          return
-        }
-        controller.enqueue({
-          items: words.map((str, index) => ({
-            str,
-            dir: 'ltr',
-            width: str.length * 5,
-            height: BODY_SIZE,
-            transform: [BODY_SIZE, 0, 0, BODY_SIZE, 72 + 40 * index, 100],
-            fontName: 'regular',
-            hasEOL: false,
-          })),
-          styles: {},
-          lang: null,
-        })
-      },
-      cancel,
-    }, { highWaterMark: 0 })
+    const pull = jest.fn((controller: ReadableStreamDefaultController<TextContent>) => {
+      const words = chunks.shift()
+      if (!words) {
+        controller.close()
+        return
+      }
+      controller.enqueue({
+        items: words.map((str, index) => ({
+          str,
+          dir: 'ltr',
+          width: str.length * 5,
+          height: BODY_SIZE,
+          transform: [BODY_SIZE, 0, 0, BODY_SIZE, 72 + 40 * index, 100],
+          fontName: 'regular',
+          hasEOL: false,
+        })),
+        styles: {},
+        lang: null,
+      })
+    })
+    const stream = new ReadableStream<TextContent>({ pull, cancel }, { highWaterMark: 0 })
     return {
       stream,
+      pull,
       cancel,
       page: {
         streamTextContent: jest.fn(() => stream),
@@ -488,7 +487,8 @@ describe('pdf layout engine', () => {
     })
     expect(getPage.mock.calls).toEqual([[1], [2]])
     expect(first.cancel).not.toHaveBeenCalled()
-    expect(second.cancel).toHaveBeenCalledTimes(1)
+    expect(second.pull).toHaveBeenCalledTimes(4)
+    expect(second.cancel).not.toHaveBeenCalled()
     expect(second.page.getOperatorList).not.toHaveBeenCalled()
     expect(first.page.cleanup).toHaveBeenCalledTimes(1)
     expect(second.page.cleanup).toHaveBeenCalledTimes(1)
@@ -512,22 +512,26 @@ describe('pdf layout engine', () => {
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 
-  it('cancels a pending text read when extraction is aborted', async () => {
+  it('drains the current page before reporting an abort', async () => {
     const { page } = mockPdfPage()
     const { destroy } = mockPdfDocument(page)
     const controller = new AbortController()
     const cancel = jest.fn()
-    const stream = new ReadableStream<TextContent>({
-      pull() { controller.abort() },
-      cancel,
-    }, { highWaterMark: 0 })
+    const pull = jest.fn<void, [ReadableStreamDefaultController<TextContent>]>()
+      .mockImplementationOnce((streamController) => {
+        controller.abort()
+        streamController.enqueue({ items: [], styles: {}, lang: null })
+      })
+      .mockImplementationOnce((streamController) => streamController.close())
+    const stream = new ReadableStream<TextContent>({ pull, cancel }, { highWaterMark: 0 })
     page.streamTextContent.mockReturnValue(stream)
     const engine = createPdfLayoutEngine()
 
     await expect(
       engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf', signal: controller.signal }),
     ).rejects.toBeInstanceOf(DocumentStructureAbortedError)
-    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(pull).toHaveBeenCalledTimes(2)
+    expect(cancel).not.toHaveBeenCalled()
     expect(stream.locked).toBe(false)
     expect(page.cleanup).toHaveBeenCalledTimes(1)
     expect(destroy).toHaveBeenCalledTimes(1)

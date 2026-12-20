@@ -473,35 +473,27 @@ async function readPdfTextItems(
   const stream = page.streamTextContent() as ReadableStream<TextContent>
   const reader = stream.getReader()
   const items: TextItem[] = []
-  let finished = false
-  let cancellation: Promise<void> | undefined
-  const cancel = () => {
-    cancellation ??= reader.cancel().catch(() => undefined)
-  }
-  signal?.addEventListener('abort', cancel, { once: true })
+  let budgetExceeded = false
   try {
     while (true) {
-      throwIfDocumentStructureAborted(signal)
       const { done, value } = await reader.read()
-      throwIfDocumentStructureAborted(signal)
-      if (done) {
-        finished = true
-        return items
-      }
+      if (done) break
+      if (budgetExceeded || signal?.aborted) continue
       for (const item of value.items) {
         if (!isTextItem(item) || !item.str.trim()) continue
         if (item.str.length > budget.chars || budget.runs === 0 || items.length === MAX_LAYOUT_TEXT_RUNS_PER_PAGE) {
-          throw new PdfLayoutTextBudgetExceededError()
+          budgetExceeded = true
+          break
         }
         budget.chars -= item.str.length
         budget.runs -= 1
         items.push(item)
       }
     }
+    throwIfDocumentStructureAborted(signal)
+    if (budgetExceeded) throw new PdfLayoutTextBudgetExceededError()
+    return items
   } finally {
-    signal?.removeEventListener('abort', cancel)
-    if (!finished) cancel()
-    await cancellation
     reader.releaseLock()
   }
 }
