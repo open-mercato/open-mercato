@@ -101,6 +101,30 @@ export async function register(): Promise<void> {
       const maintenanceDiSpecifier = ['@open-mercato', 'enterprise', 'modules', 'maintenance', 'di'].join('/')
       await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ maintenanceDiSpecifier)
     }
+    if (
+      enabledModuleIds.includes('apm')
+      && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)
+      && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_APM, false)
+      && parseBooleanWithDefault(process.env.OM_APM_ENABLED, true)
+    ) {
+      // Load Enterprise APM lazily at runtime only when enabled, keeping public-only
+      // TypeScript and Next.js builds free of static Enterprise imports.
+      const apmBootstrapSpecifier = ['@open-mercato', 'enterprise', 'modules', 'apm', 'bootstrap'].join('/')
+      try {
+        const apmMod = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ apmBootstrapSpecifier)
+        await apmMod.startApmRuntime({ role: 'server' })
+      } catch (err) {
+        if (
+          typeof err === 'object'
+          && err !== null
+          && (err as { isApmStartupFatal?: unknown }).isApmStartupFatal === true
+        ) {
+          const nodeProcess = process
+          nodeProcess.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
+          nodeProcess.exit(1)
+        }
+      }
+    }
 
     if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)) {
       const { bootstrap } = await import('./bootstrap-api')
