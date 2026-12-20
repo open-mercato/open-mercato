@@ -4,6 +4,7 @@ import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { compareDecimals } from '@open-mercato/shared/lib/decimal'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -278,11 +279,16 @@ function parseUpdateInput(input: RawStoreInput, ctx: CrudCtx): EcommerceStoreUpd
   return ecommerceStoreUpdateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
 }
 
-const resolvedCreateShipping = new WeakMap<object, EcommerceStoreShipping>()
+const resolvedCreateShipping = new WeakMap<CrudCtx, EcommerceStoreShipping>()
+
+function isSameFlatRate(input: EcommerceStoreShippingInput['flatRate'], resolved: EcommerceStoreShipping['flatRate']): boolean {
+  if (!input || !resolved) return !input && !resolved
+  return input.currencyCode === resolved.currencyCode && compareDecimals(input.amount, resolved.amount) === 0
+}
 
 function toStoreEntityData(input: EcommerceStoreCreateInput, resolvedShipping: EcommerceStoreShipping | undefined): Record<string, unknown> {
   const { shipping, ...settings } = input.settings
-  if (shipping?.flatRate && !resolvedShipping) {
+  if (shipping?.flatRate && !isSameFlatRate(shipping.flatRate, resolvedShipping?.flatRate)) {
     throw new Error('[internal] the store flat rate was not resolved before the store was created')
   }
   return {
@@ -409,7 +415,7 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
   },
   create: {
     schema: rawBodySchema,
-    mapToEntity: (input, ctx) => toStoreEntityData(parseCreateInput(input, ctx), resolvedCreateShipping.get(input)),
+    mapToEntity: (input, ctx) => toStoreEntityData(parseCreateInput(input, ctx), resolvedCreateShipping.get(ctx)),
     response: (entity) => {
       const store = entity as EcommerceStore
       return { id: store.id, isPrimary: store.isPrimary }
@@ -491,9 +497,7 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
         shipping,
         translate,
       )
-      const resolvedInput = { ...input }
-      resolvedCreateShipping.set(resolvedInput, resolved)
-      return resolvedInput
+      resolvedCreateShipping.set(ctx, resolved)
     },
     afterCreate: async (entity, ctx) => {
       clearCreateConflictRecheck(ctx.request)

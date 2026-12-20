@@ -30,7 +30,7 @@ Adds the delivery-rate quote of the checkout session (Release 5, Phase B.3, step
 ### Store setting
 
 - `EcommerceStoreSettings` gains the optional key `shipping: { flatRate: MoneySnapshot | null, taxRate: "<decimal string 0–100>" | null }`.
-- Send `flatRate` as a `MoneyInput` (`{ "amount": "9.90", "currencyCode": "EUR" }`). The route resolves it against an active currency of the organization and stores a `MoneySnapshot` (`{ amount, currencyCode, currencyDecimalPlaces }`); an unknown currency or more decimal places than the currency allows answers `400` on `settings.shipping.flatRate`. A `currencyDecimalPlaces` sent by the client is ignored.
+- Send `flatRate` as a `MoneyInput` (on `POST` and `PUT /api/ecommerce/stores`) (`{ "amount": "9.90", "currencyCode": "EUR" }`). The route resolves it against an active currency of the organization and stores a `MoneySnapshot` (`{ amount, currencyCode, currencyDecimalPlaces }`); an unknown currency or more decimal places than the currency allows answers `400` on `settings.shipping.flatRate`. A `currencyDecimalPlaces` sent by the client is ignored.
 - Set it through `PUT /api/ecommerce/stores` with `settings.shipping`. The whole `shipping` object is replaced, as with `contact` and `seo`; a `PUT` without `settings.shipping` keeps the stored value.
 - The key now appears in store responses and in the public storefront context.
 - Rolling back after a store saved `shipping`: older code validates store settings strictly, so it serves that store's settings as defaults until the `shipping` key is removed from the row.

@@ -281,13 +281,28 @@ describe('ecommerce store CRUD route', () => {
       const ctx = createCtx(em, { currencyPrecisionService })
       const input = { ...validCreateInput, settings: { shipping: { flatRate: { amount: '4.50', currencyCode: 'EUR' }, taxRate: '23' } } }
 
-      const resolved = await opts.hooks!.beforeCreate!(input, ctx)
-      expect(resolved).toBeDefined()
-      const data = opts.create!.mapToEntity(resolved!, ctx)
+      await opts.hooks!.beforeCreate!(input, ctx)
+      const rebuiltByGuard = { ...input }
+      const data = opts.create!.mapToEntity(rebuiltByGuard, ctx)
 
       expect(data.settings).toMatchObject({
         shipping: { flatRate: { amount: '4.5', currencyCode: 'EUR', currencyDecimalPlaces: 2 }, taxRate: '23' },
       })
+    })
+
+    it('never inserts a flat rate that changed after beforeCreate resolved it', async () => {
+      const { em } = createFakeEm()
+      const currencyPrecisionService = {
+        getCurrency: async ({ code }: { code: string }) => (code === 'EUR' ? { code, decimalPlaces: 2, symbol: null } : null),
+        getDecimalPlaces: async ({ code }: { code: string }) => (code === 'EUR' ? 2 : null),
+      }
+      const ctx = createCtx(em, { currencyPrecisionService })
+      const input = { ...validCreateInput, settings: { shipping: { flatRate: { amount: '4.50', currencyCode: 'EUR' } } } }
+
+      await opts.hooks!.beforeCreate!(input, ctx)
+      const rewritten = { ...validCreateInput, settings: { shipping: { flatRate: { amount: '0.01', currencyCode: 'EUR' } } } }
+
+      expect(() => opts.create!.mapToEntity(rewritten, ctx)).toThrow('[internal]')
     })
 
     it('never inserts a flat rate that beforeCreate did not resolve', () => {
