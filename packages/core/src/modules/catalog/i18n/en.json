@@ -647,7 +647,7 @@
   "catalog.products.create.seoWidget.validation.issue.descriptionTooShort": "Description is too short (min 50 characters).",
   "catalog.products.create.seoWidget.validation.issue.titleTooLong": "Title is too long (max 60 characters recommended).",
   "catalog.products.create.seoWidget.validation.issue.titleTooShort": "Title is too short (min 10 characters).",
-  "catalog.products.create.skuHelp": "Unique product identifier. Letters, numbers, hyphens, underscores, periods.",
+  "catalog.products.create.skuHelp": "Unique product identifier. Any characters except tabs, line breaks, and other control characters.",
   "catalog.products.create.steps.continue": "Continue",
   "catalog.products.create.steps.general": "General data",
   "catalog.products.create.steps.organize": "Organize",
