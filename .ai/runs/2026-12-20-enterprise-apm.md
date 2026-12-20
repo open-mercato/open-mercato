@@ -33,9 +33,9 @@ Implement the opt-in commercial Enterprise APM module (`packages/enterprise/src/
 
 ### Phase 1: External PostgreSQL Storage, Isolation Guards & Migrations
 
-- [ ] 1.1 Scaffold `packages/enterprise/src/modules/apm/` core metadata, config, privacy, data-exit, and Docker/Compose/Turbo/CI/env parity
-- [ ] 1.2 Implement external PostgreSQL storage, versioned TS migrations, Guard L1/L2, advisory-locked rollups, partition pruning, and `cli.ts` migrate command
-- [ ] 1.3 Add Phase 1 unit and live-Postgres tests covering guards, redaction, normalization, transactions, mid-hour rollups, partitions, CLI migrate, and parity tests
+- [x] 1.1 Scaffold `packages/enterprise/src/modules/apm/` core metadata, config, privacy, data-exit, and Docker/Compose/Turbo/CI/env parity — 22e8a0f8736
+- [x] 1.2 Implement external PostgreSQL storage, versioned TS migrations, Guard L1/L2, advisory-locked rollups, partition pruning, and `cli.ts` migrate command — b3828b8acb6
+- [x] 1.3 Add Phase 1 unit and live-Postgres tests covering guards, redaction, normalization, transactions, mid-hour rollups, partitions, CLI migrate, and parity tests — 5d95fbd7212
 
 ### Phase 2: Collector Engine, 10 s Sampler, Heartbeat, Breaker & Two-Entrypoint Startup
 
