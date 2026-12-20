@@ -1,3 +1,4 @@
+import { asValue, createContainer } from 'awilix'
 import handler, {
   OUTBOUND_DELIVERY_MAX_ATTEMPTS,
   metadata,
@@ -18,7 +19,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 // Mock the queue helper so the worker doesn't actually re-enqueue to a real queue
 // in unit tests. We assert the helper is invoked with the right shape.
-const enqueueMock = jest.fn(async () => 'next-job-id')
+type OutboundEnqueue = ReturnType<typeof import('../../lib/queue').getCommunicationChannelsQueue>['enqueue']
+const enqueueMock = jest.fn<ReturnType<OutboundEnqueue>, Parameters<OutboundEnqueue>>(async () => 'next-job-id')
 jest.mock('../../lib/queue', () => {
   const actual = jest.requireActual('../../lib/queue')
   return {
@@ -64,15 +66,14 @@ describe('outbound-delivery worker behaviour', () => {
   }
 
   function makeCtx(execute: jest.Mock, em?: unknown) {
+    const container = createContainer()
+    container.register({ commandBus: asValue({ execute }), em: asValue({ fork: () => em }) })
     return {
       jobId: 'job-1',
       attemptNumber: 1,
       queueName: 'communication-channels-outbound',
-      resolve: ((name: string) => {
-        if (name === 'commandBus') return { execute }
-        if (name === 'em') return { fork: () => em }
-        return null
-      }) as <T>(name: string) => T,
+      container,
+      resolve: container.resolve.bind(container),
     }
   }
 
