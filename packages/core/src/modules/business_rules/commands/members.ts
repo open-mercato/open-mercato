@@ -64,6 +64,11 @@ async function remove(state: WriteContext, input: Record<string, unknown>) {
   const { memberId, ruleSetId } = removeMemberCommandSchema.parse(input)
   const member = await loadMember(state, memberId, ruleSetId)
   const before = snapshot(member, ruleSetId)
+  const expected = state.expectedMember
+  if (expected && (
+    before.memberId !== expected.memberId || before.ruleSetId !== expected.ruleSetId
+    || before.ruleId !== expected.ruleId || before.sequence !== expected.sequence || before.enabled !== expected.enabled
+  )) throw conflict(state.t('business_rules.errors.undoConflict'))
   await state.em.remove(member).flush()
   return finishWrite(state, 'rule_set_member', 'deleted', member, before)
 }

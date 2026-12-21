@@ -3,7 +3,7 @@ import { assertFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BusinessRule } from '../data/entities'
 import { createBusinessRuleSchema, updateBusinessRuleSchema, deleteRecordSchema } from '../data/validators'
-import { checkVersion, writeHandlers, finishWrite, previousFields, type WriteContext } from './shared'
+import { checkConfiguration, checkVersion, writeHandlers, finishWrite, previousFields, type WriteContext } from './shared'
 import { validateRule } from './rule-validation'
 
 async function loadRule(state: WriteContext, id: string, deleted = false) {
@@ -16,6 +16,7 @@ async function loadRule(state: WriteContext, id: string, deleted = false) {
 async function restore(state: WriteContext, input: Record<string, unknown>) {
   const { id } = deleteRecordSchema.parse(input)
   const rule = await loadRule(state, id, true)
+  checkConfiguration(state, rule)
   await validateRule(state, {}, rule)
   rule.deletedAt = null
   await state.em.persist(rule).flush()

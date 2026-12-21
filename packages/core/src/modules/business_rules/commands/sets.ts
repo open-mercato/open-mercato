@@ -3,7 +3,7 @@ import { assertFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { RuleSet } from '../data/entities'
 import { createRuleSetSchema, updateRuleSetSchema, deleteRecordSchema } from '../data/validators'
-import { checkVersion, writeHandlers, finishWrite, previousFields, type WriteContext } from './shared'
+import { checkConfiguration, checkVersion, writeHandlers, finishWrite, previousFields, type WriteContext } from './shared'
 
 async function loadSet(state: WriteContext, id: string, deleted = false) {
   const { em, scope, lock, t } = state
@@ -15,6 +15,7 @@ async function loadSet(state: WriteContext, id: string, deleted = false) {
 async function restore(state: WriteContext, input: Record<string, unknown>) {
   const { id } = deleteRecordSchema.parse(input)
   const set = await loadSet(state, id, true)
+  checkConfiguration(state, set)
   set.deletedAt = null
   await state.em.persist(set).flush()
   return finishWrite(state, 'rule_set', 'created', set)

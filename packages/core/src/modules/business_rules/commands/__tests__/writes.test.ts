@@ -178,10 +178,96 @@ test.each(['rule', 'rule_set'])('successive %s undos accept restored state but r
   expect(row.description).toBe('A')
   await a.undo()
   expect(row.description).toBe('original')
+  await a.redo()
+  expect(row.description).toBe('A')
+  await b.redo()
+  expect(row.description).toBe('B')
   const c = await edit('C')
   await edit('D')
   await expect(c.undo()).rejects.toMatchObject({ status: 409 })
   expect(row.description).toBe('D')
+})
+
+describe.each(['rule', 'rule_set'])('%s replay', (entity) => {
+  test.each(['update', 'delete'])('redo of %s rejects another actor’s intervening change without effects', async (action) => {
+    const { em, execute, ctx, mark } = fixture()
+    const row = Object.assign(entity === 'rule' ? new BusinessRule() : new RuleSet(), {
+      ...scope, id, description: 'original', deletedAt: null,
+    })
+    em.findOne.mockResolvedValue(row)
+    const change = await execute(`business_rules.${entity}.${action}`, { id, description: 'first' })
+    await change.undo()
+    expect(row).toMatchObject({ description: 'original', deletedAt: null })
+    ctx.auth!.sub = 'other'
+    await execute(`business_rules.${entity}.update`, { id, description: 'other' })
+    ctx.auth!.sub = 'actor'
+    em.flush.mockClear()
+    em.assign.mockClear()
+    mark.mockClear()
+    await expect(change.redo()).rejects.toMatchObject({ status: 409 })
+    expect(row).toMatchObject({ description: 'other', deletedAt: null })
+    expect(em.assign).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mark).not.toHaveBeenCalled()
+  })
+
+  test('redo of creation restores only an unchanged soft-deleted record', async () => {
+    const { em, execute, mark } = fixture()
+    const fields = entity === 'rule'
+      ? { ruleId: 'rule', ruleName: 'Sample', entityType: 'WorkOrder', ruleType: 'GUARD' }
+      : { setId: 'set', setName: 'Sample' }
+    const row = Object.assign(entity === 'rule' ? new BusinessRule() : new RuleSet(), fields, { ...scope, id })
+    em.create.mockReturnValue(row)
+    em.findOne.mockResolvedValue(row)
+    const change = await execute(`business_rules.${entity}.create`, fields)
+    await change.undo()
+    await change.redo()
+    expect(row.deletedAt).toBeNull()
+    await change.undo()
+    row.description = 'changed'
+    em.flush.mockClear()
+    mark.mockClear()
+    await expect(change.redo()).rejects.toMatchObject({ status: 409 })
+    expect(row.deletedAt).toBeInstanceOf(Date)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mark).not.toHaveBeenCalled()
+  })
+})
+
+describe.each(['add', 'remove'])('member %s replay', (action) => {
+  test.each([{}, { sequence: 7 }, { enabled: false }])('removal checks the whole snapshot after %j', async (patch) => {
+    const { em, execute, ctx, mark } = fixture()
+    const rule = Object.assign(new BusinessRule(), { ...scope, id })
+    const ruleSet = Object.assign(new RuleSet(), { ...scope, id: ruleSetId })
+    const member = Object.assign(new RuleSetMember(), { ...scope, id: memberId, rule, ruleSet, sequence: 1, enabled: true })
+    em.create.mockReturnValue(member)
+    if (action === 'remove') em.findOne.mockResolvedValueOnce(member)
+    em.findOne.mockResolvedValueOnce(ruleSet).mockResolvedValueOnce(rule).mockResolvedValueOnce(null).mockResolvedValue(member)
+    const change = await execute(`business_rules.rule_set_member.${action}`, {
+      memberId, ruleSetId, ruleId: id, sequence: 1, enabled: true,
+    })
+    if (action === 'remove') await change.undo()
+    const replay = action === 'remove' ? change.redo : change.undo
+    if (Object.keys(patch).length) {
+      ctx.auth!.sub = 'other'
+      await execute('business_rules.rule_set_member.update', { memberId, ruleSetId, ...patch })
+      ctx.auth!.sub = 'actor'
+    }
+    em.remove.mockClear()
+    em.flush.mockClear()
+    mark.mockClear()
+    if (!Object.keys(patch).length) {
+      await replay()
+      expect(em.remove).toHaveBeenCalledWith(member)
+      expect(mark).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted' }))
+      return
+    }
+    await expect(replay()).rejects.toMatchObject({ status: 409 })
+    expect(member).toMatchObject(patch)
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mark).not.toHaveBeenCalled()
+  })
 })
 
 test('member replay preserves another manager’s toggle and rejects a conflicting reorder', async () => {

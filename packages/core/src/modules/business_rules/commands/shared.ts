@@ -18,7 +18,7 @@ import { canonicalJson } from './rule-validation'
 type Entity = 'rule' | 'rule_set' | 'rule_set_member'
 type Snapshot = Record<string, unknown> & { id: string }
 type Change = { id: string }
-type History = UndoPayload<Snapshot> & { updatedAt?: string; expectedState?: string }
+type History = UndoPayload<Snapshot> & { updatedAt?: string; expectedState?: string; beforeState?: string }
 
 type Write = (state: WriteContext, input: Record<string, unknown>, restoreId?: string) => Promise<Change>
 type Reverse = (state: WriteContext, saved: Snapshot) => Promise<unknown>
@@ -43,6 +43,8 @@ async function writeContext(ctx: CommandRuntimeContext) {
 export type WriteContext = Awaited<ReturnType<typeof writeContext>> & {
   saved?: ReturnType<typeof readHistory>
   expectedMember?: Snapshot
+  expectedConfiguration?: string
+  beforeState?: string
 }
 
 function readHistory(log: CommandUndoLogEntry, t: Awaited<ReturnType<typeof resolveTranslations>>['t']) {
@@ -51,7 +53,10 @@ function readHistory(log: CommandUndoLogEntry, t: Awaited<ReturnType<typeof reso
   })
   const saved = payload?.before ?? payload?.after
   if (!saved || saved.id !== log.resourceId) throw conflict(t('business_rules.errors.undoConflict'))
-  return { snapshot: saved, updatedAt: payload?.updatedAt, expectedState: payload?.expectedState, after: payload?.after }
+  return {
+    snapshot: saved, updatedAt: payload?.updatedAt, expectedState: payload?.expectedState,
+    beforeState: payload?.beforeState, after: payload?.after,
+  }
 }
 
 export function writeHandlers(
@@ -98,11 +103,13 @@ export function writeHandlers(
       if (entity === 'rule_set_member' && action === 'update' && !saved.after) {
         throw conflict(state.t('business_rules.errors.undoConflict'))
       }
-      await reverse({ ...state, saved, expectedMember: saved.after ?? undefined }, saved.snapshot)
+      await reverse({
+        ...state, saved, expectedMember: saved.after ?? undefined, expectedConfiguration: saved.expectedState,
+      }, saved.snapshot)
     },
     async redo({ ctx, input, logEntry }) {
       const state = await writeContext(ctx)
-      const { snapshot: saved, after } = readHistory(logEntry, state.t)
+      const { snapshot: saved, after, beforeState, expectedState } = readHistory(logEntry, state.t)
       if (!isRecord(input)) throw forbidden()
       if (!create && (input.memberId ?? input.id) !== saved.id) throw forbidden()
       if (!create && entity === 'rule_set_member' && input.ruleSetId !== saved.ruleSetId) throw forbidden()
@@ -110,7 +117,15 @@ export function writeHandlers(
         if (!after || after.memberId !== saved.id || after.ruleSetId !== saved.ruleSetId) throw forbidden()
         return write({ ...state, expectedMember: saved }, after)
       }
-      return create ? write(state, saved, saved.id) : write(state, input)
+      if (entity === 'rule_set_member') {
+        return create ? write(state, saved, saved.id) : write({ ...state, expectedMember: saved }, input)
+      }
+      // A successful undo restores the original pre-write configuration.
+      // Creation undo only soft-deletes the row, leaving its configuration intact.
+      const expectedConfiguration = create ? expectedState : beforeState
+      if (!expectedConfiguration) throw conflict(state.t('business_rules.errors.undoConflict'))
+      const replay = { ...state, expectedConfiguration }
+      return create ? write(replay, saved, saved.id) : write(replay, input)
     },
   }
 }
@@ -123,16 +138,24 @@ function configurationHash(record: BusinessRule | RuleSet) {
     : [record.ruleId, record.ruleName, record.ruleType, record.ruleCategory, record.entityType,
       record.eventType, record.conditionExpression, record.successActions, record.failureActions,
       record.priority, record.version, record.effectiveFrom, record.effectiveTo]
-  return createHash('sha256').update(canonicalJson([...values, record.description, record.enabled, record.deletedAt])).digest('hex')
+  // The scoped row lookup already checks the deletion state. A subsequent
+  // soft-delete can have a different timestamp for the same configuration.
+  return createHash('sha256').update(canonicalJson([...values, record.description, record.enabled, null])).digest('hex')
 }
 
-export async function checkVersion(state: WriteContext, entity: 'rule' | 'rule_set', record: BusinessRule | RuleSet) {
-  const stale = state.saved?.expectedState
-    ? configurationHash(record) !== state.saved.expectedState
+export function checkConfiguration(state: WriteContext, record: BusinessRule | RuleSet) {
+  const current = configurationHash(record)
+  const stale = state.expectedConfiguration
+    ? current !== state.expectedConfiguration
     : state.saved?.updatedAt && record.updatedAt?.toISOString() !== state.saved.updatedAt
   if (stale) {
     throw conflict(state.t('business_rules.errors.undoConflict'))
   }
+  state.beforeState = current
+}
+
+export async function checkVersion(state: WriteContext, entity: 'rule' | 'rule_set', record: BusinessRule | RuleSet) {
+  checkConfiguration(state, record)
   await enforceCommandOptimisticLockWithGuards(state.ctx.container, {
     resourceKind: entity === 'rule' ? 'business_rules.rule' : 'business_rules.ruleSet',
     resourceId: record.id,
@@ -180,7 +203,7 @@ export async function finishWrite(
   if (!state.saved) {
     history.set(result, {
       ...(action === 'created' ? { after: snapshot } : { before: snapshot, after }),
-      ...('updatedAt' in record ? { expectedState: configurationHash(record) } : {}),
+      ...('updatedAt' in record ? { expectedState: configurationHash(record), beforeState: state.beforeState } : {}),
     })
   }
   return result
