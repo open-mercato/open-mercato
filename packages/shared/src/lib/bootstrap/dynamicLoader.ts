@@ -735,6 +735,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     webResearchModule,
     commandInterceptorsModule,
     workflowsModule,
+    apiRoutesModule,
   ] = await Promise.all([
     compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts')),
     compileAndImport(path.join(generatedDir, 'entities.generated.ts')),
@@ -748,10 +749,12 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       commandInterceptorEntries: [],
     }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'workflows.generated.ts'), { allCodeWorkflows: [] }),
+    loadOptionalGeneratedModule(path.join(generatedDir, 'api-routes.generated.ts'), { apiRoutes: [] }),
   ])
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
+    apiRoutes: (Array.isArray(apiRoutesModule.apiRoutes) ? apiRoutesModule.apiRoutes : []) as BootstrapData['apiRoutes'],
     entities: entitiesModule.entities as BootstrapData['entities'],
     diRegistrars: [
       ...(diModule.diRegistrars as BootstrapData['diRegistrars']),
