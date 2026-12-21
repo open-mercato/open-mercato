@@ -150,4 +150,17 @@ describe('attachChannelNames', () => {
     await expect(attachChannelNames(payload, ctx)).resolves.toBeUndefined()
     expect(payload.items[0]).not.toHaveProperty('channelName')
   })
+
+  it('should skip querying when a non-super-admin caller has no tenantId (#2825)', async () => {
+    const wheres: Record<string, unknown>[] = []
+    const ctx = makeCtx([{ id: CHANNEL_A, name: 'Web shop', code: 'web-shop' }], wheres, {
+      auth: { tenantId: null, orgId: null, isSuperAdmin: false },
+    })
+    const payload = { items: [{ id: 'doc-1', channelId: CHANNEL_A }] }
+
+    await attachChannelNames(payload, ctx)
+
+    expect(wheres).toHaveLength(0)
+    expect(payload.items[0]).not.toHaveProperty('channelName')
+  })
 })

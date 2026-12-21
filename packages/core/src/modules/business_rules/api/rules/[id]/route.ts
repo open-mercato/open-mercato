@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { BusinessRule } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ruleTypeSchema } from '../../../data/validators'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -54,12 +55,19 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
 
-  const rule = await em.findOne(BusinessRule, {
-    id: parse.data.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    deletedAt: null,
-  })
+  const tenantScope = resolveDetailTenantScope(
+    {
+      id: parse.data.id,
+      organizationId: auth.orgId,
+      deletedAt: null,
+    },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    return NextResponse.json({ error: 'Rule not found' }, { status: 404 })
+  }
+
+  const rule = await em.findOne(BusinessRule, tenantScope.where)
 
   if (!rule) {
     return NextResponse.json({ error: 'Rule not found' }, { status: 404 })

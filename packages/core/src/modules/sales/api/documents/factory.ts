@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { splitCustomFieldPayload, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
@@ -304,16 +305,17 @@ const attachTags = async (payload: any, ctx: any) => {
   if (!ids.length) return
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as any) : null
   if (!em) return
-  const where: Record<string, unknown> = {
+  const baseWhere: Record<string, unknown> = {
     documentId: { $in: ids },
     documentKind: ctx?.bindingKind ?? null,
   }
-  if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
   const orgIds = listOrganizationIds(ctx)
-  if (orgIds.length) where.organizationId = { $in: orgIds }
+  if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+  const tenantScope = resolveDetailTenantScope(baseWhere, ctx?.auth)
+  if (!tenantScope.allowed) return
   const assignments = await em.find(
     SalesDocumentTagAssignment,
-    where,
+    tenantScope.where,
     { populate: ['tag'] },
   )
   const grouped = new Map<string, Array<{ id: string; label: string; color: string | null }>>()
@@ -423,26 +425,28 @@ export const attachContactEmails = async (
   const metadataById = new Map<string, Record<string, unknown> | null>()
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
   if (missingMetadataIds.length && em) {
-    const where: Record<string, unknown> = { id: { $in: missingMetadataIds }, deletedAt: null }
-    if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
+    const baseWhere: Record<string, unknown> = { id: { $in: missingMetadataIds }, deletedAt: null }
     const orgIds =
       Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
         ? ctx.organizationIds.filter((val: string | null) => !!val)
         : ctx?.selectedOrganizationId
           ? [ctx.selectedOrganizationId]
           : []
-    if (orgIds.length) where.organizationId = { $in: orgIds }
-    const records = await findWithDecryption(
-      em,
-      entity as typeof SalesQuote,
-      where as never,
-      { fields: ['id', 'metadata', 'tenantId', 'organizationId'] as never },
-      {
-        tenantId: ctx?.auth?.tenantId ?? null,
-        organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
-      },
-    )
-    records.forEach((record) => metadataById.set(record.id, normalizeJsonRecord(record.metadata)))
+    if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+    const tenantScope = resolveDetailTenantScope(baseWhere, ctx?.auth)
+    if (tenantScope.allowed) {
+      const records = await findWithDecryption(
+        em,
+        entity as typeof SalesQuote,
+        tenantScope.where as never,
+        { fields: ['id', 'metadata', 'tenantId', 'organizationId'] as never },
+        {
+          tenantId: tenantScope.tenantId,
+          organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
+        },
+      )
+      records.forEach((record) => metadataById.set(record.id, normalizeJsonRecord(record.metadata)))
+    }
   }
   items.forEach((item) => {
     const metadata = item.metadata
@@ -494,10 +498,11 @@ export const attachChannelNames = async (
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
   if (!em) return
 
-  const where: Record<string, unknown> = { id: { $in: channelIds } }
-  if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
+  const baseWhere: Record<string, unknown> = { id: { $in: channelIds } }
   const orgIds = listOrganizationIds(ctx)
-  if (orgIds.length) where.organizationId = { $in: orgIds }
+  if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+  const tenantScope = resolveDetailTenantScope(baseWhere, ctx?.auth)
+  if (!tenantScope.allowed) return
 
   // Only `name` and `code` are read. Without this projection the query loads the whole channel row,
   // and `sales/encryption.ts` declares eight of its columns encrypted (contact email/phone, the
@@ -506,10 +511,10 @@ export const attachChannelNames = async (
   const channels = await findWithDecryption(
     em,
     SalesChannel,
-    where,
+    tenantScope.where,
     { fields: ['id', 'name', 'code'] },
     {
-      tenantId: ctx?.auth?.tenantId ?? null,
+      tenantId: tenantScope.tenantId,
       organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
     }
   )
