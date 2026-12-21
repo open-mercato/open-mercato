@@ -47,7 +47,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { bootstrapFromAppRoot } from '../dynamicLoader'
+import { DYNAMIC_LOADER_CACHE_VERSION, bootstrapFromAppRoot } from '../dynamicLoader'
 
 const GENERATED_MODULES: Record<string, { ts: string; compiled: string }> = {
   'entities.ids.generated': { ts: 'export const E = {}', compiled: 'module.exports = { E: {} }' },
@@ -85,14 +85,17 @@ function writeCompiledPair(
   sourcePath: string,
   compiledPath: string,
   source: { ts: string; compiled: string },
+  marker: { isolated?: boolean } = {},
 ) {
   fs.writeFileSync(sourcePath, source.ts)
   fs.writeFileSync(compiledPath, source.compiled)
   const sourceRelativePath = path.relative(appRoot, sourcePath).split(path.sep).join('/')
   fs.writeFileSync(`${compiledPath}.cache.json`, JSON.stringify({
-    version: 5,
+    version: DYNAMIC_LOADER_CACHE_VERSION,
+    buildId: 'seeded-build',
+    ...(marker.isolated ? { isolated: true } : {}),
     inputHash: hash(JSON.stringify({
-      version: 5,
+      version: DYNAMIC_LOADER_CACHE_VERSION,
       sourceHash: hash(source.ts),
       tsconfigHashes: {
         'tsconfig.json': hash(APP_TSCONFIG),
@@ -128,6 +131,9 @@ function createAppRoot(notifications: { ts: string; compiled: string } | null): 
       path.join(generatedDir, 'notifications.generated.ts'),
       path.join(generatedDir, 'notifications.generated.mjs'),
       notifications,
+      // Not one of the shared bootstrap entries, so the loader compiles it on its own and
+      // accepts only a sidecar that carries the isolated marker.
+      { isolated: true },
     )
   }
 

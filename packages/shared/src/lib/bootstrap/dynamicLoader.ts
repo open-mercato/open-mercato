@@ -277,7 +277,8 @@ export function createCliBundlePlugins(
   return [createClientOnlyStubPlugin(), aliasPlugin, externalNonJsonPlugin]
 }
 
-const DYNAMIC_LOADER_CACHE_VERSION = 6
+/** Exported for tests that seed cache sidecars; bump it whenever the sidecar shape changes. */
+export const DYNAMIC_LOADER_CACHE_VERSION = 6
 
 type DynamicLoaderCacheMetadata = {
   version: number
