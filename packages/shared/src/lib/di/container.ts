@@ -61,14 +61,11 @@ const BOOTSTRAP_CACHE_KEYS = [
   'activeFulltextProvider',
 ] as const
 
-type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & { eventBus?: Resolver<unknown> }
+type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & {
+  eventBus?: Resolver<unknown>
+  tenantEncryptionService?: Resolver<unknown>
+}
 
-// Phase 5 is opt-in. Some bootstrap services close over per-request state
-// (e.g. tenantEncryptionService captures the first request's `em.fork`) so replaying
-// them on later requests yields stale references — observed as a 500 from
-// CRUD list endpoints in `next start`. Default OFF preserves develop's
-// per-request bootstrap. Set `OM_BOOTSTRAP_CACHE=1` to opt in once each
-// cached service is verified safe for cross-request reuse.
 function isBootstrapCacheEnabled(): boolean {
   if (isProcessContainerRootEnabled()) return false
   const raw = process.env.OM_BOOTSTRAP_CACHE
@@ -85,6 +82,7 @@ function getBootstrapCache(): BootstrapCacheEntry | null {
   if (!existing || typeof existing !== 'object') return null
   const entry = existing as BootstrapCacheEntry
   if (entry.eventBus && typeof entry.eventBus.resolve !== 'function') return null
+  if (entry.tenantEncryptionService && typeof entry.tenantEncryptionService.resolve !== 'function') return null
   return entry
 }
 
@@ -97,8 +95,8 @@ function harvestBootstrapCache(container: AwilixContainer): BootstrapCacheEntry 
   const entry: BootstrapCacheEntry = {}
   for (const key of BOOTSTRAP_CACHE_KEYS) {
     try {
-      if (key === 'eventBus') {
-        entry.eventBus = container.registrations.eventBus
+      if (key === 'eventBus' || key === 'tenantEncryptionService') {
+        entry[key] = container.registrations[key]
       } else {
         const value: unknown = container.resolve(key as never)
         if (value !== undefined && value !== null) entry[key] = value
@@ -723,7 +721,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
       const replay: Record<string, Resolver<unknown>> = {}
       for (const [key, value] of Object.entries(cached)) {
         if (value !== undefined && value !== null) {
-          replay[key] = key === 'eventBus' ? cached.eventBus! : asValue(value)
+          replay[key] = key === 'eventBus' || key === 'tenantEncryptionService' ? cached[key]! : asValue(value)
         }
       }
       if (Object.keys(replay).length > 0) container.register(replay)

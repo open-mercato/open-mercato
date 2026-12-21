@@ -142,6 +142,37 @@ describe('extractNamedObjectLiteralExport', () => {
     })
   })
 
+  it('resolves metadata with imported and local defaults', () => {
+    writeSource('policy.ts', `
+      export const defaults = {
+        read: { requireAuth: true, requireFeatures: ['example.records.view'] },
+      }
+    `)
+    const file = writeSource('route.ts', `
+      import * as policy from './policy'
+      const marker = 'records'
+      const fields = { marker, description: null, targetOffset: -3 }
+      export const metadata = {
+        GET: { ...policy.defaults.read, ...fields },
+        POST: {
+          ...policy.defaults.read,
+          requireFeatures: [...policy.defaults.read.requireFeatures, 'example.records.manage'],
+        },
+      }
+    `)
+
+    expect(extractNamedObjectLiteralExport(file, 'metadata')).toEqual({
+      GET: {
+        requireAuth: true,
+        requireFeatures: ['example.records.view'],
+        marker: 'records',
+        description: null,
+        targetOffset: -3,
+      },
+      POST: { requireAuth: true, requireFeatures: ['example.records.view', 'example.records.manage'] },
+    })
+  })
+
   it('returns null when no metadata export exists', () => {
     const file = writeSource('route.ts', `
       export async function GET() { return new Response('ok') }
