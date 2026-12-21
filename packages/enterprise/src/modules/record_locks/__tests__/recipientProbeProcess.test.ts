@@ -114,3 +114,41 @@ it('passes the existing test deadline signal to the owned child without increasi
   await expect(probe.result).resolves.toBe('finished inside deadline')
   await probe.stop()
 })
+
+it('refuses target input after an early bootstrap failure and preserves that failure', async () => {
+  const fixture = processFixture()
+  const probe = startRecipientProbe({ appRoot: '/owned/app', probePath: '/owned/probe.ts' })
+  const failure = new Error('bootstrap failed before fixtures were ready')
+  fixture.complete(failure)
+  expect(() => probe.send({ resourceId: 'target' })).toThrow(failure)
+  expect(fixture.end).not.toHaveBeenCalled()
+  await expect(probe.result).rejects.toBe(failure)
+  await probe.stop()
+})
+
+it('refuses late target input when the existing deadline aborts before process settlement', async () => {
+  const fixture = processFixture()
+  const controller = new AbortController()
+  const probe = startRecipientProbe({ appRoot: '/owned/app', probePath: '/owned/probe.ts', signal: controller.signal })
+  controller.abort(new Error('existing test deadline'))
+  expect(() => probe.send({ resourceId: 'target' })).toThrow('cancelled')
+  expect(fixture.end).not.toHaveBeenCalled()
+  const failure = new Error('owned child aborted')
+  fixture.complete(failure)
+  await expect(probe.result).rejects.toBe(failure)
+  await probe.stop()
+})
+
+it('waits for the owned child callback to settle before cleanup completes', async () => {
+  const fixture = processFixture()
+  fixture.child.kill.mockImplementation(() => { fixture.child.killed = true; return true })
+  const probe = startRecipientProbe({ appRoot: '/owned/app', probePath: '/owned/probe.ts' })
+  let settled = false
+  const stopped = probe.stop().then(() => { settled = true })
+  await Promise.resolve()
+  expect(fixture.child.kill).toHaveBeenCalledWith('SIGTERM')
+  expect(settled).toBe(false)
+  fixture.complete(new Error('owned child finished cancellation'))
+  await stopped
+  expect(settled).toBe(true)
+})
