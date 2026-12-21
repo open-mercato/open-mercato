@@ -708,4 +708,31 @@ describe('replica pool saturation telemetry', () => {
     await driver.close(true)
     expect(pool.connect).toBe(connectAfterCreate)
   })
+
+  test('explicitly ends an un-ended replica pool on close when super.close did not drain it', async () => {
+    const driver = createDriver(1, { now: 0 })
+    const [replica] = driver.readReplicas()
+
+    let capturedOnPoolCreated: ((pool: unknown) => void) | undefined
+    jest.spyOn(PostgreSqlConnection.prototype, 'createKyselyDialect').mockImplementation((overrides: unknown) => {
+      capturedOnPoolCreated = (overrides as { onPoolCreated?: (pool: unknown) => void } | undefined)?.onPoolCreated
+      return {} as ReturnType<PostgreSqlConnection['createKyselyDialect']>
+    })
+    jest.spyOn(PostgreSqlConnection.prototype, 'close').mockResolvedValue(undefined)
+
+    const pool = Object.assign(new EventEmitter(), {
+      ended: false,
+      connect: jest.fn(async () => ({ id: 'client' })),
+      end: jest.fn(async function (this: { ended: boolean }) {
+        this.ended = true
+      }),
+    })
+
+    replica.createKyselyDialect({} as never)
+    capturedOnPoolCreated?.(pool)
+
+    await replica.close(true)
+    expect(pool.end).toHaveBeenCalledTimes(1)
+    expect(pool.ended).toBe(true)
+  })
 })

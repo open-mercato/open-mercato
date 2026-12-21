@@ -20,6 +20,7 @@ import {
   type CustomFieldKindMapResolver,
 } from '@open-mercato/shared/lib/custom-fields/kinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { extractFallbackPresenter } from './fallback-presenter'
 import { extractSearchableFields } from './field-policy'
 import { needsSearchResultEnrichment } from './search-result-enrichment'
@@ -404,18 +405,19 @@ async function computePresenterAndLinks(
  * - Automatic decryption of encrypted fields when encryption service is provided
  */
 export function createPresenterEnricher(
-  db: Kysely<any>,
+  dbOrGetter: Kysely<any> | (() => Kysely<any>),
   entityConfigMap: Map<EntityId, SearchEntityConfig>,
   queryEngine?: QueryEngine,
   encryptionService?: TenantDataEncryptionService | null,
 ): PresenterEnricherFn {
+  const resolveDb = (): Kysely<any> => (typeof dbOrGetter === 'function' ? dbOrGetter() : dbOrGetter)
   return async (results, tenantId, organizationId, context) => {
     const { resolveQueryIndexSearchScope, filterQueryIndexSearchRecords } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
     const persistedSources = new Set(['tokens', 'vector', 'fulltext'])
     const candidates = results.filter((result) => persistedSources.has(result.source))
       .map((result) => ({ entityId: result.entityId, recordId: result.recordId, tenantId, organizationId: result.organizationId ?? null, result }))
-    const allowed = await filterQueryIndexSearchRecords(db, scope, candidates)
+    const allowed = await runReadWithFallback(() => filterQueryIndexSearchRecords(resolveDb(), scope, candidates))
     const allowedResults = new Set(allowed.map((candidate) => candidate.result))
     results = results.filter((result) => !scope.blockedEntityTypes.includes(result.entityId) && (!persistedSources.has(result.source) || allowedResults.has(result)))
     const projecting = Boolean(context?.projectDocs)
@@ -439,9 +441,9 @@ export function createPresenterEnricher(
 
     // Single batch query for all docs across all entity types
     const [rawDocs, kindResolversByEntityType] = await Promise.all([
-      fetchDocsBatch(db, byEntityType, tenantId, organizationId),
+      runReadWithFallback(() => fetchDocsBatch(resolveDb(), byEntityType, tenantId, organizationId)),
       decryptionActive
-        ? fetchCustomFieldKindResolversByEntityType(db, Array.from(byEntityType.keys()), tenantId)
+        ? runReadWithFallback(() => fetchCustomFieldKindResolversByEntityType(resolveDb(), Array.from(byEntityType.keys()), tenantId))
         : Promise.resolve(new Map<string, CustomFieldKindMapResolver>()),
     ])
 

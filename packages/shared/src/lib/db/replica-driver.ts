@@ -207,6 +207,7 @@ type ReplicaPoolClient = {
 
 type ReplicaPool = {
   connect: (...args: unknown[]) => unknown
+  end?: () => Promise<void> | void
   on(event: 'connect', listener: (client: ReplicaPoolClient) => void): unknown
   totalCount?: number
   idleCount?: number
@@ -302,9 +303,19 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
   }
 
   override async close(force?: boolean): Promise<void> {
+    const pool = this.pool
+    this.pool = undefined
     try {
       await super.close(force)
     } finally {
+      // Kysely's PostgresDriver only destroys `#pool` if `init()` ran (first query);
+      // a pool created via `getClient()` whose readiness check failed before any query
+      // would otherwise remain un-ended and fail tenant-boundary pool disposal on recycle().
+      if (pool && pool.ended !== true && typeof pool.end === 'function') {
+        try {
+          await pool.end()
+        } catch {}
+      }
       this.disposePoolInstrumentation?.()
       this.disposePoolInstrumentation = undefined
     }

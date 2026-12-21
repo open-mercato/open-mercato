@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql, type Kysely, type RawBuilder } from 'kysely'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
+import { isReadReplicaEligible, runOutsideReadRouting, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { resolveQueryIndexSourceMetadata } from './subscriber-scope'
 import { listTenantGlobalEntityTypes } from './tenant-global'
@@ -42,7 +43,11 @@ export async function resolveQueryIndexSearchScope(entityManager?: EntityManager
   const key = manager.getDriver()
   const cache = scopeCache()
   const cached = cache.get(key)
-  const result = cached?.signature === signature ? cached.result : verifySearchScope(manager, entityTypes, new Set(declaredTypes))
+  // Run metadata catalog verification on the primary outside any active read-replica
+  // scope so it neither caches from a lagging replica nor pins the caller's request sticky.
+  const result = cached?.signature === signature
+    ? cached.result
+    : runOutsideReadRouting(() => verifySearchScope(manager, entityTypes, new Set(declaredTypes)))
   const entry = cached?.signature === signature ? cached : { signature, result }
   cache.set(key, entry)
   try {
@@ -132,13 +137,23 @@ export async function filterQueryIndexSearchRecords<RecordType extends SearchRec
   const known = new Set(scope.searchableEntityTypes)
   const unknown = records.filter((record) => !known.has(record.entityId) && !scope.registeredSourceTypes?.includes(record.entityId))
   if (!scope.customEntityStorage || !unknown.length) return records.filter((record) => known.has(record.entityId))
-  const source = db ?? (await (await import('@open-mercato/shared/lib/db/mikro')).getOrm()).em.getKysely<CustomStorageDatabase>()
-  const sourceDb = scope.customEntityStorageSchema ? source.withSchema(scope.customEntityStorageSchema) : source
-  const rows = await sourceDb.selectFrom('custom_entities_storage').select(['entity_type', 'entity_id', 'tenant_id', 'organization_id'])
-    .where('entity_type', 'in', [...new Set(unknown.map((record) => record.entityId))])
-    .where('entity_id', 'in', [...new Set(unknown.map((record) => record.recordId))])
-    .where('tenant_id', 'in', [...new Set(unknown.map((record) => record.tenantId))])
-    .execute()
+  const rows = await runReadWithFallback(async () => {
+    const source = db ?? (() => {
+      return undefined
+    })()
+    const resolvedSource = source ?? await (async () => {
+      const em = (await (await import('@open-mercato/shared/lib/db/mikro')).getOrm()).em
+      return isReadReplicaEligible()
+        ? em.getKysely<CustomStorageDatabase>({ type: 'read' })
+        : em.getKysely<CustomStorageDatabase>()
+    })()
+    const sourceDb = scope.customEntityStorageSchema ? resolvedSource.withSchema(scope.customEntityStorageSchema) : resolvedSource
+    return sourceDb.selectFrom('custom_entities_storage').select(['entity_type', 'entity_id', 'tenant_id', 'organization_id'])
+      .where('entity_type', 'in', [...new Set(unknown.map((record) => record.entityId))])
+      .where('entity_id', 'in', [...new Set(unknown.map((record) => record.recordId))])
+      .where('tenant_id', 'in', [...new Set(unknown.map((record) => record.tenantId))])
+      .execute()
+  })
   const identities = new Set(rows.map((row) => JSON.stringify([row.entity_type, row.entity_id, row.tenant_id, row.organization_id])))
   return records.filter((record) => known.has(record.entityId) || identities.has(JSON.stringify([record.entityId, record.recordId, record.tenantId, record.organizationId ?? null])))
 }
