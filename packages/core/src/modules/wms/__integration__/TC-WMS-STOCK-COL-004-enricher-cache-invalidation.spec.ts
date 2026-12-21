@@ -189,8 +189,8 @@ test.describe('TC-WMS-STOCK-COL-004: WMS enricher cache — products list reflec
         })
         .toBe(12)
 
-      // Putting the lot on hold writes no balance, so the lot command has to drop
-      // the tag itself. The poll timeout stays below the 30 s TTL backstop.
+      // Putting the lot on hold writes no balance, so the lot event has to drop
+      // the tag. The poll timeout stays below the 30 s TTL backstop.
       const held = await apiRequest(request, 'PUT', '/api/wms/lots', {
         token: adminToken,
         data: { id: lotId, status: 'hold' },
