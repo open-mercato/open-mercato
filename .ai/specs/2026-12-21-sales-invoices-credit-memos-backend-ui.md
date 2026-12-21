@@ -109,6 +109,7 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
   - `detail:sales.{kind}:header` (`kind` = `invoice` or `credit_memo`): a render-widget spot directly below the detail header. Context: `kind`, `documentId`, `record` (the detail payload), `canManage`, `organizationId`, `tenantId`, `reload()`. `onDataChange` updates the in-page record only; widget writes enforce their own authorization and call `reload()` afterwards.
   - `sales.invoices` and `sales.credit_memos` DataTable extension ids on the list tables (also used by the order *Invoices* tab), so columns, row actions and filters can be injected.
   - All three are declared in `extension-points.ts`. They are additive and become stable contract surfaces once released.
+  - The `example` app module ships reference widgets for all three (`billing-ledger-status`, `billing-ledger-column`, `billing-ledger-row-action`): a *Ledger posting (example)* card with a confirmed *Post to ledger* button that writes nothing, a *Days since issue* column and an *Open ledger posting* row action. List rows carry `kind` (`invoice` or `credit_memo`) so one row action serves both lists.
 - i18n under `sales.billing.*` in every sales locale (en, de, es, pl, ko); DS tokens and primitives only (`StatusBadge`, `Alert`, `LoadingMessage`, `ErrorMessage`).
 
 ## 📝 Edge Cases & Failure Scenarios
@@ -200,4 +201,5 @@ The generic `POST /api/sales/invoices` keeps accepting any number of invoices pe
 - Revised after an independent review: the read-gate change uses the `legacyRequireFeatures` bridge instead of an upgrade action; attachments, notes, custom fields and search join the read surfaces moved to *view*; *Credit in full* refuses any invoice that already has a credit memo and locks the invoice row; an invoice credited in full no longer blocks issuing a new one; the issue preview is its own route; issue routes run with the request's command context and the write-key pin; the builder is re-exported, not generalized; PR #12879 is a precondition for every phase.
 - Phase 1 detail pages are read-only; attachments and custom fields move to Phase 3 with the header edit dialog.
 - Added the `detail:sales.{kind}:header` spot on the invoice and credit memo pages and DataTable extension ids on their lists, at a maintainer's request, for ledger posting status and actions.
+- Added example-module reference widgets for the new spots and `kind` on billing list rows.
 - D8: this spec moves only the API routes and notes to *view*; custom fields, search results and note attachments stay on *manage* until a separate follow-up spec adds alternative feature sets to the `entities`, `search` and attachments contracts (the target).

@@ -27,6 +27,7 @@ describe('mapBillingDocumentRow', () => {
     })
     expect(row).toMatchObject({
       id: INVOICE_ID,
+      kind: 'invoice',
       number: 'INV-1',
       orderId: ORDER_ID,
       orderNumber: 'SO-1',
@@ -48,7 +49,7 @@ describe('mapBillingDocumentRow', () => {
       invoice_number: 'INV-1',
       order_id: null,
     })
-    expect(row).toMatchObject({ number: 'CM-1', invoiceId: INVOICE_ID, invoiceNumber: 'INV-1', orderId: null, credited: null, outstanding: null })
+    expect(row).toMatchObject({ kind: 'credit_memo', number: 'CM-1', invoiceId: INVOICE_ID, invoiceNumber: 'INV-1', orderId: null, credited: null, outstanding: null })
   })
 })
 

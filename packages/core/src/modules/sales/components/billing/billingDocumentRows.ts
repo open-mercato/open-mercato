@@ -8,6 +8,7 @@ type MoneyValue = { amount: string; currencyCode: string } | null
 
 export type BillingDocumentRow = {
   id: string
+  kind: BillingDocumentKind
   number: string
   orderId: string | null
   orderNumber: string | null
@@ -48,6 +49,7 @@ export function mapBillingDocumentRow(kind: BillingDocumentKind, item: Record<st
   const id = readString(item, 'id') ?? ''
   return withDataTableNamespaces({
     id,
+    kind,
     number: readString(item, kind === 'invoice' ? 'invoice_number' : 'credit_memo_number', kind === 'invoice' ? 'invoiceNumber' : 'creditMemoNumber') ?? id,
     orderId: readString(item, 'order_id', 'orderId'),
     orderNumber: readString(item, 'order_number', 'orderNumber'),
