@@ -123,6 +123,8 @@
   "documents.editor.entityRef.fallbackLabel": "Rekord",
   "documents.editor.error.imageUpload": "Nie udało się przesłać obrazu.",
   "documents.editor.error.insertionChanged": "Miejsce wstawienia uległo zmianie. Wybierz rekord ponownie.",
+  "documents.editor.error.insertionPending": "Poczekaj na zakończenie wstawiania obrazu lub rekordu i spróbuj ponownie.",
+  "documents.editor.error.linkWithoutChip": "Rekord został powiązany, ale miejsce wstawienia uległo zmianie. Wybierz rekord ponownie, aby dodać go do tekstu.",
   "documents.editor.error.load": "Nie udało się załadować dokumentu.",
   "documents.editor.error.loadContent": "Nie udało się załadować treści dokumentu.",
   "documents.editor.error.rename": "Nie udało się zmienić nazwy dokumentu.",

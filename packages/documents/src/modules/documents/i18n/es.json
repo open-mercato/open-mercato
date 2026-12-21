@@ -123,6 +123,8 @@
   "documents.editor.entityRef.fallbackLabel": "Registro",
   "documents.editor.error.imageUpload": "No se pudo subir la imagen.",
   "documents.editor.error.insertionChanged": "El punto de inserción ha cambiado. Vuelve a seleccionar el registro.",
+  "documents.editor.error.insertionPending": "Espera a que se inserte la imagen o el registro e inténtalo de nuevo.",
+  "documents.editor.error.linkWithoutChip": "El registro está vinculado, pero el punto de inserción ha cambiado. Selecciónalo de nuevo para añadirlo al texto.",
   "documents.editor.error.load": "No se pudo cargar el documento.",
   "documents.editor.error.loadContent": "No se pudo cargar el contenido del documento.",
   "documents.editor.error.rename": "No se pudo renombrar el documento.",

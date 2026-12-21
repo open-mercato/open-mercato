@@ -8,15 +8,10 @@ import { getDocumentEditorExtensions } from '../lib/editorConfig'
 import { useEditorInsertions } from '../backend/documents/[id]/useEditorInsertions'
 
 const mockApiCall = jest.fn()
-const mockHeaders = jest.fn()
 const mockFlash = jest.fn()
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => (key: string) => key }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCallOrThrow: (...args: unknown[]) => mockApiCall(...args),
-  withScopedApiRequestHeaders: (headers: unknown, operation: () => unknown) => {
-    mockHeaders(headers)
-    return operation()
-  },
 }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
@@ -107,19 +102,48 @@ it('replaces the original trigger when a Yjs peer edits the paragraph', async ()
   }
 })
 
-it.each([200, 201])('leaves deleted trigger text alone and only undoes a new link (status %i)', async (status) => {
+it.each([200, 201])('leaves the shared link intact after the trigger is removed (status %i)', async (status) => {
   const editor = createEditor()
   const { finish, result } = beginPick(editor)
   editor.view.dispatch(editor.state.tr.insertText('instead', 7, 8))
   await finish(status)
   expect(editor.getHTML()).toBe('<p>Hello instead</p>')
   expect(result.current.recordFieldsLinkId).toBeNull()
-  expect(mockApiCall).toHaveBeenCalledTimes(status === 201 ? 2 : 1)
-  if (status === 201) {
-    expect(mockApiCall).toHaveBeenLastCalledWith('/api/documents/doc/links/new-link', { method: 'DELETE' }, expect.anything())
-    expect(mockHeaders).toHaveBeenCalledWith({ 'x-om-ext-optimistic-lock-expected-updated-at': link.updatedAt })
-  }
-  expect(mockFlash).toHaveBeenCalledWith('documents.editor.error.insertionChanged', 'warning')
+  expect(mockApiCall).toHaveBeenCalledTimes(1)
+  expect(mockFlash).toHaveBeenCalledWith('documents.editor.error.linkWithoutChip', 'warning')
+})
+
+it('preserves the link when a collaborator reuses it before the creating request resolves', async () => {
+  const first = createEditor()
+  const creator = beginPick(first)
+  expect(creator.result.current.hasPendingInsertions()).toBe(true)
+  const second = beginPick(createEditor())
+  await second.finish(200)
+  expect(second.result.current.recordFieldsLinkId).toBe(link.id)
+  first.view.dispatch(first.state.tr.delete(7, 8))
+  await creator.finish(201)
+  expect(creator.result.current.hasPendingInsertions()).toBe(false)
+  expect(mockApiCall.mock.calls.map(([, options]) => options.method)).toEqual(['POST', 'POST'])
+})
+
+it('tracks an upload and ignores its late result after edit access changes', async () => {
+  const editor = createEditor()
+  const { result, rerender } = renderHook((disabled) => useEditorInsertions({
+    documentId: 'doc', editorRef: { current: editor }, disabled, suggestionRange: null, setSuggestionRange: jest.fn(),
+  }), { initialProps: false })
+  let resolve!: (response: unknown) => void
+  mockApiCall.mockImplementationOnce(() => new Promise((complete) => { resolve = complete }))
+  const file = new File(['image'], 'example.png', { type: 'image/png' })
+  let upload!: Promise<void>
+  act(() => { upload = result.current.handleFiles({ item: () => file } as unknown as FileList) })
+  expect(result.current.hasPendingInsertions()).toBe(true)
+  rerender(true)
+  await act(async () => {
+    resolve({ result: { id: 'attachment' } })
+    await upload
+  })
+  expect(result.current.hasPendingInsertions()).toBe(false)
+  expect(editor.getHTML()).toBe('<p>Hello @</p>')
 })
 
 it.each(['unmount', 'remount', 'read-only'])('cancels insertion on editor %s', async (transition) => {
@@ -131,7 +155,7 @@ it.each(['unmount', 'remount', 'read-only'])('cancels insertion on editor %s', a
   await finish()
   expect(editor.getText()).toBe('Hello @')
   expect(editorRef.current.getText()).toBe('Hello @')
-  expect(mockApiCall).toHaveBeenLastCalledWith('/api/documents/doc/links/new-link', { method: 'DELETE' }, expect.anything())
+  expect(mockApiCall).toHaveBeenCalledTimes(1)
 })
 
 it('tracks toolbar insertion even when there was no trigger', async () => {

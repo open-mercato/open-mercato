@@ -12,6 +12,8 @@ export type EditorSelectionRange = { from: number; to: number }
 export type EditorWordCount = { words: number; characters: number }
 export type EditorMode = 'edit' | 'preview'
 
+export type EditorSaveState = { readOnly: boolean; hasPendingInsertions: () => boolean }
+
 export type DocumentEditorIslandProps = {
   documentId: string
   title: string
@@ -21,7 +23,7 @@ export type DocumentEditorIslandProps = {
   archiving?: boolean
   readOnly: boolean
   onEditorReady?: (editor: Editor | null) => void
-  onSaveReady?: (save: (() => Promise<boolean>) | null) => void
+  onSaveReady?: (save: (() => Promise<boolean>) | null, state?: EditorSaveState) => void
   onComment?: (anchor: CommentAnchor) => void
   onContentConflict?: () => void
   onTitleChange?: (title: string, updatedAt: string | null) => void

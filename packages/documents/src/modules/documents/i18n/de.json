@@ -123,6 +123,8 @@
   "documents.editor.entityRef.fallbackLabel": "Datensatz",
   "documents.editor.error.imageUpload": "Bild konnte nicht hochgeladen werden.",
   "documents.editor.error.insertionChanged": "Die Einfügestelle hat sich geändert. Bitte wählen Sie den Datensatz erneut aus.",
+  "documents.editor.error.insertionPending": "Warten Sie, bis das Bild oder der Datensatz eingefügt ist, und versuchen Sie es erneut.",
+  "documents.editor.error.linkWithoutChip": "Der Datensatz ist verknüpft, aber die Einfügestelle hat sich geändert. Wählen Sie ihn erneut aus, um ihn in den Text einzufügen.",
   "documents.editor.error.load": "Dokument konnte nicht geladen werden.",
   "documents.editor.error.loadContent": "Dokumentinhalt konnte nicht geladen werden.",
   "documents.editor.error.rename": "Dokument konnte nicht umbenannt werden.",

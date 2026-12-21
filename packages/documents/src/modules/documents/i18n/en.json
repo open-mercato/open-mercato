@@ -123,6 +123,8 @@
   "documents.editor.entityRef.fallbackLabel": "Record",
   "documents.editor.error.imageUpload": "Failed to upload image.",
   "documents.editor.error.insertionChanged": "The insertion point changed. Select the record again.",
+  "documents.editor.error.insertionPending": "Wait for the image or record to finish inserting, then try again.",
+  "documents.editor.error.linkWithoutChip": "The record is linked, but its insertion point changed. Select it again to add it to the text.",
   "documents.editor.error.load": "Failed to load document.",
   "documents.editor.error.loadContent": "Failed to load document content.",
   "documents.editor.error.rename": "Failed to rename document.",

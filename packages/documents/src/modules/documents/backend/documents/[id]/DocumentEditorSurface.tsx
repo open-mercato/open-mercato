@@ -68,21 +68,6 @@ export function DocumentEditorSurface(input: Props) {
     readOnly: effectiveReadOnly,
     onTitleChange: input.onTitleChange,
   })
-  React.useEffect(() => {
-    const controller = new AbortController()
-    input.onSaveReady?.(async () => {
-      if (controller.signal.aborted || input.readOnly || !editorModel.editorRef.current) return false
-      return input.transport === 'fallback'
-        ? fallbackPersistence.saveNow()
-        : input.collabResources
-          ? saveCollaborativeContent(input.collabResources, controller.signal)
-          : false
-    })
-    return () => {
-      controller.abort()
-      input.onSaveReady?.(null)
-    }
-  }, [editorModel.editorRef, fallbackPersistence.saveNow, input.collabResources, input.onSaveReady, input.readOnly, input.transport])
   const insertions = useEditorInsertions({
     documentId: input.documentId,
     editorRef: editorModel.editorRef,
@@ -90,6 +75,22 @@ export function DocumentEditorSurface(input: Props) {
     suggestionRange,
     setSuggestionRange,
   })
+  const { hasPendingInsertions } = insertions
+  React.useEffect(() => {
+    const controller = new AbortController()
+    input.onSaveReady?.(async () => {
+      if (controller.signal.aborted || input.readOnly || !editorModel.editorRef.current || hasPendingInsertions()) return false
+      return input.transport === 'fallback'
+        ? fallbackPersistence.saveNow()
+        : input.collabResources
+          ? saveCollaborativeContent(input.collabResources, controller.signal)
+          : false
+    }, { readOnly: input.readOnly, hasPendingInsertions })
+    return () => {
+      controller.abort()
+      input.onSaveReady?.(null)
+    }
+  }, [editorModel.editorRef, fallbackPersistence.saveNow, hasPendingInsertions, input.collabResources, input.onSaveReady, input.readOnly, input.transport])
   React.useEffect(() => {
     if (suggestionRange && !effectiveReadOnly) insertions.setPickerOpen(true)
   }, [effectiveReadOnly, insertions.setPickerOpen, suggestionRange])

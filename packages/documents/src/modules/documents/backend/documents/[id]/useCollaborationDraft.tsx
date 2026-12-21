@@ -37,7 +37,6 @@ export function useCollaborationDraft(state: CollabState, props: DocumentEditorI
   const owner = scope ? JSON.stringify([scope.userId, scope.documentId]) : ''
   const key = `om.documents.draft:${owner}:${scope?.generation}`
   const pending = React.useRef(false)
-  const leaving = React.useRef(false)
   const editor = React.useRef<Editor | null>(null)
   const retained = React.useRef<Draft | null>(null)
   const [recovery, setRecovery] = React.useState<Draft | null>(null)
@@ -74,7 +73,6 @@ export function useCollaborationDraft(state: CollabState, props: DocumentEditorI
     }
     function changed(_update: Uint8Array, _origin: unknown, _doc: unknown, transaction: Transaction) {
       if (!transaction.local) return
-      leaving.current = false
       if (pending.current) return
       pending.current = true
       // Avoid flashing a warning for every normal round trip.
@@ -100,21 +98,16 @@ export function useCollaborationDraft(state: CollabState, props: DocumentEditorI
       ydoc.off('update', changed)
       provider.off('unsyncedChanges', acknowledged)
       pending.current = false
-      leaving.current = false
       editor.current = null
     }
   }, [key, owner, resources])
 
-  const needsGuard = React.useCallback(() => pending.current && !leaving.current, [])
-  const beforeNavigate = React.useCallback(async () => {
-    const approved = await confirm({
-      title: t('documents.editor.realtime.confirmLeave'),
-      description: t('documents.editor.realtime.unsent'),
-      variant: 'warning',
-    })
-    leaving.current = approved
-    return approved
-  }, [confirm, t])
+  const needsGuard = React.useCallback(() => pending.current, [])
+  const beforeNavigate = React.useCallback(() => confirm({
+    title: t('documents.editor.realtime.confirmLeave'),
+    description: t('documents.editor.realtime.unsent'),
+    variant: 'warning',
+  }), [confirm, t])
   useDocumentNavigationGuard(Boolean(resources), needsGuard, beforeNavigate)
 
   const notice = owner ? (

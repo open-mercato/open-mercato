@@ -14,7 +14,7 @@ type ExportMenuProps = {
   documentId: string
   editor: Editor | null
   savedContentHtml?: string
-  onBeforeExport?: () => Promise<boolean>
+  onBeforeExport?: () => Promise<boolean | 'stored'>
 }
 
 type ExportFormat = 'docx' | 'pdf'
@@ -106,11 +106,12 @@ export function ExportMenu({ documentId, editor, savedContentHtml, onBeforeExpor
         title: t('documents.export.omittedImages'),
         confirmText: label,
       })) return
-      if (onBeforeExport && !await onBeforeExport()) {
+      const source = onBeforeExport ? await onBeforeExport() : 'stored'
+      if (!source) {
         flash(t('documents.editor.error.save'), 'error')
         return
       }
-      const snapshot = format === 'docx' ? buildDocxPaginationSnapshot(editor) : null
+      const snapshot = format === 'docx' && source !== 'stored' ? buildDocxPaginationSnapshot(editor) : null
       await downloadDocumentExport(documentId, format, snapshot, t('documents.export.error'))
     } catch (error) {
       flash(error instanceof Error ? error.message : t('documents.export.runtimeUnavailable'), 'error')

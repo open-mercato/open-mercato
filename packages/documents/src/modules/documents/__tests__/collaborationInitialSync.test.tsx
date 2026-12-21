@@ -176,6 +176,89 @@ describe('document editor initial collaboration sync', () => {
     return session
   }
 
+  it('lets preview and thread links keep the draft mounted without approving a later exit', async () => {
+    const originalUrl = window.location.href
+    const path = `/backend/documents/${DOCUMENT_ID}`
+    window.history.replaceState(null, '', path)
+    const link = document.createElement('a')
+    document.body.appendChild(link)
+    // Simulate a client-side link handler, avoiding jsdom's full navigation.
+    link.addEventListener('click', (event) => {
+      event.preventDefault()
+      window.history.pushState(null, '', link.href)
+    })
+    try {
+      await openOfflineDraft()
+      mockConfirm.mockResolvedValueOnce(true)
+      for (const search of ['?mode=preview', '?commentId=thread']) {
+        link.href = search
+        await act(async () => { link.click() })
+        expect(window.location.search).toBe(search)
+        expect(mockConfirm).not.toHaveBeenCalled()
+        expect(unloadBlocked()).toBe(true)
+      }
+
+      // Approval applies only to this link's router write. A cancelled
+      // transition that leaves the editor mounted must not disable the guard.
+      mockPush.mockImplementationOnce((target: string) => window.history.pushState(null, '', target))
+      link.href = '/backend/documents'
+      await act(async () => { link.click() })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(mockPush).toHaveBeenCalledWith('/backend/documents')
+      expect(window.location.pathname).toBe('/backend/documents')
+      window.history.replaceState(null, '', path)
+      expect(unloadBlocked()).toBe(true)
+      await act(async () => { link.click() })
+      expect(mockConfirm).toHaveBeenCalledTimes(2)
+      expect(mockPush).toHaveBeenCalledTimes(1)
+      expect(unloadBlocked()).toBe(true)
+    } finally {
+      link.remove()
+      cleanup()
+      window.history.replaceState(null, '', originalUrl)
+    }
+  })
+
+  it.each([-1, 2])('rolls back and replays a confirmed history traversal of %i entries only once', async (delta) => {
+    const originalUrl = window.location.href
+    const originalNavigation = Object.getOwnPropertyDescriptor(window, 'navigation')
+    const navigation = Object.assign(new EventTarget(), { currentEntry: { index: 3 } })
+    Object.defineProperty(window, 'navigation', { configurable: true, value: navigation })
+    const go = jest.spyOn(window.history, 'go').mockImplementation(() => undefined)
+    const setUrl = window.history.replaceState.bind(window.history)
+    const path = `/backend/documents/${DOCUMENT_ID}`
+    const traverse = (url: string, index: number) => {
+      navigation.dispatchEvent(Object.assign(new Event('navigate'), {
+        navigationType: 'traverse', destination: { index, sameDocument: true },
+      }))
+      navigation.currentEntry.index = index
+      setUrl(null, '', url)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }
+    try {
+      setUrl(null, '', path)
+      await openOfflineDraft()
+      mockConfirm.mockResolvedValueOnce(true)
+      await act(async () => { traverse(`${path}?mode=preview`, 4) })
+      expect(go).not.toHaveBeenCalled()
+      expect(mockConfirm).not.toHaveBeenCalled()
+      await act(async () => { traverse('/backend/documents', 4 + delta) })
+      expect(go.mock.calls).toEqual([[-delta]])
+      await act(async () => { traverse(`${path}?mode=preview`, 4) })
+      expect(go.mock.calls).toEqual([[-delta], [delta]])
+      await act(async () => { traverse('/backend/documents', 4 + delta) })
+      expect(mockConfirm).toHaveBeenCalledTimes(1)
+      expect(go).toHaveBeenCalledTimes(2)
+      expect(unloadBlocked()).toBe(true)
+    } finally {
+      cleanup()
+      go.mockRestore()
+      setUrl(null, '', originalUrl)
+      if (originalNavigation) Object.defineProperty(window, 'navigation', originalNavigation)
+      else Reflect.deleteProperty(window, 'navigation')
+    }
+  })
+
   it('guards offline edits until the retained document receives its own acknowledgements', async () => {
     const session = await openOfflineDraft()
     await act(async () => { await jest.advanceTimersByTimeAsync(1000) })

@@ -56,6 +56,18 @@ describe('Document ExportMenu pointer interactions', () => {
     if (method === 'POST') expect(mockRequest.mock.calls[0][1].body).toContain('Final paragraph')
   })
 
+  it('uses the server copy when an editor becomes a viewer with local page breaks', async () => {
+    const root = document.createElement('div')
+    root.innerHTML = '<div data-document-page-break></div><p>Unsent text</p>'
+    const editor = { view: { dom: root } } as unknown as Editor
+    render(<ExportMenu documentId="doc" editor={editor} onBeforeExport={async () => 'stored' as const} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Export' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Word document' }))
+    await waitFor(() => expect(mockRequest).toHaveBeenCalledTimes(1))
+    expect(mockRequest.mock.calls[0][1].method).toBe('GET')
+    expect(mockRequest.mock.calls[0][1].body).toBeUndefined()
+  })
+
   it('cancels the download on a failed save', async () => {
     render(<ExportMenu documentId="doc" editor={null} onBeforeExport={async () => false} />)
     fireEvent.click(screen.getByRole('button', { name: 'Export' }))

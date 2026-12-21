@@ -2,8 +2,7 @@
 
 import * as React from 'react'
 import type { Editor } from '@tiptap/core'
-import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -43,6 +42,8 @@ export function useEditorInsertions(input: {
   const [entityPickerOpen, setEntityPickerOpen] = React.useState(false)
   const [recordFieldsLinkId, setRecordFieldsLinkId] = React.useState<string | null>(null)
   const [uploading, setUploading] = React.useState(false)
+  const pendingInsertions = React.useRef(0)
+  const hasPendingInsertions = React.useCallback(() => pendingInsertions.current > 0, [])
   const sessionRef = React.useRef<AbortSignal | null>(null)
   React.useEffect(() => {
     const session = new AbortController()
@@ -83,14 +84,17 @@ export function useEditorInsertions(input: {
   }, [input.disabled, input.editorRef, linkHref, t])
 
   const removeLink = React.useCallback(() => {
+    if (input.disabled) return
     input.editorRef.current?.chain().focus().unsetLink().run()
     setLinkOpen(false)
-  }, [input.editorRef])
+  }, [input.disabled, input.editorRef])
 
   const handleFiles = React.useCallback(async (files: FileList | null) => {
     const file = files?.item(0)
     const editor = input.editorRef.current
-    if (!file || !editor || input.disabled) return
+    const session = sessionRef.current
+    if (!file || !editor || input.disabled || !session || session.aborted || !editor.isEditable) return
+    pendingInsertions.current++
     setUploading(true)
     try {
       const formData = new FormData()
@@ -106,9 +110,14 @@ export function useEditorInsertions(input: {
       })
       const url = readAttachmentUrl(input.documentId, call.result)
       if (!url) throw new Error(t('documents.editor.error.imageUpload'))
-      editor.chain().focus().setImage({ src: url }).run()
+      if (session.aborted || editor !== input.editorRef.current || editor.isDestroyed || !editor.isEditable) return
+      if (!editor.chain().focus().setImage({ src: url }).run()) throw new Error(t('documents.editor.error.imageUpload'))
     } catch (error) { flash(error instanceof Error ? error.message : t('documents.editor.error.imageUpload'), 'error') }
-    finally { setUploading(false); if (fileInputRef.current) fileInputRef.current.value = '' }
+    finally {
+      pendingInsertions.current--
+      setUploading(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
   }, [input.disabled, input.documentId, input.editorRef, mutationContextId, retryLastMutation, runMutation, t])
 
   const handleEntityPick = React.useCallback(async (pick: EntityPickerSelection) => {
@@ -122,6 +131,7 @@ export function useEditorInsertions(input: {
     }
     const linksUrl = `/api/documents/${encodeURIComponent(input.documentId)}/links`
     const context = { formId: mutationContextId, resourceKind: 'documents.document_entity_link', resourceId: input.documentId, retryLastMutation }
+    pendingInsertions.current++
     try {
       const call = await runMutation({
         operation: () => apiCallOrThrow(
@@ -143,25 +153,16 @@ export function useEditorInsertions(input: {
       const attrs: EntityRefAttributes = { entityType: pick.type, entityId: pick.id, label: pick.label, href: pick.href }
       const range = !session.aborted && input.editorRef.current === editor ? target.resolve() : null
       if (!range || !insertEntityRef(editor, attrs, range)) {
-        if (call.status === 201) {
-          const updatedAt = link?.updatedAt
-          if (typeof updatedAt !== 'string' || !updatedAt.trim()) throw new Error(t('documents.relatedRecords.error.unlink'))
-          await runMutation({
-            operation: () => withScopedApiRequestHeaders(
-              buildOptimisticLockHeader(updatedAt),
-              () => apiCallOrThrow(`${linksUrl}/${encodeURIComponent(linkId)}`, { method: 'DELETE' }, { errorMessage: t('documents.relatedRecords.error.unlink') }),
-            ),
-            context: { ...context, resourceId: linkId },
-            mutationPayload: { linkId },
-          })
-        }
-        if (!session.aborted) flash(t('documents.editor.error.insertionChanged'), 'warning')
+        // Even a new link may already be in use by another editor. Removing
+        // the inline reference must never delete that shared relationship.
+        if (!session.aborted) flash(t('documents.editor.error.linkWithoutChip'), 'warning')
         return
       }
       setRecordFieldsLinkId(linkId)
     } catch (error) {
       if (!surfaceRecordConflict(error, t)) flash(error instanceof Error ? error.message : t('documents.relatedRecords.error.link'), 'error')
     } finally {
+      pendingInsertions.current--
       target.dispose()
     }
   }, [input.disabled, input.documentId, input.editorRef, input.suggestionRange, mutationContextId, retryLastMutation, runMutation, t])
@@ -172,7 +173,7 @@ export function useEditorInsertions(input: {
   }, [input.setSuggestionRange])
 
   return {
-    fileInputRef, uploading, handleFiles, linkOpen, setLinkOpen, linkHref, setLinkHref,
+    fileInputRef, uploading, handleFiles, hasPendingInsertions, linkOpen, setLinkOpen, linkHref, setLinkHref,
     openLink, applyLink, removeLink, entityPickerOpen, setPickerOpen,
     openEntityPicker: () => { input.setSuggestionRange(null); setEntityPickerOpen(true) },
     handleEntityPick, recordFieldsLinkId,
