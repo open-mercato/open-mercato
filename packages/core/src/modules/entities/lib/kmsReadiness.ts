@@ -22,7 +22,7 @@ import {
   type StrictVaultKeyReaderSettings,
 } from '@open-mercato/shared/lib/encryption/kmsReadiness'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
-import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { resolveReadDeks, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { getDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
 import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
 
@@ -284,26 +284,78 @@ export function buildOwnedAndMigrationTables(options: {
   return { ownedTables, migrationAllowlist, derivedCopyTables }
 }
 
+function createFailedSourcePlaceholder(key: string, reason: string): KmsReadinessSource {
+  return {
+    id: key,
+    ownsTables: [],
+    async *scan(): AsyncIterable<KmsReadinessScanEvent> {
+      yield {
+        kind: 'incomplete',
+        store: key,
+        reason,
+      }
+    },
+  }
+}
+
 export function discoverKmsReadinessSourcesFromContainer(container: {
   registrations?: Record<string, unknown>
   resolve?: (name: string, opts?: { allowUnregistered?: boolean }) => unknown
 }): KmsReadinessSource[] {
-  if (!container?.registrations || typeof container.resolve !== 'function') return []
+  if (!container?.registrations) return []
   const sources: KmsReadinessSource[] = []
   const keys = Object.keys(container.registrations)
     .filter((key) => key.startsWith(KMS_READINESS_SOURCE_DI_PREFIX))
-    .sort()
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  if (keys.length === 0) return sources
+  if (typeof container.resolve !== 'function') {
+    for (const key of keys) {
+      sources.push(
+        createFailedSourcePlaceholder(
+          key,
+          'Registered readiness source could not be resolved: container.resolve is unavailable',
+        ),
+      )
+    }
+    return sources
+  }
   for (const key of keys) {
     let resolved: unknown
     try {
       resolved = container.resolve(key, { allowUnregistered: true })
-    } catch {
+    } catch (error) {
+      sources.push(
+        createFailedSourcePlaceholder(
+          key,
+          `Registered readiness source failed to resolve: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      )
       continue
     }
-    if (!resolved || typeof resolved !== 'object') continue
+    if (!resolved || typeof resolved !== 'object') {
+      sources.push(
+        createFailedSourcePlaceholder(
+          key,
+          'Registered readiness source resolved to an invalid value (expected KmsReadinessSource object)',
+        ),
+      )
+      continue
+    }
     const candidate = resolved as KmsReadinessSource
-    if (typeof candidate.id === 'string' && Array.isArray(candidate.ownsTables) && typeof candidate.scan === 'function') {
+    if (
+      typeof candidate.id === 'string'
+      && candidate.id.trim().length > 0
+      && Array.isArray(candidate.ownsTables)
+      && typeof candidate.scan === 'function'
+    ) {
       sources.push(candidate)
+    } else {
+      sources.push(
+        createFailedSourcePlaceholder(
+          key,
+          'Registered readiness source resolved to an invalid KmsReadinessSource shape',
+        ),
+      )
     }
   }
   return sources
@@ -627,9 +679,17 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
   const tenantStatuses: Record<string, KmsReadinessTenantStatus> = {}
   const bucketMap = new Map<string, KmsReadinessBucket>()
   const incomplete: KmsReadinessIncompleteItem[] = []
+  const incompleteKeys = new Set<string>()
   const deadDataMap = new Map<string, KmsReadinessDeadDataItem>()
   const remediationMap = new Map<string, KmsReadinessRemediationItem>()
   let rowsScanned = 0
+
+  const addIncomplete = (store: string, reason: string) => {
+    const key = `${store}|${reason}`
+    if (incompleteKeys.has(key)) return
+    incompleteKeys.add(key)
+    incomplete.push({ store, reason })
+  }
 
   const addDeadData = (store: string, count: number, reason: string) => {
     const key = `${store}|${reason}`
@@ -753,7 +813,8 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
     }
 
     if (derivedReader) {
-      const derivedDek = await derivedReader.getTenantDek(keyId)
+      const derivedDeks = await resolveReadDeks(derivedReader, keyId)
+      const derivedDek = derivedDeks[0] ?? null
       if (derivedDek) {
         const plaintext = decryptWithAesGcm(envelope, derivedDek.key)
         if (plaintext !== null) {
@@ -777,7 +838,14 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
     seen?: WeakSet<object>
   }): Promise<void> => {
     const depth = params.depth ?? 0
-    if (depth > MAX_JSON_DEPTH || params.value == null) return
+    if (params.value == null) return
+    if (depth > MAX_JSON_DEPTH) {
+      addIncomplete(
+        params.store,
+        `Nested value exceeded maximum JSON inspection depth (${MAX_JSON_DEPTH})`,
+      )
+      return
+    }
     const path = params.jsonPath ?? []
 
     if (typeof params.value === 'string') {
@@ -800,11 +868,16 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
             (trimmed.startsWith('{') && trimmed.endsWith('}'))
             || (trimmed.startsWith('[') && trimmed.endsWith(']'))
           ) {
+            let parsed: unknown
+            let isJson = false
             try {
-              const parsed: unknown = JSON.parse(trimmed)
-              await walkValue({ ...params, value: parsed, depth: depth + 1 })
+              parsed = JSON.parse(trimmed)
+              isJson = true
             } catch {
               // Plaintext was not valid JSON; nothing deeper to inspect.
+            }
+            if (isJson) {
+              await walkValue({ ...params, value: parsed, depth: depth + 1 })
             }
           }
         }
@@ -815,11 +888,16 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
         (trimmed.startsWith('{') && trimmed.endsWith('}'))
         || (trimmed.startsWith('[') && trimmed.endsWith(']'))
       ) {
+        let parsed: unknown
+        let isJson = false
         try {
-          const parsed: unknown = JSON.parse(trimmed)
-          await walkValue({ ...params, value: parsed, depth: depth + 1 })
+          parsed = JSON.parse(trimmed)
+          isJson = true
         } catch {
           // Benign text starting/ending with braces/brackets.
+        }
+        if (isJson) {
+          await walkValue({ ...params, value: parsed, depth: depth + 1 })
         }
       }
       return
@@ -912,10 +990,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
             `SELECT 1 FROM ${quotePgIdentifier(table.schemaName)}.${quotePgIdentifier(table.tableName)} LIMIT 1`,
           )
           if (probeRows.length > 0) {
-            incomplete.push({
-              store: qualifiedName,
-              reason: 'Non-empty table is not owned by any loaded module',
-            })
+            addIncomplete(qualifiedName, 'Non-empty table is not owned by any loaded module')
           }
         }
         continue
@@ -930,10 +1005,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
       }
 
       if (table.pkColumns.length !== 1) {
-        incomplete.push({
-          store: qualifiedName,
-          reason: 'Table has no single-column orderable primary key',
-        })
+        addIncomplete(qualifiedName, 'Table has no single-column orderable primary key')
         continue
       }
 
@@ -1149,7 +1221,7 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
       try {
         for await (const event of source.scan(sourceCtx) as AsyncIterable<KmsReadinessScanEvent>) {
           if (event.kind === 'incomplete') {
-            incomplete.push({ store: event.store, reason: event.reason })
+            addIncomplete(event.store, event.reason)
           } else if (event.kind === 'dead_data') {
             addDeadData(event.store, event.count, event.reason)
           } else if (event.kind === 'value') {
@@ -1171,10 +1243,10 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
         }
       } catch (error) {
         if (isStrictVaultKeyError(error)) throw error
-        incomplete.push({
-          store: source.id,
-          reason: `Readiness source failed: ${error instanceof Error ? error.message : String(error)}`,
-        })
+        addIncomplete(
+          source.id,
+          `Readiness source failed: ${error instanceof Error ? error.message : String(error)}`,
+        )
       }
     }
 

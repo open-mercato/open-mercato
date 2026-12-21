@@ -67,7 +67,7 @@ export interface StrictVaultKeyReader {
   close(): void
 }
 
-type StrictVaultClientLike = Pick<VaultKmsClient, 'preflight' | 'getTenantDek' | 'close'>
+type StrictVaultClientLike = Pick<VaultKmsClient, 'preflight' | 'resolveTenantWriteDek' | 'close'>
 
 export type CreateStrictVaultKeyReaderOptions = {
   logger?: VaultKmsLogger
@@ -111,7 +111,7 @@ export function createStrictVaultKeyReader(
       const cached = cache.get(tenantId)
       if (cached) return cached
       try {
-        const dek = await client.getTenantDek(tenantId)
+        const dek = await client.resolveTenantWriteDek(tenantId, { createIfMissing: false })
         const result: StrictVaultKeyReadResult = dek
           ? { status: 'ok', key: dek.key }
           : { status: 'absent' }

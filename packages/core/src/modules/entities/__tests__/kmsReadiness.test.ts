@@ -8,6 +8,7 @@ import {
 import { KmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { registerDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
 import {
+  discoverKmsReadinessSourcesFromContainer,
   formatKmsReadinessReport,
   isEligibleForUnmappedRotation,
   isSealedEnvelope,
@@ -733,5 +734,229 @@ describe('entities check-kms-readiness', () => {
     expect(targetRequested).toBe(1)
     expect(updated).toBe(1)
     expect(executedUpdates).toBe(1)
+  })
+
+  it('propagates Vault read errors from nested serialized JSON instead of swallowing them as parse errors', async () => {
+    const innerEnvelope = encryptWithAesGcm('secret', generateDek()).raw
+    const serializedJson = JSON.stringify({ nested: { secret: innerEnvelope } })
+
+    const plainJsonDenied = await runKmsReadinessCheck({
+      query: createFakeQuery([
+        {
+          schemaName: 'public',
+          tableName: 'module_configs',
+          pkColumns: ['id'],
+          hasTenantId: true,
+          columns: [{ columnName: 'value_json', udtName: 'text' }],
+          rows: [{ id: 'mc1', tenant_id: TENANT_A, value_json: serializedJson }],
+        },
+      ]),
+      loadedModuleIds: ['configs'],
+      entityMetadata: [
+        {
+          schemaName: 'public',
+          tableName: 'module_configs',
+          entityId: 'configs:module_config',
+          encryptedColumns: new Set(),
+        },
+      ],
+      systemScopedEntityIds: new Set(),
+      resolveVaultSettings: async () => ({ vaultAddr: 'http://vault.test', vaultToken: 'tok', mountPath: 'secret/data' }),
+      createVaultReader: () => makeFakeVaultReader({
+        [TENANT_A]: new StrictVaultKeyError('denied', 'permission denied'),
+      }),
+      resolveDerivedSecret: () => ({ secret: FALLBACK_SECRET, source: 'explicit', envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' }),
+      encryptionEnabled: () => true,
+    })
+
+    expect(plainJsonDenied.verdict).toBe('INCOMPLETE')
+    expect(plainJsonDenied.exitCode).toBe(1)
+    expect(plainJsonDenied.abortReason).toContain('Vault denied access')
+
+    // Also cover decrypted Vault-sealed JSON plaintext whose inner key lookup fails transiently.
+    const vaultKeyA = generateDek()
+    const outerVault = encryptWithAesGcm(
+      JSON.stringify({ __om_encrypted_credentials_blob_v1: innerEnvelope }),
+      vaultKeyA,
+    ).raw
+    let readCount = 0
+    const decryptedJsonUnavailable = await runKmsReadinessCheck({
+      query: createFakeQuery([
+        {
+          schemaName: 'public',
+          tableName: 'integration_credentials',
+          pkColumns: ['id'],
+          hasTenantId: true,
+          columns: [{ columnName: 'credentials', udtName: 'text' }],
+          rows: [{ id: 'ic1', tenant_id: TENANT_A, credentials: outerVault }],
+        },
+      ]),
+      loadedModuleIds: ['integrations'],
+      entityMetadata: [
+        {
+          schemaName: 'public',
+          tableName: 'integration_credentials',
+          entityId: 'integrations:integration_credentials',
+          encryptedColumns: new Set(['credentials']),
+        },
+      ],
+      systemScopedEntityIds: new Set(),
+      resolveVaultSettings: async () => ({ vaultAddr: 'http://vault.test', vaultToken: 'tok', mountPath: 'secret/data' }),
+      createVaultReader: () => ({
+        preflight: async () => ({ ok: true }),
+        readKey: async () => {
+          readCount += 1
+          if (readCount === 1) return { status: 'ok', key: vaultKeyA }
+          throw new StrictVaultKeyError('unavailable', 'vault unreachable')
+        },
+        close: () => undefined,
+      }),
+      resolveDerivedSecret: () => ({ secret: FALLBACK_SECRET, source: 'explicit', envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' }),
+      encryptionEnabled: () => true,
+    })
+
+    expect(decryptedJsonUnavailable.verdict).toBe('INCOMPLETE')
+    expect(decryptedJsonUnavailable.exitCode).toBe(1)
+    expect(decryptedJsonUnavailable.abortReason).toContain('unavailable')
+  })
+
+  it('fails closed as INCOMPLETE when a registered kmsReadinessSource fails to resolve or has an invalid shape', async () => {
+    const sources = discoverKmsReadinessSourcesFromContainer({
+      registrations: {
+        'kmsReadinessSource:agent_orchestrator': {},
+        'kmsReadinessSource:broken_shape': {},
+      },
+      resolve: (name) => {
+        if (name === 'kmsReadinessSource:agent_orchestrator') {
+          throw new Error('DI registration failed')
+        }
+        return { id: 'broken_shape' }
+      },
+    })
+
+    expect(sources).toHaveLength(2)
+
+    const result = await runKmsReadinessCheck({
+      query: createFakeQuery([
+        {
+          schemaName: 'public',
+          tableName: 'agent_runs',
+          pkColumns: ['id'],
+          hasTenantId: true,
+          columns: [{ columnName: 'output_artifact_key', udtName: 'text' }],
+          rows: [{ id: 'run-1', tenant_id: TENANT_A, output_artifact_key: 's3://bucket/run-1.json' }],
+        },
+      ]),
+      loadedModuleIds: ['agent_orchestrator'],
+      entityMetadata: [
+        {
+          schemaName: 'public',
+          tableName: 'agent_runs',
+          entityId: 'agent_orchestrator:agent_run',
+          encryptedColumns: new Set(),
+        },
+      ],
+      systemScopedEntityIds: new Set(),
+      sources,
+      resolveVaultSettings: async () => ({ vaultAddr: 'http://vault.test', vaultToken: 'tok', mountPath: 'secret/data' }),
+      createVaultReader: () => makeFakeVaultReader({}),
+      resolveDerivedSecret: () => null,
+      encryptionEnabled: () => true,
+    })
+
+    expect(result.verdict).toBe('INCOMPLETE')
+    expect(result.exitCode).toBe(1)
+    expect(result.incomplete).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          store: 'kmsReadinessSource:agent_orchestrator',
+          reason: expect.stringContaining('DI registration failed'),
+        }),
+        expect.objectContaining({
+          store: 'kmsReadinessSource:broken_shape',
+          reason: expect.stringContaining('invalid KmsReadinessSource shape'),
+        }),
+      ]),
+    )
+  })
+
+  it('reports INCOMPLETE (exit 1) when JSON nesting exceeds MAX_JSON_DEPTH (64) instead of silently skipping deep envelopes', async () => {
+    const vaultKeyA = generateDek()
+    const deepEnvelope = encryptWithAesGcm('deep-secret', generateDek()).raw
+    let deepPayload: unknown = deepEnvelope
+    for (let i = 0; i < 66; i += 1) {
+      deepPayload = { level: deepPayload }
+    }
+
+    const deepResult = await runKmsReadinessCheck({
+      query: createFakeQuery([
+        {
+          schemaName: 'public',
+          tableName: 'custom_entities_storage',
+          pkColumns: ['id'],
+          hasTenantId: true,
+          columns: [{ columnName: 'doc', udtName: 'jsonb' }],
+          rows: [{ id: 'd1', tenant_id: TENANT_A, doc: deepPayload }],
+        },
+      ]),
+      loadedModuleIds: ['entities'],
+      entityMetadata: [
+        {
+          schemaName: 'public',
+          tableName: 'custom_entities_storage',
+          entityId: 'entities:custom_entity_storage',
+          encryptedColumns: new Set(),
+        },
+      ],
+      systemScopedEntityIds: new Set(),
+      resolveVaultSettings: async () => ({ vaultAddr: 'http://vault.test', vaultToken: 'tok', mountPath: 'secret/data' }),
+      createVaultReader: () => makeFakeVaultReader({ [TENANT_A]: { status: 'ok', key: vaultKeyA } }),
+      resolveDerivedSecret: () => null,
+      encryptionEnabled: () => true,
+    })
+
+    expect(deepResult.verdict).toBe('INCOMPLETE')
+    expect(deepResult.exitCode).toBe(1)
+    expect(deepResult.incomplete).toEqual([
+      {
+        store: 'public.custom_entities_storage.doc',
+        reason: 'Nested value exceeded maximum JSON inspection depth (64)',
+      },
+    ])
+
+    // Values at depth <= 64 remain inspectable and report READY when Vault-sealed.
+    let withinBoundPayload: unknown = encryptWithAesGcm('ok-secret', vaultKeyA).raw
+    for (let i = 0; i < 64; i += 1) {
+      withinBoundPayload = { level: withinBoundPayload }
+    }
+    const okResult = await runKmsReadinessCheck({
+      query: createFakeQuery([
+        {
+          schemaName: 'public',
+          tableName: 'custom_entities_storage',
+          pkColumns: ['id'],
+          hasTenantId: true,
+          columns: [{ columnName: 'doc', udtName: 'jsonb' }],
+          rows: [{ id: 'd2', tenant_id: TENANT_A, doc: withinBoundPayload }],
+        },
+      ]),
+      loadedModuleIds: ['entities'],
+      entityMetadata: [
+        {
+          schemaName: 'public',
+          tableName: 'custom_entities_storage',
+          entityId: 'entities:custom_entity_storage',
+          encryptedColumns: new Set(),
+        },
+      ],
+      systemScopedEntityIds: new Set(),
+      resolveVaultSettings: async () => ({ vaultAddr: 'http://vault.test', vaultToken: 'tok', mountPath: 'secret/data' }),
+      createVaultReader: () => makeFakeVaultReader({ [TENANT_A]: { status: 'ok', key: vaultKeyA } }),
+      resolveDerivedSecret: () => null,
+      encryptionEnabled: () => true,
+    })
+    expect(okResult.verdict).toBe('READY')
+    expect(okResult.exitCode).toBe(0)
+    expect(okResult.incomplete).toEqual([])
   })
 })

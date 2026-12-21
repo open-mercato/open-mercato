@@ -229,4 +229,28 @@ describe('kmsReadiness shared exports', () => {
       await vault.close()
     }
   })
+
+  it('strict Vault reader always passes createIfMissing: false to resolveTenantWriteDek', async () => {
+    const calls: Array<{ tenantId: string; createIfMissing?: boolean }> = []
+    const reader = createStrictVaultKeyReader(
+      { vaultAddr: 'http://vault.test', vaultToken: 'tok' },
+      {
+        createClient: () => ({
+          preflight: async () => ({ ok: true }),
+          resolveTenantWriteDek: async (tenantId, opts) => {
+            calls.push({ tenantId, createIfMissing: opts?.createIfMissing })
+            return null
+          },
+          close: () => undefined,
+        }),
+      },
+    )
+
+    try {
+      expect(await reader.readKey('tenant-readonly')).toEqual({ status: 'absent' })
+      expect(calls).toEqual([{ tenantId: 'tenant-readonly', createIfMissing: false }])
+    } finally {
+      reader.close()
+    }
+  })
 })
