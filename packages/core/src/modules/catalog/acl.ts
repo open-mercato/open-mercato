@@ -44,10 +44,16 @@ export const features = [
     dependsOn: ['catalog.products.view'],
   },
   {
+    id: 'catalog.pricing.view',
+    title: 'View catalog pricing',
+    module: 'catalog',
+    dependsOn: ['catalog.products.view', 'currencies.view'],
+  },
+  {
     id: 'catalog.pricing.manage',
     title: 'Manage catalog pricing',
     module: 'catalog',
-    dependsOn: ['catalog.products.view', 'currencies.view'],
+    dependsOn: ['catalog.pricing.view'],
   },
   { id: 'catalog.settings.view', title: 'View catalog settings', module: 'catalog' },
   { id: 'catalog.settings.manage', title: 'Manage catalog settings', module: 'catalog' },

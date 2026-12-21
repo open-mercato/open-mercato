@@ -116,6 +116,7 @@
   "auth.acl.features.catalog.categories.view": "View catalog categories",
   "auth.acl.features.catalog.price_history.view": "Preisverlauf im Katalog anzeigen",
   "auth.acl.features.catalog.pricing.manage": "Manage catalog pricing",
+  "auth.acl.features.catalog.pricing.view": "Katalogpreise anzeigen",
   "auth.acl.features.catalog.products.manage": "Manage catalog products",
   "auth.acl.features.catalog.products.view": "View catalog products",
   "auth.acl.features.catalog.services.manage": "Manage catalog services",
