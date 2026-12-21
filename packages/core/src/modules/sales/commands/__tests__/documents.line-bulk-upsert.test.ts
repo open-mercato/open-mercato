@@ -552,8 +552,22 @@ describe('sales.orders.lines.upsert_many', () => {
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['order', 'quote'] as const)('restores first-line currency on %s creation redo', async (kind) => {
+  it('rejects a foreign line in a batch without persisting or publishing totals', async () => {
+    const world = makeWorld(1)
+    const harness = makeHarness(world)
+    const currencyCode = world.order.currencyCode
+    await expect(bulkHandler().execute({ body: {
+      organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID,
+      lines: [newLineBody(1, { currencyCode: 'PLN' })],
+    } } as never, harness.ctx as never)).rejects.toMatchObject({ status: 400 })
+    expect(world.order.currencyCode).toBe(currencyCode)
+    expect(harness.em.commit).not.toHaveBeenCalled()
+    expect(harness.emitEvent).not.toHaveBeenCalled()
+  })
+
+  it.each(['order', 'quote'] as const)('preserves explicit document currency on %s creation redo', async (kind) => {
     const world = makeWorld(0)
+    world.order.currencyCode = 'EUR'
     const body = { organizationId: ORG_ID, tenantId: TENANT_ID, [kind === 'order' ? 'orderId' : 'quoteId']: ORDER_ID,
       ...newLineBody(1, { currencyCode: 'EUR' }) }
     const input = { body }
