@@ -7596,6 +7596,88 @@ type CreateOrderResult = {
   duplicate?: true;
 };
 
+type OrderGraphRows = {
+  lines: SalesOrderLine[];
+  adjustments: SalesOrderAdjustment[];
+  shipments: SalesShipment[];
+  shipmentItems: SalesShipmentItem[];
+  payments: SalesPayment[];
+  paymentAllocations: SalesPaymentAllocation[];
+  addresses: SalesDocumentAddress[];
+  notes: SalesNote[];
+  tags: SalesDocumentTagAssignment[];
+};
+
+async function loadOrderGraphRows(em: EntityManager, order: SalesOrder): Promise<OrderGraphRows> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId };
+  const shipments = await em.find(SalesShipment, { ...scope, order: order.id });
+  const shipmentIds = shipments.map((entry) => entry.id);
+  const [shipmentItems, payments, paymentAllocations, addresses, notes, tags, adjustments, lines] = await Promise.all([
+    shipmentIds.length
+      ? em.find(SalesShipmentItem, { ...scope, shipment: { $in: shipmentIds } })
+      : Promise.resolve([]),
+    em.find(SalesPayment, { ...scope, order: order.id }),
+    em.find(SalesPaymentAllocation, { ...scope, order: order.id }),
+    findWithDecryption(em, SalesDocumentAddress, { ...scope, documentId: order.id, documentKind: "order" }, undefined, scope),
+    findWithDecryption(em, SalesNote, { ...scope, contextType: "order", contextId: order.id }, undefined, scope),
+    em.find(SalesDocumentTagAssignment, { ...scope, documentId: order.id, documentKind: "order" }),
+    em.find(SalesOrderAdjustment, { ...scope, order: order.id }),
+    em.find(SalesOrderLine, { ...scope, order: order.id }),
+  ]);
+  return { lines, adjustments, shipments, shipmentItems, payments, paymentAllocations, addresses, notes, tags };
+}
+
+/**
+ * The order's child rows removed by `sales.orders.delete` and by the undo of the create or
+ * quote conversion that made the order, in that order; the caller removes the order row.
+ */
+async function deleteOrderGraphRows(
+  em: EntityManager,
+  order: SalesOrder,
+  rows: Pick<OrderGraphRows, "shipments">,
+): Promise<void> {
+  const scope = { tenantId: order.tenantId, organizationId: order.organizationId };
+  const shipmentIds = rows.shipments.map((entry) => entry.id);
+  if (shipmentIds.length) {
+    await em.nativeDelete(SalesShipmentItem, { ...scope, shipment: { $in: shipmentIds } });
+    await em.nativeDelete(SalesShipment, { ...scope, id: { $in: shipmentIds } });
+  }
+  await em.nativeDelete(SalesPaymentAllocation, { ...scope, order: order.id });
+  await em.nativeDelete(SalesPayment, { ...scope, order: order.id });
+  await em.nativeDelete(SalesDocumentAddress, { ...scope, documentId: order.id, documentKind: "order" });
+  await em.nativeDelete(SalesNote, { ...scope, contextType: "order", contextId: order.id });
+  await em.nativeDelete(SalesDocumentTagAssignment, { ...scope, documentId: order.id, documentKind: "order" });
+  await retireOrderRecurrence(em, order);
+  await em.nativeDelete(SalesOrderAdjustment, { ...scope, order: order.id });
+  await em.nativeDelete(SalesOrderLine, { ...scope, order: order.id });
+  await markDocumentCreationKeysRemoved(em, {
+    tenantId: order.tenantId,
+    organizationId: order.organizationId,
+    documentKind: "order",
+    documentIds: [order.id],
+  });
+}
+
+async function queueOrderGraphDeletionSideEffects(
+  ctx: CommandRuntimeContext,
+  order: SalesOrder,
+  rows: OrderGraphRows,
+): Promise<void> {
+  const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
+  await Promise.all([
+    queueDeletionSideEffects(dataEngine, order, E.sales.sales_order),
+    queueDeletionSideEffects(dataEngine, rows.lines, E.sales.sales_order_line),
+    queueDeletionSideEffects(dataEngine, rows.adjustments, E.sales.sales_order_adjustment),
+    queueDeletionSideEffects(dataEngine, rows.shipments, E.sales.sales_shipment),
+    queueDeletionSideEffects(dataEngine, rows.shipmentItems, E.sales.sales_shipment_item),
+    queueDeletionSideEffects(dataEngine, rows.payments, E.sales.sales_payment),
+    queueDeletionSideEffects(dataEngine, rows.paymentAllocations, E.sales.sales_payment_allocation),
+    queueDeletionSideEffects(dataEngine, rows.addresses, E.sales.sales_document_address),
+    queueDeletionSideEffects(dataEngine, rows.notes, E.sales.sales_note),
+    queueDeletionSideEffects(dataEngine, rows.tags, E.sales.sales_document_tag_assignment),
+  ]);
+}
+
 const createOrderCommand = {
   id: "sales.orders.create",
   outputSchema: orderIdOutputSchema,
@@ -8002,7 +8084,7 @@ const createOrderCommand = {
     if (recordedOrderId) return { orderId: recordedOrderId, duplicate: true };
 
     // Create notification for users with sales.orders.manage feature
-    try {
+    if (!replayingCreate) try {
       const notificationService = resolveNotificationService(ctx.container);
       const typeDef = notificationTypes.find(
         (type) => type.type === "sales.order.created",
@@ -8051,7 +8133,7 @@ const createOrderCommand = {
         organizationId: order.organizationId,
         tenantId: order.tenantId,
       },
-      events: orderCrudEvents,
+      ...(replayingCreate ? {} : { events: orderCrudEvents }),
       indexer: { entityType: E.sales.sales_order },
       actorUserId: ctx.auth?.sub ?? null,
     });
@@ -8074,6 +8156,7 @@ const createOrderCommand = {
     await emitOrderLifecycleEventsForTransition({
       order,
       previousStatus: null,
+      restoredFromDeletion: replayingCreate,
     });
 
     const result: CreateOrderResult = {
@@ -8121,6 +8204,7 @@ const createOrderCommand = {
     const after = payload?.after;
     if (!after) return;
     ensureOrderScope(ctx, after.order.organizationId, after.order.tenantId);
+    let removed: { order: SalesOrder; rows: OrderGraphRows } | undefined;
     await withVerifiedOrderGraph(
       ctx,
       after,
@@ -8142,19 +8226,16 @@ const createOrderCommand = {
           },
         );
         if (!order) return;
-        await retireOrderRecurrence(tx, order);
-        await tx.nativeDelete(SalesOrderAdjustment, { order: order.id });
-        await tx.nativeDelete(SalesOrderLine, { order: order.id });
-        await markDocumentCreationKeysRemoved(tx, {
-          tenantId: order.tenantId,
-          organizationId: order.organizationId,
-          documentKind: "order",
-          documentIds: [order.id],
-        });
+        const rows = await loadOrderGraphRows(tx, order);
+        await deleteOrderGraphRows(tx, order, rows);
         tx.remove(order);
         await tx.flush();
+        removed = { order, rows };
       },
     );
+    if (!removed) return;
+    await emitOrderDeletedEvent(removed.order);
+    await queueOrderGraphDeletionSideEffects(ctx, removed.order, removed.rows);
   },
   async redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
     const payload = extractUndoPayload<OrderCreateUndoPayload>(logEntry);
@@ -8821,12 +8902,14 @@ const convertQuoteToOrderCommand: CommandHandler<
         const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
+      await deferAfterTransactionCommit(callerEm, () => emitOrderLifecycleEventsForTransition({ order, previousStatus: null }));
       return result;
     }
     const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
     await queueConvertedOrderIndex(ctx, "created", order);
+    await emitOrderLifecycleEventsForTransition({ order, previousStatus: null });
     return result;
   },
   captureAfter: async (_input, result, ctx) => {
@@ -8882,27 +8965,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           ? await findOneWithDecryption(em, SalesOrder, { id: orderId }, undefined, { tenantId: quoteSnapshot.quote.tenantId, organizationId: quoteSnapshot.quote.organizationId })
           : null;
         if (existingOrder) {
-          const shipments = await em.find(SalesShipment, { order: orderId });
-          const shipmentIds = shipments.map((entry) => entry.id);
-          if (shipmentIds.length) {
-            await em.nativeDelete(SalesShipmentItem, {
-              shipment: { $in: shipmentIds },
-            });
-            await em.nativeDelete(SalesShipment, { id: { $in: shipmentIds } });
-          }
-          await em.nativeDelete(SalesPaymentAllocation, { order: orderId });
-          await em.nativeDelete(SalesPayment, { order: orderId });
-          await em.nativeDelete(SalesDocumentAddress, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await em.nativeDelete(SalesDocumentTagAssignment, {
-            documentId: orderId,
-            documentKind: "order",
-          });
-          await retireOrderRecurrence(em, existingOrder);
-          await em.nativeDelete(SalesOrderAdjustment, { order: orderId });
-          await em.nativeDelete(SalesOrderLine, { order: orderId });
+          await deleteOrderGraphRows(em, existingOrder, { shipments: await em.find(SalesShipment, { order: orderId }) });
           em.remove(existingOrder);
           removedOrder = existingOrder;
         }
@@ -8941,7 +9004,10 @@ const convertQuoteToOrderCommand: CommandHandler<
         },
         revertConversion,
       );
-      if (removedOrder) await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      if (removedOrder) {
+        await emitOrderDeletedEvent(removedOrder);
+        await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+      }
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();

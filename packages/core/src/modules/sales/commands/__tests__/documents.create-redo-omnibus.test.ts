@@ -21,8 +21,9 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/commands/helpers'),
   emitCrudSideEffects: jest.fn(),
 }))
+const mockCreateForFeature = jest.fn()
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
-  resolveNotificationService: () => ({ createForFeature: jest.fn() }),
+  resolveNotificationService: () => ({ createForFeature: mockCreateForFeature }),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (em: TestEm, entity: unknown, where: Row) => em.find(entity, where),
@@ -261,6 +262,23 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     expect(em.rows.get(documentEntity)).toHaveLength(1)
   })
 
+  if (kind === 'order') it('announces an original order creation once while indexing both create and redo', async () => {
+    const { bus, ctx, em, logs } = harness()
+    const created = await bus.execute(commandId, { input, ctx })
+    const originalId = em.rows.get(documentEntity)?.[0]?.id
+    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+
+    await bus.undo(logs[0].undoToken, ctx)
+    const redone = await bus.execute(commandId, { input, ctx, redoLogEntry: logs[0] })
+
+    expect(redone.result).toEqual(created.result)
+    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+    const createdOrders = jest.mocked(emitCrudSideEffects).mock.calls.map(([effect]) => effect)
+      .filter((effect) => effect.action === 'created' && effect.identifiers.id === originalId)
+    expect(createdOrders).toHaveLength(2)
+    expect(createdOrders.filter((effect) => effect.events?.module === 'sales' && effect.events.entity === 'order')).toHaveLength(1)
+  })
+
   it('keeps an undone key reserved and restores its original owner on redo', async () => {
     const { bus, ctx, em, logs } = harness()
     const generator = ctx.container.resolve<{ generate(): Promise<{ number: string }> }>('salesDocumentNumberGenerator')
@@ -444,7 +462,13 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     expect(actionLogService.claimForRedo).toHaveBeenCalledWith(source.id)
     expect(actionLogService.markUndone).toHaveBeenCalled()
     expect(logs).toHaveLength(2)
-    expect(emitCrudSideEffects).toHaveBeenCalledTimes(2)
+    const effects = jest.mocked(emitCrudSideEffects).mock.calls.map(([effect]) => effect)
+    expect(effects.filter((effect) => effect.action === 'created')).toHaveLength(2)
+    const deleted = effects.filter((effect) => effect.action === 'deleted')
+    expect(deleted.map((effect) => effect.identifiers.id).sort()).toEqual(kind === 'order'
+      ? [em.rows.get(documentEntity)?.[0]?.id, ...captured.map((line) => line.id)].sort()
+      : [])
+    expect(deleted.every((effect) => effect.events === undefined)).toBe(true)
     expect(em.trace).not.toContain('rollback')
     await bus.undo(logs[1].undoToken, ctx)
     expect(em.rows.get(lineEntity)).toEqual([])
