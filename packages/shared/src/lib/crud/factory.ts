@@ -330,11 +330,10 @@ export type ListConfig<TList> = {
   tiebreakSortField?: string
   buildFilters?: (query: TList, ctx: CrudCtx) => Where<any> | Promise<Where<any>>
   /**
-   * Synchronous per-row projection. Receives the request context as a second argument, in the
-   * same shape `hooks.afterList` gets (`{ ...ctx, query }`), so a row can be shaped by the
-   * caller's auth, scope or query. One-argument callbacks keep working unchanged.
+   * Synchronous per-row projection for Query Engine reads. The factory supplies
+   * `{ ...ctx, query }`. Use `cacheScope` for dependencies outside the default list cache key.
    */
-  transformItem?: (item: any, ctx: CrudCtx & { query: TList }) => any
+  transformItem?: (item: any, ctx?: CrudCtx & { query: TList }) => any
   allowCsv?: boolean
   /** Permit an explicit `withDeleted` query flag. Defaults to false. */
   allowWithDeleted?: boolean

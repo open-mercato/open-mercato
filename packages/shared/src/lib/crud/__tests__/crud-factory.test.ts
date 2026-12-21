@@ -13,7 +13,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: () => mockResolveTranslations(),
 }))
 
-import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx, type ListConfig } from '@open-mercato/shared/lib/crud/factory'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import * as crudCacheHelpers from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -2286,6 +2286,7 @@ describe('CRUD Factory', () => {
 
   describe('list.transformItem request context', () => {
     const EXPORT_PAGE_SIZE = 1000
+    type TransformItem = NonNullable<ListConfig<z.infer<typeof querySchema>>['transformItem']>
 
     afterEach(() => {
       queryEngine.query.mockImplementation(async (_entityId: any, _q: any) => ({ items: [{ id: 'id-1', title: 'A', is_done: false, organization_id: defaultOrganizationId, tenant_id: defaultTenantId }], total: 1 }))
@@ -2300,7 +2301,7 @@ describe('CRUD Factory', () => {
         tenant_id: defaultTenantId,
       }))
 
-    const makeContextRoute = (transformItem: (item: any, ctx?: any) => any) => makeCrudRoute({
+    const makeContextRoute = (transformItem: TransformItem) => makeCrudRoute({
       metadata: { GET: { requireAuth: true } },
       orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
       indexer: { entityType: 'example.todo' },
@@ -2321,7 +2322,11 @@ describe('CRUD Factory', () => {
     })
 
     it('passes the request context and validated query to transformItem on the list path', async () => {
-      const transformItem = jest.fn((item: any, ctx: any) => ({ id: item.id, title: item.title, viewer: ctx.auth.sub }))
+      const transformItem = jest.fn((item: { id: string; title: string }, ctx: Parameters<TransformItem>[1]) => ({
+        id: item.id,
+        title: item.title,
+        viewer: ctx?.auth?.sub,
+      }))
       const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos'))
       expect(res.status).toBe(200)
       const body = await res.json()
@@ -2336,7 +2341,10 @@ describe('CRUD Factory', () => {
         const page = q?.page?.page ?? 1
         return { items: (pages[page - 1] ?? []).map((item) => ({ ...item })), total: EXPORT_PAGE_SIZE + 2 }
       })
-      const transformItem = jest.fn((item: any, _ctx: any) => ({ id: item.id, title: item.title }))
+      const transformItem = jest.fn((item: { id: string; title: string }, _ctx: Parameters<TransformItem>[1]) => ({
+        id: item.id,
+        title: item.title,
+      }))
       const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos?format=json'))
       expect(res.status).toBe(200)
       expect(JSON.parse(await res.text())).toHaveLength(EXPORT_PAGE_SIZE + 2)
@@ -2347,7 +2355,9 @@ describe('CRUD Factory', () => {
     })
 
     it('keeps one-argument transformItem callbacks working', async () => {
-      const transformItem = jest.fn((item: any) => ({ id: item.id, title: `seen:${item.title}` }))
+      const transformItem: TransformItem = (item: { id: string; title: string }) => ({ id: item.id, title: `seen:${item.title}` })
+      const directCall = { id: 'direct', title: 'Direct' }
+      expect(transformItem(directCall)).toEqual({ id: 'direct', title: 'seen:Direct' })
       const res = await makeContextRoute(transformItem).GET(new Request('http://x/api/example/todos'))
       expect(res.status).toBe(200)
       const body = await res.json()
