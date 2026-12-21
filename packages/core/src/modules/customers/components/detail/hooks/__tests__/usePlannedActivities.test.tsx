@@ -34,6 +34,24 @@ import { plannedActivitiesUrl, usePlannedActivities } from '../usePlannedActivit
 
 const runMutationWithContext = jest.fn(async <T,>(operation: () => Promise<T>) => operation())
 
+function createReplayingRunner() {
+  const replays: Array<() => Promise<void>> = []
+  const runner = jest.fn(async <T,>(
+    operation: () => Promise<T>,
+    _payload?: Record<string, unknown>,
+    onSuccess?: () => void | Promise<void>,
+  ): Promise<T> => {
+    const execute = async () => {
+      const result = await operation()
+      await onSuccess?.()
+      return result
+    }
+    replays.push(async () => { await execute() })
+    return execute()
+  })
+  return { runner, retryLast: () => replays.at(-1)!() }
+}
+
 describe('usePlannedActivities', () => {
   beforeEach(() => {
     readApiResultOrThrowMock.mockReset()
@@ -77,6 +95,22 @@ describe('usePlannedActivities', () => {
     expect(onAfterChange).toHaveBeenCalledTimes(1)
   })
 
+  it('notifies once after an external activity change, even if the list reload fails', async () => {
+    const onMutationSuccess = jest.fn()
+    const { result } = renderHook(() => usePlannedActivities({
+      scope: { dealId: 'deal-1' },
+      runMutationWithContext,
+      logContext: 'test',
+      onMutationSuccess,
+    }))
+    readApiResultOrThrowMock.mockResolvedValueOnce({ items: [] }).mockRejectedValueOnce(new Error('offline'))
+    await act(async () => { await result.current.loadPlannedActivities() })
+    expect(onMutationSuccess).not.toHaveBeenCalled()
+    await act(async () => { await result.current.handleActivityCreated() })
+    expect(result.current.plannedLoadFailed).toBe(true)
+    expect(onMutationSuccess).toHaveBeenCalledTimes(1)
+  })
+
   it('routes mark done through the guarded runner and reloads the planned list', async () => {
     readApiResultOrThrowMock.mockResolvedValue({ items: [] })
     apiCallOrThrowMock.mockResolvedValue({})
@@ -106,7 +140,10 @@ describe('usePlannedActivities', () => {
   ])('$action with a stale version', ({ run, endpoint }) => {
     const version = '2026-11-04T10:00:00.000Z'
 
-    async function renderLoaded() {
+    async function renderLoaded(
+      onMutationSuccess?: () => void,
+      runner: typeof runMutationWithContext = runMutationWithContext,
+    ) {
       readApiResultOrThrowMock.mockResolvedValue({
         items: [
           { id: 'int-1', interactionType: 'call', status: 'in_progress', updatedAt: version },
@@ -115,12 +152,56 @@ describe('usePlannedActivities', () => {
       })
       const hook = renderHook(() => usePlannedActivities({
         scope: { entityId: 'person-1' },
-        runMutationWithContext,
+        runMutationWithContext: runner,
         logContext: 'test',
+        onMutationSuccess,
       }))
       await act(async () => { await hook.result.current.loadPlannedActivities() })
       return hook
     }
+
+    it('notifies once after success and never after a rejected write', async () => {
+      const onMutationSuccess = jest.fn()
+      const { result } = await renderLoaded(onMutationSuccess)
+      const mutation = Promise.withResolvers<unknown>()
+      apiCallOrThrowMock.mockReturnValueOnce(mutation.promise).mockRejectedValueOnce(new Error('offline'))
+      await act(async () => {
+        const pending = run(result.current)
+        expect(onMutationSuccess).not.toHaveBeenCalled()
+        mutation.resolve({})
+        await pending
+      })
+      expect(onMutationSuccess).toHaveBeenCalledTimes(1)
+      await act(async () => { await run(result.current) })
+      expect(onMutationSuccess).toHaveBeenCalledTimes(1)
+      expect(runMutationWithContext).toHaveBeenCalledTimes(2)
+    })
+
+    it('notifies exactly once when the runner reports success itself', async () => {
+      const onMutationSuccess = jest.fn()
+      const { runner } = createReplayingRunner()
+      apiCallOrThrowMock.mockResolvedValue({})
+      const { result } = await renderLoaded(onMutationSuccess, runner)
+      readApiResultOrThrowMock.mockClear()
+      await act(async () => { await run(result.current) })
+      expect(onMutationSuccess).toHaveBeenCalledTimes(1)
+      expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1)
+      expect(flashMock).toHaveBeenCalledWith(expect.any(String), 'success')
+    })
+
+    it('refreshes once after a rejected write succeeds on a guarded retry', async () => {
+      const onMutationSuccess = jest.fn()
+      const { runner, retryLast } = createReplayingRunner()
+      apiCallOrThrowMock.mockRejectedValueOnce(new Error('record locked')).mockResolvedValueOnce({})
+      const { result } = await renderLoaded(onMutationSuccess, runner)
+      await act(async () => { await run(result.current) })
+      expect(onMutationSuccess).not.toHaveBeenCalled()
+      readApiResultOrThrowMock.mockClear()
+      await act(async () => { await retryLast() })
+      await waitFor(() => expect(onMutationSuccess).toHaveBeenCalledTimes(1))
+      expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1)
+      expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2)
+    })
 
     it('sends the displayed activity version in the lock header', async () => {
       apiCallOrThrowMock.mockResolvedValue({})
@@ -134,10 +215,12 @@ describe('usePlannedActivities', () => {
       const conflict = Object.assign(new Error('conflict'), { status: 409 })
       apiCallOrThrowMock.mockRejectedValue(conflict)
       surfaceRecordConflictMock.mockReturnValue(true)
-      const { result } = await renderLoaded()
+      const onMutationSuccess = jest.fn()
+      const { result } = await renderLoaded(onMutationSuccess)
       readApiResultOrThrowMock.mockClear()
       await act(async () => { await run(result.current) })
       expect(surfaceRecordConflictMock).toHaveBeenCalledWith(conflict, expect.any(Function))
+      expect(onMutationSuccess).not.toHaveBeenCalled()
       expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1)
       expect(flashMock).not.toHaveBeenCalled()
     })

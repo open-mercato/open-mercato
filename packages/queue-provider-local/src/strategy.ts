@@ -31,7 +31,7 @@ import {
 import { computeRetentionCutoffHours } from '@open-mercato/shared/lib/retention/windows'
 import { resolveCoalesceKey } from '@open-mercato/queue-provider-kit/coalescing'
 import { attachTraceMetadata, runJobInTrace } from '@open-mercato/queue-provider-kit/tracing'
-import { attachTenantMetadata, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
+import { attachTenantMetadata, readJobTenant, runWithJobTenant } from '@open-mercato/queue-provider-kit/attribution'
 import { parseTimestampMs, recordJobExecution, recordJobExhausted } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QueueIntrospectionUnavailableError,
@@ -842,6 +842,7 @@ export function createLocalQueue<T = unknown>(
             startedAtMs,
             durationMs: performance.now() - startedPerfMs,
             outcome: 'ok',
+            tenantId: readJobTenant(job.metadata) ?? null,
           })
           processed++
           lastJobId = job.id
@@ -866,6 +867,7 @@ export function createLocalQueue<T = unknown>(
             startedAtMs,
             durationMs: performance.now() - startedPerfMs,
             outcome: 'failed',
+            tenantId: readJobTenant(job.metadata) ?? null,
           })
           logger.error('Job failed', { jobId: job.id, attemptNumber, maxAttempts: DEFAULT_MAX_ATTEMPTS, err: error })
           const exhausted = attemptNumber >= DEFAULT_MAX_ATTEMPTS

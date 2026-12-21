@@ -45,17 +45,20 @@ export async function POST(req: Request) {
 
     if (result.newlyVerified) await emitCustomerEmailVerified(result.user)
 
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, passwordSet: result.passwordSet })
   })
   return response ?? NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
 }
 
-const successSchema = z.object({ ok: z.literal(true) })
+const successSchema = z.object({
+  ok: z.literal(true),
+  passwordSet: z.boolean().optional().describe('Whether verification set the submitted password.'),
+})
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Verify customer email address',
-  description: 'Verifies the email and optionally sets a password chosen by the email recipient.',
+  description: 'Verifies the email and reports whether it set the submitted password.',
   tags: ['Customer Authentication'],
   requestBody: {
     schema: emailVerifySchema,

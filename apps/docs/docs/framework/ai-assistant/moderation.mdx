@@ -13,7 +13,7 @@ public widgets):
 1. **End-user safety identifiers** — a hashed, non-reversible per-user identifier attached
    to every model call so the provider can act on a single abuser instead of banning the
    whole API-key organization.
-2. **Input pre-moderation** — an opt-in, fail-closed gate that screens the current user turn
+2. **Input pre-moderation** — a configurable gate that screens client-supplied chat text
    through the provider's moderation endpoint **before** the model call.
 
 Both are additive: existing tenants see no behavior change until an agent declares
@@ -50,8 +50,16 @@ never-rotating dedicated secret would be worse hygiene.
 
 ## Input pre-moderation
 
-Before the model call, the runtime runs a moderation check for the **current user turn only**
-(prior history was already screened on its own turns):
+When moderation is active, the runtime screens **all text in the submitted conversation**.
+The client supplies the history, so a role or session ID cannot establish that an earlier
+message was screened. The check includes the attachment summary sent to the model, including
+extracted text. It excludes file bytes, signed URLs and the agent's own instructions.
+
+The chat API accepts up to 100 messages. The gate limits the combined text, including
+separators and the attachment summary, to 131,072 UTF-16 code units. Longer input returns
+`moderation_blocked` before the provider call. Shorten the conversation or remove large
+attachments before retrying. The default service checks long text in overlapping chunks
+in a single request and blocks the turn if any chunk is flagged.
 
 ```
 runAiAgentText
@@ -60,7 +68,7 @@ runAiAgentText
   │     ├─ skip when the resolved provider has no moderation endpoint
   │     ├─ flagged ──► persist AiModerationFlag (categories + scores, no content)
   │     │              emit ai_assistant.moderation_flag.created
-  │     │              throw AiModerationBlockedError → SSE { code: 'moderation_blocked' }
+  │     │              throw AiModerationBlockedError → HTTP 400 { code: 'moderation_blocked' }
   │     └─ not flagged ──► continue
   └─ streamText(...)
 ```
@@ -89,7 +97,7 @@ The effective policy for a turn is resolved first-match-wins:
 
 ### Audit trail
 
-Each blocked input appends one immutable `ai_moderation_flags` row storing **category flags
+Each provider flag triggers a best-effort insert into `ai_moderation_flags` storing **category flags
 and scores only — never the prompt content or any PII**. Review them at
 `/backend/config/ai-assistant/moderation-flags` (requires `ai_assistant.settings.manage`) to
 quantify false-positive rates and identify repeat abusers before widening enforcement.

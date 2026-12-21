@@ -5,6 +5,7 @@ jest.mock('../../FlashMessages', () => ({
   flash: jest.fn(),
 }))
 jest.mock('../../operations/store', () => ({
+  getOperationStorageKey: jest.fn(),
   pushOperation: jest.fn(),
 }))
 
@@ -20,7 +21,7 @@ import {
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
-import { pushOperation } from '../../operations/store'
+import { getOperationStorageKey, pushOperation } from '../../operations/store'
 
 function createMockResponse(
   status: number,
@@ -67,6 +68,7 @@ describe('apiFetch', () => {
   })
 
   it('publishes Undo only when the response still belongs to the active organization', async () => {
+    jest.mocked(getOperationStorageKey).mockReturnValue('owner')
     const metadata = {
       id: 'operation-1',
       undoToken: 'undo-1',
@@ -89,6 +91,13 @@ describe('apiFetch', () => {
 
     await expect(apiFetch('/api/customers/deals', { method: 'PUT' })).resolves.toBe(response)
     expect(pushOperation).toHaveBeenCalledWith(metadata)
+
+    jest.mocked(pushOperation).mockClear()
+    jest.mocked(getOperationStorageKey).mockReturnValueOnce('other-user')
+    await apiFetch('/api/customers/deals', { method: 'PUT' })
+    jest.mocked(getOperationStorageKey).mockReturnValueOnce(null)
+    await apiFetch('/api/customers/deals', { method: 'PUT' })
+    expect(pushOperation).not.toHaveBeenCalled()
   })
 
   it('throws ForbiddenError and flashes a non-redirecting banner when backend returns ACL hints', async () => {

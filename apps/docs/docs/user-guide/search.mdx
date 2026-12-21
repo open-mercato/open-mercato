@@ -115,12 +115,14 @@ Custom modules can opt-in by exporting a `search.ts` file alongside their module
 
 ### From CLI
 
+To rebuild the full-text index, use the API or Settings below. The CLI leaves full-text documents unchanged.
+
 ```bash
-# Reindex all strategies for a tenant
+# Rebuild the query index and tokens and trigger vector indexing for a tenant
 yarn mercato search reindex --tenant <tenantId>
 
-# Reindex specific entity
-yarn mercato search reindex --tenant <tenantId> --entity customers:person
+# Reindex one entity in the same stores
+yarn mercato search reindex --tenant <tenantId> --entity customers:customer_person_profile
 ```
 
 ### From API
@@ -146,6 +148,8 @@ Use the **Configuration** tab in **Settings > Module Configuration > Search Sett
 ## Encryption-Aware Indexing
 
 Each entity's `search.ts` defines which fields are eligible for plaintext fulltext and vector indexing.
+
+When tenant data encryption is enabled, full-text providers also exclude mapped encrypted fields by default. Keep token search enabled to find people by encrypted names. Authorized results display names retrieved at search time. Setting `SEARCH_EXCLUDE_ENCRYPTED_FIELDS=false` allows plaintext copies in the provider. [Rebuild the full-text index](#reindexing) after a policy change.
 
 - **Searchable fields** can be included in the plaintext index (names, titles, descriptions).
 - **Hash-only fields** stay out of plaintext field selection for hash-based lookup (emails, phones).
