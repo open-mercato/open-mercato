@@ -71,6 +71,11 @@ it('reports a provider failure and streams a generic error', async () => {
   const response = await sendChatRequest()
 
   expect(await readErrorEvents(response)).toEqual(['data: {"type":"error","error":"OpenCode request failed"}'])
-  expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.opencode_provider_failed')
+  expect(reportAiAssistantError).toHaveBeenCalledTimes(1)
+  const [reportedError, reportedCode] = jest.mocked(reportAiAssistantError).mock.calls[0]
+  expect(reportedError).toBeInstanceOf(Error)
+  expect((reportedError as Error).name).toBe('MockProviderError')
+  expect((reportedError as Error).message).toBe('Mock provider failure')
+  expect(reportedCode).toBe('ai_assistant.opencode_provider_failed')
   expect(unsubscribe).toHaveBeenCalled()
 })

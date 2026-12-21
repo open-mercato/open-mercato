@@ -701,7 +701,10 @@ export async function handleOpenCodeMessageStreaming(
                     cleanup()
                     clearTimeout(timeout)
                     unsubscribe?.()
-                    reportAiAssistantError(info.error, 'ai_assistant.opencode_provider_failed')
+                    const providerError = new Error(info.error.message || 'Unknown error')
+                    providerError.name = info.error.name || 'OpenCodeProviderError'
+                    logger.error('OpenCode provider error', { err: providerError })
+                    reportAiAssistantError(providerError, 'ai_assistant.opencode_provider_failed')
                     await onEvent({ type: 'error', error: 'OpenCode request failed' })
                     resolve()
                     return
@@ -830,6 +833,7 @@ export async function handleOpenCodeMessageStreaming(
     // Wait for SSE to indicate completion (session.status: idle or error)
     await eventPromise
   } catch (error) {
+    logger.error('OpenCode streaming request failed', { err: error })
     reportAiAssistantError(error, 'ai_assistant.opencode_request_failed')
     await onEvent({ type: 'error', error: 'OpenCode request failed' })
   }
@@ -955,10 +959,8 @@ export async function handleOpenCodeAnswer(
     await onEvent({ type: 'done', sessionId })
   } catch (error) {
     logger.error('Answer question failed', { err: error })
-    await onEvent({
-      type: 'error',
-      error: error instanceof Error ? error.message : 'Failed to answer question',
-    })
+    reportAiAssistantError(error, 'ai_assistant.opencode_answer_failed')
+    await onEvent({ type: 'error', error: 'Failed to answer question' })
   }
 }
 

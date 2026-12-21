@@ -1,3 +1,4 @@
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -16,6 +17,8 @@ import {
 } from '../../../../../lib/conversation-storage'
 import { emitAiAssistantEvent } from '../../../../../events'
 import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
+
+const logger = createLogger('ai_assistant')
 
 const REQUIRED_FEATURE = 'ai_assistant.view'
 const MANAGE_CONVERSATIONS_FEATURE = 'ai_assistant.conversations.manage'
@@ -193,6 +196,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     if (err instanceof AiChatConversationAccessError) {
       return jsonError(403, 'Access denied.', 'forbidden')
     }
+    logger.error('AI Conversation Participants GET — Failure', { err })
     reportAiAssistantError(err, 'ai_assistant.conversation_participant_list_failed')
     return jsonError(500, 'Internal server error.', 'internal_error')
   }
@@ -308,6 +312,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     if (err instanceof AiChatConversationAccessError) {
       return jsonError(404, 'Conversation not found.', 'conversation_not_found')
     }
+    logger.error('AI Conversation Participants POST — Failure', { err })
     reportAiAssistantError(err, 'ai_assistant.conversation_participant_add_failed')
     return jsonError(500, 'Internal server error.', 'internal_error')
   }
