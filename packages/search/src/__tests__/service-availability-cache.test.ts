@@ -1,3 +1,5 @@
+jest.mock('../fulltext/drivers', () => ({ createFulltextDriver: jest.fn(() => null) }))
+
 import { asValue, createContainer } from 'awilix'
 import { registerScopedSearchModule } from '../di'
 import type { FullTextSearchDriver } from '../fulltext/types'
