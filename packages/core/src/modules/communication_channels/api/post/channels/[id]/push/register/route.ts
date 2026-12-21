@@ -15,6 +15,7 @@ import {
 import {
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../../lib/request-org-scope'
 import { pushRegister } from '../../../../../../commands/push-register'
 import { validateRouteMutationGuard } from '../../../../../../lib/route-mutation-guard'
@@ -90,14 +91,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     undefined,
     { tenantId: auth.tenantId as string, organizationId },
   )
-  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const targetOrganizationId = channelOrgId ?? organizationId
-  if (!targetOrganizationId) {
-    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
-  }
   let userFeatures: string[] = []
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike
@@ -122,11 +120,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
     throw err
   }
+  if (!targetOrganizationId) {
+    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
+  }
 
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, targetOrganizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,

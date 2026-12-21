@@ -11,6 +11,7 @@ import {
   buildChannelCommandOrgContext,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_SET_PRIMARY_COMMAND_ID,
@@ -67,7 +68,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     undefined,
     { tenantId: auth.tenantId as string, organizationId },
   )
-  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
@@ -78,7 +79,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,

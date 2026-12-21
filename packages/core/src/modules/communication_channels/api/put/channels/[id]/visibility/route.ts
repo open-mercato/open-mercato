@@ -14,6 +14,7 @@ import {
   buildChannelCommandOrgContext,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import {
   CHANNEL_VISIBILITY_VALUES,
@@ -89,7 +90,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   )
   if (
     !channel ||
-    isOutOfScopeOrglessPersonalChannel(channel, organizationId) ||
+    isOutOfScopeOrglessPersonalChannel(channel, orgScope) ||
     (channel as { userId?: string | null }).userId !== (auth.sub as string)
   ) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
@@ -99,7 +100,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,

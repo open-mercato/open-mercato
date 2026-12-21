@@ -14,10 +14,12 @@ import {
   type DisconnectChannelResult,
 } from '../../../../../commands/disconnect-channel'
 import { CommunicationChannel } from '../../../../../data/entities'
+import { channelOrgScopeWhereFromFilter } from '../../../../../lib/access-control'
 import {
   buildChannelCommandOrgContext,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
@@ -54,18 +56,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const channel = await findOneWithDecryption(
     container.resolve<EntityManager>('em').fork(),
     CommunicationChannel,
-    { id, tenantId: auth.tenantId, ...orgFilter.where, userId: auth.sub, deletedAt: null },
+    { id, tenantId: auth.tenantId, ...channelOrgScopeWhereFromFilter(orgFilter), userId: auth.sub, deletedAt: null },
     { fields: ['id', 'organizationId', 'channelType', 'userId'] },
     { tenantId: auth.tenantId, organizationId },
   )
-  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) return channelNotFound()
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) return channelNotFound()
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const scope = { tenantId: auth.tenantId, organizationId: channelOrgId }
 
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,
@@ -123,7 +125,7 @@ export const openApi = {
       summary: 'Disconnect the signed-in user’s channel and retain imported mail',
       responses: [
         { status: 204, description: 'Channel disconnected or already disconnected' },
-        { status: 400, description: 'Invalid channel ID' },
+        { status: 400, description: 'Invalid channel ID or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not owned by the caller' },
       ],

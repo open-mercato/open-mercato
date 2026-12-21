@@ -17,6 +17,7 @@ import {
   buildChannelCommandOrgContext,
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
@@ -132,7 +133,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     undefined,
     { tenantId: auth.tenantId as string, organizationId },
   )
-  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
@@ -145,7 +146,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, targetOrganizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,
@@ -209,7 +210,7 @@ export const openApi = {
       },
       responses: [
         { status: 200, description: 'Setting saved (or already at that value)', schema: responseSchema },
-        { status: 400, description: 'Invalid channel id, or the provider cannot read selected sources' },
+        { status: 400, description: 'Invalid channel id, organization scope, or the provider cannot read selected sources' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not manageable by the caller' },
         { status: 409, description: 'Stale version (optimistic lock), `channel_not_connected`, or `inbound_sources_changed` (another save changed the selection between validation and the lock)' },

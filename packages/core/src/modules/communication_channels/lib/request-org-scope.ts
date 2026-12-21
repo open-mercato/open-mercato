@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
+import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import {
   resolveOrganizationScopeForRequest,
   type OrganizationScope,
@@ -19,12 +21,19 @@ export type ResolvedChannelRequestOrgScope = {
    * Fail-closed single organization id for the request:
    * - `null` when the resolved scope is explicitly empty
    * - `scope.selectedId` when an organization is selected
+   * - `null` when an unrestricted principal explicitly selected `__all__`
    * - `auth.orgId` only when it falls inside `allowedIds` / `filterIds`
    * - the sole entry of `allowedIds` when home org is out of scope
    * - `null` otherwise (e.g. super-admin viewing "All organizations")
    */
   organizationId: string | null
   isEmpty: boolean
+  /**
+   * True when the caller is scoped to a concrete organization OR to a finite
+   * allowed organization set — org-less non-calendar personal channels stay
+   * hidden for all such callers.
+   */
+  restrictOrglessPersonal: boolean
 }
 
 export type RejectedChannelRequestOrgScope = {
@@ -63,11 +72,16 @@ export async function resolveChannelRequestOrgScope(params: {
 
   const orgFilter = resolveOrganizationScopeFilter(scope, auth)
   const isEmpty = isExplicitlyEmptyOrganizationScope(scope)
+  const explicitAllOrgs =
+    isAllOrganizationsSelection(parseSelectedOrganizationCookie(request.headers.get('cookie'))) &&
+    scope.allowedIds === null
 
   let organizationId: string | null = null
   if (!isEmpty) {
     if (scope.selectedId) {
       organizationId = scope.selectedId
+    } else if (explicitAllOrgs) {
+      organizationId = null
     } else if (auth.orgId && isIdAllowedByScope(scope, auth.orgId)) {
       organizationId = auth.orgId
     } else if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) {
@@ -75,31 +89,52 @@ export async function resolveChannelRequestOrgScope(params: {
     }
   }
 
+  const restrictOrglessPersonal =
+    organizationId !== null || Array.isArray(scope.allowedIds)
+
   return {
     ok: true,
     scope,
     orgFilter,
     organizationId,
     isEmpty,
+    restrictOrglessPersonal,
   }
 }
 
 /**
- * Non-calendar personal channels stay strictly within the caller's selected org
- * scope when a specific organization is selected; tenant-wide (`userId == null`)
- * and calendar channels are allowed across their permitted organization filter
- * (including org-less calendar channels).
+ * Non-calendar personal channels stay strictly within the caller's org scope
+ * when a specific organization is selected OR the caller is restricted to a
+ * finite set of organizations; tenant-wide (`userId == null`) and calendar
+ * channels are allowed across their permitted organization filter (including
+ * org-less calendar channels).
  */
 export function isOutOfScopeOrglessPersonalChannel(
   channel: { organizationId?: string | null; channelType?: string; userId?: string | null },
-  selectedOrganizationId: string | null,
+  scopeOrOrgId: ResolvedChannelRequestOrgScope | string | null,
 ): boolean {
+  const restricted =
+    typeof scopeOrOrgId === 'object' && scopeOrOrgId !== null
+      ? scopeOrOrgId.restrictOrglessPersonal
+      : scopeOrOrgId !== null
   return (
     (channel.organizationId ?? null) === null &&
     channel.channelType !== 'calendar' &&
     channel.userId != null &&
-    selectedOrganizationId !== null
+    restricted
   )
+}
+
+/**
+ * Overlay the resolved target organization onto `auth` so mutation guards
+ * (`validateRouteMutationGuard` → `runRouteMutationGuards`) evaluate against
+ * the selected/target organization instead of stale `auth.orgId`.
+ */
+export function withScopedAuthOrg<T extends NonNullable<AuthContext>>(
+  auth: T,
+  targetOrganizationId: string | null,
+): T {
+  return { ...auth, orgId: targetOrganizationId }
 }
 
 /**

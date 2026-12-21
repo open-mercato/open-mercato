@@ -74,7 +74,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     undefined,
     { tenantId: auth.tenantId as string, organizationId },
   )
-  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
@@ -123,7 +123,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 200, description: 'Stored setting, version and selectable sources', schema: responseSchema },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not manageable by the caller' },
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },

@@ -58,7 +58,13 @@ it('hides unavailable channels from mutation guards and the command bus', async 
   expect(findChannel).toHaveBeenCalledWith(
     em,
     CommunicationChannel,
-    { id: channelId, tenantId, organizationId: { $in: [organizationId] }, userId, deletedAt: null },
+    {
+      id: channelId,
+      tenantId,
+      $or: [{ organizationId: { $in: [organizationId] } }, { organizationId: null }],
+      userId,
+      deletedAt: null,
+    },
     { fields: ['id', 'organizationId', 'channelType', 'userId'] },
     { tenantId, organizationId },
   )

@@ -9,6 +9,7 @@ import { CommunicationChannel } from '../../../data/entities'
 import {
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../lib/request-org-scope'
 import { sendAsUser } from '../../../lib/send-as-user'
 import { validateRouteMutationGuard } from '../../../lib/route-mutation-guard'
@@ -99,14 +100,14 @@ export async function POST(req: Request): Promise<Response> {
     undefined,
     { tenantId: auth.tenantId as string, organizationId },
   )
-  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: body.userChannelId,
@@ -157,6 +158,7 @@ export const openApi = {
       requestBody: { required: true, contentType: 'application/json', schema: bodySchema },
       responses: [
         { status: 202, description: 'Message persisted; outbound delivery enqueued' },
+        { status: 400, description: 'Invalid organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Cannot send through a channel you don\'t own' },
         { status: 404, description: 'Channel not found' },

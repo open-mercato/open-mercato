@@ -14,6 +14,7 @@ import {
 import {
   buildChannelCommandOrgContext,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_ADMIN_DELETE_CHANNEL_COMMAND_ID,
@@ -119,7 +120,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrganizationId ?? organizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,

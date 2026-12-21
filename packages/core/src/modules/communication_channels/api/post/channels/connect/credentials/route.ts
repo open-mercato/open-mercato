@@ -13,6 +13,7 @@ import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
 import {
   buildChannelCommandOrgContext,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
@@ -77,7 +78,7 @@ export async function POST(req: Request): Promise<Response> {
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, organizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: `new:${body.providerKey}`,

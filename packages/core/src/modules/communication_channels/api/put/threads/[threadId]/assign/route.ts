@@ -10,6 +10,7 @@ import { ChannelThreadMapping } from '../../../../../data/entities'
 import {
   buildChannelCommandOrgContext,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_REASSIGN_CONVERSATION_COMMAND_ID,
@@ -85,7 +86,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, targetOrganizationId),
     input: {
       resourceKind: 'communication_channels.thread',
       resourceId: threadId,

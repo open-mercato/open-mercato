@@ -17,6 +17,7 @@ import {
 import {
   isOutOfScopeOrglessPersonalChannel,
   resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
 import {
   getQueueImportHistorySchema,
@@ -121,14 +122,11 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     undefined,
     dscope,
   )
-  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const targetOrganizationId = channelOrgId ?? organizationId
-  if (!targetOrganizationId) {
-    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
-  }
 
   let userFeatures: string[] = []
   try {
@@ -154,11 +152,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
     throw err
   }
+  if (!targetOrganizationId) {
+    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
+  }
 
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, targetOrganizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,
@@ -231,7 +232,7 @@ export const openApi = {
       },
       responses: [
         { status: 202, description: 'Import job queued; returns { progressJobId }' },
-        { status: 400, description: 'Invalid channel id or unsupported provider' },
+        { status: 400, description: 'Invalid channel id, organization scope, or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found / not accessible' },
         { status: 409, description: 'Channel is not connected (requires reauth / error)' },

@@ -16,7 +16,10 @@ import { PUT as putInboundSourcesRoute } from '../api/put/channels/[id]/inbound-
 import { PUT as assignThread } from '../api/put/threads/[threadId]/assign/route'
 import { POST as sendAsUserRoute } from '../api/post/send-as-user/route'
 import { CommunicationChannel, ChannelThreadMapping } from '../data/entities'
-import { resolveChannelRequestOrgScope } from '../lib/request-org-scope'
+import {
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../lib/request-org-scope'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
 const OTHER_TENANT_ID = '123e4567-e89b-12d3-a456-426614174099'
@@ -363,6 +366,56 @@ describe('communication_channels mutating/action routes follow selected organiza
       }
     })
 
+    it('restricts org-less personal channels for restricted multi-org callers with null organizationId', async () => {
+      mockLoadAcl.mockResolvedValueOnce({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID, THIRD_ORG_ID],
+      })
+      const result = await resolveChannelRequestOrgScope({
+        container: mockContainer as never,
+        auth: DEFAULT_AUTH,
+        request: makeRequest('POST', '/api/communication_channels/channels/connect/credentials'),
+      })
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.organizationId).toBeNull()
+        expect(result.restrictOrglessPersonal).toBe(true)
+        expect(
+          isOutOfScopeOrglessPersonalChannel(
+            { organizationId: null, channelType: 'email', userId: USER_ID },
+            result,
+          ),
+        ).toBe(true)
+        expect(
+          isOutOfScopeOrglessPersonalChannel(
+            { organizationId: null, channelType: 'calendar', userId: USER_ID },
+            result,
+          ),
+        ).toBe(false)
+      }
+    })
+
+    it('returns null organizationId when an unrestricted principal explicitly selects __all__', async () => {
+      mockLoadAcl.mockResolvedValueOnce({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
+      })
+      const result = await resolveChannelRequestOrgScope({
+        container: mockContainer as never,
+        auth: { ...DEFAULT_AUTH, isSuperAdmin: true, orgId: HOME_ORG_ID },
+        request: makeRequest('POST', '/api/communication_channels/channels/connect/credentials', {
+          selectedOrgId: '__all__',
+        }),
+      })
+      expect(result.ok).toBe(true)
+      if (result.ok) {
+        expect(result.organizationId).toBeNull()
+        expect(result.restrictOrglessPersonal).toBe(false)
+      }
+    })
+
     it('rejects a tenant mismatch from scope resolution with 400', async () => {
       const result = await resolveChannelRequestOrgScope({
         container: mockContainer as never,
@@ -392,6 +445,11 @@ describe('communication_channels mutating/action routes follow selected organiza
         { params: { id: OTHER_CHANNEL_ID } },
       )
       expect(okRes.status).toBe(200)
+      expect(mockValidateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({ orgId: OTHER_ORG_ID }),
+        }),
+      )
       expect(mockCommandExecute).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({
@@ -425,6 +483,11 @@ describe('communication_channels mutating/action routes follow selected organiza
         { params: { id: OTHER_CHANNEL_ID } },
       )
       expect(okRes.status).toBe(202)
+      expect(mockValidateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({ orgId: OTHER_ORG_ID }),
+        }),
+      )
       expect(mockLoadAcl).toHaveBeenLastCalledWith(USER_ID, {
         tenantId: TENANT_ID,
         organizationId: OTHER_ORG_ID,
@@ -518,6 +581,11 @@ describe('communication_channels mutating/action routes follow selected organiza
         }),
       )
       expect(okRes.status).toBe(201)
+      expect(mockValidateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({ orgId: OTHER_ORG_ID }),
+        }),
+      )
       expect(mockCommandExecute).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({
@@ -646,6 +714,55 @@ describe('communication_channels mutating/action routes follow selected organiza
         { params: { id: HOME_CHANNEL_ID } },
       )
       expect(deniedRes.status).toBe(404)
+
+      const CALENDAR_CHANNEL_ID = '423e4567-e89b-12d3-a456-426614174012'
+      channelStore.push(
+        makeChannel({
+          id: CALENDAR_CHANNEL_ID,
+          organizationId: null,
+          userId: USER_ID,
+          channelType: 'calendar',
+          providerKey: 'google_calendar',
+        }),
+      )
+      mockCommandExecute.mockResolvedValue({ result: { status: 'disconnected' } })
+      const calendarRes = await disconnectChannel(
+        makeRequest('POST', `/api/communication_channels/channels/${CALENDAR_CHANNEL_ID}/disconnect`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: CALENDAR_CHANNEL_ID } },
+      )
+      expect(calendarRes.status).toBe(204)
+    })
+
+    it('import-history and push/register mask non-manageable tenant-wide channels as 404 before 400 when orgId is null', async () => {
+      mockGetAuthFromRequest.mockResolvedValue({
+        ...DEFAULT_AUTH,
+        orgId: null,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      })
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['communication_channels.connect_user_channel'],
+        organizations: null,
+      })
+
+      const importRes = await importHistory(
+        makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/import-history`, {
+          body: { sinceDays: 7, maxMessages: 10 },
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(importRes.status).toBe(404)
+      expect(mockQueueImportHistory).not.toHaveBeenCalled()
+
+      const pushRes = await pushRegisterRoute(
+        makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/push/register`),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(pushRes.status).toBe(404)
+      expect(mockPushRegister).not.toHaveBeenCalled()
     })
 
     it('push/register scopes to selected org and masks home-org channel as 404', async () => {
@@ -717,6 +834,11 @@ describe('communication_channels mutating/action routes follow selected organiza
         { params: { id: OTHER_CHANNEL_ID } },
       )
       expect(okRes.status).toBe(200)
+      expect(mockValidateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({ orgId: OTHER_ORG_ID }),
+        }),
+      )
       expect(mockCommandExecute).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({
@@ -830,6 +952,11 @@ describe('communication_channels mutating/action routes follow selected organiza
         { params: { threadId: OTHER_THREAD_ID } },
       )
       expect(okRes.status).toBe(200)
+      expect(mockValidateGuard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({ orgId: OTHER_ORG_ID }),
+        }),
+      )
       expect(mockCommandExecute).toHaveBeenCalledWith(
         expect.any(String),
         expect.objectContaining({
