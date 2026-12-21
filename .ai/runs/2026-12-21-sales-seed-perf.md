@@ -39,15 +39,17 @@ Add the deterministic `mercato sales seed-perf` CLI (`packages/core/src/modules/
 
 ## Progress
 
+PR: #13741
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Seeder Core & Spec
 
-- [ ] 1.1 Implement `packages/core/src/modules/sales/lib/perfSeed/` modules
-- [ ] 1.2 Wire `seed-perf` into `sales/cli.ts`, update `sales/AGENTS.md`, and add spec
+- [x] 1.1 Implement `packages/core/src/modules/sales/lib/perfSeed/` modules — `716ae6f9966`
+- [x] 1.2 Wire `seed-perf` into `sales/cli.ts`, update `sales/AGENTS.md`, and add spec — `716ae6f9966`
 
 ### Phase 2: Tests & Verification
 
-- [ ] 2.1 Add Jest unit test suites for `sales/lib/perfSeed`
-- [ ] 2.2 Run validation checks and built CLI smoke test
-- [ ] 2.3 Complete code review pass and apply any fixes
+- [x] 2.1 Add Jest unit test suites for `sales/lib/perfSeed` — `716ae6f9966`
+- [x] 2.2 Run validation checks and built CLI smoke test — `716ae6f9966`
+- [x] 2.3 Complete code review pass and apply any fixes — `76fa955acde`
