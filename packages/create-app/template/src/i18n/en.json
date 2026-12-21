@@ -1469,7 +1469,7 @@
   "ui.stepIndicator.goToStep.ariaLabel": "Go to step: {label}",
   "ui.stepIndicator.progress.ariaLabel": "Step progress",
   "ui.tagInput.maxTagsPlaceholder": "Limit reached ({max})",
-  "ui.tagInput.maxTagsReached": "Maximum of {max} tags reached",
+  "ui.tagInput.maxTagsReached": "Tag limit reached ({max})",
   "ui.timePicker.applyButton": "Apply",
   "ui.timePicker.cancelButton": "Cancel",
   "ui.timePicker.clearButton": "Clear",

@@ -70,7 +70,12 @@ function splitWithOffsets(text: string, splitter: RegExp): SplitPart[] {
   while ((match = re.exec(text)) !== null) {
     if (match[0].length === 0) {
       if (re.lastIndex >= text.length) break
-      re.lastIndex += 1
+      if (re.unicode || (re as RegExp & { unicodeSets?: boolean }).unicodeSets) {
+        const codePoint = text.codePointAt(re.lastIndex)
+        re.lastIndex += codePoint !== undefined && codePoint > 0xffff ? 2 : 1
+      } else {
+        re.lastIndex += 1
+      }
       continue
     }
     parts.push({ raw: text.slice(cursor, match.index), start: cursor, end: match.index })
@@ -78,6 +83,13 @@ function splitWithOffsets(text: string, splitter: RegExp): SplitPart[] {
   }
   parts.push({ raw: text.slice(cursor), start: cursor, end: text.length })
   return parts
+}
+
+function combineErrors(validationError: string | null, limitError: string | undefined): string | null {
+  if (validationError && limitError && validationError !== limitError) {
+    return `${validationError} — ${limitError}`
+  }
+  return limitError ?? validationError
 }
 
 function findLastNonEmptyOverflowEnd(parts: SplitPart[], firstIndex: number, trailing: SplitPart): number {
@@ -137,7 +149,8 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
   ) => {
     const t = useOptionalT() ?? fallbackTranslate
     const [internalValue, setInternalValue] = React.useState<string[]>([])
-    const [error, setError] = React.useState<string | null>(null)
+    const [validationError, setValidationError] = React.useState<string | null>(null)
+    const [limitErrorActive, setLimitErrorActive] = React.useState(false)
     const rootRef = React.useRef<HTMLDivElement>(null)
     const inputRef = React.useRef<HTMLInputElement | null>(null)
     const focusBeforeChange = React.useRef<Element | null>(null)
@@ -160,12 +173,13 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
     const limitReached = typeof maxTags === 'number' && value.length >= maxTags
     const resolvedMaxTagsMessage =
       typeof maxTags === 'number'
-        ? maxTagsMessage ?? t('ui.tagInput.maxTagsReached', 'Maximum of {max} tags reached', { max: maxTags })
+        ? maxTagsMessage ?? t('ui.tagInput.maxTagsReached', 'Tag limit reached ({max})', { max: maxTags })
         : undefined
     const resolvedMaxTagsPlaceholder =
       typeof maxTags === 'number'
         ? maxTagsPlaceholder ?? t('ui.tagInput.maxTagsPlaceholder', 'Limit reached ({max})', { max: maxTags })
         : undefined
+    const error = combineErrors(validationError, limitErrorActive && limitReached ? resolvedMaxTagsMessage : undefined)
     const describedBy = error ? errorId : limitReached && resolvedMaxTagsMessage ? limitId : undefined
 
     const setMergedInputRef = React.useCallback(
@@ -265,7 +279,9 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
     )
 
     const tryAddManyTags = React.useCallback(
-      (rawTags: string[]): { next: string[]; firstOverflowIndex: number | null; limitReached: boolean } => {
+      (
+        rawTags: string[],
+      ): { next: string[]; firstOverflowIndex: number | null; limitReached: boolean; pendingError: string | null } => {
         const current = latestValueRef.current
         let acc = current
         let pendingError: string | null = null
@@ -284,14 +300,13 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
           acc = outcome.next
         }
         if (acc !== current) commitValue(acc)
-        if (firstOverflowIndex === null) {
-          if (pendingError !== null) setError(pendingError)
-          else if (acc !== current) setError(null)
-        }
+        if (pendingError !== null) setValidationError(pendingError)
+        else if (acc !== current) setValidationError(null)
         return {
           next: acc,
           firstOverflowIndex,
           limitReached: typeof maxTags === 'number' && acc.length >= maxTags,
+          pendingError,
         }
       },
       [appendToList, commitValue, maxTags],
@@ -310,7 +325,8 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
         if (targetIndex < 0 || targetIndex >= current.length) return
         const next = current.slice(0, targetIndex).concat(current.slice(targetIndex + 1))
         commitValue(next)
-        setError(null)
+        setValidationError(null)
+        setLimitErrorActive(false)
       },
       [commitValue],
     )
@@ -319,9 +335,8 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
 
     const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
       const text = event.target.value
-      splitter.lastIndex = 0
-      if (splitter.test(text)) {
-        const parts = splitWithOffsets(text, splitter)
+      const parts = splitWithOffsets(text, splitter)
+      if (parts.length > 1) {
         const trailingPart = parts.pop()!
         const result = tryAddManyTags(parts.map((part) => part.raw))
         const trailing = trailingPart.raw
@@ -331,7 +346,7 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
           const overflowStart = firstOverflowPart.start + leadingWs
           const overflowEnd = findLastNonEmptyOverflowEnd(parts, result.firstOverflowIndex, trailingPart)
           setInputText(text.slice(overflowStart, overflowEnd), true)
-          setError(resolvedMaxTagsMessage ?? null)
+          setLimitErrorActive(true)
           return
         }
         if (result.limitReached && trailing.trim().length > 0) {
@@ -340,15 +355,17 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
             const overflowStart = trailingPart.start + trailing.search(/\S/)
             const overflowEnd = trailingPart.start + trailing.trimEnd().length
             setInputText(text.slice(overflowStart, overflowEnd), true)
-            setError(resolvedMaxTagsMessage ?? null)
+            setLimitErrorActive(true)
             return
           }
         }
-        setInputText(trailing, true)
+        setLimitErrorActive(false)
+        setInputText(result.limitReached ? '' : trailing, true)
         return
       }
       setInputText(text, false)
-      if (error) setError(null)
+      if (validationError) setValidationError(null)
+      if (limitErrorActive) setLimitErrorActive(false)
     }
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -358,15 +375,17 @@ export const TagInput = React.forwardRef<HTMLInputElement, TagInputProps>(
         const current = latestValueRef.current
         const outcome = appendToList(current, currentText)
         if (outcome.kind === 'limit') {
-          setError(resolvedMaxTagsMessage ?? null)
+          setLimitErrorActive(true)
           return
         }
         if (outcome.kind === 'error') {
-          setError(outcome.errorText)
+          setValidationError(outcome.errorText)
+          setLimitErrorActive(false)
           return
         }
         if (outcome.kind === 'added') {
-          setError(null)
+          setValidationError(null)
+          setLimitErrorActive(false)
           commitValue(outcome.next)
         }
         setInputText('', true)

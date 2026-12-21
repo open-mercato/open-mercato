@@ -77,7 +77,9 @@ test.describe('TC-UI-9554: TagInput maxTags overflow handling', () => {
     await expect(input).toHaveAttribute('placeholder', 'Osiągnięto limit (10)')
     const status = page.getByRole('status')
     await expect(status).toHaveText('Osiągnięto limit tagów (10)')
-    await expect(input).toHaveAttribute('aria-describedby', (await status.getAttribute('id')) ?? '')
+    const statusId = await status.getAttribute('id')
+    expect(statusId).toBeTruthy()
+    await expect(input).toHaveAttribute('aria-describedby', statusId!)
     await expect(page.getByRole('alert')).toHaveCount(0)
 
     const hasHorizontalOverflow = await page.evaluate(
