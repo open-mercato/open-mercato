@@ -166,17 +166,24 @@ describe('WS-C integration — tool-pack coverage', () => {
       ).rejects.toThrow(/tenant/i)
     })
 
-    it('propagates tenantId + organizationId to the search service call', async () => {
+    it('propagates the tenant and authorized organization scope to the search service call', async () => {
       const searchMock = jest.fn().mockResolvedValue([])
+      const features = ['search.view']
+      const searchEntity = { entityId: 'test:entity', aclFeatures: features, enabled: true }
       const searchIndexerMock = {
-        getEntityConfig: (entityId: string) => ({ entityId, aclFeatures: ['ai_assistant.view'], enabled: true } as any),
-        getAllEntityConfigs: () => [{ entityId: 'test:entity', aclFeatures: ['ai_assistant.view'], enabled: true } as any],
+        getEntityConfig: (entityId: string) => entityId === searchEntity.entityId ? searchEntity : undefined,
+        getAllEntityConfigs: () => [searchEntity],
       }
+      const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: false, features, organizations: [ORG_ID] })
+      const em = { find: jest.fn().mockResolvedValue([{ id: ORG_ID, descendantIds: [] }]) }
       const ctx = makeCtx({
+        userFeatures: features,
         container: {
           resolve: (name: string) => {
             if (name === 'searchService') return { search: searchMock }
             if (name === 'searchIndexer') return searchIndexerMock
+            if (name === 'rbacService') return { loadAcl }
+            if (name === 'em') return em
             throw new Error(`Unknown registration: ${name}`)
           },
         },
@@ -184,11 +191,12 @@ describe('WS-C integration — tool-pack coverage', () => {
 
       await tool.handler({ q: 'hello', limit: 10 }, ctx as any)
 
+      expect(loadAcl).toHaveBeenCalledWith(ctx.userId, { tenantId: ctx.tenantId, organizationId: ORG_ID })
       expect(searchMock).toHaveBeenCalledTimes(1)
       const [query, options] = searchMock.mock.calls[0] as [string, Record<string, unknown>]
       expect(query).toBe('hello')
       expect(options.tenantId).toBe('tenant-a')
-      expect(options.organizationId).toBe(ORG_ID)
+      expect(options.organizationIds).toEqual([ORG_ID])
       expect(options.limit).toBe(10)
     })
   })

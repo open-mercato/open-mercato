@@ -35,6 +35,7 @@ import { toolRegistry, registerMcpTool } from '../tool-registry'
 import { emitCitations } from '../citations'
 import searchAiTools from '../../ai-tools/search-pack'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { SearchOptions } from '@open-mercato/shared/modules/search'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -304,33 +305,40 @@ describe('resolveAiAgentTools', () => {
     seedAgentRegistryForTests([
       makeAgent({ id: 'customers.assistant', moduleId: 'customers', allowedTools: ['search.hybrid_search'] }),
     ])
-    const viewers: unknown[] = []
-    const searchService = {
-      search: async (_query: string, options: { viewer?: { auth: unknown } }) => {
-        viewers.push(options.viewer?.auth)
-        return []
-      },
+    const organizationId = '10000000-0000-4000-8000-000000000001'
+    const features = ['search.view']
+    const search = jest.fn(async (_query: string, _options: SearchOptions) => [])
+    const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: false, features, organizations: [organizationId] })
+    const searchEntity = { entityId: 'customers:customer_person_profile', aclFeatures: features }
+    const searchIndexer = {
+      getEntityConfig: (entityId: string) => entityId === searchEntity.entityId ? searchEntity : undefined,
+      getAllEntityConfigs: () => [searchEntity],
     }
-    const searchIndexer = { getEntityConfig: () => undefined, getAllEntityConfigs: () => [] }
+    const em = { find: jest.fn().mockResolvedValue([{ id: organizationId, descendantIds: [] }]) }
     ;(createRequestContainer as jest.Mock).mockResolvedValueOnce({
       resolve: (name: string) => {
-        if (name === 'searchService') return searchService
+        if (name === 'searchService') return { search }
         if (name === 'searchIndexer') return searchIndexer
+        if (name === 'rbacService') return { loadAcl }
+        if (name === 'em') return em
         return undefined
       },
     })
 
     const result = await resolveAiAgentTools({
       agentId: 'customers.assistant',
-      authContext: baseAuth,
+      authContext: { ...baseAuth, organizationId, features, isSuperAdmin: false },
       ...(apiKeyId ? { channel: 'mcp' as const, mutationMode: 'approval' as const, apiKeyId } : {}),
     })
     const tool = result.tools.search__hybrid_search as { execute: (args: unknown, options?: unknown) => Promise<unknown> }
     await tool.execute({ q: 'clause' }, { toolCallId: 'call-1', messages: [] })
 
-    expect(viewers).toHaveLength(1)
-    expect(viewers[0]).toMatchObject(expected)
-    if (apiKeyId) expect(viewers[0]).not.toHaveProperty('userId')
+    expect(loadAcl).toHaveBeenCalledWith(expected.sub, { tenantId: baseAuth.tenantId, organizationId })
+    expect(search).toHaveBeenCalledTimes(1)
+    const [, options] = search.mock.calls[0]
+    expect(options.organizationIds).toEqual([organizationId])
+    expect(options.viewer?.auth).toMatchObject(expected)
+    if (apiKeyId) expect(options.viewer?.auth).not.toHaveProperty('userId')
   })
 
   it('skips tools the caller lacks features for and still returns the rest', async () => {
