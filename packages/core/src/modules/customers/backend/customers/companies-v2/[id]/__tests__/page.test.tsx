@@ -7,6 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { ContactPointParentChange } from '../../../../../components/detail/contactPointsFlow'
 import CompanyDetailV2Page from '../page'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const mockBuildCompanyEditPayload = jest.fn()
@@ -296,8 +297,29 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
   ChangelogTab: () => <div>changelog</div>,
 }))
 
+function undoInteractionOperation(id: string) {
+  act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
+    pushOperation({
+      id,
+      undoToken: `token-${id}`,
+      commandId: 'customers.interactions.complete',
+      actionLabel: null,
+      resourceKind: 'customers.interaction',
+      resourceId: 'interaction-1',
+      executedAt: new Date().toISOString(),
+    })
+  })
+  act(() => {
+    markUndoSuccess(`token-${id}`)
+  })
+}
+
 describe('CompanyDetailV2Page', () => {
   beforeEach(() => {
+    act(() => {
+      clearAllOperations()
+    })
     activeTabParam = 'activity-log'
     mockSelectedOrganization = 'org-1'
     mockScopeVersion = 0
@@ -330,6 +352,29 @@ describe('CompanyDetailV2Page', () => {
           scheduledAt: '2026-04-20T09:00:00.000Z',
         },
       ],
+    })
+  })
+
+  describe('interaction undo', () => {
+    const companyReads = () => readApiResultOrThrowMock.mock.calls
+      .filter(([url]) => url === '/api/customers/companies/company-123').length
+
+    it('reloads the company when an activity is undone while the activity log is closed', async () => {
+      activeTabParam = 'hierarchy'
+      renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+      await waitFor(() => expect(companyReads()).toBe(1))
+      expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('hierarchy')
+      undoInteractionOperation('undo-company-closed-tab')
+      await waitFor(() => expect(companyReads()).toBe(2))
+    })
+
+    it('leaves the undo refresh to the mounted activity log', async () => {
+      renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+      await waitFor(() => expect(companyReads()).toBe(1))
+      expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('activity-log')
+      undoInteractionOperation('undo-company-open-tab')
+      await act(async () => { await Promise.resolve() })
+      expect(companyReads()).toBe(1)
     })
   })
 

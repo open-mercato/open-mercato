@@ -48,6 +48,7 @@ import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../
 import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   buildCompanyEditPayload,
   createCompanyEditFields,
@@ -316,10 +317,15 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     [currentCompanyId, data, isDirty, isSaving, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: { ...injectionContext, ...contactPointGuardContext(mutationPayload) },
       })
     },
@@ -347,6 +353,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     if (!isActivityTabActive) return
     void loadPlannedActivities({ cache: true })
   }, [isActivityTabActive, loadPlannedActivities])
+  useInteractionUndoRefresh(isActivityTabActive ? undefined : refreshCompany, 'customers.companies-v2')
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `customers.company` + id
