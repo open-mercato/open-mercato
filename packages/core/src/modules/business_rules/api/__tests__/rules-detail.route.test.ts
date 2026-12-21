@@ -126,5 +126,22 @@ describe('Business Rules API - Individual Rule Operations', () => {
       expect(response.status).toBe(404)
       expect(mockEm.findOne).not.toHaveBeenCalled()
     })
+
+    test('should inject caller tenantId into the WHERE clause (#2825)', async () => {
+      mockEm.findOne.mockResolvedValue(null)
+
+      const request = new Request(`http://localhost:3000/api/business_rules/rules/${validRuleId}`)
+      await detailGET(request, { params: { id: validRuleId } })
+
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          id: validRuleId,
+          tenantId: validTenantId,
+          organizationId: validOrgId,
+          deletedAt: null,
+        }),
+      )
+    })
   })
 })

@@ -883,4 +883,34 @@ describe('GET /api/customers/deals/[id] structural tenant scope (#2825)', () => 
       tenantId: 'tenant-1',
     })
   })
+
+  it('allows explicit super-admin with null tenantId to query without a tenantId filter', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'super-1',
+      tenantId: null,
+      orgId: null,
+      isApiKey: false,
+      isSuperAdmin: true,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      filterIds: null,
+      selectedId: null,
+      tenantId: null,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/deals/${dealId}`),
+      { params: { id: dealId } },
+    )
+
+    expect(response.status).toBe(404)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
+      id: dealId,
+      deletedAt: null,
+    })
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).not.toHaveProperty('tenantId')
+  })
 })

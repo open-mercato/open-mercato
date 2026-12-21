@@ -292,18 +292,20 @@ export function createEntityRolesHandlers(entityType: EntityType) {
       )
 
       const userIds = Array.from(new Set(roles.map((role) => role.userId).filter((value): value is string => typeof value === 'string' && value.length > 0)))
-      const users = userIds.length
+      const usersTenantScope = userIds.length
+        ? resolveDetailTenantScope(
+            { id: { $in: userIds }, deletedAt: null },
+            { tenantId: targetScope.tenantId, isSuperAdmin: auth.isSuperAdmin === true },
+          )
+        : null
+      const users = usersTenantScope?.allowed
         ? await findWithDecryption(
             em,
             User,
-            {
-              id: { $in: userIds },
-              deletedAt: null,
-              ...(targetScope.tenantId ? { tenantId: targetScope.tenantId } : {}),
-            },
+            usersTenantScope.where,
             undefined,
             {
-              tenantId: targetScope.tenantId,
+              tenantId: usersTenantScope.tenantId,
               organizationId: targetScope.organizationId,
             },
           )

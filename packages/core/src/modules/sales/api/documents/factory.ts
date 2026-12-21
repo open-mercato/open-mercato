@@ -296,6 +296,21 @@ function listOrganizationIds(ctx: Pick<CrudCtx, 'organizationIds' | 'selectedOrg
   return ctx?.selectedOrganizationId ? [ctx.selectedOrganizationId] : []
 }
 
+const resolveEnrichmentTenantScope = <TWhere extends Record<string, unknown>>(
+  baseWhere: TWhere,
+  ctx: Partial<Pick<CrudCtx, 'auth' | 'organizationScope'>> | null | undefined,
+) => {
+  const auth = ctx?.auth
+  const scopedTenantId =
+    auth?.isSuperAdmin === true && !auth.tenantId && ctx?.organizationScope?.tenantId
+      ? ctx.organizationScope.tenantId
+      : auth?.tenantId
+  return resolveDetailTenantScope(baseWhere, {
+    tenantId: scopedTenantId ?? null,
+    isSuperAdmin: auth?.isSuperAdmin === true,
+  })
+}
+
 const attachTags = async (payload: any, ctx: any) => {
   const items = Array.isArray(payload?.items) ? (payload.items as Array<Record<string, any>>) : []
   if (!items.length) return
@@ -311,7 +326,7 @@ const attachTags = async (payload: any, ctx: any) => {
   }
   const orgIds = listOrganizationIds(ctx)
   if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
-  const tenantScope = resolveDetailTenantScope(baseWhere, ctx?.auth)
+  const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
   if (!tenantScope.allowed) return
   const assignments = await em.find(
     SalesDocumentTagAssignment,
@@ -433,7 +448,7 @@ export const attachContactEmails = async (
           ? [ctx.selectedOrganizationId]
           : []
     if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
-    const tenantScope = resolveDetailTenantScope(baseWhere, ctx?.auth)
+    const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
     if (tenantScope.allowed) {
       const records = await findWithDecryption(
         em,
@@ -501,7 +516,7 @@ export const attachChannelNames = async (
   const baseWhere: Record<string, unknown> = { id: { $in: channelIds } }
   const orgIds = listOrganizationIds(ctx)
   if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
-  const tenantScope = resolveDetailTenantScope(baseWhere, ctx?.auth)
+  const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
   if (!tenantScope.allowed) return
 
   // Only `name` and `code` are read. Without this projection the query loads the whole channel row,

@@ -163,4 +163,17 @@ describe('attachChannelNames', () => {
     expect(wheres).toHaveLength(0)
     expect(payload.items[0]).not.toHaveProperty('channelName')
   })
+
+  it('should scope switched-tenant super-admin lookups to organizationScope.tenantId (#2825)', async () => {
+    const wheres: Record<string, unknown>[] = []
+    const ctx = makeCtx([{ id: CHANNEL_A, name: 'Web shop', code: 'web-shop' }], wheres, {
+      auth: { tenantId: null, orgId: null, isSuperAdmin: true },
+      organizationScope: { tenantId: 'ten-switched' },
+    })
+
+    await attachChannelNames({ items: [{ id: 'doc-1', channelId: CHANNEL_A }] }, ctx)
+
+    expect(wheres).toHaveLength(1)
+    expect(wheres[0]).toMatchObject({ tenantId: 'ten-switched' })
+  })
 })
