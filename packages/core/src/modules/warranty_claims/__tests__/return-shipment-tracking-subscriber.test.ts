@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   Kysely,
@@ -43,6 +44,8 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
 }))
 
 let mockTransitionClaim: WarrantyClaim | null = null
+let mockTransitionClaimQueue: WarrantyClaim[] = []
+let mockLockEvents: string[] = []
 let mockTimelineEvents: Array<Record<string, unknown>> = []
 let mockLoadedClaimsById: Record<string, WarrantyClaim | null> = {}
 
@@ -51,7 +54,14 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     _em: unknown,
     _entity: unknown,
     where: Record<string, unknown>,
+    options?: Record<string, unknown>,
   ) => {
+    if (options?.lockMode) {
+      mockLockEvents.push(`row_lock:${String(options.lockMode)}`)
+    }
+    if (mockTransitionClaimQueue.length > 0) {
+      return mockTransitionClaimQueue.shift() ?? null
+    }
     const id = typeof where.id === 'string' ? where.id : null
     if (id && Object.prototype.hasOwnProperty.call(mockLoadedClaimsById, id)) {
       return mockLoadedClaimsById[id]
@@ -132,6 +142,7 @@ type CapturedQuery = {
 type SubscriberDbOptions = {
   shipmentRow?: ShipmentRow | null
   claims?: ClaimRow[]
+  claimsSequence?: ClaimRow[][]
   preAwaitingClaims?: ClaimRow[]
   singleClaimRow?: ClaimRow | null
   competingClaims?: ClaimRow[]
@@ -217,6 +228,7 @@ function makeSubscriberContext(options: SubscriberDbOptions = {}) {
     },
   ]
   const awaitingClaims = options.claims ?? defaultClaims
+  const claimsSequence = options.claimsSequence ? [...options.claimsSequence] : null
   const preAwaitingClaims = options.preAwaitingClaims ?? []
   const competingClaims = options.competingClaims ?? awaitingClaims
   const singleClaimRow = options.singleClaimRow === undefined ? awaitingClaims[0] ?? null : options.singleClaimRow
@@ -262,6 +274,9 @@ function makeSubscriberContext(options: SubscriberDbOptions = {}) {
       if (compiled.parameters.includes('inspecting') && compiled.parameters.includes('closed')) {
         if (options.competingClaimError) throw options.competingClaimError
         if (options.claimError) throw options.claimError
+        if (claimsSequence && claimsSequence.length > 0) {
+          return { rows: claimsSequence.shift() ?? [] }
+        }
         return { rows: competingClaims }
       }
       if (options.claimError) throw options.claimError
@@ -329,6 +344,7 @@ function toRecord(value: unknown): Record<string, unknown> {
 
 function makeTransitionCommandContext(): CommandRuntimeContext {
   const fork = {
+    execute: async () => [],
     create: (_entity: unknown, data: Record<string, unknown>) => data,
     persist: (entity: unknown) => {
       const record = toRecord(entity)
@@ -340,6 +356,7 @@ function makeTransitionCommandContext(): CommandRuntimeContext {
         where: () => builder,
         limit: () => builder,
         execute: async () => [],
+        executeTakeFirst: async () => undefined,
       }
       return { selectFrom: () => builder }
     },
@@ -386,6 +403,8 @@ beforeEach(() => {
   mockLoggerWarn.mockReset()
   mockLoggerError.mockReset()
   mockTransitionClaim = null
+  mockTransitionClaimQueue = []
+  mockLockEvents = []
   mockTimelineEvents = []
   mockLoadedClaimsById = {}
 })
@@ -558,7 +577,7 @@ describe('warranty claim return-shipment tracking subscriber', () => {
     })
   })
 
-  test('records ambiguous timeline event if auto-receive hits a lock-time ambiguity conflict', async () => {
+  test('skips recording a 1-claim ambiguous note if competing claim disappeared before refresh after 409', async () => {
     const { context, execute, persistedEvents } = makeSubscriberContext()
     execute.mockRejectedValueOnce(new CrudHttpError(409, {
       error: 'warranty_claims.errors.invalidTransition',
@@ -568,14 +587,36 @@ describe('warranty claim return-shipment tracking subscriber', () => {
     await handle(makePayload(), context)
 
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(persistedEvents).toHaveLength(1)
-    expect(persistedEvents[0]).toMatchObject({
+    expect(persistedEvents).toHaveLength(0)
+  })
+
+  test('records ambiguous timeline event if auto-receive hits a lock-time ambiguity conflict and refresh finds competing claim', async () => {
+    const { context: raceCtx, execute: raceExecute, persistedEvents: raceEvents } = makeSubscriberContext({
+      claimsSequence: [
+        [{ id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', updated_at: new Date() }],
+        [
+          { id: CLAIM_ID, claim_number: 'WTY-000001', status: 'awaiting_return', updated_at: new Date() },
+          { id: CLAIM_TWO_ID, claim_number: 'WTY-000002', status: 'received', updated_at: new Date() },
+        ],
+      ],
+    })
+    raceExecute.mockRejectedValueOnce(new CrudHttpError(409, {
+      error: 'warranty_claims.errors.invalidTransition',
+      code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+    }))
+
+    await handle(makePayload(), raceCtx)
+
+    expect(raceExecute).toHaveBeenCalledTimes(1)
+    expect(raceEvents).toHaveLength(1)
+    expect(raceEvents[0]).toMatchObject({
       kind: 'system',
       visibility: 'internal',
       payload: {
         action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
         shipmentId: SHIPMENT_ID,
         trackingNumber: TRACKING_NUMBER,
+        claimNumbers: ['WTY-000001', 'WTY-000002'],
       },
     })
   })
@@ -815,7 +856,7 @@ describe('warranty claim return-awaiting reconciliation subscriber', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
-  test('records ambiguous timeline event if late auto-receive loses a concurrent lock race', async () => {
+  test('skips recording a 1-claim ambiguous note if late auto-receive loses a race and competing claim disappeared', async () => {
     const { context, execute, persistedEvents } = makeSubscriberContext()
     execute.mockRejectedValueOnce(new CrudHttpError(409, {
       error: 'warranty_claims.errors.invalidTransition',
@@ -825,16 +866,7 @@ describe('warranty claim return-awaiting reconciliation subscriber', () => {
     await handleAwaiting(makeStatusChangedPayload(), context)
 
     expect(execute).toHaveBeenCalledTimes(1)
-    expect(persistedEvents).toHaveLength(1)
-    expect(persistedEvents[0]).toMatchObject({
-      kind: 'system',
-      visibility: 'internal',
-      payload: {
-        action: RETURN_DELIVERY_AMBIGUOUS_ACTION,
-        shipmentId: SHIPMENT_ID,
-        trackingNumber: TRACKING_NUMBER,
-      },
-    })
+    expect(persistedEvents).toHaveLength(0)
   })
 
   test('sets matchLimitReached accurately only when rows exceed MAX_RETURN_TRACKING_MATCHES', async () => {
@@ -878,7 +910,7 @@ describe('warranty claim return-awaiting reconciliation subscriber', () => {
 })
 
 describe('warranty claim transition system note', () => {
-  test('acquires advisory lock and refuses auto-receive with 409 when a competing claim exists', async () => {
+  test('locks claim row before a single advisory lock and refuses auto-receive with 409 when a competing claim exists', async () => {
     const executedSql: Array<{ sql: string; params: unknown[] }> = []
     mockTransitionClaim = {
       id: CLAIM_ID,
@@ -899,6 +931,7 @@ describe('warranty claim transition system note', () => {
     const db = createCapturingKysely(() => ({ rows: [{ id: CLAIM_TWO_ID }] }))
     const fork = {
       execute: async (sqlText: string, params: unknown[]) => {
+        mockLockEvents.push('advisory_lock')
         executedSql.push({ sql: sqlText, params })
         return []
       },
@@ -936,12 +969,85 @@ describe('warranty claim transition system note', () => {
       },
     })
 
+    expect(mockLockEvents).toEqual([`row_lock:${String(LockMode.PESSIMISTIC_WRITE)}`, 'advisory_lock'])
     expect(executedSql).toEqual([
       {
         sql: 'select pg_advisory_xact_lock(hashtextextended(?, 0))',
         params: [buildReturnTrackingLockKey({ tenantId: TENANT_ID, organizationId: ORG_ID }, 'MOCKMV7H')],
       },
     ])
+  })
+
+  test('refuses auto-receive with 400 if status changed, tracking was cleared, or tracking changed under row lock', async () => {
+    const baseClaim = {
+      id: CLAIM_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      claimNumber: 'WTY-000001',
+      claimType: 'return',
+      status: 'awaiting_return',
+      returnTrackingNumber: 'MOCK-1',
+      customerId: null,
+      externalRef: null,
+      awaitingStaffReply: false,
+      slaPausedAt: null,
+      updatedAt: new Date(),
+      deletedAt: null,
+    } as WarrantyClaim
+    const executedSql: string[] = []
+    const fork = {
+      execute: async (sqlText: string) => {
+        executedSql.push(sqlText)
+        return []
+      },
+      create: (_entity: unknown, data: Record<string, unknown>) => data,
+      persist: jest.fn(),
+      getKysely: () => createCapturingKysely(() => ({ rows: [] })),
+    }
+    const em = { fork: () => fork } as unknown as EntityManager
+    const ctx: CommandRuntimeContext = {
+      container: {
+        resolve: <T = unknown>(name: string): T => {
+          if (name === 'em') return em as T
+          if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() } as T
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      } as CommandRuntimeContext['container'],
+      auth: null,
+      organizationScope: { selectedId: ORG_ID, filterIds: null, allowedIds: null, tenantId: TENANT_ID },
+      selectedOrganizationId: ORG_ID,
+      organizationIds: [ORG_ID],
+      systemActor: true,
+    }
+
+    // 1. status changed under lock
+    mockTransitionClaimQueue = [
+      { ...baseClaim },
+      { ...baseClaim, status: 'cancelled' },
+    ]
+    await expect(
+      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'received', systemNote: SYSTEM_NOTE }, ctx),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
+
+    // 2. tracking cleared under lock
+    mockTransitionClaimQueue = [
+      { ...baseClaim },
+      { ...baseClaim, returnTrackingNumber: null },
+    ]
+    await expect(
+      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'received', systemNote: SYSTEM_NOTE }, ctx),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
+
+    // 3. tracking changed under lock
+    mockTransitionClaimQueue = [
+      { ...baseClaim },
+      { ...baseClaim, returnTrackingNumber: 'OTHER-2' },
+    ]
+    await expect(
+      transitionClaimCommand.execute({ id: CLAIM_ID, toStatus: 'received', systemNote: SYSTEM_NOTE }, ctx),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.invalidTransition' } })
+
+    expect(executedSql).toHaveLength(0)
   })
   test('accepts only warranty-claim translation keys', () => {
     expect(transitionClaimInputSchema.parse({
@@ -964,6 +1070,7 @@ describe('warranty claim transition system note', () => {
       claimNumber: 'WTY-000001',
       claimType: 'warranty',
       status: 'awaiting_return',
+      returnTrackingNumber: TRACKING_NUMBER,
       customerId: null,
       externalRef: null,
       awaitingStaffReply: false,
@@ -998,6 +1105,7 @@ describe('warranty claim transition system note', () => {
       claimNumber: 'WTY-000001',
       claimType: 'warranty',
       status: 'awaiting_return',
+      returnTrackingNumber: TRACKING_NUMBER,
       customerId: null,
       externalRef: null,
       awaitingStaffReply: false,

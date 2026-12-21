@@ -2061,15 +2061,10 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
       : []
     if (input.toStatus === 'resolved') assertCanResolve(lines)
     let activeClaim = claim
+    const initialNormalizedTracking = normalizeReturnTrackingNumber(claim.returnTrackingNumber)
     await withAtomicFlush(em, [
       async () => {
         if (input.toStatus === 'received' && input.systemNote === AUTO_RECEIVED_SYSTEM_NOTE) {
-          let lockedTracking = normalizeReturnTrackingNumber(activeClaim.returnTrackingNumber)
-          if (lockedTracking) {
-            await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
-              buildReturnTrackingLockKey(scope, lockedTracking),
-            ])
-          }
           activeClaim = await requireScopedClaim(em, input.id, scope, {
             lockMode: LockMode.PESSIMISTIC_WRITE,
             refresh: true,
@@ -2077,35 +2072,31 @@ const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: st
           if (activeClaim.status !== 'awaiting_return') {
             throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
           }
-          const refreshedTracking = normalizeReturnTrackingNumber(activeClaim.returnTrackingNumber)
-          if (refreshedTracking && refreshedTracking !== lockedTracking) {
-            await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
-              buildReturnTrackingLockKey(scope, refreshedTracking),
-            ])
-            lockedTracking = refreshedTracking
-          } else {
-            lockedTracking = refreshedTracking
+          const lockedTracking = normalizeReturnTrackingNumber(activeClaim.returnTrackingNumber)
+          if (!lockedTracking || (initialNormalizedTracking && lockedTracking !== initialNormalizedTracking)) {
+            throw new CrudHttpError(400, { error: 'warranty_claims.errors.invalidTransition' })
           }
-          if (lockedTracking) {
-            const competing = await em
-              .getKysely<ReturnTrackingDb>()
-              .selectFrom('warranty_claims')
-              .select('id')
-              .where('tenant_id', '=', scope.tenantId)
-              .where('organization_id', '=', scope.organizationId)
-              .where('deleted_at', 'is', null)
-              .where('id', '!=', activeClaim.id)
-              .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
-              .where('return_tracking_number', 'is not', null)
-              .where(buildNormalizedTrackingMatchSql('return_tracking_number', lockedTracking))
-              .limit(1)
-              .executeTakeFirst()
-            if (competing) {
-              throw new CrudHttpError(409, {
-                error: 'warranty_claims.errors.invalidTransition',
-                code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
-              })
-            }
+          await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+            buildReturnTrackingLockKey(scope, lockedTracking),
+          ])
+          const competing = await em
+            .getKysely<ReturnTrackingDb>()
+            .selectFrom('warranty_claims')
+            .select('id')
+            .where('tenant_id', '=', scope.tenantId)
+            .where('organization_id', '=', scope.organizationId)
+            .where('deleted_at', 'is', null)
+            .where('id', '!=', activeClaim.id)
+            .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
+            .where('return_tracking_number', 'is not', null)
+            .where(buildNormalizedTrackingMatchSql('return_tracking_number', lockedTracking))
+            .limit(1)
+            .executeTakeFirst()
+          if (competing) {
+            throw new CrudHttpError(409, {
+              error: 'warranty_claims.errors.invalidTransition',
+              code: RETURN_TRACKING_AMBIGUOUS_ERROR_CODE,
+            })
           }
         }
         const effectiveSettings = await resolveEffectiveWarrantyClaimSettings(em, scope)

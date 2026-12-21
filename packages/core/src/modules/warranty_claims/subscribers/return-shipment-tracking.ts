@@ -2,7 +2,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { Kysely } from 'kysely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
-  COMPETING_RETURN_CLAIM_STATUSES,
   MAX_RETURN_TRACKING_MATCHES,
   PRE_AWAITING_RETURN_STATUSES,
   RETURN_DELIVERY_AMBIGUOUS_ACTION,
@@ -11,10 +10,12 @@ import {
   executeAutoReceiveTransition,
   isMissingReferenceTableError,
   normalizeReturnTrackingNumber,
+  queryCompetingClaims,
   readString,
   recordReturnDeliveryEvent,
   resolveContainer,
   toRecord,
+  type CompetingClaimRow,
   type ReturnTrackingDb,
   type SubscriberContext,
 } from '../lib/returnTracking'
@@ -28,44 +29,12 @@ export const metadata = {
   id: 'warranty_claims:return-shipment-tracking',
 }
 
-type MatchedClaimRow = {
-  id: string
-  claim_number: string
-  status: string
-  updated_at: Date | null
-}
-
-async function queryCompetingClaims(
-  db: Kysely<ReturnTrackingDb>,
-  tenantId: string,
-  organizationId: string,
-  normalizedTracking: string,
-): Promise<{ rows: MatchedClaimRow[]; matchLimitReached: boolean }> {
-  const raw = await db
-    .selectFrom('warranty_claims')
-    .select(['id', 'claim_number', 'status', 'updated_at'])
-    .where('tenant_id', '=', tenantId)
-    .where('organization_id', '=', organizationId)
-    .where('deleted_at', 'is', null)
-    .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
-    .where('return_tracking_number', 'is not', null)
-    .where(buildNormalizedTrackingMatchSql('return_tracking_number', normalizedTracking))
-    .orderBy('created_at', 'asc')
-    .orderBy('id', 'asc')
-    .limit(MAX_RETURN_TRACKING_MATCHES + 1)
-    .execute()
-  return {
-    rows: raw.slice(0, MAX_RETURN_TRACKING_MATCHES),
-    matchLimitReached: raw.length > MAX_RETURN_TRACKING_MATCHES,
-  }
-}
-
 async function recordAmbiguousForAwaiting(
   container: ReturnType<typeof resolveContainer>,
   scope: { tenantId: string; organizationId: string },
   shipmentId: string,
   trackingNumber: string,
-  competingClaims: MatchedClaimRow[],
+  competingClaims: CompetingClaimRow[],
   matchLimitReached: boolean,
 ): Promise<void> {
   const awaitingClaims = competingClaims.filter((claim) => claim.status === 'awaiting_return')
@@ -164,10 +133,10 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
     return
   }
 
-  let competingClaims: MatchedClaimRow[]
+  let competingClaims: CompetingClaimRow[]
   let matchLimitReached: boolean
   try {
-    const result = await queryCompetingClaims(db, tenantId, organizationId, normalizedTracking)
+    const result = await queryCompetingClaims(db, scope, normalizedTracking)
     competingClaims = result.rows
     matchLimitReached = result.matchLimitReached
   } catch (error) {
@@ -191,15 +160,17 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
       logPrefix: LOG_PREFIX,
     })
     if (transition.ambiguous) {
-      const refreshed = await queryCompetingClaims(db, tenantId, organizationId, normalizedTracking)
-      await recordAmbiguousForAwaiting(
-        container,
-        scope,
-        shipmentId,
-        trackingNumber,
-        refreshed.rows.length > 0 ? refreshed.rows : awaitingClaims,
-        refreshed.matchLimitReached,
-      )
+      const refreshed = await queryCompetingClaims(db, scope, normalizedTracking)
+      if (refreshed.rows.some((row) => row.id !== awaitingClaims[0].id)) {
+        await recordAmbiguousForAwaiting(
+          container,
+          scope,
+          shipmentId,
+          trackingNumber,
+          refreshed.rows,
+          refreshed.matchLimitReached,
+        )
+      }
     }
     return
   }
@@ -216,7 +187,7 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
     return
   }
 
-  let preAwaitingClaims: MatchedClaimRow[]
+  let preAwaitingClaims: CompetingClaimRow[]
   let preAwaitingLimitReached: boolean
   try {
     const raw = await db

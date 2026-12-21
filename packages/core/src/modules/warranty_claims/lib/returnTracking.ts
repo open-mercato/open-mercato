@@ -1,7 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { sql, type RawBuilder } from 'kysely'
+import { sql, type Kysely, type RawBuilder } from 'kysely'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -117,8 +117,8 @@ export function buildReturnTrackingLockKey(scope: WarrantyClaimScope, normalized
  * Note: wrapping the column in `upper(regexp_replace(...))` cannot use the raw
  * B-tree index on `warranty_claims.return_tracking_number` (and
  * `carrier_shipments.tracking_number` is currently unindexed). Callers should
- * keep an `IS NOT NULL` predicate for partial-index compatibility if functional
- * expression indexes are added in a future migration.
+ * keep `IS NOT NULL` and `deleted_at IS NULL` predicates to stay compatible
+ * with partial expression indexes if added in a future migration.
  */
 export function buildNormalizedTrackingMatchSql(
   columnName: 'return_tracking_number' | 'tracking_number',
@@ -149,6 +149,37 @@ export function isAmbiguousReturnTrackingError(error: unknown): boolean {
   const candidate = toRecord(error)
   const body = toRecord(candidate.body)
   return candidate.status === 409 && body.code === RETURN_TRACKING_AMBIGUOUS_ERROR_CODE
+}
+
+export type CompetingClaimRow = {
+  id: string
+  claim_number: string
+  status: string
+  updated_at: Date | null
+}
+
+export async function queryCompetingClaims(
+  db: Kysely<ReturnTrackingDb>,
+  scope: WarrantyClaimScope,
+  normalizedTracking: string,
+): Promise<{ rows: CompetingClaimRow[]; matchLimitReached: boolean }> {
+  const raw = await db
+    .selectFrom('warranty_claims')
+    .select(['id', 'claim_number', 'status', 'updated_at'])
+    .where('tenant_id', '=', scope.tenantId)
+    .where('organization_id', '=', scope.organizationId)
+    .where('deleted_at', 'is', null)
+    .where('status', 'in', [...COMPETING_RETURN_CLAIM_STATUSES])
+    .where('return_tracking_number', 'is not', null)
+    .where(buildNormalizedTrackingMatchSql('return_tracking_number', normalizedTracking))
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .limit(MAX_RETURN_TRACKING_MATCHES + 1)
+    .execute()
+  return {
+    rows: raw.slice(0, MAX_RETURN_TRACKING_MATCHES),
+    matchLimitReached: raw.length > MAX_RETURN_TRACKING_MATCHES,
+  }
 }
 
 export type ReturnDeliveryEventAction =
