@@ -342,3 +342,43 @@ describe('GET /api/customers/deals/aggregate caching', () => {
     expect(variantKeys).not.toContain(baselineKey)
   })
 })
+
+const mockListDeals = jest.fn()
+const mockListRegistry = jest.fn((): Array<{ interceptor: { before: () => void } }> => [])
+jest.mock('../../route', () => ({ GET: (request: Request) => mockListDeals(request) }))
+jest.mock('@open-mercato/shared/lib/crud/interceptor-registry', () => ({
+  getApiInterceptorsForRoute: () => mockListRegistry(),
+}))
+
+describe('intercepted board totals (#10531)', () => {
+  beforeEach(() => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    mockListRegistry.mockReturnValue([{ interceptor: { before: () => {} } }])
+  })
+  afterEach(() => { mockListRegistry.mockReturnValue([]) })
+
+  it('uses every scoped list page, including unassigned deals, and bypasses aggregate cache', async () => {
+    executeMock.mockResolvedValueOnce([{ pipeline_stage_id: ownerUserId }, { pipeline_stage_id: null }])
+    mockListDeals
+      .mockResolvedValueOnce(Response.json({ items: [{ id: personId }], page: 1, totalPages: 2 }))
+      .mockResolvedValueOnce(Response.json({ items: [{ id: companyId }], page: 2, totalPages: 2 }))
+      .mockResolvedValueOnce(Response.json({ items: [], page: 1, totalPages: 0 }))
+    const { GET } = await loadRoute()
+    const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}&status=open`))
+    expect(response.status).toBe(200)
+    expect(cache.get).not.toHaveBeenCalled()
+    expect(cache.set).not.toHaveBeenCalled()
+    expect(mockListDeals.mock.calls.map(([request]) => new URL(request.url).searchParams.get('pipelineStageId')))
+      .toEqual([ownerUserId, ownerUserId, '__unassigned'])
+    expect(executeMock.mock.calls[1][1]).toEqual([tenantId, organizationId, pipelineId, `{${personId},${companyId}}`])
+  })
+
+  it('propagates a list refusal even on an empty pipeline', async () => {
+    executeMock.mockResolvedValueOnce([])
+    mockListDeals.mockResolvedValueOnce(new Response(null, { status: 403 }))
+    const { GET } = await loadRoute()
+    const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?pipelineId=${pipelineId}`))
+    expect(response.status).toBe(403)
+    expect(executeMock).toHaveBeenCalledTimes(1)
+  })
+})
