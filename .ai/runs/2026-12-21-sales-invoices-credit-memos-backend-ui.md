@@ -58,5 +58,5 @@ Let staff find and open invoices and credit memos in the backend, with a read-on
 
 ### Phase 2: Order tab
 
-- [ ] 2.1 Order billing documents section and Invoices tab
-- [ ] 2.2 Integration test TC-SALES-066
+- [x] 2.1 Order billing documents section and Invoices tab — d2ff581b18
+- [x] 2.2 Integration test TC-SALES-066 — c498193c08
