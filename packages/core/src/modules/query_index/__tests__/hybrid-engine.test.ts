@@ -4073,8 +4073,8 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
   test('shares a scan-local DEK cache and field descriptors across rows in a scanPlaintext query (#13739)', async () => {
     const rows: Array<Record<string, unknown>> = []
     const { engine, seal, getDek } = fixture(rows, [definition('code')])
-    for (let i = 12; i >= 1; i -= 1) {
-      rows.push(row(`doc-${String(i).padStart(2, '0')}`, { code: await seal(`val-${String(i).padStart(2, '0')}`) }))
+    for (let index = 12; index >= 1; index -= 1) {
+      rows.push(row(`doc-${String(index).padStart(2, '0')}`, { code: await seal(`val-${String(index).padStart(2, '0')}`) }))
     }
     getDek.mockClear()
 
@@ -4175,8 +4175,8 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
     const sealNew = sealWith(newDek)
 
     const rows: Array<Record<string, unknown>> = []
-    for (let i = 1; i <= 8; i += 1) {
-      rows.push(row(`old-${i}`, { code: await sealOld(`code-${String(i).padStart(2, '0')}`) }))
+    for (let index = 1; index <= 8; index += 1) {
+      rows.push(row(`old-${index}`, { code: await sealOld(`code-${String(index).padStart(2, '0')}`) }))
     }
     rows.push(
       row('new-9', { code: await sealNew('code-09') }),
@@ -4436,8 +4436,8 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
 
     const rows: Array<Record<string, unknown>> = []
     const { engine, seal } = fixture(rows, [definition('rank', 'integer')])
-    for (let i = 1; i <= 19; i += 1) {
-      rows.push(row(`ok-${i}`, { rank: await seal(i) }))
+    for (let index = 1; index <= 19; index += 1) {
+      rows.push(row(`ok-${index}`, { rank: await seal(index) }))
     }
     rows.push(row('sealed-20', { rank: await sealWrong(999) }))
 
