@@ -51,7 +51,7 @@ import {
   defaultOkResponseSchema,
 } from "../openapi";
 import { findWithDecryption } from "@open-mercato/shared/lib/encryption/find";
-import { canonicalizeUnitCode, toUnitLookupKey } from "../../lib/unitCodes";
+import { canonicalizeUnitCode, toUnitLookupKey, type ReferenceUnitCode } from "../../lib/unitCodes";
 import {
   attachProductListOmnibusBlocks,
   type OmnibusProductListEntry,
@@ -132,7 +132,7 @@ type ProductListItem = Record<string, unknown> & {
   uom_rounding_scale?: number | null;
   uom_rounding_mode?: "half_up" | "down" | "up" | null;
   unit_price_enabled?: boolean | null;
-  unit_price_reference_unit?: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  unit_price_reference_unit?: ReferenceUnitCode | null;
   unit_price_base_quantity?: number | null;
   default_media_id?: string | null;
   default_media_url?: string | null;
@@ -878,14 +878,14 @@ const productListItemSchema = z.object({
   uom_rounding_mode: z.enum(["half_up", "down", "up"]).nullable().optional(),
   unit_price_enabled: z.boolean().nullable().optional(),
   unit_price_reference_unit: z
-    .enum(["kg", "l", "m2", "m3", "pc"])
+    .string()
     .nullable()
     .optional(),
   unit_price_base_quantity: z.number().nullable().optional(),
   unit_price: z
     .object({
       enabled: z.boolean(),
-      reference_unit: z.enum(["kg", "l", "m2", "m3", "pc"]).nullable(),
+      reference_unit: z.string().nullable(),
       base_quantity: z.number().nullable(),
     })
     .optional(),

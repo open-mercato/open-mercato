@@ -7,6 +7,7 @@ import { RuleExecutionLog } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../../data/validators'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { extractLogEventType } from '../../../lib/execution-log'
 
 const paramsSchema = z.object({
   id: z.string().regex(/^\d+$/, 'Invalid log id'),
@@ -23,6 +24,7 @@ const logDetailSchema = z.object({
   }),
   entityId: z.string().uuid(),
   entityType: z.string(),
+  eventType: z.string().nullable().optional(),
   executionResult: executionResultSchema,
   inputContext: z.any().nullable(),
   outputContext: z.any().nullable(),
@@ -93,6 +95,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     },
     entityId: log.entityId,
     entityType: log.entityType,
+    eventType: extractLogEventType(log.inputContext),
     executionResult: log.executionResult,
     inputContext: log.inputContext ?? null,
     outputContext: log.outputContext ?? null,

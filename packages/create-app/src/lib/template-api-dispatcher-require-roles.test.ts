@@ -10,13 +10,22 @@ const monorepoDispatcherUrl = new URL(
   '../../../../apps/mercato/src/app/api/[...slug]/route.ts',
   import.meta.url,
 )
+const coreDispatcherUrl = new URL('../../../core/src/api/dispatcher.ts', import.meta.url)
 
 function readSource(url: URL): string {
   return fs.readFileSync(url, 'utf8')
 }
 
-test('template API dispatcher no longer enforces the deprecated requireRoles guard', () => {
+test('template binds only app bootstrap and generated route facades to the core dispatcher', () => {
   const source = readSource(templateDispatcherUrl)
+  assert.ok(source.trim().split('\n').length < 30)
+  assert.doesNotMatch(source, /@open-mercato\/core\/modules\//)
+  assert.match(source, /import \{ createApiDispatcher \} from '@open-mercato\/core\/api\/dispatcher'/)
+  assert.match(source, /createApiDispatcher\(\{ bootstrap, apiRouteFacades \}\)/)
+})
+
+test('core API dispatcher no longer enforces the deprecated requireRoles guard', () => {
+  const source = readSource(coreDispatcherUrl)
 
   // The old, spoofable role gate compared mutable role names and returned 403.
   // It must be gone — role names must never authorize a request.
