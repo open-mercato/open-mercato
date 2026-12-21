@@ -32,7 +32,7 @@ For the end-user perspective see the [Communication Channels user guide](../../u
 
 - **Hub**: `packages/core/src/modules/communication_channels/`
 - **Providers**: `packages/channel-{imap,gmail,ms365}/` (email), `packages/channel-discord/` (chat) and `packages/channel-{fcm,apns,expo}/` (push)
-- **Module entry**: enable with `{ id: 'communication_channels', from: '@open-mercato/core' }` plus one entry per provider you want active in `apps/mercato/src/modules.ts`. The module declares `requires: ['progress']` — its import-history worker resolves `progressService` from DI — so `{ id: 'progress', from: '@open-mercato/core' }` must be enabled too, or `yarn generate` fails with "Module dependency check failed".
+- **Module entry**: enable with `{ id: 'communication_channels', from: '@open-mercato/core' }` plus one entry per provider you want active in `apps/mercato/src/modules.ts`. Enable `{ id: 'progress', from: '@open-mercato/core' }` to import channel history.
 - **Specs**: [`.ai/specs/implemented/SPEC-045d-communication-notification-hubs.md`](#) (hub contract) and [`.ai/specs/2026-05-21-email-integration-foundation.md`](#) (email providers + per-user surfaces).
 
 ## Architecture
@@ -204,6 +204,8 @@ This eliminates the "we can't scan a new user's 1M-message inbox on connect" fai
 `poll-tick.ts` enumerates two pools: (a) `status='connected'` channels due for normal polling, (b) `status='error'` channels whose `lastFailureAt` is older than `OM_CHANNEL_AUTO_RECOVER_MINUTES`. A successful poll in pool (b) flips `status` back to `connected` automatically — operators no longer have to manually reconnect after a transient outage.
 
 ### Operator-triggered backlog import
+
+For a valid history import request, the route returns HTTP 503 when `progress` is disabled.
 
 The `POST /api/communication_channels/channels/<id>/import-history` route (gated by the `communication_channels.channel.import_history` ACL feature) creates a `ProgressJob` and enqueues a `channel-import-history` worker job (concurrency 1) that calls `adapter.importHistory({ sinceDays, contactEmails?, maxMessages, cursor })` in a pagination loop:
 

@@ -105,6 +105,7 @@ function makeRepoStub(initialRow: AiPendingAction) {
   return {
     setStatus,
     getById: jest.fn(async () => row),
+    getByIdForApprover: jest.fn(async () => row),
     get current() {
       return row
     },
@@ -177,6 +178,30 @@ describe('executePendingActionConfirm', () => {
     } finally {
       requestHeaders.acceptLanguage = ''
     }
+  })
+
+  it('returns the localized lost-claim result when an approver loses a non-agent confirm race', async () => {
+    const repo = makeRepoStub(makeAction({ channel: 'mcp' as never, status: 'expired' }))
+    const handler = jest.fn()
+    const emitEvent = jest.fn()
+    const result = await executePendingActionConfirm({
+      action: makeAction({ channel: 'mcp' as never, status: 'pending' }),
+      agent: null,
+      tool: makeTool({ handler }),
+      ctx: { ...makeCtx(), userId: 'approver-2' },
+      repo: repo as unknown as AiPendingActionRepository,
+      emitEvent,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.action.status).toBe('expired')
+    expect(result.executionResult.error?.code).toBe('invalid_status')
+    expect(repo.getByIdForApprover).toHaveBeenCalledWith(
+      'pa_1',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      { userId: 'approver-2', canApproveAny: true },
+    )
+    expect(handler).not.toHaveBeenCalled()
+    expect(emitEvent).not.toHaveBeenCalled()
   })
 
   it('transitions pending → confirmed → executing → confirmed on handler success and emits typed ai.action.confirmed', async () => {
