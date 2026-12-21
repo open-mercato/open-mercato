@@ -1,4 +1,5 @@
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { secretEqual } from '@open-mercato/shared/lib/auth/secretCompare'
 import { z } from 'zod'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -79,12 +80,6 @@ export function isResendStubEnabled(env: NodeJS.ProcessEnv = process.env): boole
   return parseBooleanToken(env[RESEND_STUB_FLAG_ENV]) === true && configuredStubApiKey(env) !== null
 }
 
-function safeEqual(left: string, right: string): boolean {
-  const leftDigest = createHash('sha256').update(left).digest()
-  const rightDigest = createHash('sha256').update(right).digest()
-  return timingSafeEqual(leftDigest, rightDigest)
-}
-
 /** The body shape Resend answers errors with; the SDK passes it through as `{ error }`. */
 export function resendStubError(statusCode: number, name: string, message: string): Response {
   return Response.json({ statusCode, name, message }, { status: statusCode })
@@ -115,7 +110,7 @@ export async function guardResendStubRequest(
   const header = request.headers.get('authorization') ?? ''
   const match = /^Bearer\s+(.+)$/i.exec(header.trim())
   if (!match) return resendStubError(401, 'missing_api_key', 'Missing API key in the authorization header.')
-  if (!expected || !safeEqual(match[1].trim(), expected)) {
+  if (!expected || !secretEqual(match[1].trim(), expected)) {
     return resendStubError(403, 'invalid_api_key', 'API key is invalid.')
   }
   return null
@@ -198,7 +193,7 @@ export function verifyResendStubDownloadToken(
   if (!expiresRaw || !token || !/^\d+$/.test(expiresRaw)) return false
   const expiresAtMs = Number(expiresRaw)
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= now) return false
-  return safeEqual(token, downloadSignature(fixture, attachmentId, expiresAtMs))
+  return secretEqual(token, downloadSignature(fixture, attachmentId, expiresAtMs))
 }
 
 function stubBaseUrl(request: Request): string {

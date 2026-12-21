@@ -8,7 +8,7 @@ import { Resend } from 'resend'
 import {
   acquireInboundPartBytes,
   listInboundAttachmentDescriptors,
-} from '@open-mercato/core/modules/inbox_ops/lib/resendInboundAttachments'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/lib/resendInboundAttachments'
 import { POST as registerFixture } from '../../api/resend-stub/fixtures/route'
 import { DELETE as deleteFixture, PATCH as updateFixture } from '../../api/resend-stub/fixtures/[fixtureId]/route'
 import { POST as sendEmail } from '../../api/resend-stub/emails/route'
