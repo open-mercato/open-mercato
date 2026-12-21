@@ -6,6 +6,14 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { Button } from '@open-mercato/ui/primitives/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@open-mercato/ui/primitives/dialog'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primitives/tabs'
 
@@ -66,9 +74,11 @@ type ReindexResponse = {
   ok: boolean
   action: string
   entityId?: string | null
+  useQueue?: boolean
   result?: {
     entitiesProcessed: number
     recordsIndexed: number
+    jobsEnqueued?: number
     errors?: Array<{ entityId: string; error: string }>
   }
   stats?: FulltextStats | null
@@ -218,9 +228,17 @@ export function FulltextSearchSection({
       }
 
       const successLabel = t('search.settings.reindexSuccessLabel', 'Operation completed successfully')
-      const successMessage = action === 'reindex' && body.result
-        ? `${successLabel}: ${body.result.recordsIndexed} documents indexed`
-        : successLabel
+      const queued = action === 'reindex' && body.useQueue === true && (body.result?.jobsEnqueued ?? 0) > 0
+      const successMessage = queued
+        ? t('search.settings.reindexQueuedLabel', 'Reindex started ({{count}} jobs queued)', {
+            count: String(body.result?.jobsEnqueued ?? 0),
+          })
+        : action === 'reindex' && body.result
+          ? t('search.settings.reindexSuccessCountLabel', '{{label}}: {{count}} documents indexed', {
+              label: successLabel,
+              count: String(body.result.recordsIndexed),
+            })
+          : successLabel
 
       flash(successMessage, 'success')
       await onRefresh()
@@ -649,31 +667,48 @@ export function FulltextSearchSection({
       </Tabs>
 
       {/* Reindex Confirmation Dialog */}
-      {showReindexDialog && (
-        <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50">
-          <div className="mx-4 max-w-md rounded-lg border border-border bg-card p-6 shadow-lg">
-            <div className="flex items-start gap-3 mb-4">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-status-warning-bg">
-                <svg className="h-5 w-5 text-status-warning-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
+      <Dialog
+        open={showReindexDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) handleReindexCancel()
+        }}
+      >
+        {showReindexDialog && (
+          <DialogContent
+            className="sm:max-w-md"
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !reindexing) {
+                event.preventDefault()
+                void handleReindexConfirm()
+              }
+            }}
+          >
+            <DialogHeader>
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-status-warning-bg">
+                  <svg className="h-5 w-5 text-status-warning-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                </div>
+                <div>
+                  <DialogTitle>{getDialogContent(showReindexDialog).title}</DialogTitle>
+                  <DialogDescription className="mt-1">
+                    {getDialogContent(showReindexDialog).description}
+                  </DialogDescription>
+                </div>
               </div>
-              <div>
-                <h3 className="text-lg font-semibold">{getDialogContent(showReindexDialog).title}</h3>
-                <p className="text-sm text-muted-foreground mt-1">{getDialogContent(showReindexDialog).description}</p>
-              </div>
-            </div>
+            </DialogHeader>
 
-            <div className="mb-4 p-3 rounded-md bg-status-warning-bg">
+            <div className="p-3 rounded-md bg-status-warning-bg">
               <div className="flex items-start gap-2">
-                <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
                 <p className="text-sm text-status-warning-text">{getDialogContent(showReindexDialog).warning}</p>
               </div>
             </div>
 
-            <div className="flex justify-end gap-3">
+            <DialogFooter>
               <Button type="button" variant="outline" onClick={handleReindexCancel}>
                 {t('search.settings.cancelLabel', 'Cancel')}
               </Button>
@@ -684,10 +719,10 @@ export function FulltextSearchSection({
               >
                 {getDialogContent(showReindexDialog).confirmLabel}
               </Button>
-            </div>
-          </div>
-        </div>
-      )}
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   )
 }

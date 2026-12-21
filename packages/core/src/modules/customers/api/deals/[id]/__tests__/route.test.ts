@@ -86,7 +86,7 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
       selectedId: 'org-1',
       tenantId: 'tenant-1',
     })
-    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockUserHasAllFeatures.mockImplementation(async (_userId: string, [feature]: string[]) => feature !== 'customers.interactions.view')
     mockLoadCustomFieldValues.mockResolvedValue({
       '550e8400-e29b-41d4-a716-446655440000': {
         priority: 'high',
@@ -716,7 +716,7 @@ describe('GET /api/customers/deals/[id]?include=stages action-log fallback read 
     mockActionLogService = null
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', isApiKey: false })
     mockResolveOrganizationScopeForRequest.mockResolvedValue({ filterIds: ['org-1'], selectedId: 'org-1', tenantId: 'tenant-1' })
-    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockUserHasAllFeatures.mockImplementation(async (_userId: string, [feature]: string[]) => feature !== 'customers.interactions.view')
     mockLoadCustomFieldValues.mockResolvedValue({})
     mockDecryptEntitiesWithFallbackScope.mockResolvedValue(undefined)
     mockEm.find.mockResolvedValue([])

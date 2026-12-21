@@ -1,7 +1,4 @@
 {
-  "apps/mercato/src/app/api/[...slug]/route.ts": [
-    "@deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead."
-  ],
   "packages/ai-assistant/src/frontend/constants.ts": [
     "@deprecated Cmd+K is now reserved for Global Search. Use AI_CHAT_SHORTCUT (Cmd+J) to open the AI Assistant. Kept for backwards compatibility with external consumers."
   ],
@@ -36,6 +33,9 @@
     "@deprecated Flat rendering; read `directory` for the shipped layout.",
     "@deprecated Legacy explicit module-id list; only consulted when `sources` is absent.",
     "@deprecated Flat rendering; read `directoryByModule` for the shipped layout."
+  ],
+  "packages/core/src/api/dispatcher.ts": [
+    "@deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead."
   ],
   "packages/core/src/modules/api_keys/data/entities.ts": [
     "@deprecated Superseded by `sessionTokenHash` (#2254) — nothing reads or writes this anymore and `Migration20261012202110_api_keys` nulls out every existing value as part of scrubbing the plaintext token. Kept, not dropped, per the \"renamed/removed DB column\" rule in `.ai/review-checklist.md` (keep old column, add new one, backfill, deprecate old) — chat sessions in flight across the deploy carry a 2-hour TTL and only mint once per conversation (`ai_assistant`'s chat route, `!sessionId` branch), so the column must survive long enough for every session minted before this ships to expire naturally. Safe to drop in a later migration once that window has passed."

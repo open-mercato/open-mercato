@@ -63,6 +63,7 @@ yarn workspace @open-mercato/shared build
 | `search/` | Compact keyed `search_tokens` lookups/HKDF/dicts/policy (MUST use instead of raw Kysely; QueryEngine rewrites automatically) | `@open-mercato/shared/lib/search/{tokenLookup,tokenKey,dictionary,storageMode,fieldPolicy}` |
 | `scope/` | Selection cookies (`om_selected_org`, `om_selected_tenant`, `__all__`) & parsers (blank = no selection; `readScopeCookieRaw` when blank/absent differ) | `@open-mercato/shared/lib/scope/cookies` |
 | `string.ts` | When parsing comma-separated lists from CLI args/query params, or coercing a string to `undefined` when blank | `@open-mercato/shared/lib/string` |
+| `telemetry/` | Browser-safe runtime bridge (`withTelemetrySpan`, `recordTelemetryMetric`, `hasTelemetryMetricConsumer`, `withTelemetryTracingSuppressed`), single-slot observers (`registerTelemetry{Metric,Http,Job}Observer`), and worker starters (`registerWorkerTelemetryStarter` / `startWorkerTelemetryObservers`). No `node:*` imports. In APM-only mode (`getTelemetryRuntime()` unset), the metric-observer owner MUST drive `collectTelemetryMetrics()` on its own timer and skip ticks when an OTel runtime is active. `tenantId` on HTTP/job events is observability-only and MUST NEVER reach OTel metric labels | `@open-mercato/shared/lib/telemetry/runtime` |
 | `testing/` | When bootstrapping tests — register only what the test needs | `@open-mercato/shared/lib/testing/bootstrap` |
 
 ## Module Types (`src/modules/`)
@@ -202,33 +203,7 @@ The detection scripts (`yarn i18n:check-hardcoded`, `yarn i18n:check-values`) li
 
 ### Zod `.refine()`/`superRefine` messages — opt in to translation via `params.i18nKey`
 
-A zod schema's built-in messages (`z.uuid()`'s "Invalid UUID", `min`/`max`, etc.) are not
-translated — that is a separate, larger effort and out of scope here. A `.refine()` or
-`superRefine` call's own `message`, however, is business-rule text this codebase writes, and
-it CAN opt in to translation: attach `params: { i18nKey, i18nFallback }` alongside `message`,
-and `makeCrudRoute`'s `handleError` (via `translateZodIssues` in
-`packages/shared/src/lib/crud/factory.ts`) translates that issue's `message` through
-`translate(i18nKey, i18nFallback)` before it reaches the client.
-
-```typescript
-const schema = z.object({ /* ... */ }).refine(
-  (value) => /* business rule */,
-  {
-    message: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
-    params: {
-      i18nKey: 'ledger.errors.journalEntryLineNotOneSided',
-      i18nFallback: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
-    },
-  },
-)
-```
-
-This is per-schema, per-message and additive: an issue whose `params` has no `i18nKey` string
-is left exactly as `.refine()` produced it — zero behavior change for every schema that hasn't
-opted in. See `packages/ledger/src/modules/ledger/data/validators.ts` for the first real usage.
-
-MUST NOT rely on this for a schema's own built-in type/format messages — only a `.refine()`/
-`superRefine` custom `message` carries a `params` bag zod will pass through onto the issue.
+Built-in zod messages (`z.uuid()`, `min`/`max`, etc.) are not translated. A custom `.refine()`/`superRefine` `message` CAN opt in via `params: { i18nKey, i18nFallback }` — `makeCrudRoute`'s `handleError` (`translateZodIssues` in `lib/crud/factory.ts`) translates it before returning to the client (additive, per-message; no-op when `i18nKey` is absent; example: `packages/ledger/src/modules/ledger/data/validators.ts`). MUST NOT rely on this for built-in schema messages.
 
 ### Request Scoping — use for scoped API payloads
 
