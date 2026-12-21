@@ -243,6 +243,24 @@ describe('entities decrypt-database CLI', () => {
     consoleSpy.mockRestore()
   })
 
+  it('--check mode honors the legacy tenant and organization option aliases without writes', async () => {
+    setupDefaultMapFind([makeMap({ organizationId: 'org-1' })])
+    execute.mockResolvedValue([])
+
+    const logSpy = jest.spyOn(console, 'log').mockImplementation()
+    try {
+      await getCmd().run(['--tenantId', 'tenant-1', '--organizationId', 'org-1', '--check'])
+
+      const sampleQueries = execute.mock.calls.filter(([query]) => String(query).includes('LIMIT 100'))
+      expect(sampleQueries).toHaveLength(1)
+      expect(sampleQueries[0][1]).toEqual(['tenant-1', 'org-1'])
+      const writes = execute.mock.calls.filter(([query]) => /^(?:UPDATE|DELETE|INSERT|BEGIN|COMMIT)\b/i.test(String(query)))
+      expect(writes).toHaveLength(0)
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
   it('--check mode: reports malformed payloads with warning when count > 0', async () => {
     setupDefaultMapFind()
     execute.mockImplementation(async (sql: string) => {

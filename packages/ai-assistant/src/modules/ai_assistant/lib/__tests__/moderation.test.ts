@@ -12,7 +12,7 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response
 }
 
-function moderationBody(flagged: boolean): unknown {
+function moderationBody(flagged: boolean) {
   return {
     results: [
       {
@@ -49,6 +49,40 @@ describe('createModerationService.checkInput', () => {
     const result = await service.checkInput({ text: 'bad', apiKey: 'sk-test' })
     expect(result.flagged).toBe(true)
     expect(result.categories.hate).toEqual({ flagged: true, score: 0.97 })
+  })
+
+  it('batches long text in one request and rejects a flag after the first chunk', async () => {
+    const text = 'a'.repeat(8191) + '🍀 across the boundary'
+    fetchSpy.mockResolvedValue(jsonResponse({
+      results: [...moderationBody(false).results, ...moderationBody(true).results],
+    }))
+    const result = await service.checkInput({ text, apiKey: 'sk-test' })
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    const init = fetchSpy.mock.calls[0][1] as RequestInit
+    const { input } = JSON.parse(init.body as string)
+    expect(input).toEqual(['a'.repeat(8191) + '🍀', expect.stringContaining('🍀 across the boundary')])
+    expect(result.flagged).toBe(true)
+    expect(result.categories.hate.flagged).toBe(true)
+  })
+
+  it('does not accept an incomplete batch as clean', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(moderationBody(false)))
+    await expect(service.checkInput({ text: 'a'.repeat(9000), apiKey: 'sk-test' }))
+      .rejects.toBeInstanceOf(AiModerationUnavailableError)
+  })
+
+  it('retains flagged categories and peak scores from different chunks in one audit result', async () => {
+    fetchSpy.mockResolvedValue(jsonResponse({
+      results: [
+        ...moderationBody(true).results,
+        { flagged: true, categories: { hate: false, violence: true }, category_scores: { hate: 0.1, violence: 0.9 } },
+      ],
+    }))
+    const result = await service.checkInput({ text: 'a'.repeat(9000), apiKey: 'sk-test' })
+    expect(result.categories).toEqual({
+      hate: { flagged: true, score: 0.97 },
+      violence: { flagged: true, score: 0.9 },
+    })
   })
 
   it('sends the configured model + base URL and bearer auth', async () => {

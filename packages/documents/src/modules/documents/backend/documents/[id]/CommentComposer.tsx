@@ -8,7 +8,7 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { MentionPicker } from './MentionPicker'
 import {
-  bodyContainsPendingMention,
+  reconcilePendingMentions,
   removePendingMentionOccurrences,
   type PendingMention,
 } from './commentTypes'
@@ -48,26 +48,24 @@ export const CommentComposer = React.forwardRef<HTMLFormElement, CommentComposer
     window.setTimeout(() => textareaRef.current?.focus(), 0)
   }, [focusSignal])
 
-  const handleMentionPick = React.useCallback((user: { id: string; name: string }) => {
+  const handleMentionPick = React.useCallback((user: { id: string; name: string; secondary?: string }) => {
     const userId = user.id.toLowerCase()
-    onMentionsChange((current) => current.some((mention) => mention.userId === userId)
-      ? current
-      : [...current, { userId, name: user.name }])
-    onBodyChange(`${body}${body.length > 0 && !/\s$/.test(body) ? ' ' : ''}@${user.name} `)
+    const prefix = body.length > 0 && !/\s$/.test(body) ? `${body} ` : body
+    onMentionsChange((current) => [...current, { userId, name: user.name, secondary: user.secondary, start: prefix.length }])
+    onBodyChange(`${prefix}@${user.name} `)
     setMentionPickerOpen(false)
     window.setTimeout(() => textareaRef.current?.focus(), 0)
   }, [body, onBodyChange, onMentionsChange])
 
-  const handleBodyChange = React.useCallback((nextBody: string) => {
+  const handleBodyChange = React.useCallback((nextBody: string, caret: number) => {
     onBodyChange(nextBody)
-    onMentionsChange((current) => current.filter((mention) => bodyContainsPendingMention(nextBody, mention)))
-  }, [onBodyChange, onMentionsChange])
+    onMentionsChange((current) => reconcilePendingMentions(body, nextBody, current, caret))
+  }, [body, onBodyChange, onMentionsChange])
 
   const removeMention = React.useCallback((mention: PendingMention) => {
-    onBodyChange(removePendingMentionOccurrences(body, mention, pendingMentions))
-    onMentionsChange((current) => current.filter((candidate) => candidate.userId !== mention.userId))
+    handleBodyChange(removePendingMentionOccurrences(body, mention, pendingMentions), mention.start ?? 0)
     window.setTimeout(() => textareaRef.current?.focus(), 0)
-  }, [body, onBodyChange, onMentionsChange, pendingMentions])
+  }, [body, handleBodyChange, pendingMentions])
 
   return (
     <form
@@ -98,7 +96,7 @@ export const CommentComposer = React.forwardRef<HTMLFormElement, CommentComposer
           ref={textareaRef}
           id={composerId}
           value={body}
-          onChange={(event) => handleBodyChange(event.target.value)}
+          onChange={(event) => handleBodyChange(event.target.value, event.target.selectionStart)}
           placeholder={t('documents.comments.composer.placeholder')}
           maxLength={8000}
           showCount
@@ -106,19 +104,23 @@ export const CommentComposer = React.forwardRef<HTMLFormElement, CommentComposer
         />
         {pendingMentions.length > 0 ? (
           <div className="flex flex-wrap gap-2" role="group" aria-label={t('documents.comments.mentions.selected')}>
-            {pendingMentions.map((mention) => (
-              <Button
-                key={mention.userId}
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => removeMention(mention)}
-                disabled={isSubmitting}
-                aria-label={t('documents.comments.mentions.remove', { name: mention.name })}
-              >
-                @{mention.name}<X aria-hidden="true" />
-              </Button>
-            ))}
+            {pendingMentions.map((mention) => {
+              const label = mention.secondary ? `${mention.name} (${mention.secondary})` : mention.name
+              return (
+                <Button
+                  key={`${mention.userId}:${mention.start}`}
+                  className="max-w-full"
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => removeMention(mention)}
+                  disabled={isSubmitting}
+                  aria-label={t('documents.comments.mentions.remove', { name: label })}
+                >
+                  <span className="truncate">@{label}</span><X aria-hidden="true" />
+                </Button>
+              )
+            })}
           </div>
         ) : null}
       </div>

@@ -111,6 +111,7 @@ export async function PATCH(req: Request) {
 
     return NextResponse.json({
       updated: result?.updated ?? [],
+      updatedAtById: result?.updatedAtById ?? {},
       conflicts: result?.conflicts ?? [],
     })
   } catch (err) {
@@ -141,6 +142,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Items that updated vs. items whose updatedAt was stale',
           schema: z.object({
             updated: z.array(z.string().uuid()),
+            updatedAtById: z.record(z.string().uuid(), z.string()).optional(),
             conflicts: z.array(z.object({ id: z.string().uuid(), currentUpdatedAt: z.string() })),
           }),
         },

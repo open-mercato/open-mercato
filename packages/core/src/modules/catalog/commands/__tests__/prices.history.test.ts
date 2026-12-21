@@ -1,6 +1,7 @@
 export {}
 
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 
 const registerCommand = jest.fn()
 
@@ -169,6 +170,7 @@ function buildHarness(options: { existingPrice?: Row | null; historyFlushError?:
   }
   const commandEm: Record<string, jest.Mock> = {
     fork: jest.fn(() => historyEm),
+    transactional: jest.fn(async (run: (tx: Record<string, jest.Mock>) => Promise<unknown>) => run(commandEm)),
     findOne: jest.fn(async () => options.existingPrice ?? null),
     create: jest.fn((_entity: unknown, data: Row) => ({ id: PRICE_ID, ...data })),
     persist: jest.fn(),
@@ -323,7 +325,9 @@ describe('catalog price commands record omnibus price history', () => {
   })
 
   it('records an undo entry when a create is undone', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    const existingPrice = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.create').undo({
       logEntry: undoLog({ after: buildSnapshot() }),
       ctx: harness.ctx,
@@ -345,17 +349,44 @@ describe('catalog price commands record omnibus price history', () => {
       .toBeGreaterThan(harness.commandEm.flush.mock.invocationCallOrder[0])
   })
 
-  it('does not queue a price deletion when undo finds no price', async () => {
+  it('refuses create undo with 409 when the price was already removed', async () => {
     const harness = buildHarness()
-    await commandById('catalog.prices.create').undo({
-      logEntry: undoLog({ after: buildSnapshot() }),
-      ctx: harness.ctx,
+    await expect(
+      commandById('catalog.prices.create').undo({
+        logEntry: undoLog({ after: buildSnapshot() }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoRemoved' },
     })
+    expect(harness.commandEm.remove).not.toHaveBeenCalled()
+    expect(harness.commandEm.flush).not.toHaveBeenCalled()
+    expect(emitCrudUndoSideEffects).not.toHaveBeenCalled()
+  })
+
+  it('refuses create undo with 409 when the price changed after creation', async () => {
+    const existingPrice = buildPriceRecord({ unitPriceGross: '150.0000' })
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
+    await expect(
+      commandById('catalog.prices.create').undo({
+        logEntry: undoLog({ after: buildSnapshot({ unitPriceGross: '100.0000' }) }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoStale' },
+    })
+    expect(harness.commandEm.remove).not.toHaveBeenCalled()
+    expect(harness.commandEm.flush).not.toHaveBeenCalled()
     expect(emitCrudUndoSideEffects).not.toHaveBeenCalled()
   })
 
   it('records an undo entry with the restored values when an update is undone', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord({ unitPriceGross: '80.0000' }) })
+    const existingPrice = buildPriceRecord({ unitPriceGross: '80.0000' })
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.update').undo({
       logEntry: undoLog({
         before: buildSnapshot({ unitPriceGross: '100.0000' }),
@@ -370,6 +401,153 @@ describe('catalog price commands record omnibus price history', () => {
       unitPriceGross: '100.0000',
       metadata: { undoneCommand: 'catalog.prices.update' },
     })
+  })
+
+  it('treats equivalent numeric decimal scales as unchanged during update undo', async () => {
+    const existingPrice = buildPriceRecord({ unitPriceNet: '81.3', unitPriceGross: '100' })
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
+    await commandById('catalog.prices.update').undo({
+      logEntry: undoLog({
+        before: buildSnapshot({ unitPriceNet: '90.0000', unitPriceGross: '110.7000' }),
+        after: buildSnapshot({ unitPriceNet: '81.3000', unitPriceGross: '100.0000' }),
+      }),
+      ctx: harness.ctx,
+    })
+    expect(harness.commandEm.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses update undo with 409 instead of recreating a removed price', async () => {
+    const harness = buildHarness({ existingPrice: null })
+    await expect(
+      commandById('catalog.prices.update').undo({
+        logEntry: undoLog({
+          before: buildSnapshot({ unitPriceGross: '100.0000' }),
+          after: buildSnapshot({ unitPriceGross: '80.0000' }),
+        }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoRemoved' },
+    })
+    expect(harness.commandEm.create).not.toHaveBeenCalled()
+    expect(harness.commandEm.persist).not.toHaveBeenCalled()
+    expect(harness.commandEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses update undo with 409 when the price changed after the logged update', async () => {
+    const existingPrice = buildPriceRecord({ unitPriceGross: '60.0000' })
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
+    await expect(
+      commandById('catalog.prices.update').undo({
+        logEntry: undoLog({
+          before: buildSnapshot({ unitPriceGross: '100.0000' }),
+          after: buildSnapshot({ unitPriceGross: '80.0000' }),
+        }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoStale' },
+    })
+    expect(harness.commandEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses update undo with 409 when before and after snapshots do not match the same price', async () => {
+    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    await expect(
+      commandById('catalog.prices.update').undo({
+        logEntry: undoLog({
+          before: buildSnapshot(),
+          after: buildSnapshot({ id: '99999999-9999-4999-8999-999999999999' }),
+        }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoStale' },
+    })
+    expect(harness.commandEm.findOne).not.toHaveBeenCalled()
+  })
+
+  it('refuses create and update undo with 409 when custom fields changed after the logged action', async () => {
+    const existingPrice = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
+    jest.mocked(loadCustomFieldSnapshot).mockResolvedValueOnce({ note: 'Edited' })
+    await expect(
+      commandById('catalog.prices.create').undo({
+        logEntry: undoLog({ after: buildSnapshot({ custom: { note: 'Original' } }) }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoStale' },
+    })
+    expect(harness.commandEm.remove).not.toHaveBeenCalled()
+
+    jest.mocked(loadCustomFieldSnapshot).mockResolvedValueOnce({ note: 'Edited' })
+    await expect(
+      commandById('catalog.prices.update').undo({
+        logEntry: undoLog({
+          before: buildSnapshot({ custom: null }),
+          after: buildSnapshot({ custom: { note: 'Original' } }),
+        }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoStale' },
+    })
+    expect(harness.commandEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses legacy update undo without an after snapshot when the price was removed', async () => {
+    const harness = buildHarness({ existingPrice: null })
+    await expect(
+      commandById('catalog.prices.update').undo({
+        logEntry: undoLog({ before: buildSnapshot() }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'catalog.prices.errors.undoRemoved' },
+    })
+    expect(harness.commandEm.create).not.toHaveBeenCalled()
+    expect(harness.commandEm.persist).not.toHaveBeenCalled()
+    expect(harness.commandEm.flush).not.toHaveBeenCalled()
+  })
+
+  it('checks tenant and organization scope before accessing the database on create and update undo', async () => {
+    const sharedMocks = jest.requireMock('../shared') as {
+      ensureTenantScope: jest.Mock
+      ensureOrganizationScope: jest.Mock
+    }
+    const scopeError = new Error('forbidden tenant')
+    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    sharedMocks.ensureTenantScope.mockImplementationOnce(() => {
+      throw scopeError
+    })
+    await expect(
+      commandById('catalog.prices.create').undo({
+        logEntry: undoLog({ after: buildSnapshot() }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toBe(scopeError)
+    expect(harness.commandEm.transactional).not.toHaveBeenCalled()
+
+    sharedMocks.ensureOrganizationScope.mockImplementationOnce(() => {
+      throw scopeError
+    })
+    await expect(
+      commandById('catalog.prices.update').undo({
+        logEntry: undoLog({ before: buildSnapshot(), after: buildSnapshot() }),
+        ctx: harness.ctx,
+      }),
+    ).rejects.toBe(scopeError)
+    expect(harness.commandEm.transactional).not.toHaveBeenCalled()
   })
 
   it('restores the ordinary-edit announcement state when an offer price update is undone', async () => {
@@ -516,7 +694,9 @@ describe('catalog price commands record omnibus price history', () => {
   })
 
   it('closes the public history when an undo restores a customer-specific price', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    const existingPrice = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.update').undo({
       logEntry: undoLog({
         before: buildSnapshot({ customerGroupId: '99999999-9999-4999-8999-999999999992' }),
@@ -541,7 +721,9 @@ describe('catalog price commands record omnibus price history', () => {
   })
 
   it('invalidates both the restored and the undone scope when an update is undone', async () => {
-    const harness = buildHarness({ existingPrice: buildPriceRecord() })
+    const existingPrice = buildPriceRecord({ product: OTHER_PRODUCT })
+    findOneWithDecryption.mockResolvedValue(existingPrice)
+    const harness = buildHarness({ existingPrice })
     await commandById('catalog.prices.update').undo({
       logEntry: undoLog({
         before: buildSnapshot({ productId: FAKE_PRODUCT.id }),
