@@ -413,7 +413,16 @@ export function ComboboxInput({
           if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
             selectValue(filteredSuggestions[selectedIndex].value)
           } else if (userTypedRef.current) {
+            const canCommit =
+              allowCustomValues
+              || (clearable && input.trim() === '')
+              || findOptionForInput(input) !== null
             confirmSelection(input)
+            if (!canCommit) {
+              userTypedRef.current = false
+              event.preventDefault()
+              return
+            }
           }
           // Let Cmd/Ctrl+Enter bubble to the enclosing form to submit.
           return
@@ -432,7 +441,7 @@ export function ComboboxInput({
         setSelectedIndex(-1)
       }
     },
-    [confirmSelection, disabled, filteredSuggestions, input, selectValue, selectedIndex, showSuggestions]
+    [allowCustomValues, clearable, confirmSelection, disabled, filteredSuggestions, findOptionForInput, input, selectValue, selectedIndex, showSuggestions]
   )
 
   const optionDomId = React.useCallback(

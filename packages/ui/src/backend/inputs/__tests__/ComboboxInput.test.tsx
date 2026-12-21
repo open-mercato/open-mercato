@@ -1062,4 +1062,41 @@ describe('ComboboxInput underscore search and modified Enter', () => {
     expect(screen.getByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'Europe/Warsaw' })).not.toBeInTheDocument()
   })
+
+  it('reverts and blocks Cmd/Ctrl+Enter submit on an invalid draft when custom values are disallowed', () => {
+    const onChange = jest.fn()
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          initialValue="America/New_York"
+          allowCustomValues={false}
+          onChange={onChange}
+          suggestions={[
+            { value: 'America/New_York', label: 'America/New_York' },
+            { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+          ]}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'Mars/Invalid' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(input).toHaveValue('America/New_York')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: '_' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(input).toHaveValue('America/New_York')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
 })

@@ -141,3 +141,13 @@ test('does not submit when Ctrl+Enter is pressed on a non-field button', async (
   fireEvent.keyDown(clearButton, { key: 'Enter', ctrlKey: true })
   expect(updateCrud).not.toHaveBeenCalled()
 })
+
+test('does not silently save the previous zone when Ctrl+Enter is pressed on an invalid draft', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.change(picker, { target: { value: 'Mars/Invalid' } })
+  fireEvent.keyDown(picker, { key: 'Enter', ctrlKey: true })
+  expect(picker).toHaveValue('Europe/Warsaw')
+  expect(updateCrud).not.toHaveBeenCalled()
+})
