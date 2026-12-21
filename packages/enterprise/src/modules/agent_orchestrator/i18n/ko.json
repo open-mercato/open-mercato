@@ -1966,5 +1966,6 @@
   "agent_orchestrator.webSearch.activity.stage.reading": "페이지 읽는 중",
   "agent_orchestrator.webSearch.activity.title": "웹 검색",
   "agent_orchestrator.workInbox.disposition.title": "검토할 에이전트 제안: {agent}",
-  "notifications.categories.agent_orchestrator": "AI 에이전트"
+  "notifications.categories.agent_orchestrator": "AI 에이전트",
+  "agent_orchestrator.caseload.agentNameUnavailable": "에이전트 이름을 확인할 수 없음"
 }

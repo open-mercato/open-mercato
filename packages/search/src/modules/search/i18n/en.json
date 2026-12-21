@@ -254,5 +254,7 @@
   "search.table.sources": "Sources",
   "search.table.stats.results": "Results",
   "search.table.stats.sources": "Sources",
-  "search.table.title": "Search Results"
+  "search.table.title": "Search Results",
+  "search.settings.reindexQueuedLabel": "Reindex started ({{count}} jobs queued)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}} documents indexed"
 }

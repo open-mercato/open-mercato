@@ -254,5 +254,7 @@
   "search.table.sources": "소스",
   "search.table.stats.results": "결과",
   "search.table.stats.sources": "소스",
-  "search.table.title": "검색 결과"
+  "search.table.title": "검색 결과",
+  "search.settings.reindexQueuedLabel": "재인덱싱 시작됨({{count}}개 작업 대기 중)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}}개 문서 인덱싱됨"
 }

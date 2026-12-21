@@ -254,5 +254,7 @@
   "search.table.sources": "Źródła",
   "search.table.stats.results": "Wyniki",
   "search.table.stats.sources": "Źródła",
-  "search.table.title": "Wyniki wyszukiwania"
+  "search.table.title": "Wyniki wyszukiwania",
+  "search.settings.reindexQueuedLabel": "Reindeksacja uruchomiona (zakolejkowano zadań: {{count}})",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: zaindeksowano dokumentów: {{count}}"
 }

@@ -116,5 +116,7 @@
   "audit_logs.version_history.status.failed": "Failed",
   "audit_logs.version_history.status.redone": "Redone",
   "audit_logs.version_history.status.undone": "Undone",
-  "audit_logs.version_history.title": "Version History"
+  "audit_logs.version_history.title": "Version History",
+  "audit_logs.error.invalid_undo_token": "Invalid undo token",
+  "audit_logs.error.undo_token_unavailable": "Undo token not available"
 }

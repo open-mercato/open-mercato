@@ -116,5 +116,7 @@
   "audit_logs.version_history.status.failed": "Niepowodzenie",
   "audit_logs.version_history.status.redone": "Ponowiono",
   "audit_logs.version_history.status.undone": "Cofnięto",
-  "audit_logs.version_history.title": "Historia wersji"
+  "audit_logs.version_history.title": "Historia wersji",
+  "audit_logs.error.invalid_undo_token": "Nieprawidłowy token cofania",
+  "audit_logs.error.undo_token_unavailable": "Token cofania jest niedostępny"
 }

@@ -254,5 +254,7 @@
   "search.table.sources": "Quellen",
   "search.table.stats.results": "Ergebnisse",
   "search.table.stats.sources": "Quellen",
-  "search.table.title": "Suchergebnisse"
+  "search.table.title": "Suchergebnisse",
+  "search.settings.reindexQueuedLabel": "Neuindizierung gestartet ({{count}} Aufträge in der Warteschlange)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}} Dokumente indiziert"
 }

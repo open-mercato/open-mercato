@@ -116,5 +116,7 @@
   "audit_logs.version_history.status.failed": "Fehlgeschlagen",
   "audit_logs.version_history.status.redone": "Erneut ausgeführt",
   "audit_logs.version_history.status.undone": "Rückgängig",
-  "audit_logs.version_history.title": "Versionsverlauf"
+  "audit_logs.version_history.title": "Versionsverlauf",
+  "audit_logs.error.invalid_undo_token": "Ungültiges Rückgängig-Token",
+  "audit_logs.error.undo_token_unavailable": "Rückgängig-Token ist nicht verfügbar"
 }

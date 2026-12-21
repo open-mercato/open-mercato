@@ -19,7 +19,10 @@ export function samePrice(left: string | null, right: string | null): boolean {
 }
 
 /** The tenant's decimal places for the cart currency, falling back to the ISO 4217 minor units. */
-export function resolveCartCurrencyDecimalPlaces(container: ServiceContainer, cart: Cart): Promise<number | null> {
+export function resolveCartCurrencyDecimalPlaces(
+  container: ServiceContainer,
+  cart: Pick<Cart, 'currencyCode' | 'tenantId' | 'organizationId'>,
+): Promise<number | null> {
   return resolveCurrencyDecimalPlaces(container, {
     code: cart.currencyCode,
     tenantId: cart.tenantId,

@@ -257,11 +257,14 @@ function formatPendingActionToolResult(
       agentId: agent.id,
       toolName: tool.name,
       pendingActionId,
+      alreadyApplied: resultStatus === 'already-executed',
+      approvalCardShown: false,
+      awaitingConfirmation: false,
       executionResult: executionResult ?? null,
       message:
         resultStatus === 'executing'
-          ? `Mutation "${tool.name}" is already executing from a prior confirmed call. Do NOT submit it again; wait for the result.`
-          : `Mutation "${tool.name}" already ran for this input (idempotency key reused). Do NOT submit it again — see executionResult for the prior outcome.`,
+          ? `Mutation "${tool.name}" is ALREADY executing from a prior confirmed call. No approval card was shown and nothing awaits confirmation. Tell the user the change is already running — do NOT submit it again or say it awaits approval.`
+          : `Mutation "${tool.name}" was ALREADY applied by a prior confirmed call (idempotency key reused). No approval card was shown and nothing awaits confirmation. Tell the user this change was already applied — do NOT say it was sent for approval or is waiting for confirmation. See executionResult for the prior outcome.`,
     })
   }
   return formatToolResult({
@@ -375,7 +378,12 @@ function adaptToolToAiSdk(
             container: mutation.container,
           },
         )
-        mutation.uiPartQueue.enqueue(uiPart)
+        const isAlreadyHandled =
+          reused &&
+          (pendingAction.status === 'confirmed' || pendingAction.status === 'executing')
+        if (!isAlreadyHandled) {
+          mutation.uiPartQueue.enqueue(uiPart)
+        }
         mutation.pendingActionIds.push(pendingAction.id)
         return formatPendingActionToolResult(
           mutation.agent,

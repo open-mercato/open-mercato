@@ -746,6 +746,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             open={scheduleDialogOpen}
             onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
             entityId={personId}
+            organizationId={data.person.organizationId ?? null}
             entityName={personName}
             companyName={scheduleDialogCompanyName}
             entityType="person"

@@ -116,5 +116,7 @@
   "audit_logs.version_history.status.failed": "Fallido",
   "audit_logs.version_history.status.redone": "Rehecho",
   "audit_logs.version_history.status.undone": "Deshecho",
-  "audit_logs.version_history.title": "Historial de versiones"
+  "audit_logs.version_history.title": "Historial de versiones",
+  "audit_logs.error.invalid_undo_token": "Token de deshacer no válido",
+  "audit_logs.error.undo_token_unavailable": "Token de deshacer no disponible"
 }

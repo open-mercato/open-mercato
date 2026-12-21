@@ -3,9 +3,60 @@ import spawn from 'cross-spawn'
 
 const trackedProcessTrees = new WeakMap()
 
-function readProcessTable() {
+const WINDOWS_PROCESS_QUERY =
+  "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{N='CreationDate';E={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{''}}},CommandLine,ExecutablePath | ConvertTo-Json -Compress"
+
+export function parseWindowsProcessTable(rawJson) {
+  if (typeof rawJson !== 'string') return []
+  const trimmed = rawJson.replace(/^\uFEFF/, '').trim()
+  if (!trimmed) return []
+  let parsed
   try {
-    const output = execFileSync('ps', ['-axo', 'pid=,ppid=,lstart=,stat=,command='], {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return null
+  }
+  const rows = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' ? [parsed] : [])
+  return rows.flatMap((entry) => {
+    const pid = Number(entry?.ProcessId)
+    const parentPid = Number(entry?.ParentProcessId)
+    const startedAt = typeof entry?.CreationDate === 'string' ? entry.CreationDate.trim() : ''
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(parentPid) || parentPid < 0 || !startedAt) {
+      return []
+    }
+    return [{
+      pid,
+      parentPid,
+      startedAt,
+      command: typeof entry?.CommandLine === 'string' ? entry.CommandLine : '',
+      executablePath: typeof entry?.ExecutablePath === 'string' ? entry.ExecutablePath : '',
+    }]
+  })
+}
+
+export function readProcessTable(options = {}) {
+  const platform = options.platform ?? process.platform
+  const execFileSyncImpl = options.execFileSync ?? execFileSync
+  if (platform === 'win32') {
+    try {
+      const output = execFileSyncImpl(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_QUERY],
+        {
+          encoding: 'utf8',
+          timeout: 5000,
+          maxBuffer: 16 * 1024 * 1024,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        },
+      )
+      return parseWindowsProcessTable(output)
+    } catch {
+      return null
+    }
+  }
+  try {
+    const output = execFileSyncImpl('ps', ['-axo', 'pid=,ppid=,lstart=,stat=,command='], {
       encoding: 'utf8',
       env: { ...process.env, LC_ALL: 'C' },
       timeout: 1000,
@@ -45,11 +96,13 @@ function collectProcessTree(pid, processes) {
 
 export function inspectProcessTree(pid, options = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return []
-  return collectProcessTree(pid, (options.readProcessTable ?? readProcessTable)())
+  const table = options.readProcessTable ? options.readProcessTable() : readProcessTable(options)
+  return collectProcessTree(pid, table ?? [])
 }
 
 export function signalProcessTree(processes, signal, options = {}) {
-  const current = new Map((options.readProcessTable ?? readProcessTable)().map((entry) => [entry.pid, entry]))
+  const table = options.readProcessTable ? options.readProcessTable() : readProcessTable(options)
+  const current = new Map((table ?? []).map((entry) => [entry.pid, entry]))
   const kill = options.kill ?? process.kill.bind(process)
   let signaled = false
   for (const entry of [...processes].reverse()) {

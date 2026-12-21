@@ -883,6 +883,6 @@ if (isEntrypoint) {
   main().catch((error) => {
     const message = error instanceof Error ? error.message : String(error)
     console.error(pc.red('Error creating app:'), message)
-    process.exit(1)
+    process.exitCode = 1
   })
 }

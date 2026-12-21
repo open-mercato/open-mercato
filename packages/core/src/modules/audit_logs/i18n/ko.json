@@ -116,5 +116,7 @@
   "audit_logs.version_history.status.failed": "실패",
   "audit_logs.version_history.status.redone": "다시 실행됨",
   "audit_logs.version_history.status.undone": "실행 취소됨",
-  "audit_logs.version_history.title": "버전 기록"
+  "audit_logs.version_history.title": "버전 기록",
+  "audit_logs.error.invalid_undo_token": "잘못된 실행 취소 토큰입니다",
+  "audit_logs.error.undo_token_unavailable": "실행 취소 토큰을 사용할 수 없습니다"
 }

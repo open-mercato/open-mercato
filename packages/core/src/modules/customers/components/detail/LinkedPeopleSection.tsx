@@ -527,16 +527,18 @@ export function LinkedPeopleSection<
     const emptyStateAction = onEmptyStateAction ?? onAddPerson
     return (
       <>
-        {header}
-        <EmptyState
-          icon={<Users className="h-10 w-10 text-muted-foreground" />}
-          title={emptyState.title}
-          actionLabel={emptyStateAction ? emptyState.actionLabel : undefined}
-          onAction={emptyStateAction}
-        >
-          <p className="text-sm text-muted-foreground">{emptyLabel}</p>
-          <div className="mt-4">{linkAction}</div>
-        </EmptyState>
+        <div className="space-y-4">
+          {header}
+          <EmptyState
+            icon={<Users className="h-10 w-10 text-muted-foreground" />}
+            title={emptyState.title}
+            actionLabel={emptyStateAction ? emptyState.actionLabel : undefined}
+            onAction={emptyStateAction}
+          >
+            <p className="text-sm text-muted-foreground">{emptyLabel}</p>
+            <div className="mt-4">{linkAction}</div>
+          </EmptyState>
+        </div>
         {linkDialog}
       </>
     )
