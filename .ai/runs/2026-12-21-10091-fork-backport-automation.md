@@ -1,0 +1,17 @@
+# Restore automatic backports for merged fork contributions
+
+Goal: allow the existing label on merged PR #10635 to produce its normal automatic release/v0.11.x backport.
+Scope: trusted backport workflow trigger, eligibility and security regression coverage. No release writes, manual backports, fork execution, new dependencies or runtime QA.
+
+Plan: inspect failure/admission and action behavior; switch to a merged-only base-repository event with protected environment and trusted checkout; test merged fork/same-repo eligibility and negative/security cases; prepare reviewable main repair and report retrigger/release dependencies.
+
+Risks: privileged event must never execute fork code. Keep release-automation approval, read-only workflow token, pinned backport action and metadata-only shell. Existing run approval is insufficient because its old job condition excludes forks. Local focused checks only under lean task policy. Publication requires repository write permission; live API currently reports all permissions false. No full validation/app/DB allowance.
+
+## Progress
+
+### Phase 1: Repair and validate
+
+- [x] 1.1 Confirm fork event admission and explicit fork exclusion.
+- [ ] 1.2 Implement trusted merged-fork eligibility and security regression cases.
+- [ ] 1.3 Run focused checks and inspect release patch prerequisites statically.
+- [ ] 1.4 Obtain review and publish main repair if permitted; report remaining release steps.
