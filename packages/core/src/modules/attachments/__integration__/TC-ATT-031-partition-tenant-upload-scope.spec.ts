@@ -15,7 +15,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectId, getTokenContext, readJsonSafe, deleteGeneralEntityIfExists } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
 
@@ -47,58 +47,55 @@ test('TC-ATT-031: upload allows same-scope/default partitions and denies cross-t
   const suffix = randomUUID().slice(0, 8)
   const cleanups: Array<() => Promise<unknown>> = []
 
-  const tenantAOrgA = await createOrganizationFixture(request, superadminToken, {
-    tenantId: tenantAId,
-    name: `QA att scope A1 ${suffix}`,
-  })
-  cleanups.push(() => deleteOrganizationIfExists(request, superadminToken, tenantAOrgA))
-
-  const tenantAOrgB = await createOrganizationFixture(request, superadminToken, {
-    tenantId: tenantAId,
-    name: `QA att scope A2 ${suffix}`,
-  })
-  cleanups.push(() => deleteOrganizationIfExists(request, superadminToken, tenantAOrgB))
-
-  const secondTenantRes = await apiRequest(request, 'POST', '/api/directory/tenants', {
-    token: superadminToken,
-    data: { name: `QA att scope tenant B ${suffix}` },
-  })
-  expect(secondTenantRes.status()).toBe(201)
-  const tenantBId = expectId((await readJsonSafe<{ id?: string }>(secondTenantRes))?.id, 'QA tenant B id')
-  cleanups.push(() => apiRequest(request, 'DELETE', '/api/directory/tenants', {
-    token: superadminToken,
-    data: { id: tenantBId },
-  }))
-
-  const roleAId = await createRoleFixture(request, superadminToken, {
-    tenantId: tenantAId,
-    name: `QA att scope role A ${suffix}`,
-  })
-  cleanups.push(() => deleteRoleIfExists(request, superadminToken, roleAId))
-  await setRoleAclFeatures(request, superadminToken, {
-    roleId: roleAId,
-    features: ['attachments.*'],
-    organizations: [tenantAOrgA],
-  })
-
-  const emailA = `qa-att-scope-a-${suffix}@example.test`
-  const passwordA = `Qa1!${randomUUID()}`
-  const userAId = await createUserFixture(request, superadminToken, {
-    email: emailA,
-    password: passwordA,
-    organizationId: tenantAOrgA,
-    roles: [roleAId],
-  })
-  cleanups.push(() => deleteUserIfExists(request, superadminToken, userAId))
-  const tokenA = await getAuthToken(request, emailA, passwordA)
-
-  const orgAPartition = { id: randomUUID(), code: `qa_tA_oA_${suffix}`, tenantId: tenantAId, organizationId: tenantAOrgA }
-  const tenantASharedPartition = { id: randomUUID(), code: `qa_tA_shared_${suffix}`, tenantId: tenantAId, organizationId: null }
-  const orgBPartition = { id: randomUUID(), code: `qa_tA_oB_${suffix}`, tenantId: tenantAId, organizationId: tenantAOrgB }
-  const tenantBPartition = { id: randomUUID(), code: `qa_tB_secret_${suffix}`, tenantId: tenantBId, organizationId: null }
-  const allPartitions = [orgAPartition, tenantASharedPartition, orgBPartition, tenantBPartition]
-
   try {
+    const tenantAOrgA = await createOrganizationFixture(request, superadminToken, {
+      tenantId: tenantAId,
+      name: `QA att scope A1 ${suffix}`,
+    })
+    cleanups.push(() => deleteOrganizationIfExists(request, superadminToken, tenantAOrgA))
+
+    const tenantAOrgB = await createOrganizationFixture(request, superadminToken, {
+      tenantId: tenantAId,
+      name: `QA att scope A2 ${suffix}`,
+    })
+    cleanups.push(() => deleteOrganizationIfExists(request, superadminToken, tenantAOrgB))
+
+    const secondTenantRes = await apiRequest(request, 'POST', '/api/directory/tenants', {
+      token: superadminToken,
+      data: { name: `QA att scope tenant B ${suffix}` },
+    })
+    expect(secondTenantRes.status()).toBe(201)
+    const tenantBId = expectId((await readJsonSafe<{ id?: string }>(secondTenantRes))?.id, 'QA tenant B id')
+    cleanups.push(() => deleteGeneralEntityIfExists(request, superadminToken, '/api/directory/tenants', tenantBId))
+
+    const roleAId = await createRoleFixture(request, superadminToken, {
+      tenantId: tenantAId,
+      name: `QA att scope role A ${suffix}`,
+    })
+    cleanups.push(() => deleteRoleIfExists(request, superadminToken, roleAId))
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: roleAId,
+      features: ['attachments.*'],
+      organizations: [tenantAOrgA],
+    })
+
+    const emailA = `qa-att-scope-a-${suffix}@example.test`
+    const passwordA = `Qa1!${randomUUID()}`
+    const userAId = await createUserFixture(request, superadminToken, {
+      email: emailA,
+      password: passwordA,
+      organizationId: tenantAOrgA,
+      roles: [roleAId],
+    })
+    cleanups.push(() => deleteUserIfExists(request, superadminToken, userAId))
+    const tokenA = await getAuthToken(request, emailA, passwordA)
+
+    const orgAPartition = { id: randomUUID(), code: `qa_tA_oA_${suffix}`, tenantId: tenantAId, organizationId: tenantAOrgA }
+    const tenantASharedPartition = { id: randomUUID(), code: `qa_tA_shared_${suffix}`, tenantId: tenantAId, organizationId: null }
+    const orgBPartition = { id: randomUUID(), code: `qa_tA_oB_${suffix}`, tenantId: tenantAId, organizationId: tenantAOrgB }
+    const tenantBPartition = { id: randomUUID(), code: `qa_tB_secret_${suffix}`, tenantId: tenantBId, organizationId: null }
+    const allPartitions = [orgAPartition, tenantASharedPartition, orgBPartition, tenantBPartition]
+
     cleanups.push(() => withClient((client) => client.query(
       'delete from attachment_partitions where id = any($1::uuid[])',
       [allPartitions.map((entry) => entry.id)],
