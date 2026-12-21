@@ -32,11 +32,19 @@ export interface CatalogToolContext {
  * Shape returned by `loadBeforeRecord` on a single-record mutation tool.
  * Mirrors `AiToolLoadBeforeSingleRecord` from `@open-mercato/ai-assistant/lib/types`.
  */
+export interface CatalogToolFieldDiffDisplayHints {
+  fieldLabels?: Record<string, string>
+  before?: Record<string, unknown>
+  after?: Record<string, unknown>
+}
+
 export interface CatalogToolLoadBeforeSingleRecord {
   recordId: string
   entityType: string
   recordVersion: string | null
   before: Record<string, unknown>
+  after?: Record<string, unknown>
+  display?: CatalogToolFieldDiffDisplayHints
 }
 
 /**
@@ -52,6 +60,7 @@ export interface CatalogToolLoadBeforeRecord {
   recordVersion: string | null
   before: Record<string, unknown>
   after?: Record<string, unknown>
+  display?: CatalogToolFieldDiffDisplayHints
 }
 
 export interface CatalogAiToolDefinition<TInput = unknown, TOutput = unknown> {
