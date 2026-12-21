@@ -117,6 +117,7 @@ interface ScheduleActivityDialogProps {
   onClose: () => void
   entityId: string
   dealId?: string | null
+  organizationId?: string | null
   entityName?: string
   companyName?: string | null
   entityType: 'company' | 'person' | 'deal'
@@ -132,6 +133,7 @@ export function ScheduleActivityDialog({
   onClose,
   entityId,
   dealId = null,
+  organizationId = null,
   entityName,
   companyName,
   entityType,
@@ -511,8 +513,13 @@ export function ScheduleActivityDialog({
           const existing = existingLinks[index]
           return link.id === existing.id && link.type === existing.type && link.label === existing.label
         })
+      const normalizedOrganizationId =
+        typeof organizationId === 'string' && organizationId.trim().length > 0
+          ? organizationId.trim()
+          : null
       const payload = {
         ...(isSaveEdit ? { id: editData!.id } : {}),
+        ...(!isSaveEdit && normalizedOrganizationId ? { organizationId: normalizedOrganizationId } : {}),
         entityId: payloadEntityId,
         dealId: preservesNoteDetails ? undefined : dealId,
         interactionType,
@@ -569,8 +576,8 @@ export function ScheduleActivityDialog({
       if (!isCurrentScope()) return
       flash(t('customers.schedule.saved', 'Activity scheduled'), 'success')
       onClose()
-      // Delay data reload so the dialog can unmount cleanly and Radix restores body scroll
-      requestAnimationFrame(() => { if (isCurrentScope()) onActivityCreated?.() })
+      if (isSaveEdit) onActivityCreated?.()
+      else requestAnimationFrame(() => { if (isCurrentScope()) onActivityCreated?.() })
     } catch (err) {
       if (!isCurrentScope()) return
       // An optimistic-lock 409 was already surfaced as the persistent conflict

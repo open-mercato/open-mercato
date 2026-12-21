@@ -202,6 +202,21 @@ describe('GET /api/customers/people/[id] — parallel enrichment (issue #3203)',
     expect(maxInFlight).toBeGreaterThanOrEqual(2)
   })
 
+  it.each(['monitor', null])('returns relationship health %s on the person without the lookup hash', async (relationshipHealth) => {
+    mockFindOneWithDecryption.mockReset()
+      .mockResolvedValueOnce({ ...buildPerson(), relationshipHealth, relationshipHealthHash: 'hidden' })
+      .mockResolvedValue(null)
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/people/${PERSON_ID}`),
+      { params: { id: PERSON_ID } },
+    )
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.person.relationshipHealth).toBe(relationshipHealth)
+    expect(body.person).not.toHaveProperty('relationshipHealthHash')
+  })
+
   it('counts adapter-created tasks without loading the task preview (#6068)', async () => {
     mockEm.count.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) =>
       where.source === 'adapter:todo' ? 2 : 0,

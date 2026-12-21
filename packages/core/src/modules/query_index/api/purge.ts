@@ -20,7 +20,7 @@ export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({})) as any
-  const entityType = String(body?.entityType || '')
+  let entityType = String(body?.entityType || '')
   if (!entityType) return missingEntityTypeError()
 
   const container = await createRequestContainer()
@@ -31,27 +31,30 @@ export async function POST(req: Request) {
   const bus = container.resolve('eventBus') as any
 
   const guardUserId = typeof auth.sub === 'string' ? auth.sub : ''
-  const guardResult = await runRouteMutationGuards({
+  const guardAuth = {
+    tenantId: auth.tenantId,
+    organizationId: auth.orgId,
+    userId: guardUserId,
+  }
+  const runGuards = (target: string) => runRouteMutationGuards({
     container,
     req,
-    auth: {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: guardUserId,
-    },
+    auth: guardAuth,
     input: {
       resourceKind: 'query_index',
-      resourceId: entityType,
+      resourceId: target,
       operation: 'custom',
-      mutationPayload: { entityType },
+      mutationPayload: { entityType: target },
     },
     legacyOperation: 'custom',
   })
+  let guardResult = await runGuards(entityType)
   if (!guardResult.ok) {
     return guardResult.response
   }
 
-  if (guardResult.modifiedPayload) {
+  let reauthorized = false
+  while (guardResult.modifiedPayload) {
     const guarded = queryIndexPurgeRequestSchema.safeParse(guardResult.modifiedPayload)
     if (!guarded.success) {
       const guardedEntityType = guardResult.modifiedPayload.entityType
@@ -61,12 +64,17 @@ export async function POST(req: Request) {
       const { translate } = await resolveTranslations()
       return NextResponse.json({ error: translate('query_index.errors.invalidEntityType', 'Invalid entityType') }, { status: 400 })
     }
-    if (guarded.data.entityType !== entityType) {
+    if (guarded.data.entityType === entityType) break
+    if (reauthorized) {
       const { translate } = await resolveTranslations()
       return NextResponse.json({
         error: translate('query_index.errors.guardTargetChanged', 'A mutation guard cannot change the purge target.'),
       }, { status: 400 })
     }
+    entityType = guarded.data.entityType
+    guardResult = await runGuards(entityType)
+    if (!guardResult.ok) return guardResult.response
+    reauthorized = true
   }
 
   await recordIndexerLog(
