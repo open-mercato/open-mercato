@@ -51,11 +51,22 @@ async function seedOrgEncryptionMap(input: {
   })
 }
 
-async function selectEntity(page: Page, entityId: string): Promise<void> {
+async function selectEntity(page: Page, entityId: string, options?: { waitForMapResponse?: boolean }): Promise<void> {
   const entityPicker = page.getByRole('combobox').first()
   await expect(entityPicker).toBeEnabled({ timeout: 15_000 })
   await entityPicker.click()
-  await page.getByRole('option', { name: new RegExp(entityId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click()
+  const option = page.getByRole('option', { name: entityId, exact: true })
+  if (options?.waitForMapResponse) {
+    const mapResponse = page.waitForResponse(
+      (response) => response.request().method() === 'GET'
+        && new URL(response.url()).pathname === ENCRYPTION_API
+        && new URL(response.url()).searchParams.get('entityId') === entityId,
+    )
+    await option.click()
+    expect((await mapResponse).status()).toBe(200)
+  } else {
+    await option.click()
+  }
   await expect(entityPicker).toContainText(entityId)
 }
 
@@ -131,6 +142,7 @@ test.describe('TC-ENTITIES-015: encryption settings Add field picker offers enti
       })
 
       const scopedToken = await getAuthToken(request, email, password)
+      expect(getTokenContext(scopedToken).organizationId).toBe(organizationId)
       const initialMap = await readOrgMap(request, scopedToken, CUSTOMER_ENTITY_ID)
       expect(initialMap.fields).toEqual([{ field: 'display_name', hashField: null }])
 
@@ -167,7 +179,7 @@ test.describe('TC-ENTITIES-015: encryption settings Add field picker offers enti
         ]),
       )
 
-      await selectEntity(page, DASHBOARD_LAYOUT_ENTITY_ID)
+      await selectEntity(page, DASHBOARD_LAYOUT_ENTITY_ID, { waitForMapResponse: true })
       await expect(page.getByText('Loading encryption map…')).toHaveCount(0, { timeout: 15_000 })
       const dashboardRows = page.locator('tbody tr')
       const dashboardRowsBefore = await dashboardRows.count()
