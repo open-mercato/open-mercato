@@ -39,6 +39,7 @@ Convert three nullable composite indexes on `catalog_price_history_entries` (`ca
 - Dropping and recreating indexes acquires table locks on existing production tables during migration (standard for MikroORM transactional migrations; indexes are already present and being narrowed).
 
 ## Progress
+PR: #13734
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -51,3 +52,4 @@ Convert three nullable composite indexes on `catalog_price_history_entries` (`ca
 
 - [x] 2.1 Update schema tests and add migration verification tests — 4b208411883
 - [x] 2.2 Run PostgreSQL verification and validation gate — 4b208411883
+- [x] Post-review fix: harden PG test teardown and cover populated rows in migration round-trip — f181f1c3d3a
