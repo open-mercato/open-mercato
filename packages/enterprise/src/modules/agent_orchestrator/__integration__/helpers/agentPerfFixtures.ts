@@ -26,6 +26,7 @@ export type AgentRunSeed = {
   agentId: string
   status?: 'running' | 'ok' | 'error' | 'cancelled'
   source?: AgentRunSource
+  input?: unknown
   latencyMs?: number
   createdAt: Date
   /** Forensic completion timestamp (TC-AGENT-HONESTY-001); null/absent = not stamped. */
@@ -91,7 +92,7 @@ export async function insertAgentRunFixtures(rows: AgentRunSeed[]): Promise<stri
           row.organizationId,
           row.agentId,
           row.status ?? 'ok',
-          SEED_PAYLOAD,
+          row.input !== undefined ? JSON.stringify(row.input) : SEED_PAYLOAD,
           row.createdAt,
           row.completedAt ?? null,
           row.source ?? 'runtime',

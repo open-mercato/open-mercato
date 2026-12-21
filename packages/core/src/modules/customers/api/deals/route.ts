@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { createEnricherRecordScope } from '@open-mercato/shared/lib/crud/enricher-scope'
@@ -20,15 +21,20 @@ import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
   defaultOkResponseSchema,
+  lastContactedAtSchema,
+  lastContactedListUnavailableError,
 } from '../openapi'
+import { applyLastContactedAtToExport, rememberLastContactContext, withListLastContactedAt } from '../../lib/interactionRecencyHttp'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { fetchDealIdsMatchingAssociations } from '../../lib/dealFilterIds'
 import { dealListFields } from '../../lib/dealListFieldPolicy'
+import { expandDealStatusAliases, isClosedDealStatus, type DealStatusVocabulary } from '../../lib/dealStatus'
+import { resolveDealStatusFilterVocabulary, restoreDealStatusFilterVariants } from '../../lib/dealStatusFilters'
+import { resolveDealStatusVocabulary } from '../../lib/dealStatusVocabulary'
 import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
-import { expandDealStatusAliases } from '../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -310,7 +316,13 @@ const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   { allowCustomFields: true },
 )
 
-export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
+export async function buildDealListFilters(
+  query: DealListQuery,
+  ctx?: CrudCtx,
+  expandedVocabulary?: DealStatusVocabulary,
+  readScopedIds?: ScopedIdRead,
+  searchDeals = findMatchingEntityIdsBySearchTokensAcrossSources,
+) {
   const filters: Record<string, unknown> = {}
   let remainingDealTypeRules = Object.entries(query).filter(([key, value]) =>
     key.startsWith('filter[') && key.endsWith('[field]')
@@ -329,6 +341,19 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
   const liftedDealTypeFilters: Record<string, unknown>[] = []
   keepScalarDealTypeFilterValuesLiteral(query)
   const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
+  const resolvedVocabulary = expandedVocabulary
+    ?? (await resolveDealStatusVocabulary(ctx?.container, ctx?.organizationScope?.tenantId ?? ctx?.auth?.tenantId)).vocabulary
+  const statusInputs = query.status ? normalizeStringList(query.status) : []
+  const collectStatuses = (node: FilterGroup | FilterRule): void => {
+    if (node.type === 'rule' && node.field === 'status' && ALIAS_TREE_OPERATORS.has(node.operator)) {
+      if (typeof node.value === 'string') statusInputs.push(node.value)
+      else if (Array.isArray(node.value)) statusInputs.push(...node.value.filter((value): value is string => typeof value === 'string'))
+    } else if (node.type === 'group') node.children.forEach(collectStatuses)
+  }
+  if (advancedFilterTree) collectStatuses(advancedFilterTree.root)
+  const vocabulary = !expandedVocabulary && statusInputs.some((value) => isClosedDealStatus(value, resolvedVocabulary))
+    ? await resolveDealStatusFilterVocabulary(ctx, resolvedVocabulary)
+    : resolvedVocabulary
   if (advancedFilterTree) {
     const walk = (node: FilterGroup | FilterRule): FilterGroup | FilterRule => {
       if (node.type === 'group') {
@@ -344,7 +369,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
             ? [node.value]
             : []
         if (rawValues.length === 0) return node
-        const expanded = node.field === 'status' ? expandDealStatusAliases(rawValues) : expandPipelineStageAliases(rawValues)
+        const expanded = node.field === 'status' ? expandDealStatusAliases(rawValues, vocabulary) : expandPipelineStageAliases(rawValues)
         if (ALIAS_TREE_LIST_OPERATORS.has(node.operator)) {
           node.value = expanded
         } else if (expanded.length === 1) {
@@ -388,9 +413,10 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
 
   if (query.search) {
     const matchingIds = ctx
-      ? await findMatchingEntityIdsBySearchTokensAcrossSources({
+      ? await searchDeals({
           ctx,
           query: query.search,
+          ...(readScopedIds ? { readScopedIds } : {}),
           sources: [
             {
               entityType: E.customers.customer_deal,
@@ -428,7 +454,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
   }
 
   const rawStatusList = query.status ? normalizeStringList(query.status) : []
-  const statusList = expandDealStatusAliases(rawStatusList)
+  const statusList = expandDealStatusAliases(rawStatusList, vocabulary)
   if (statusList.length > 0) {
     filters.status = statusList.length === 1 ? { $eq: statusList[0] } : { $in: statusList }
   }
@@ -535,6 +561,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
           { organizationIds, tenantId },
           query.needsAttention ? 'attention' : 'stuck',
           { id: query.id, pipelineIds, pipelineStageId: query.pipelineStageId, ownerUserIds },
+          readScopedIds,
         ))
       }
       if (filterByAssociation) {
@@ -544,6 +571,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
           tenantId,
           selectedPersonIds,
           selectedCompanyIds,
+          readScopedIds,
         ))
       }
     }
@@ -560,7 +588,10 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     applyEntityIdRestriction(filters, restrictedIds)
   }
 
-  return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
+  if (!ctx) return filters
+  const advancedFilters = mergeAdvancedFilterTree(filters, advancedFilterTree)
+  if (advancedFilterTree?.root.children.length) restoreDealStatusFilterVariants(advancedFilters, vocabulary)
+  return advancedFilters
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const
@@ -677,6 +708,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
     // to a misleading value. Association filtering happens pre-pagination in `buildFilters`
     // via `fetchDealIdsMatchingAssociations`.
     afterList: async (payload, ctx) => {
+      if (!ctx.exportFormat) rememberLastContactContext(ctx)
       const items: unknown[] = Array.isArray(payload.items) ? payload.items : []
       if (!items.length) return
       const rows = items.flatMap((item: unknown) => {
@@ -788,6 +820,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
           _associations: { ok: false, reason: 'unavailable' },
         }))
       }
+      if (ctx.exportFormat) await applyLastContactedAtToExport(payload, ctx, { target: 'deal' })
     },
   },
 })
@@ -827,7 +860,7 @@ export function findDealListQueryContradiction(searchParams: URLSearchParams): D
   return null
 }
 
-export async function GET(request: Request) {
+async function getDeals(request: Request) {
   const contradiction = findDealListQueryContradiction(new URL(request.url).searchParams)
   if (contradiction) {
     const { t } = await resolveTranslations()
@@ -837,6 +870,8 @@ export async function GET(request: Request) {
   return crud.GET(request)
 }
 
+export const GET = withListLastContactedAt(getDeals, { target: 'deal' })
+
 const dealAssociationSchema = z.object({
   id: z.string().uuid(),
   label: z.string().nullable(),
@@ -845,6 +880,7 @@ const dealAssociationSchema = z.object({
 const dealListItemSchema = z
   .object({
     id: z.string().uuid(),
+    last_contacted_at: lastContactedAtSchema,
     title: z.string().nullable(),
     description: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
@@ -922,9 +958,10 @@ export const openApi: OpenApiRouteDoc = {
               {
                 status: 400,
                 description:
-                  'Contradictory or invalid filters. hasExpectedCloseAt=false conflicts with a close-date range, and with isOverdue=true unless needsAttention=true. dealTypeEmpty=true conflicts with nonempty dealType tokens (these carry a code). An invalid dealType filter value or advanced deal_type rule returns an error without a code.',
+                  'Contradictory or invalid filters. hasExpectedCloseAt=false conflicts with a close-date range, and with isOverdue=true unless needsAttention=true. dealTypeEmpty=true conflicts with nonempty dealType tokens (these carry a code). An invalid dealType filter value or advanced deal_type rule returns an error without a code, and so does sorting or filtering by last_contacted_at, which is not supported.',
                 schema: dealListFilterErrorSchema,
               },
+              lastContactedListUnavailableError,
             ],
           },
         }

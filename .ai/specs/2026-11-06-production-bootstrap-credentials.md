@@ -13,6 +13,12 @@ Resolve credentials in the CLI's existing init-secrets helper. Normalize `NODE_E
 
 The production account summary replaces the superadmin password with a translated “as provided” marker (#10217). Actual setup receives the original credential. Non-production summary display and generated demo-account passwords remain unchanged. The report’s production-only variant avoids placing the operator’s privileged credential in release-container logs without changing initialization or configuration.
 
+## Managed test runtimes (#10913)
+
+Managed `test:integration` and `test:ephemeral` runtimes generate a cryptographically random 72-byte per-process fallback superadmin credential when no production-valid override is supplied, validated against the effective password policy (supporting minimum lengths up to the 72-byte bcrypt limit). Initialization and test commands share it. The existing local runtime state retains the initialized credential for reuse by another process; state replacement is atomic with owner-only permissions, and warnings never include the value. Init summaries redact account passwords when `OM_INTEGRATION_TEST` is enabled, including verbose managed runs; normal operator summaries retain their existing behavior. Production bootstrap validation remains unchanged.
+
+The local runtime state adds an optional `superadminPassword` field. Readers accept older state, but the managed runner starts a fresh environment when that credential is absent rather than attempting superadmin login with an unrelated generated password. Explicit valid operator credentials remain supported.
+
 ## Data Models and API Contracts
 No schema, API, ACL, event, or direct `mercato auth setup` contract changes. Existing accounts are not modified. No new dependencies or provider configuration.
 
@@ -41,6 +47,7 @@ No API or UI path changes; integration coverage exercises `run()` with isolated 
 Uses shared password-policy helpers, modifies no tenant data access, adds no dependencies, and preserves development behavior. The human maintainer security exception is approved; validation and QA remain merge gates.
 
 ## Changelog
+- 2026-12-16: Randomize managed test-runner bootstrap credentials (72-byte policy-validated fallback + cross-process attach/login coverage) and preserve private cross-process runtime reuse (#10913).
 - 2026-12-16: Redact the production superadmin password from the init summary (#10217), with helper and mocked CLI-path regression coverage for environment/argument credentials, normalized production, localized markers, and preserved generated demo passwords.
 - 2026-11-06: Production-only fix and regression tests prepared for #7809.
 - 2026-11-24: Ordering amended for #8932 / #8974 — ordinary init runs read-only database-existence and existing-users probes before credential validation, and validates before `CREATE DATABASE` or any write; `--reinstall` still validates before any database work.

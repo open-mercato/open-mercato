@@ -153,7 +153,7 @@ describe('buildInteractionPayload — meeting', () => {
       { userId: '22222222-2222-4222-8222-222222222222', name: 'Anna', status: 'accepted' },
       { userId: '33333333-3333-4333-8333-333333333333', name: 'Globex', status: 'customer' },
       { userId: '44444444-4444-4444-8444-444444444444', name: 'Tom', status: 'declined' },
-      { name: 'Guest', email: 'guest@example.org', status: 'organizer' },
+      { name: 'Guest', email: 'guest@example.org', status: 'organizer', role: 'organizer', rsvpStatus: 'accepted' },
       { userId: '55555555-5555-4555-8555-555555555555', name: 'No status' },
     ]
     const item = itemFromPayload({
@@ -166,7 +166,7 @@ describe('buildInteractionPayload — meeting', () => {
       { userId: '22222222-2222-4222-8222-222222222222', name: 'Anna', email: undefined, status: 'accepted' },
       { userId: '33333333-3333-4333-8333-333333333333', name: 'Globex', email: undefined, status: 'customer' },
       { userId: '44444444-4444-4444-8444-444444444444', name: 'Tom', email: undefined, status: 'declined' },
-      { userId: undefined, name: 'Guest', email: 'guest@example.org', status: 'organizer' },
+      { userId: undefined, name: 'Guest', email: 'guest@example.org', status: 'organizer', role: 'organizer', rsvpStatus: 'accepted' },
       { userId: '55555555-5555-4555-8555-555555555555', name: 'No status', email: undefined, status: 'pending' },
     ])
   })

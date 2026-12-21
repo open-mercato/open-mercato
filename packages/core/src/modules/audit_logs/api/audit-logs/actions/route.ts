@@ -20,6 +20,7 @@ import { ACTION_LOG_FILTER_TYPES } from '@open-mercato/core/modules/audit_logs/l
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { getEnrichersForEntity } from '@open-mercato/shared/lib/crud/enricher-registry'
 
@@ -272,7 +273,7 @@ export async function GET(req: Request) {
     throw err
   }
 
-  const { translate } = await resolveTranslations()
+  const { locale, dict, translate } = await resolveTranslations()
 
   // Redaction is a generic extension point an optional module (e.g. `customers`)
   // registers into (#8887, #8978) — this route never statically imports or names
@@ -293,12 +294,15 @@ export async function GET(req: Request) {
   }
 
   const displayMaps = await loadAuditLogDisplayMaps(em, redactedItems, { translate })
+  const localizeActionLabel = redactedItems.length > 0
+    ? await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
+    : (entry: { commandId: string; actionLabel: string | null }) => entry.actionLabel
 
   const items = redactedItems.map((entry) => ({
     id: entry.id,
     commandId: entry.commandId,
-    actionLabel: entry.actionLabel,
-    executionState: entry.executionState,
+    actionLabel: localizeActionLabel({ commandId: entry.commandId, actionLabel: entry.actionLabel }),
+    executionState: entry.executionState === 'redoing' ? 'redone' : entry.executionState,
     actorUserId: entry.actorUserId,
     actorUserName: entry.actorUserId ? displayMaps.actors[entry.id] ?? null : null,
     tenantId: entry.tenantId,

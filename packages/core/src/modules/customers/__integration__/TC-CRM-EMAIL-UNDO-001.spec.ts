@@ -31,7 +31,7 @@ export const integrationMeta = { dependsOnModules: ['communication_channels'] }
  * the meeting metadata (location, duration, participants, recurrence, reminders, guest
  * permissions, linked records, pinned).
  *
- * Rows are compared column by column straight from Postgres (title/body are encrypted at
+ * Rows are compared column by column straight from Postgres (title/body/participants are encrypted at
  * rest, so they are compared through the API instead). `updated_at` is only required not to
  * move backwards.
  *
@@ -78,7 +78,6 @@ const PLAIN_COLUMNS = [
   'all_day',
   'recurrence_rule',
   'recurrence_end',
-  'participants',
   'reminder_minutes',
   'visibility',
   'linked_entities',
@@ -89,7 +88,7 @@ const PLAIN_COLUMNS = [
 ] as const
 
 type InteractionRow = Record<(typeof PLAIN_COLUMNS)[number] | 'updated_at', unknown>
-type ApiInteraction = { id?: string; title?: string | null; body?: string | null }
+type ApiInteraction = { id?: string; title?: string | null; body?: string | null; participants?: unknown[] | null }
 
 async function readRows(entityId: string): Promise<Map<string, InteractionRow>> {
   return withClient(async (client) => {
@@ -162,6 +161,8 @@ async function pinInteraction(request: APIRequestContext, token: string, id: str
   expect(response.ok(), `PUT pinned should succeed (got ${response.status()})`).toBeTruthy()
 }
 
+const meetingParticipants = [{ name: 'Guest One', email: 'guest-one@example.com', status: 'accepted' }]
+
 function meetingPayload(entityId: string, linkedId: string, stamp: number): Record<string, unknown> {
   return {
     entityId,
@@ -178,7 +179,7 @@ function meetingPayload(entityId: string, linkedId: string, stamp: number): Reco
     allDay: false,
     recurrenceRule: 'FREQ=WEEKLY;COUNT=4',
     recurrenceEnd: '2026-11-24T09:45:00.000Z',
-    participants: [{ name: 'Guest One', email: 'guest-one@example.com', status: 'accepted' }],
+    participants: meetingParticipants,
     reminderMinutes: 15,
     visibility: 'team',
     linkedEntities: [{ id: linkedId, type: 'company', label: 'Linked record' }],
@@ -332,6 +333,7 @@ test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exac
       expect(rowsBefore.get(privateEmailId)?.external_message_id, 'private email linked to its message').toBeTruthy()
       expect(rowsBefore.get(meetingId)?.pinned).toBe(true)
       const apiBefore = await listInteractions(request, userAToken, personId)
+      expect(apiBefore.get(meetingId)?.participants).toEqual(meetingParticipants)
       const teammateBefore = await listInteractions(request, userBToken, personId)
       expect(teammateBefore.has(privateEmailId), 'teammate cannot read the private email before delete').toBe(false)
       expect(teammateBefore.has(sharedEmailId), 'teammate reads the shared email before delete').toBe(true)
@@ -346,6 +348,7 @@ test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exac
       for (const id of [privateEmailId, sharedEmailId, meetingId, noteId]) {
         expect(apiAfterUndo.get(id)?.title, `${id} title restored`).toBe(apiBefore.get(id)?.title)
         expect(apiAfterUndo.get(id)?.body, `${id} body restored`).toBe(apiBefore.get(id)?.body)
+        expect(apiAfterUndo.get(id)?.participants, `${id} participants restored`).toEqual(apiBefore.get(id)?.participants)
       }
       const teammateAfterUndo = await listInteractions(request, userBToken, personId)
       expect(teammateAfterUndo.has(privateEmailId), 'teammate still cannot read the private email after undo').toBe(false)
@@ -358,6 +361,8 @@ test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exac
       await undoOk(request, adminToken, redoOp.undoToken as string, 'person delete redo')
       const rowsAfterSecondUndo = await readRows(personId)
       expect(diffRows(rowsBefore, rowsAfterSecondUndo), 'redo → undo restores every interaction column again').toEqual([])
+      const apiAfterSecondUndo = await listInteractions(request, userAToken, personId)
+      expect(apiAfterSecondUndo.get(meetingId)?.participants).toEqual(meetingParticipants)
       const teammateAfterSecondUndo = await listInteractions(request, userBToken, personId)
       expect(teammateAfterSecondUndo.has(privateEmailId), 'teammate cannot read the private email after redo → undo').toBe(false)
     } finally {
@@ -436,6 +441,7 @@ test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exac
       const rowsBefore = await readRows(companyId)
       expect(rowsBefore.size, 'two interactions seeded').toBe(2)
       const apiBefore = await listInteractions(request, userAToken, companyId)
+      expect(apiBefore.get(meetingId)?.participants).toEqual(meetingParticipants)
       expect(apiBefore.has(emailId), 'author reads the private company email before delete').toBe(true)
       expect((await listInteractions(request, userBToken, companyId)).has(emailId), 'teammate cannot read it before delete').toBe(false)
 
@@ -449,6 +455,7 @@ test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exac
       for (const id of [emailId, meetingId]) {
         expect(apiAfterUndo.get(id)?.title, `${id} title restored`).toBe(apiBefore.get(id)?.title)
         expect(apiAfterUndo.get(id)?.body, `${id} body restored`).toBe(apiBefore.get(id)?.body)
+        expect(apiAfterUndo.get(id)?.participants, `${id} participants restored`).toEqual(apiBefore.get(id)?.participants)
       }
       expect((await listInteractions(request, userBToken, companyId)).has(emailId), 'teammate still cannot read it after undo').toBe(false)
     } finally {

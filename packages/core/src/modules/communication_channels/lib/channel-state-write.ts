@@ -2,16 +2,23 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
-import { PUSH_STATE_KEYS } from './push-state'
+import { isPushStateKey } from './push-state'
 
-export function syncState(state: Record<string, unknown> | null | undefined): Record<string, unknown> {
+export function syncState(
+  state: Record<string, unknown> | null | undefined,
+  extraPushStateKeys?: readonly string[],
+): Record<string, unknown> {
   return Object.fromEntries(Object.entries(state ?? {}).filter(([key]) =>
-    !PUSH_STATE_KEYS.some((pushKey) => pushKey === key),
+    !isPushStateKey(key, extraPushStateKeys),
   ))
 }
 
-export function sameSyncState(previous: Record<string, unknown>, current: Record<string, unknown> | null | undefined): boolean {
-  return serializeState(previous) === serializeState(syncState(current))
+export function sameSyncState(
+  previous: Record<string, unknown>,
+  current: Record<string, unknown> | null | undefined,
+  extraPushStateKeys?: readonly string[],
+): boolean {
+  return serializeState(previous) === serializeState(syncState(current, extraPushStateKeys))
 }
 
 export async function withLockedChannel<Result>(

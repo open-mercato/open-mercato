@@ -39,7 +39,12 @@ const mockTranslate = (
   return interpolate(key, fallbackOrParams)
 }
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
+let mockLocale = 'en'
+
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => mockTranslate,
+  useLocale: () => mockLocale,
+}))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 1,
@@ -461,6 +466,7 @@ function lastWriteBody(): Record<string, unknown> {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockLocale = 'en'
   mockInjection.calls = []
   mockInjection.beforeSave = { ok: true }
   mockInjection.fieldChange = null
@@ -898,6 +904,48 @@ describe('TimeEntryDialog — saving', () => {
     expect(lastWriteBody()).toEqual(expect.objectContaining({ description: 'Nowy opis', rateOverrideAmount: preciseRate }))
   })
 
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'keeps the stored override rate when a widget answers %p',
+    async (injectedRate) => {
+      const preciseRate = '98.765432109876543212'
+      mockInjection.fieldChange = {}
+      entryRows = [
+        {
+          id: ENTRY_ID,
+          date: '2026-07-20',
+          started_at: '2026-07-20T09:00:00.000Z',
+          ended_at: '2026-07-20T10:00:00.000Z',
+          duration_minutes: 60,
+          description: 'Analiza planów zapytań',
+          task_id: TASK_ID,
+          time_project_id: PROJECT_ID,
+          is_billable: true,
+          rate_override_amount: preciseRate,
+          isLocked: false,
+          updated_at: VERSION,
+          tags: [],
+        },
+      ]
+      renderDialog({ entryId: ENTRY_ID })
+      const rateInput = (await screen.findByTestId('entry-dialog-rate')) as HTMLInputElement
+      await waitFor(() => expect(rateInput.value).toBe(preciseRate))
+
+      mockInjection.fieldChange = { sideEffects: { rateOverrideAmount: injectedRate } }
+      fireEvent.change(screen.getByTestId('entry-dialog-description'), { target: { value: 'Nowy opis' } })
+      await waitFor(() =>
+        expect(
+          mockInjection.calls.some((call) => call.event === 'onFieldChange' && call.fieldValue === 'Nowy opis'),
+        ).toBe(true),
+      )
+      await act(async () => {})
+      expect(rateInput.value).toBe(preciseRate)
+      fireEvent.click(saveButton())
+
+      await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+      expect(lastWriteBody()).toEqual(expect.objectContaining({ description: 'Nowy opis', rateOverrideAmount: preciseRate }))
+    },
+  )
+
   it('sends a typed decimal-comma override rate as an exact string', async () => {
     renderDialog()
     await pickTask()
@@ -1099,6 +1147,37 @@ describe('TimeEntryDialog — unsaved work', () => {
       expect((screen.getByTestId('entry-dialog-description') as HTMLInputElement).value).toBe(
         'Analiza planów zapytań',
       ),
+    )
+
+    fireEvent.keyDown(screen.getByTestId('entry-dialog'), { key: 'Escape' })
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(mockConfirm).not.toHaveBeenCalled()
+  })
+
+  it('redisplays a custom rate with the locale decimal separator and keeps it clean', async () => {
+    mockLocale = 'pl'
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        date: '2026-07-20',
+        started_at: '2026-07-20T09:00:00.000Z',
+        ended_at: '2026-07-20T10:00:00.000Z',
+        duration_minutes: 60,
+        description: 'Analiza planów zapytań',
+        task_id: TASK_ID,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        rate_override_amount: 100.5,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    const onOpenChange = jest.fn()
+    renderDialog({ entryId: ENTRY_ID, onOpenChange })
+    await waitFor(() =>
+      expect((screen.getByTestId('entry-dialog-rate') as HTMLInputElement).value).toBe('100,5'),
     )
 
     fireEvent.keyDown(screen.getByTestId('entry-dialog'), { key: 'Escape' })
@@ -2016,6 +2095,109 @@ describe('TimeEntryDialog — project mode (#6989)', () => {
     )
     expect(screen.getByTestId('entry-dialog-task-hint').textContent).toBe(
       'The project and the customer follow from the task — you do not pick them separately.',
+    )
+  })
+
+  it('shows the entry author instead of the viewer when editing another staff member entry', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: '88888888-8888-4888-8888-888888888888',
+        staffMemberName: 'Priya Nair',
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Priya entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toContain('Priya Nair'),
+    )
+    expect(screen.getByTestId('entry-dialog-creator').textContent).not.toContain('Anna Nowak')
+  })
+
+  it('falls back to unknown author instead of the viewer when another member name is unavailable', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: '88888888-8888-4888-8888-888888888888',
+        staffMemberName: null,
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Missing author name',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toBe(
+        'The entry author is assigned automatically and is not editable.',
+      ),
+    )
+    expect(screen.getByTestId('entry-dialog-creator').textContent).not.toContain('Anna Nowak')
+  })
+
+  it('shows the viewer when editing their own entry without staffMemberName', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: SELF_ID,
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Own entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toContain('Anna Nowak'),
+    )
+  })
+
+  it('saves an edited taskless timer entry without requiring a task', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: SELF_ID,
+        date: '2026-07-20',
+        duration_minutes: 1,
+        description: 'Project-only timer entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() => expect(projectSelect().value).toBe(PROJECT_ID))
+    fireEvent.change(durationInput(), { target: { value: '45m' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody()).toEqual(
+      expect.objectContaining({ id: ENTRY_ID, timeProjectId: PROJECT_ID, durationMinutes: 45 }),
     )
   })
 })

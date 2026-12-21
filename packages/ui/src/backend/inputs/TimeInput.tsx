@@ -35,6 +35,77 @@ function snapMinute(minute: number, step: number): number {
   return Math.round(minute / step) * step % 60
 }
 
+function TimeSegment({ value, maximum, step = 1, onChange, onKeyDown, ...props }: {
+  value: number
+  maximum: number
+  step?: number
+  onChange: (value: number) => void
+  onKeyDown: React.KeyboardEventHandler<HTMLInputElement>
+} & Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange' | 'onKeyDown'>) {
+  const [draft, setDraft] = React.useState<string | null>(null)
+  const editing = React.useRef(false)
+  const emitted = React.useRef(value)
+
+  React.useEffect(() => {
+    if (value !== emitted.current) {
+      setDraft(null)
+      editing.current = false
+      emitted.current = value
+    }
+  }, [value])
+
+  const normalize = (next: number) => step > 1 ? snapMinute(next, step) : Math.max(0, Math.min(maximum, next))
+
+  const commit = (next: number) => {
+    emitted.current = normalize(next)
+    onChange(emitted.current)
+  }
+
+  return (
+    <Input
+      {...props}
+      type="text"
+      inputMode="numeric"
+      role="spinbutton"
+      aria-valuemin={0}
+      aria-valuemax={maximum}
+      aria-valuenow={value}
+      maxLength={2}
+      value={draft ?? padTwo(value)}
+      onFocus={(event) => {
+        editing.current = false
+        event.currentTarget.select()
+      }}
+      onKeyDown={(event) => {
+        if (/^[0-9]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && !editing.current && event.currentTarget.selectionStart === event.currentTarget.selectionEnd) {
+          event.currentTarget.select()
+        }
+        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          setDraft(null)
+          editing.current = false
+        }
+        onKeyDown(event)
+      }}
+      onPaste={(event) => {
+        if (!editing.current && event.currentTarget.selectionStart === event.currentTarget.selectionEnd) event.currentTarget.select()
+      }}
+      onChange={(event) => {
+        const raw = event.currentTarget.value
+        if (!/^\d{0,2}$/.test(raw)) return
+        editing.current = true
+        setDraft(raw)
+        if (raw !== '') commit(Number(raw))
+      }}
+      onBlur={() => {
+        if (draft !== null && draft !== '' && normalize(Number(draft)) !== emitted.current) commit(Number(draft))
+        setDraft(null)
+        editing.current = false
+        emitted.current = value
+      }}
+    />
+  )
+}
+
 export function TimeInput({
   value,
   onChange,
@@ -87,39 +158,16 @@ export function TimeInput({
     [disabled, emitChange, hour, minute, minuteStep]
   )
 
-  const handleHourChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (disabled) return
-      const raw = parseInt(e.target.value, 10)
-      if (isNaN(raw)) return
-      emitChange(Math.max(0, Math.min(23, raw)), minute)
-    },
-    [disabled, emitChange, minute]
-  )
-
-  const handleMinuteChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (disabled) return
-      const raw = parseInt(e.target.value, 10)
-      if (isNaN(raw)) return
-      const snapped = minuteStep > 1 ? snapMinute(raw, minuteStep) : Math.max(0, Math.min(59, raw))
-      emitChange(hour, snapped)
-    },
-    [disabled, emitChange, hour, minuteStep]
-  )
-
   const wrapperClass = 'w-14'
   const innerInputClass =
     'text-center tabular-nums leading-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:m-0 [&::-webkit-outer-spin-button]:m-0'
 
   return (
     <div className={cn('flex items-center gap-1', className)}>
-      <Input
-        type="number"
-        min={0}
-        max={23}
-        value={padTwo(hour)}
-        onChange={handleHourChange}
+      <TimeSegment
+        maximum={23}
+        value={hour}
+        onChange={(nextHour) => emitChange(nextHour, minute)}
         onKeyDown={handleHourKeyDown}
         disabled={disabled}
         aria-label={hourLabel}
@@ -128,13 +176,11 @@ export function TimeInput({
         inputClassName={innerInputClass}
       />
       <span className="text-sm font-medium select-none">:</span>
-      <Input
-        type="number"
-        min={0}
-        max={59}
+      <TimeSegment
+        maximum={59}
         step={minuteStep}
-        value={padTwo(minute)}
-        onChange={handleMinuteChange}
+        value={minute}
+        onChange={(nextMinute) => emitChange(hour, nextMinute)}
         onKeyDown={handleMinuteKeyDown}
         disabled={disabled}
         aria-label={minuteLabel}

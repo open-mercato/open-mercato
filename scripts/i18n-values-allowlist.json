@@ -7,8 +7,11 @@
     "ai_assistant.audit.resources.mcp_tool_call.context.channel.mcp": "MCP",
     "ai_assistant.audit.resources.mcp_transport_auth.context.channel.mcp": "MCP",
     "auth.users.consents.documentVersion": "v{version}",
+    "catalog.products.unitPrice.options.custom": "1 {{unit}}",
+    "catalog.products.unitPrice.options.m": "1 m",
     "channel_apns.credentials.bundleId.placeholder": "com.example.app",
     "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
+    "channel_google_calendar.suiteLabel": "Google Workspace",
     "channel_imap.credentials.fromAddress.placeholder": "name@example.com",
     "channel_imap.credentials.imapHost.placeholder": "imap.fastmail.com",
     "channel_imap.credentials.smtpHost.placeholder": "smtp.fastmail.com",
@@ -53,6 +56,11 @@
       "content.legalDocuments.columns.version": "Version",
       "content.legalDocuments.filters.status": "Status",
       "content.legalDocuments.publicAccess.hostnameLabel": "Hostname",
+      "customers.audit.resources.company.fields.domain": "Domain",
+      "customers.audit.resources.company.fields.website": "Website",
+      "customers.audit.resources.deal.fields.status": "Status",
+      "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
+      "customers.audit.resources.person.fields.twitter_url": "Twitter",
       "data_exit.list.columns.status": "Status",
       "design_system.foundations.spacing.sample.name": "Name",
       "design_system.foundations.typeset.status": "Status",
@@ -89,6 +97,8 @@
       "agent_orchestrator.costs.col.total": "Total",
       "agent_orchestrator.kpi.statistic.p95": "p95",
       "auth.audit.resources.user.fields.roles": "Roles",
+      "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
+      "customers.audit.resources.person.fields.twitter_url": "Twitter",
       "data_exit.common.no": "No",
       "design_system.foundations.typeset.total": "Total",
       "design_system.gallery.variantTitles.Editable": "Editable",
@@ -111,6 +121,9 @@
       "configs.dateLocale.groups.regional": "Region",
       "content.legalDocuments.columns.status": "Status",
       "content.legalDocuments.filters.status": "Status",
+      "customers.audit.resources.deal.fields.status": "Status",
+      "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
+      "customers.audit.resources.person.fields.twitter_url": "Twitter",
       "data_exit.form.tenant": "Tenant",
       "data_exit.list.columns.status": "Status",
       "design_system.foundations.typeset.status": "Status",
@@ -128,7 +141,9 @@
       "agent_orchestrator.costs.col.p50": "p50",
       "agent_orchestrator.costs.col.p95": "p95",
       "agent_orchestrator.costs.col.p99": "p99",
-      "agent_orchestrator.kpi.statistic.p95": "p95"
+      "agent_orchestrator.kpi.statistic.p95": "p95",
+      "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
+      "customers.audit.resources.person.fields.twitter_url": "Twitter"
     }
   }
 }

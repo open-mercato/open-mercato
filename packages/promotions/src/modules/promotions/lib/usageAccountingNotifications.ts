@@ -25,6 +25,10 @@ type ResolverContainer = {
  * Tells holders of `promotions.usage.manage` in the order's organization that a revived order's
  * usage could not be reinstated, with the body matching the refusal outcome: `cancelled` when the
  * system re-cancel committed, `not_cancelled` when the order stays live with an unbacked discount.
+ * Both outcomes share one group per order. The notifications service refreshes a recipient's
+ * unread, read or actioned notification of the same type and group in place, so a later outcome
+ * (a retry that cancels after a transient failure) replaces the earlier one; a dismissed one is not
+ * reopened.
  */
 export async function createUsageReinstateBlockedNotification(
   container: ResolverContainer,
@@ -39,7 +43,7 @@ export async function createUsageReinstateBlockedNotification(
     sourceEntityType: 'sales:sales_order',
     sourceEntityId: input.orderId,
     ...(isModuleEnabled('sales') ? { linkHref: `/backend/sales/orders/${input.orderId}` } : {}),
-    groupKey: `${USAGE_REINSTATE_BLOCKED_NOTIFICATION_TYPE}:${input.orderId}:${input.outcome}`,
+    groupKey: `${USAGE_REINSTATE_BLOCKED_NOTIFICATION_TYPE}:${input.orderId}`,
   })
   const body = input.outcome === 'not_cancelled' ? { bodyKey: BODY_NOT_CANCELLED_KEY, body: BODY_NOT_CANCELLED_KEY } : {}
   await resolveNotificationService(container).createForFeature(

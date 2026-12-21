@@ -86,7 +86,8 @@ type VariantRow = { id: string; product_id: string }
  * whose lot is soft-deleted, not `available` or expired is dropped (status and
  * expiry are the `isLotEligible` rule of `wms.inventory.reserve`); a balance
  * without a lot is eligible. A balance on a staging or dock location is dropped
- * (`NON_RESERVABLE_LOCATION_TYPES`, the set behind `isBalanceLocationReservable`). `locationIds` are wms location ids and
+ * (`NON_RESERVABLE_LOCATION_TYPES`, the set behind `isBalanceLocationReservable`), and so is
+ * a balance on an archived location; an inactive location still counts. `locationIds` are wms location ids and
  * `warehouseIds` wms warehouse ids (D-R5-31); both are ANDed, and `null`,
  * omitted or an empty list means no filter.
  *
@@ -139,6 +140,7 @@ export async function loadBalanceAggregates(
       ${warehouseClause}
       ${locationClause}
       and (loc.type is null or not (${nonReservableTypeClause.sql}))
+      and loc.deleted_at is null
     group by b.catalog_variant_id
   `
   const rows = await em.getConnection().execute<BalanceAggregateRow[]>(sql, params)

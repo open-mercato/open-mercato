@@ -2028,6 +2028,46 @@ describe('CRUD Factory', () => {
       for (const item of res.items) item.title = `patched:${item.title}`
     }
 
+    it.each(['query engine', 'ORM fallback'])('signals only exports to afterList on the %s path', async (path) => {
+      const afterList = jest.fn()
+      const cacheEnabled = jest.spyOn(crudCacheHelpers, 'isCrudCacheEnabled').mockReturnValue(true)
+      let emptyScope = false
+      const hookedRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+        list: {
+          schema: querySchema,
+          ...(path === 'query engine' ? { entityId: 'example.todo', fields: ['id', 'title'] } : {}),
+        },
+        hooks: {
+          beforeList: (_query, ctx) => {
+            if (emptyScope) ctx.organizationIds = []
+          },
+          afterList,
+        },
+      })
+      const url = 'http://x/api/example/todos'
+      try {
+        for (const format of ['csv', 'json']) {
+          const request = new Request(`${url}?format=${format}`)
+          expect((await hookedRoute.GET(request)).status).toBe(200)
+          expect(afterList).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ request, exportFormat: format }))
+        }
+        afterList.mockClear()
+        for (const cacheStatus of ['miss', 'hit']) {
+          const response = await hookedRoute.GET(new Request(url))
+          expect(response.headers.get('x-om-cache')).toBe(cacheStatus)
+        }
+        emptyScope = true
+        const empty = await hookedRoute.GET(new Request(`${url}?page=2`))
+        expect((await empty.json()).items).toEqual([])
+        expect(afterList).toHaveBeenCalledTimes(3)
+        for (const [, context] of afterList.mock.calls) expect(context).not.toHaveProperty('exportFormat')
+      } finally {
+        cacheEnabled.mockRestore()
+      }
+    })
+
     it('GET applies afterList mutations to the query-engine export, matching the JSON list', async () => {
       const hookedRoute = makeCrudRoute({
         metadata: { GET: { requireAuth: true } },
@@ -2684,6 +2724,46 @@ describe('CRUD Factory', () => {
     expect(deletedArgs.identifiers.id).toBe(created.id)
     expect(deletedArgs.indexer?.entityType).toBe('example.todo')
     expect(db[created.id].deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('PUT and DELETE accept v6-v8, nil, and lowercase max UUIDs and reject invalid versions or shapes', async () => {
+    const validIds = [
+      '1ec9414c-232a-6b00-b3c8-9e6bdeced846', // v6
+      '017f22e2-79b0-7cc3-98c4-dc0c0c07398f', // v7
+      '320c3d4d-cc00-875b-8ec9-32363a3c8c4f', // v8
+      '00000000-0000-0000-0000-000000000000', // nil
+      'ffffffff-ffff-ffff-ffff-ffffffffffff', // lowercase max
+    ]
+    for (const id of validIds) {
+      const created = em.create(Todo, { title: 'Before', organizationId: defaultOrganizationId, tenantId: defaultTenantId }) as Rec
+      created.id = id
+      await em.persist(created).flush()
+      const putRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id, title: 'After' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(putRes.status).toBe(200)
+      const deleteRes = await route.DELETE(new Request(`http://x/api/example/todos?id=${id}`, { method: 'DELETE' }))
+      expect(deleteRes.status).toBe(200)
+    }
+
+    const invalidIds = [
+      '123e4567-e89b-02d3-a456-426614174000', // version 0
+      '123e4567-e89b-92d3-a456-426614174000', // version 9
+      'a1b2c3d4-e5f6-0789-0123-456789abcdef', // raw SHA-256 shape
+      'not-a-uuid',
+    ]
+    for (const id of invalidIds) {
+      const putRes = await route.PUT(new Request('http://x/api/example/todos', {
+        method: 'PUT',
+        body: JSON.stringify({ id, title: 'After' }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(putRes.status).toBe(400)
+      const deleteRes = await route.DELETE(new Request(`http://x/api/example/todos?id=${id}`, { method: 'DELETE' }))
+      expect(deleteRes.status).toBe(400)
+    }
   })
 
   it('denies mutations instead of falling back from empty filter ids', async () => {

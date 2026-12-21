@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ActionLogService } from '../actionLogService'
 import { createAuditLogsPrivacyHandler } from '../../lib/privacy'
+import { buildActionLogQueryHarness } from './actionLogServiceQueryHarness'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -140,10 +141,10 @@ describe('ActionLogService stripped_at and stripForResources', () => {
     })
   })
 
-  it('reports an undo claim that arrives between a short batch read and update as pending', async () => {
+  it.each(['undoing', 'redoing'])('reports a row that starts %s between the read and update as pending', async (executionState) => {
     const row = { id: 'log-1', resource_id: PERSON_ID, parent_resource_id: null, related_resource_id: null }
-    const { em } = createMockEm({
-      selectPages: [[{ ...row, execution_state: 'done' }], [{ ...row, execution_state: 'undoing' }]],
+    const { em, updates } = createMockEm({
+      selectPages: [[{ ...row, execution_state: 'done' }], [{ ...row, execution_state: executionState }]],
       updatedIds: [[]],
     })
     const ref = { entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID }
@@ -153,6 +154,7 @@ describe('ActionLogService stripped_at and stripForResources', () => {
     )
 
     expect(result).toEqual({ stripped: 0, pending: 1, pendingRefs: [ref] })
+    expect(updates[0].wheres).toContainEqual(['execution_state', 'not in', ['undoing', 'redoing']])
   })
 
   it('skips refs outside the authorized organization scope (fail closed)', async () => {
@@ -276,5 +278,197 @@ describe('ActionLogService stripped_at and stripForResources', () => {
     )
     expect(orgExact).toBe(true)
     expect(orgNull).toBe(true)
+  })
+
+  it('enforces strippedAt: null in latestUndoableForActor, latestUndoableForResource, and latestUndoneForActor and skips stripped rows', async () => {
+    const actorId = '66666666-6666-4666-8666-666666666666'
+    const apiKeyId = '77777777-7777-4777-8777-777777777777'
+    const apiKeySubject = `api_key:${apiKeyId}`
+    const strippedAt = new Date('2026-12-10T10:00:00.000Z')
+
+    const { service } = buildActionLogQueryHarness([
+      {
+        id: 'log-done-stripped',
+        actorUserId: actorId,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceKind: 'customers.person',
+        resourceId: PERSON_ID,
+        executionState: 'done',
+        undoToken: 'tok-stripped',
+        strippedAt,
+        deletedAt: null,
+        createdAt: new Date('2026-12-10T12:00:00.000Z'),
+        updatedAt: new Date('2026-12-10T12:00:00.000Z'),
+      },
+      {
+        id: 'log-done-active',
+        actorUserId: actorId,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceKind: 'customers.person',
+        resourceId: PERSON_ID,
+        executionState: 'done',
+        undoToken: 'tok-active',
+        strippedAt: null,
+        deletedAt: null,
+        createdAt: new Date('2026-12-10T11:00:00.000Z'),
+        updatedAt: new Date('2026-12-10T11:00:00.000Z'),
+      },
+      {
+        id: 'log-undone-stripped',
+        actorUserId: actorId,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceKind: 'customers.person',
+        resourceId: PERSON_ID,
+        executionState: 'undone',
+        undoToken: null,
+        strippedAt,
+        deletedAt: null,
+        createdAt: new Date('2026-12-10T12:05:00.000Z'),
+        updatedAt: new Date('2026-12-10T12:05:00.000Z'),
+      },
+      {
+        id: 'log-undone-active',
+        actorUserId: actorId,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceKind: 'customers.person',
+        resourceId: PERSON_ID,
+        executionState: 'undone',
+        undoToken: null,
+        strippedAt: null,
+        deletedAt: null,
+        createdAt: new Date('2026-12-10T11:05:00.000Z'),
+        updatedAt: new Date('2026-12-10T11:05:00.000Z'),
+      },
+      {
+        id: 'log-apikey-undone-stripped',
+        actorUserId: apiKeyId,
+        contextJson: { actorSubject: apiKeySubject },
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceKind: 'customers.person',
+        resourceId: PERSON_ID,
+        executionState: 'undone',
+        undoToken: null,
+        strippedAt,
+        deletedAt: null,
+        createdAt: new Date('2026-12-10T12:10:00.000Z'),
+        updatedAt: new Date('2026-12-10T12:10:00.000Z'),
+      },
+      {
+        id: 'log-apikey-undone-active',
+        actorUserId: apiKeyId,
+        contextJson: { actorSubject: apiKeySubject },
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceKind: 'customers.person',
+        resourceId: PERSON_ID,
+        executionState: 'undone',
+        undoToken: null,
+        strippedAt: null,
+        deletedAt: null,
+        createdAt: new Date('2026-12-10T11:10:00.000Z'),
+        updatedAt: new Date('2026-12-10T11:10:00.000Z'),
+      },
+    ])
+
+    const latestActor = await service.latestUndoableForActor(actorId, { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(latestActor?.id).toBe('log-done-active')
+
+    const latestResource = await service.latestUndoableForResource({
+      actorUserId: actorId,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      resourceKind: 'customers.person',
+      resourceId: PERSON_ID,
+    })
+    expect(latestResource?.id).toBe('log-done-active')
+
+    const latestUndone = await service.latestUndoneForActor(actorId, { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(latestUndone?.id).toBe('log-undone-active')
+
+    const latestApiKeyUndone = await service.latestUndoneForActor(apiKeySubject, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    expect(latestApiKeyUndone?.id).toBe('log-apikey-undone-active')
+  })
+
+  it('excludes stripped rows when listScoped is queried with undoableOnly: true', async () => {
+    const selectWheres: Array<unknown[]> = []
+    const makeChain = () => {
+      const chain: Record<string, any> = {
+        selectAll: jest.fn(() => chain),
+        select: jest.fn(() => chain),
+        clearSelect: jest.fn(() => chain),
+        clearOrderBy: jest.fn(() => chain),
+        where: jest.fn((...args: unknown[]) => {
+          selectWheres.push(args)
+          return chain
+        }),
+        orderBy: jest.fn(() => chain),
+        limit: jest.fn(() => chain),
+        offset: jest.fn(() => chain),
+        execute: jest.fn(async () => []),
+        executeTakeFirst: jest.fn(async () => ({ count: '0' })),
+      }
+      return chain
+    }
+    const em = {
+      getKysely: jest.fn(() => ({ selectFrom: jest.fn(() => makeChain()) })),
+      find: jest.fn(async () => []),
+    } as unknown as EntityManager
+
+    const service = new ActionLogService(em)
+    await service.listScoped(
+      { kind: 'tenant', tenantId: TENANT_ID, organizations: { kind: 'some', ids: [ORG_ID] } },
+      { undoableOnly: true },
+    )
+
+    expect(selectWheres).toContainEqual(['action_logs.undo_token', 'is not', null])
+    expect(selectWheres).toContainEqual(['action_logs.stripped_at', 'is', null])
+  })
+
+  it('matches related_resource_id, uses org-or-null scoping when ref.organizationId is omitted, chunks >500 refs, and counts strippable rows', async () => {
+    const refs = Array.from({ length: 502 }, (_, index) => ({
+      entityType: 'customers:customer_entity',
+      recordId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    }))
+    const { em, kysely, updates } = createMockEm({
+      selectPages: [
+        [
+          {
+            id: 'log-related',
+            execution_state: 'done',
+            resource_id: 'other-record',
+            parent_resource_id: null,
+            related_resource_id: refs[0].recordId,
+          },
+        ],
+        [],
+        [],
+      ],
+      updatedIds: [['log-related']],
+      countValue: 3,
+    })
+
+    const service = new ActionLogService(em)
+    const count = await service.countStrippableForResources(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      refs,
+    )
+    expect(count).toBe(6)
+    expect(kysely.selectFrom).toHaveBeenCalledTimes(2)
+
+    const stripped = await service.stripForResources(
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      refs,
+    )
+    expect(stripped).toEqual({ stripped: 1, pending: 0, pendingRefs: [] })
+    expect(updates).toHaveLength(1)
+    expect(updates[0].wheres).toContainEqual(['id', 'in', ['log-related']])
   })
 })

@@ -132,3 +132,60 @@ export type AvailabilityReservationStatusInput = z.infer<typeof availabilityRese
 export type AvailabilityReservationLineOutcomeInput = z.infer<typeof availabilityReservationLineOutcomeSchema>
 export type AvailabilityReservationItemSnapshotInput = z.infer<typeof availabilityReservationItemSnapshotSchema>
 export type AvailabilityShortfallLine = z.infer<typeof availabilityShortfallLineSchema>
+
+export const AVAILABILITY_RESERVATION_DUPLICATE_LINE_MESSAGE_KEY = 'availability.reservations.errors.duplicateLine'
+
+const availabilityReserveItemInputSchema = z.object({
+  catalogProductId: uuid(),
+  catalogVariantId: uuid().nullable().optional(),
+  quantity: availabilityDecimalQuantitySchema(),
+})
+
+const availabilityReservationKeySchema = z.string().trim().min(1).max(200)
+
+/** `availability.reserve` input (§4.1 "Validation"). The caller sums duplicate cart lines before calling. */
+export const availabilityReserveInputSchema = scopedSchema.extend({
+  items: z
+    .array(availabilityReserveItemInputSchema)
+    .min(1)
+    .superRefine((items, ctx) => {
+      const seen = new Set<string>()
+      items.forEach((item, index) => {
+        const key = `${item.catalogProductId}:${item.catalogVariantId ?? ''}`
+        if (seen.has(key)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [index, 'catalogVariantId'],
+            message: AVAILABILITY_RESERVATION_DUPLICATE_LINE_MESSAGE_KEY,
+          })
+        }
+        seen.add(key)
+      })
+    }),
+  sourceType: availabilityReservationSourceTypeSchema,
+  sourceId: availabilityReservationKeySchema,
+  idempotencyKey: availabilityReservationKeySchema,
+  ttlSeconds: z.number().int().min(60).max(3600).optional().default(900),
+  warehouseIds: z.array(uuid()).min(1).nullable().optional(),
+  storeId: uuid().nullable().optional(),
+})
+
+/** `availability.release` input. `reason` has the bound of `wms.inventory.release`, because it is also written to the `wms` rows. */
+export const availabilityReleaseInputSchema = scopedSchema.extend({
+  idempotencyKey: availabilityReservationKeySchema,
+  reason: z.string().trim().min(1).max(120),
+})
+
+/**
+ * `availability.commit` input (§4.1). The key has the bounds of `reserve`; the order id is a uuid,
+ * lowercased like Postgres returns it, so a replay matches the stored `order_id`.
+ */
+export const availabilityCommitInputSchema = scopedSchema.extend({
+  idempotencyKey: availabilityReservationKeySchema,
+  orderId: uuid().transform((value) => value.toLowerCase()),
+})
+
+export type AvailabilityReserveInput = z.infer<typeof availabilityReserveInputSchema>
+export type AvailabilityReserveRawInput = z.input<typeof availabilityReserveInputSchema>
+export type AvailabilityReleaseInput = z.infer<typeof availabilityReleaseInputSchema>
+export type AvailabilityCommitInput = z.infer<typeof availabilityCommitInputSchema>

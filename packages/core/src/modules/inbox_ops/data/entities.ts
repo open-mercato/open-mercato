@@ -119,6 +119,11 @@ export class InboxSettings {
 @Index({ properties: ['organizationId', 'tenantId'] })
 @Index({ properties: ['organizationId', 'tenantId', 'status'] })
 @Index({ properties: ['organizationId', 'tenantId', 'receivedAt'] })
+@Index({
+  name: 'inbox_emails_retention_clear_updated_at_idx',
+  expression:
+    'create index "inbox_emails_retention_clear_updated_at_idx" on "inbox_emails" ("updated_at") where "status" in (\'processed\', \'failed\') and ("raw_text" is not null or "raw_html" is not null or "cleaned_text" is not null or "thread_messages" is not null)',
+})
 @Unique({
   properties: ['organizationId', 'tenantId', 'messageId'],
   options: { where: 'message_id IS NOT NULL' },

@@ -2,6 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { DataExitProfile } from '@open-mercato/shared/modules/data-exit'
 import { emitDataExitEvent } from '../events'
 
 const logger = createLogger('data_exit').child({ component: 'download-audit' })
@@ -16,6 +17,7 @@ export type PartDownload = {
   organizationId: string | null
   actorSubject: string
   mode: 'encrypted' | 'plain'
+  profile?: DataExitProfile
 }
 
 export async function recordPartDownload(container: AwilixContainer, download: PartDownload): Promise<void> {
@@ -30,7 +32,12 @@ export async function recordPartDownload(container: AwilixContainer, download: P
       actionLabel: 'Data exit part downloaded',
       resourceKind: 'data_exit.run',
       resourceId: download.runId,
-      context: { seq: download.seq, mode: download.mode, actor: actorUserId ? undefined : download.actorSubject },
+      context: {
+        seq: download.seq,
+        mode: download.mode,
+        ...(download.profile ? { profile: download.profile } : {}),
+        actor: actorUserId ? undefined : download.actorSubject,
+      },
     })
   } catch (error) {
     logger.warn('Failed to write the data exit download action log', { err: error, runId: download.runId })

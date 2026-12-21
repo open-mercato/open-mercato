@@ -338,14 +338,14 @@ export class SalesTaxRate {
 @Index({ name: 'sales_orders_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
 @Index({ name: 'sales_orders_fulfillment_status_idx', properties: ['organizationId', 'tenantId', 'fulfillmentStatus'] })
 @Index({ name: 'sales_orders_payment_status_idx', properties: ['organizationId', 'tenantId', 'paymentStatus'] })
-// Checkout's idempotent order creation looks the order up by (tenant_id, external_reference)
-// before calling sales.orders.create (D-R5-CH1). Hash, not B-tree: external_reference is
-// unbounded text and a B-tree entry has a size limit; the lookup is equality-only.
+// Staff and support read orders by (tenant_id, external_reference); checkout's idempotency is
+// the document creation key (sales_document_creation_keys), never this column. Hash, not B-tree:
+// external_reference is unbounded text and a B-tree entry has a size limit; the lookup is equality-only.
 @Index({ name: 'sales_orders_external_reference_hash_idx', properties: ['externalReference'], type: 'hash' })
 @Unique({ name: 'sales_orders_number_unique', properties: ['organizationId', 'tenantId', 'orderNumber'] })
 export class SalesOrder {
   // Optional so existing `em.create(SalesOrder, ...)` callers keep compiling.
-  [OptionalProps]?: 'totalsMode'
+  [OptionalProps]?: 'totalsMode' | 'staffNotificationDeferred'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -491,6 +491,14 @@ export class SalesOrder {
 
   @Property({ name: 'line_item_count', type: 'integer', default: 0 })
   lineItemCount: number = 0
+
+  /** Identity of the latest cancellation, carried as `transitionId` by `sales.order.cancelled` and its replays. */
+  @Property({ name: 'cancellation_transition_id', type: 'uuid', nullable: true })
+  cancellationTransitionId?: string | null
+
+  /** Set by a create with `suppressStaffNotification`; the first confirmation clears it and sends the notification. */
+  @Property({ name: 'staff_notification_deferred', type: 'boolean', default: false })
+  staffNotificationDeferred: boolean = false
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
   metadata?: Record<string, unknown> | null
@@ -885,8 +893,8 @@ export class SalesDocumentSequence {
 @Entity({ tableName: 'sales_quotes' })
 @Index({ name: 'sales_quotes_scope_idx', properties: ['organizationId', 'tenantId'] })
 @Index({ name: 'sales_quotes_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
-// Checkout's idempotent quote creation looks the quote up by (tenant_id, external_reference)
-// before calling sales.quotes.create (D-R5-30). Hash for the same reason as SalesOrder's.
+// Staff and support read quotes by (tenant_id, external_reference), as for orders; checkout's
+// idempotency is the document creation key. Hash for the same reason as SalesOrder's.
 @Index({ name: 'sales_quotes_external_reference_hash_idx', properties: ['externalReference'], type: 'hash' })
 @Unique({ name: 'sales_quotes_number_unique', properties: ['organizationId', 'tenantId', 'quoteNumber'] })
 @Unique({ name: 'sales_quotes_acceptance_token_unique', properties: ['acceptanceToken'] })
@@ -1043,6 +1051,9 @@ export class SalesQuote {
 
   @Property({ name: 'acceptance_token', type: 'text', nullable: true })
   acceptanceToken?: string | null
+
+  @Property({ name: 'approval_requirement', type: 'jsonb', nullable: true })
+  approvalRequirement?: Record<string, unknown> | null
 
   @Property({ name: 'sent_at', type: Date, nullable: true })
   sentAt?: Date | null
@@ -1897,6 +1908,51 @@ export class SalesPaymentOperationKey {
 
   @Embedded(() => MoneyColumns, { prefix: 'amount_' })
   amount!: MoneyColumns
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+export type SalesDocumentCreationKeyKind = 'order' | 'quote'
+
+export type SalesDocumentCreationKeyState = 'created' | 'removed' | 'retired'
+
+// Reserves a document creation key for life. Rows are never deleted: removing the
+// document sets state 'removed' and keeps document_id. Plain uuid columns, because
+// orders and quotes are hard-deleted while the ledger outlives them.
+@Entity({ tableName: 'sales_document_creation_keys' })
+@Unique({ name: 'sales_document_creation_keys_scope_key_unique', properties: ['tenantId', 'organizationId', 'creationKey'] })
+@Index({
+  name: 'sales_document_creation_keys_document_unique',
+  expression:
+    'create unique index "sales_document_creation_keys_document_unique" on "sales_document_creation_keys" ("document_kind", "document_id") where "document_id" is not null',
+})
+export class SalesDocumentCreationKey {
+  [OptionalProps]?: 'documentId' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'creation_key', type: 'text' })
+  creationKey!: string
+
+  @Property({ name: 'document_kind', type: 'text' })
+  documentKind!: SalesDocumentCreationKeyKind
+
+  @Property({ name: 'document_id', type: 'uuid', nullable: true })
+  documentId?: string | null
+
+  @Property({ name: 'state', type: 'text' })
+  state!: SalesDocumentCreationKeyState
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

@@ -150,7 +150,7 @@ describe('sales order line undo payloads', () => {
 
     expect(log.snapshotBefore).toEqual(before)
     expect(log.snapshotAfter).toEqual(after)
-    expect(log.payload?.undo).toMatchObject({ before, after })
+    expect(log.payload).toBeUndefined()
   })
 
   it('captures before snapshot for order line delete undo', async () => {
@@ -167,7 +167,7 @@ describe('sales order line undo payloads', () => {
 
     expect(log.snapshotBefore).toEqual(before)
     expect(log.snapshotAfter).toEqual(after)
-    expect(log.payload?.undo).toMatchObject({ before, after })
+    expect(log.payload).toBeUndefined()
   })
 })
 

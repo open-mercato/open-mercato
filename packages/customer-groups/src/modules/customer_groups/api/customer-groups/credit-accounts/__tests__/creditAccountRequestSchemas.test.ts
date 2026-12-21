@@ -1,5 +1,7 @@
 import {
   customerCreditAccountCreateRequestSchema,
+  customerCreditAdjustCommandSchema,
+  customerCreditAdjustRequestSchema,
   customerCreditAccountListQuerySchema,
   customerCreditAccountUpdateRequestSchema,
   customerCreditLedgerListQuerySchema,
@@ -130,5 +132,58 @@ describe('credit ledger list query schema', () => {
     expect(customerCreditLedgerListQuerySchema.parse({})).toEqual({ page: 1, pageSize: 50 })
     expect(customerCreditLedgerListQuerySchema.safeParse({ pageSize: '101' }).success).toBe(false)
     expect(customerCreditLedgerListQuerySchema.safeParse({ page: '0' }).success).toBe(false)
+  })
+})
+
+describe('credit adjust request schema', () => {
+  it('accepts a signed MoneyInput amount, a note and an optional idempotency key', () => {
+    const parsed = customerCreditAdjustRequestSchema.parse({
+      amount: { amount: '-50.00', currencyCode: 'eur' },
+      note: '  Payment received  ',
+      idempotencyKey: ' K1 ',
+    })
+
+    expect(parsed).toEqual({ amount: { amount: '-50', currencyCode: 'EUR' }, note: 'Payment received', idempotencyKey: 'K1' })
+  })
+
+  it('refuses a JSON number amount and a bare decimal string', () => {
+    for (const amount of [150, '150', { amount: 150, currencyCode: 'EUR' }]) {
+      expect(customerCreditAdjustRequestSchema.safeParse({ amount, note: 'x' }).success).toBe(false)
+    }
+  })
+
+  it('requires a non-blank note', () => {
+    for (const note of [undefined, '', '   ']) {
+      const result = customerCreditAdjustRequestSchema.safeParse({ amount: { amount: '10', currencyCode: 'EUR' }, note })
+      expect(result.success).toBe(false)
+      expect(result.error?.issues.some((issue) => issue.path.includes('note'))).toBe(true)
+    }
+  })
+
+  it('refuses scope and identity fields because the body is strict', () => {
+    for (const extra of [{ customerId: CUSTOMER_ID }, { organizationId: ACCOUNT_ID }, { tenantId: ACCOUNT_ID }]) {
+      const result = customerCreditAdjustRequestSchema.safeParse({
+        amount: { amount: '10', currencyCode: 'EUR' },
+        note: 'Correction',
+        ...extra,
+      })
+      expect(result.success).toBe(false)
+    }
+  })
+
+  it('leaves zero to the command, which refuses it as invalid_amount', () => {
+    expect(customerCreditAdjustRequestSchema.safeParse({ amount: { amount: '0', currencyCode: 'EUR' }, note: 'x' }).success).toBe(true)
+  })
+})
+
+describe('credit adjust command schema', () => {
+  it('carries the account id and passes the amount through unparsed', () => {
+    const parsed = customerCreditAdjustCommandSchema.parse({ creditAccountId: ACCOUNT_ID, amount: 150, note: 'Correction' })
+
+    expect(parsed).toEqual({ creditAccountId: ACCOUNT_ID, amount: 150, note: 'Correction' })
+  })
+
+  it('refuses a non-uuid account id', () => {
+    expect(customerCreditAdjustCommandSchema.safeParse({ creditAccountId: 'nope', amount: {}, note: 'x' }).success).toBe(false)
   })
 })
