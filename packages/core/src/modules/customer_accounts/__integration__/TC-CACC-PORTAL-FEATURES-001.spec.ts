@@ -51,7 +51,7 @@ test.describe('TC-CACC-PORTAL-FEATURES-001: portal role editor lists module-decl
       await expect(page.getByText('View catalog', { exact: true })).toBeVisible()
 
       const timeReports = page.getByRole('checkbox', { name: /^View time reports/ })
-      const save = page.getByRole('button', { name: 'Save', exact: true })
+      const save = page.getByRole('button', { name: 'Save', exact: true }).first()
       await expect(timeReports).not.toBeChecked()
       await timeReports.check()
       await save.click()
