@@ -1,0 +1,86 @@
+---
+title: Embedded hosting
+description: Serve the backoffice under a path prefix, sign staff in with one-time tokens, use the embedded layout, and hard-purge throwaway tenants.
+---
+
+# Embedded hosting
+
+Open Mercato can run inside another application on the same origin. A typical setup is a public demo. A shell app owns `https://demo.example.com/`. The backoffice is served under `/app/*` and shown in an iframe. The shell creates a throwaway tenant for each visitor and signs the visitor in without a password. A guided tour drives the backoffice.
+
+Four platform features support this setup. All four are off by default.
+
+| Feature | Switch | What it does |
+|---------|--------|--------------|
+| Base path | `OM_BASE_PATH` (build time) | Serves the whole app under a prefix such as `/app` |
+| One-time login tokens | `OM_LOGIN_TOKENS_ENABLED` | Server-to-server issuance of a single-use token that becomes a normal staff session |
+| Embedded layout | `?embed=1` or a login-token claim | Hides the global chrome for the current browser session |
+| Hard tenant purge | CLI always; API behind `OM_TENANT_PURGE_API_ENABLED` | Deletes every row of one tenant in one transaction |
+
+## Base path
+
+Set `OM_BASE_PATH=/app` **before** `yarn build`. Next.js inlines the value into the browser bundles, so changing it requires a rebuild.
+
+```bash
+OM_BASE_PATH=/app yarn build
+```
+
+The value maps to the Next.js `basePath`. `<Link>`, `router.push` and server `redirect()` already add the prefix. The platform also adds it in the places that use raw URLs:
+
+- `apiCall` / `apiFetch`, and the global `fetch` patched on app pages
+- session-refresh redirects
+- the SSE event bridges (backend and portal)
+- every redirect built with `buildSafeRedirectResponse` (login, logout, session refresh, login-token exchange)
+- the guided-tours route matching and default navigation
+
+In your own module code, use the shared helper for any raw URL:
+
+```ts
+import { withBasePath, stripBasePath } from '@open-mercato/shared/lib/url/basePath'
+
+window.location.assign(withBasePath('/backend/customers'))
+const appPath = stripBasePath(window.location.pathname)
+```
+
+`withBasePath` is idempotent. It leaves absolute URLs, protocol-relative URLs and relative paths unchanged. Cookies keep `path=/`, so they also cover the prefixed app.
+
+## One-time staff login tokens
+
+Enable the feature with `OM_LOGIN_TOKENS_ENABLED=true`. Your server then requests a token, and the browser exchanges it.
+
+```bash
+curl -X POST https://demo.example.com/app/api/auth/login-tokens \
+  -H "X-Api-Key: $OM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"userId":"<staff user uuid>","embedded":true,"redirect":"/backend","sessionTtlSeconds":3600}'
+```
+
+The response includes `token`, `expiresAt`, `sessionExpiresAt` and `exchangePath`. `exchangePath` already includes the base path. Point the iframe at `exchangePath`. To keep the token out of the URL, send a form POST with a `token` field to the same path instead.
+
+Rules:
+
+- **Who can issue:** an API key whose role grants `auth.login_tokens.issue`, or a super administrator. Interactive sessions of other users are refused, even when a wildcard such as `auth.*` matches the feature.
+- **Scope:** a non-super-admin key can only target users in its own tenant and organization scope. Super-administrator targets are always refused.
+- **Lifetime:** a token is single use. It lives for 60 seconds by default (`OM_LOGIN_TOKEN_TTL_SECONDS`), capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`, which is at most 600. `sessionTtlSeconds` bounds the resulting session.
+- **Storage:** the database stores only an HMAC hash of the token. Both routes are rate-limited and send `Cache-Control: no-store`. A failed exchange redirects to `/login` without saying why.
+
+## Embedded layout
+
+The embedded layout hides the sidebar, the mobile menu, the user menu and the footer. It keeps the page content, breadcrumbs and injection spots, so the guided-tour runtime still mounts.
+
+To turn it on, use `embedded: true` on a login token, or open any page with `?embed=1`. Use `?embed=0` to turn it off. The mode is stored in the `om_embedded` cookie, which is httpOnly and lasts for the browser session. It changes only the presentation. It does not grant or remove any permission. It is never a per-user setting.
+
+## Hard tenant purge
+
+A hard purge deletes every row that carries the tenant's `tenant_id`, plus rows in child tables that would block the delete. All deletes run in one transaction. After the commit, the purge clears that tenant's cache and search index entries.
+
+```bash
+yarn mercato directory purge-tenant --tenant-id <uuid> --dry-run
+yarn mercato directory purge-tenant --tenant-id <uuid> --confirm <uuid>
+```
+
+A run without `--confirm` only reports row counts per table. The command refuses to purge the last remaining tenant.
+
+The HTTP variant, `POST /api/directory/tenants/purge`, requires `OM_TENANT_PURGE_API_ENABLED=true`, the `directory.tenants.purge` feature and a super administrator. It refuses to purge the caller's own tenant.
+
+:::warning Not a GDPR erasure
+A hard purge is an operational tool for throwaway tenants. It also deletes evidence that the privacy tooling keeps on purpose. Use the GDPR erasure flows for data-subject requests, and the soft tenant delete for normal offboarding.
+:::
