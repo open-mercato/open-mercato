@@ -43,17 +43,19 @@ Fix three defects uncovered during live PostgreSQL 17 streaming-replica and Ente
 
 ## Progress
 
+PR: #13663
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: CRUD GET routing and sticky isolation
 
-- [ ] 1.1 Resolve CRUD context before withReadReplica and isolate access-log writes
+- [x] 1.1 Resolve CRUD context before withReadReplica and isolate access-log writes — 24f5a02c591
 
 ### Phase 2: Search read-replica routing and scope verification
 
-- [ ] 2.1 Lazy search DI Kysely handles, replica fallback on search/presenter reads, and isolated search-scope verification
+- [x] 2.1 Lazy search DI Kysely handles, replica fallback on search/presenter reads, and isolated search-scope verification — 24f5a02c591
 
 ### Phase 3: Enterprise RLS replica pool close and regression tests
 
-- [ ] 3.1 Drain un-ended replica pools on close for RLS recycle and init cleanup
-- [ ] 3.2 Add regression unit tests and verify live PG 17 OSS + Enterprise RLS QA
+- [x] 3.1 Drain un-ended replica pools on close for RLS recycle and init cleanup — 24f5a02c591
+- [x] 3.2 Add regression unit tests and verify live PG 17 OSS + Enterprise RLS QA — 24f5a02c591
