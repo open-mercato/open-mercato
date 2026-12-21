@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react'
-import { loadInjectionWidgetsForSpot } from '@open-mercato/shared/modules/widgets/injection-loader'
+import { loadConfiguredMutationWidgetsForSpot } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { dispatchBackendMutationError } from '@open-mercato/ui/backend/injection/mutationEvents'
@@ -36,7 +36,7 @@ import type { ActivitiesSection } from '../ActivitiesSection'
 import type { ActivityLogTab } from '../ActivityLogTab'
 
 jest.mock('@open-mercato/shared/modules/widgets/injection-loader', () => ({
-  loadInjectionWidgetsForSpot: jest.fn(async () => []),
+  loadConfiguredMutationWidgetsForSpot: jest.fn(async () => []),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -105,7 +105,7 @@ function _consumingAppTypeCompatibility(translator: (key: string, fallback?: str
 }
 
 const translator = (key: string, fallback?: string) => fallback ?? key
-const mockLoadWidgets = jest.mocked(loadInjectionWidgetsForSpot)
+const mockLoadWidgets = jest.mocked(loadConfiguredMutationWidgetsForSpot)
 const mockApiCallOrThrow = jest.mocked(apiCallOrThrow)
 const mockWithScopedHeaders = jest.mocked(withScopedApiRequestHeaders)
 const mockCreateCrud = jest.mocked(createCrud)
