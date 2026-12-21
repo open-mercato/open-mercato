@@ -788,6 +788,36 @@ describe('--help never triggers side effects (issue #5581)', () => {
     })
   })
 
+  describe('command aliases', () => {
+    it.each([
+      { input: ['test:integration', '--filter', 'sales'], moduleId: 'test', command: 'integration', args: ['--filter', 'sales'] },
+      { input: ['test', 'integration', '--filter', 'sales'], moduleId: 'test', command: 'integration', args: ['--filter', 'sales'] },
+      { input: ['test:ephemeral', '--detach'], moduleId: 'test', command: 'ephemeral', args: ['--detach'] },
+      { input: ['test:ephemeral', 'stop', 'workspace'], moduleId: 'test', command: 'ephemeral:stop', args: ['workspace'] },
+      { input: ['test', 'ephemeral', 'stop', 'workspace'], moduleId: 'test', command: 'ephemeral:stop', args: ['workspace'] },
+      { input: ['test:ephemeral:stop', 'workspace'], moduleId: 'test', command: 'ephemeral:stop', args: ['workspace'] },
+      { input: ['test:integration:interactive', '--module', 'cart'], moduleId: 'test', command: 'interactive', args: ['--module', 'cart'] },
+      { input: ['test:integration:coverage', '--json'], moduleId: 'test', command: 'coverage', args: ['--json'] },
+      { input: ['test:integration:spec-coverage', '--json'], moduleId: 'test', command: 'spec-coverage', args: ['--json'] },
+      { input: ['reindex', '--purgeFirst'], moduleId: 'query_index', command: 'reindex', args: ['--purgeFirst'] },
+      { input: ['generate'], moduleId: 'generate', command: 'all', args: [] },
+    ])('dispatches $input to $moduleId $command', async ({ input, moduleId, command, args }) => {
+      const registeredModules = [...getCliModules()]
+      const runCommand = jest.fn()
+      const consoleLog = jest.spyOn(console, 'log').mockImplementation()
+      try {
+        registerCliModules([{ id: moduleId, cli: [{ command, run: runCommand }] }])
+
+        await expect(run(['node', 'mercato', ...input])).resolves.toBe(0)
+        expect(runCommand).toHaveBeenCalledTimes(1)
+        expect(runCommand).toHaveBeenCalledWith(args)
+      } finally {
+        registerCliModules(registeredModules)
+        consoleLog.mockRestore()
+      }
+    })
+  })
+
   describe('top-level command help', () => {
     it('prints usage instead of initializing the app when init --help is passed', async () => {
       const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()

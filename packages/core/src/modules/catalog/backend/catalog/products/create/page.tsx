@@ -2038,7 +2038,7 @@ function ProductMetaSection({
         <p className="text-xs text-muted-foreground">
           {t(
             "catalog.products.create.skuHelp",
-            "Unique product identifier. Letters, numbers, hyphens, underscores, periods.",
+            "Unique product identifier. Any characters except tabs, line breaks, and other control characters.",
           )}
         </p>
         {errors.sku ? (
