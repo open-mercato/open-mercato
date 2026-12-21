@@ -1733,11 +1733,30 @@ export default function DealsKanbanPage(): React.ReactElement {
     setCustomizeOpen(true)
   }, [])
 
-  // "Reset to default" must clear every filter chip the operator may have set, otherwise
-  // the menu copy ("Clear filters and restore columns") is a lie. Previously only the
-  // status filter and sort were reset, which left the operator confused when other chips
-  // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
-  const handleResetView = React.useCallback(() => {
+  const hasActiveFilters = React.useMemo(
+    () => (
+      statusFilters.length > 0
+      || dealTypeParams.length > 0
+      || currencyFilter !== null
+      || ownerFilters.length > 0
+      || peopleFilters.length > 0
+      || companyFilters.length > 0
+      || Boolean(closeDateFilter.from || closeDateFilter.to)
+      || search.trim().length > 0
+    ),
+    [
+      statusFilters,
+      dealTypeParams,
+      currencyFilter,
+      ownerFilters,
+      peopleFilters,
+      companyFilters,
+      closeDateFilter,
+      search,
+    ],
+  )
+
+  const handleClearFilters = React.useCallback(() => {
     setStatusFilters([])
     setDealTypeFilter({ mode: 'all' })
     setOwnerFilters([])
@@ -1746,8 +1765,16 @@ export default function DealsKanbanPage(): React.ReactElement {
     setCloseDateFilter({ from: null, to: null })
     setCurrencyFilter(null)
     setSearch('')
-    setSortBy(DEFAULT_SORT)
   }, [])
+
+  // "Reset to default" must clear every filter chip the operator may have set, otherwise
+  // the menu copy ("Clear filters and restore columns") is a lie. Previously only the
+  // status filter and sort were reset, which left the operator confused when other chips
+  // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
+  const handleResetView = React.useCallback(() => {
+    handleClearFilters()
+    setSortBy(DEFAULT_SORT)
+  }, [handleClearFilters])
 
   const stageLabelById = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -2767,6 +2794,16 @@ export default function DealsKanbanPage(): React.ReactElement {
           leadingChips={leadingChipsNode}
           chips={filterChips}
           sortNode={sortNode}
+          clearAction={hasActiveFilters ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleClearFilters}
+            >
+              {translateWithFallback(t, 'customers.deals.kanban.filter.clearAll', 'Clear filters')}
+            </Button>
+          ) : null}
           onChipClick={handleChipClick}
         />
 

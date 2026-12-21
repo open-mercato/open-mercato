@@ -253,7 +253,7 @@ describe('optimistic-lock-command-coverage: command-layer guard', () => {
     // helper directly (they call the async seam), so this guard would be hollow
     // if the seam were never adopted. Assert several known-migrated files use it.
     const migratedSamples = [
-      'packages/core/src/modules/business_rules/api/rules/route.ts',
+      'packages/core/src/modules/business_rules/commands/shared.ts',
       'packages/core/src/modules/dictionaries/api/[dictionaryId]/route.ts',
       'packages/core/src/modules/entities/api/records.ts',
       'packages/core/src/modules/feature_toggles/api/overrides/route.ts',

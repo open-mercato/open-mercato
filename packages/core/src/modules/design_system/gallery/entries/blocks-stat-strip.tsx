@@ -1,20 +1,27 @@
 import * as React from 'react'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { StatStrip } from '@open-mercato/ui/blocks/stat-strip'
 import { statStripFixtures } from '@open-mercato/ui/blocks/stat-strip/fixtures'
 import { statStripPropsSchema } from '@open-mercato/ui/blocks/contracts/stat-strip'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 function FilterExample() {
+  const localize = useLocalizeBlockExample()
   const [selectedId, setSelectedId] = React.useState('open')
-  return <StatStrip {...statStripFixtures.filters} selectedId={selectedId} onItemClick={setSelectedId} />
+  return <StatStrip {...localize(statStripFixtures.filters)} selectedId={selectedId} onItemClick={setSelectedId} />
 }
 
 function RetryExample() {
+  const t = useT()
+  const localize = useLocalizeBlockExample()
   const [attempts, setAttempts] = React.useState(0)
   return (
     <StatStrip
-      {...statStripFixtures.error}
-      errorMessage={attempts === 0 ? 'Could not load the sales figures' : `Could not load the sales figures (${attempts + 1} attempts)`}
+      {...localize(statStripFixtures.error)}
+      errorMessage={attempts === 0
+        ? localize('Could not load the sales figures')
+        : t('design_system.gallery.blockExamples.salesFiguresRetryFailed', 'Could not load the sales figures ({count} attempts)', { count: attempts + 1 })}
       onRetry={() => setAttempts((current) => current + 1)}
     />
   )
