@@ -212,7 +212,9 @@ export function collectCredentialFieldValidationErrors(
     }
 
     const normalizedValue = typeof value === 'string' ? value : ''
-    const isPreservedSecret = field.type === 'secret' && Boolean(preservedSecretFields[field.key])
+    const isPreservedSecret = field.type === 'secret'
+      && Object.prototype.hasOwnProperty.call(preservedSecretFields, field.key)
+      && Boolean(preservedSecretFields[field.key])
 
     if (field.required && !isPreservedSecret && normalizedValue.trim().length === 0) {
       if (

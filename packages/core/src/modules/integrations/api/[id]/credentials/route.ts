@@ -418,7 +418,7 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
         throw error
       }
     }
-    const preservedSecretFields: Record<string, boolean> = {}
+    const preservedSecretFields: Record<string, boolean> = Object.create(null)
     for (const fieldKey of payloadData.unchangedSecretFields ?? []) {
       preservedSecretFields[fieldKey] = true
     }

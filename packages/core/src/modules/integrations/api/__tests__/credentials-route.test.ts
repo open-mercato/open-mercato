@@ -1171,4 +1171,15 @@ describe('integrations credentials PUT route — schema validation (issue #5815)
     expect(saveMock).not.toHaveBeenCalled()
     expect(emitIntegrationsEvent).not.toHaveBeenCalled()
   })
+
+  it('ignores prototype keys in unchangedSecretFields without polluting Object.prototype', async () => {
+    const response = await putForActive(
+      { region: 'eu-west-2', fromAddress: 'ok@example.com' },
+      ['__proto__', 'constructor', 'toString'],
+    )
+    expect(response.status).toBe(200)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, '__proto__')).toBe(true)
+    expect(saveMock).toHaveBeenCalled()
+  })
 })
