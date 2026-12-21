@@ -118,131 +118,92 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
   const wonDealsPredicate = buildOutcomeDealPredicate('won', input.vocabulary)
   const lostDealsPredicate = buildOutcomeDealPredicate('lost', input.vocabulary)
 
-  const openRows = await connection.execute<OpenPipelineRow[]>(
-    `SELECT
-        organization_id,
-        pipeline_stage AS stage,
-        UPPER(COALESCE(value_currency, '')) AS currency,
-        COALESCE(SUM(value_amount), 0) AS total,
-        COUNT(*) AS count,
-        owner_user_id
-      FROM customer_deals
-      WHERE ${scopeWhere} AND ${openDealsPredicate.clause}
-      GROUP BY organization_id, pipeline_stage, UPPER(COALESCE(value_currency, '')), owner_user_id`,
-    [...scopeValues, ...openDealsPredicate.values],
-  )
+  const quarterValues = [
+    input.currentQuarter.start.toISOString(),
+    input.currentQuarter.end.toISOString(),
+    input.previousQuarter.start.toISOString(),
+    input.previousQuarter.end.toISOString(),
+  ]
+  const seriesStart = input.seriesStart.toISOString()
+  const outcomeColumns = `organization_id, UPPER(COALESCE(value_currency, '')) AS currency, value_amount,
+    (${wonDealsPredicate.clause}) AS is_won, (${lostDealsPredicate.clause}) AS is_lost`
+  const outcomeValues = [...wonDealsPredicate.values, ...lostDealsPredicate.values, ...scopeValues]
 
-  const inflowRows = await connection.execute<WindowSumRow[]>(
-    `SELECT
-        organization_id,
-        UPPER(COALESCE(value_currency, '')) AS currency,
-        COALESCE(SUM(value_amount) FILTER (WHERE created_at >= ? AND created_at < ?), 0) AS current_total,
-        COUNT(*) FILTER (WHERE created_at >= ? AND created_at < ?) AS current_count,
-        COALESCE(SUM(value_amount) FILTER (WHERE created_at >= ? AND created_at < ?), 0) AS previous_total,
-        COUNT(*) FILTER (WHERE created_at >= ? AND created_at < ?) AS previous_count
-      FROM customer_deals
-      WHERE ${scopeWhere} AND ${openDealsPredicate.clause}
-      GROUP BY organization_id, UPPER(COALESCE(value_currency, ''))`,
-    [
-      input.currentQuarter.start.toISOString(),
-      input.currentQuarter.end.toISOString(),
-      input.currentQuarter.start.toISOString(),
-      input.currentQuarter.end.toISOString(),
-      input.previousQuarter.start.toISOString(),
-      input.previousQuarter.end.toISOString(),
-      input.previousQuarter.start.toISOString(),
-      input.previousQuarter.end.toISOString(),
-      ...scopeValues,
-      ...openDealsPredicate.values,
-    ],
-  )
+  type PipelineMetric = (OpenPipelineRow & { is_inflow: false }) | (WindowSumRow & { is_inflow: true })
+  type OutcomeMetric = (WindowSumRow & { is_overall: false }) | (WinLossRow & { is_overall: true })
+  type MonthlyMetric = (MonthlyCurrencyRow & { is_overall: false }) | (WinRateMonthRow & { is_overall: true })
 
-  const wonRows = await connection.execute<WindowSumRow[]>(
-    `SELECT
-        organization_id,
-        UPPER(COALESCE(value_currency, '')) AS currency,
-        COALESCE(SUM(value_amount) FILTER (WHERE updated_at >= ? AND updated_at < ?), 0) AS current_total,
-        COUNT(*) FILTER (WHERE updated_at >= ? AND updated_at < ?) AS current_count,
-        COALESCE(SUM(value_amount) FILTER (WHERE updated_at >= ? AND updated_at < ?), 0) AS previous_total,
-        COUNT(*) FILTER (WHERE updated_at >= ? AND updated_at < ?) AS previous_count
-      FROM customer_deals
-      WHERE ${scopeWhere} AND (${wonDealsPredicate.clause})
-      GROUP BY organization_id, UPPER(COALESCE(value_currency, ''))`,
-    [
-      input.currentQuarter.start.toISOString(),
-      input.currentQuarter.end.toISOString(),
-      input.currentQuarter.start.toISOString(),
-      input.currentQuarter.end.toISOString(),
-      input.previousQuarter.start.toISOString(),
-      input.previousQuarter.end.toISOString(),
-      input.previousQuarter.start.toISOString(),
-      input.previousQuarter.end.toISOString(),
-      ...scopeValues,
-      ...wonDealsPredicate.values,
-    ],
-  )
+  const [pipeline, outcomes]: [PipelineMetric[], OutcomeMetric[]] = await Promise.all([
+    connection.execute<PipelineMetric[]>(
+      `SELECT organization_id, currency, pipeline_stage AS stage, owner_user_id,
+          GROUPING(pipeline_stage) = 1 AS is_inflow,
+          COALESCE(SUM(value_amount), 0) AS total, COUNT(*) AS count,
+          COALESCE(SUM(value_amount) FILTER (WHERE in_current), 0) AS current_total,
+          COUNT(*) FILTER (WHERE in_current) AS current_count,
+          COALESCE(SUM(value_amount) FILTER (WHERE in_previous), 0) AS previous_total,
+          COUNT(*) FILTER (WHERE in_previous) AS previous_count
+        FROM (
+          SELECT organization_id, UPPER(COALESCE(value_currency, '')) AS currency, pipeline_stage, owner_user_id, value_amount,
+            created_at >= ? AND created_at < ? AS in_current,
+            created_at >= ? AND created_at < ? AS in_previous
+          FROM customer_deals
+          WHERE ${scopeWhere} AND ${openDealsPredicate.clause}
+        ) AS open_deals
+        GROUP BY organization_id, currency, GROUPING SETS ((pipeline_stage, owner_user_id), ())`,
+      [...quarterValues, ...scopeValues, ...openDealsPredicate.values],
+    ),
+    connection.execute<OutcomeMetric[]>(
+      `SELECT organization_id, currency, GROUPING(organization_id) = 1 AS is_overall,
+          COALESCE(SUM(value_amount) FILTER (WHERE is_won AND in_current), 0) AS current_total,
+          COUNT(*) FILTER (WHERE is_won AND in_current) AS current_count,
+          COALESCE(SUM(value_amount) FILTER (WHERE is_won AND in_previous), 0) AS previous_total,
+          COUNT(*) FILTER (WHERE is_won AND in_previous) AS previous_count,
+          COUNT(*) FILTER (WHERE is_won AND in_current) AS current_won,
+          COUNT(*) FILTER (WHERE is_lost AND in_current) AS current_lost,
+          COUNT(*) FILTER (WHERE is_won AND in_previous) AS previous_won,
+          COUNT(*) FILTER (WHERE is_lost AND in_previous) AS previous_lost
+        FROM (
+          SELECT updated_at >= ? AND updated_at < ? AS in_current,
+            updated_at >= ? AND updated_at < ? AS in_previous, ${outcomeColumns}
+          FROM customer_deals
+          WHERE ${scopeWhere}
+        ) AS outcomes
+        GROUP BY GROUPING SETS ((organization_id, currency), ())
+        HAVING GROUPING(organization_id) = 1 OR BOOL_OR(is_won)`,
+      [...quarterValues, ...outcomeValues],
+    ),
+  ])
 
-  const winLossRows = await connection.execute<WinLossRow[]>(
-    `SELECT
-        COUNT(*) FILTER (WHERE (${wonDealsPredicate.clause}) AND updated_at >= ? AND updated_at < ?) AS current_won,
-        COUNT(*) FILTER (WHERE (${lostDealsPredicate.clause}) AND updated_at >= ? AND updated_at < ?) AS current_lost,
-        COUNT(*) FILTER (WHERE (${wonDealsPredicate.clause}) AND updated_at >= ? AND updated_at < ?) AS previous_won,
-        COUNT(*) FILTER (WHERE (${lostDealsPredicate.clause}) AND updated_at >= ? AND updated_at < ?) AS previous_lost
-      FROM customer_deals
-      WHERE ${scopeWhere}`,
-    [
-      ...wonDealsPredicate.values,
-      input.currentQuarter.start.toISOString(),
-      input.currentQuarter.end.toISOString(),
-      ...lostDealsPredicate.values,
-      input.currentQuarter.start.toISOString(),
-      input.currentQuarter.end.toISOString(),
-      ...wonDealsPredicate.values,
-      input.previousQuarter.start.toISOString(),
-      input.previousQuarter.end.toISOString(),
-      ...lostDealsPredicate.values,
-      input.previousQuarter.start.toISOString(),
-      input.previousQuarter.end.toISOString(),
-      ...scopeValues,
-    ],
-  )
-
-  const seriesRows = await connection.execute<WinRateMonthRow[]>(
-    `SELECT
-        to_char(date_trunc('month', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
-        COUNT(*) FILTER (WHERE ${wonDealsPredicate.clause}) AS won,
-        COUNT(*) FILTER (WHERE ${lostDealsPredicate.clause}) AS lost
-      FROM customer_deals
-      WHERE ${scopeWhere} AND updated_at >= ?
-      GROUP BY 1`,
-    [...wonDealsPredicate.values, ...lostDealsPredicate.values, ...scopeValues, input.seriesStart.toISOString()],
-  )
-
-  const inflowSeriesRows = await connection.execute<MonthlyCurrencyRow[]>(
-    `SELECT
-        to_char(date_trunc('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
-        UPPER(COALESCE(value_currency, '')) AS currency,
-        COUNT(*) AS count,
-        COALESCE(SUM(value_amount), 0) AS total,
-        organization_id
-      FROM customer_deals
-      WHERE ${scopeWhere} AND created_at >= ?
-      GROUP BY 1, 2, organization_id`,
-    [...scopeValues, input.seriesStart.toISOString()],
-  )
-
-  const wonSeriesRows = await connection.execute<MonthlyCurrencyRow[]>(
-    `SELECT
-        to_char(date_trunc('month', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
-        UPPER(COALESCE(value_currency, '')) AS currency,
-        COUNT(*) AS count,
-        COALESCE(SUM(value_amount), 0) AS total,
-        organization_id
-      FROM customer_deals
-      WHERE ${scopeWhere} AND (${wonDealsPredicate.clause}) AND updated_at >= ?
-      GROUP BY 1, 2, organization_id`,
-    [...scopeValues, ...wonDealsPredicate.values, input.seriesStart.toISOString()],
-  )
+  const [monthly, inflowSeriesRows]: [MonthlyMetric[], MonthlyCurrencyRow[]] = await Promise.all([
+    connection.execute<MonthlyMetric[]>(
+      `SELECT period, organization_id, currency, GROUPING(organization_id) = 1 AS is_overall,
+          COUNT(*) FILTER (WHERE is_won) AS won,
+          COUNT(*) FILTER (WHERE is_lost) AS lost,
+          COUNT(*) FILTER (WHERE is_won) AS count,
+          COALESCE(SUM(value_amount) FILTER (WHERE is_won), 0) AS total
+        FROM (
+          SELECT to_char(date_trunc('month', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
+            ${outcomeColumns}
+          FROM customer_deals
+          WHERE ${scopeWhere} AND updated_at >= ?
+        ) AS outcomes
+        GROUP BY period, GROUPING SETS ((organization_id, currency), ())
+        HAVING GROUPING(organization_id) = 1 OR BOOL_OR(is_won)`,
+      [...outcomeValues, seriesStart],
+    ),
+    connection.execute<MonthlyCurrencyRow[]>(
+      `SELECT
+          to_char(date_trunc('month', created_at AT TIME ZONE 'UTC'), 'YYYY-MM') AS period,
+          UPPER(COALESCE(value_currency, '')) AS currency,
+          COUNT(*) AS count,
+          COALESCE(SUM(value_amount), 0) AS total,
+          organization_id
+        FROM customer_deals
+        WHERE ${scopeWhere} AND created_at >= ?
+        GROUP BY 1, 2, organization_id`,
+      [...scopeValues, seriesStart],
+    ),
+  ])
 
   const timing = buildDealTimingSql({ mode: 'attention' })
   const [attentionRow] = await connection.execute<Array<{ count: string | number }>>(
@@ -252,14 +213,45 @@ export async function loadDealsSummaryQueryRows(input: DealsSummaryQueryInput): 
     [...timing.joinValues, ...scopeValues, ...timing.predicateValues],
   )
 
-  return {
-    openRows,
-    inflowRows,
-    wonRows,
-    winLossRows,
-    seriesRows,
+  const result: DealsSummaryQueryRows = {
+    openRows: [],
+    inflowRows: [],
+    wonRows: [],
+    winLossRows: [],
+    seriesRows: [],
     inflowSeriesRows,
-    wonSeriesRows,
+    wonSeriesRows: [],
     attentionCount: attentionRow?.count ?? 0,
   }
+  for (const row of pipeline) {
+    if (row.is_inflow) {
+      result.inflowRows.push(windowSum(row))
+    } else {
+      const { organization_id, currency, stage, owner_user_id, total, count } = row
+      result.openRows.push({ organization_id, currency, stage, owner_user_id, total, count })
+    }
+  }
+  for (const row of outcomes) {
+    if (row.is_overall) {
+      const { current_won, current_lost, previous_won, previous_lost } = row
+      result.winLossRows.push({ current_won, current_lost, previous_won, previous_lost })
+    } else {
+      result.wonRows.push(windowSum(row))
+    }
+  }
+  for (const row of monthly) {
+    if (row.is_overall) {
+      const { period, won, lost } = row
+      result.seriesRows.push({ period, won, lost })
+    } else {
+      const { organization_id, currency, period, count, total } = row
+      result.wonSeriesRows.push({ organization_id, currency, period, count, total })
+    }
+  }
+  return result
+}
+
+function windowSum(row: WindowSumRow): WindowSumRow {
+  const { organization_id, currency, current_total, current_count, previous_total, previous_count } = row
+  return { organization_id, currency, current_total, current_count, previous_total, previous_count }
 }

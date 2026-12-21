@@ -4960,6 +4960,7 @@ async function assertQuoteGraphUndoCurrent(
   const current = await loadQuoteSnapshot(em, quoteId);
   const unchanged =
     !!current &&
+    (!restoring || sameUndoDocumentHeader(current.quote, expected.quote)) &&
     sameIds(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.notes, expected.notes) &&
@@ -5442,6 +5443,18 @@ function customFieldsByRecordInAnyOrder(customFieldsByRecord: unknown): unknown 
   );
 }
 
+function sameUndoDocumentHeader(current: ComparableRecord, expected: ComparableRecord): boolean {
+  return Object.entries(expected).every(([key, value]) => {
+    if (key === "addressCustomValues" || key === "updatedAt" || !Object.hasOwn(current, key)) {
+      return true;
+    }
+    if (key === "customFields") {
+      return isDeepStrictEqual(customFieldsInAnyOrder(current[key]), customFieldsInAnyOrder(value));
+    }
+    return isDeepStrictEqual(current[key], value);
+  });
+}
+
 function comparableShipment(shipment: ComparableRecord): ComparableRecord {
   return {
     ...shipment,
@@ -5552,6 +5565,7 @@ async function assertOrderGraphUndoCurrent(
     return throwDocumentUndoStale("order");
   }
   const unchanged =
+    (!restoring || sameUndoDocumentHeader(current.order, expected.order)) &&
     sameLineProgress(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
     sameRecords(current.shipments, expected.shipments, comparableShipment) &&
@@ -10157,8 +10171,14 @@ function placeOrderLine(
  *
  * All-or-nothing: a refusal on any line or delete aborts the whole batch.
  */
+// Internal command option. Keep header changes out of the public line-edit body.
+const bulkOrderChangesSchema = z.object({
+  expectedDeliveryAt: z.coerce.date().optional(),
+  noteAdditions: z.array(z.string().trim().min(1).max(4000)),
+});
+
 const orderLineBulkUpsertCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
+  { body?: Record<string, unknown>; query?: Record<string, unknown>; orderChanges?: z.input<typeof bulkOrderChangesSchema> },
   { orderId: string; lineIds: string[] }
 > = {
   id: "sales.orders.lines.upsert_many",
@@ -10348,6 +10368,13 @@ const orderLineBulkUpsertCommand: CommandHandler<
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyOrderTotals(order, calculation.totals, calculation.lines.length);
+      if (input.orderChanges) {
+        const { expectedDeliveryAt, noteAdditions } = bulkOrderChangesSchema.parse(input.orderChanges);
+        if (expectedDeliveryAt) order.expectedDeliveryAt = expectedDeliveryAt;
+        if (noteAdditions.length) {
+          order.comments = z.string().max(4000).parse([order.comments, ...noteAdditions].filter(Boolean).join("\n"));
+        }
+      }
       return { result: { orderId: order.id, lineIds }, calculation };
     });
   },
@@ -11743,7 +11770,7 @@ const createInvoiceCommand: CommandHandler<
       { includeDeleted: true },
     );
 
-    const invoiceId = randomUUID();
+    const invoiceId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
     const invoice = em.create(SalesInvoice, {
       id: invoiceId,
       organizationId: parsed.organizationId,
@@ -11898,6 +11925,23 @@ const createInvoiceCommand: CommandHandler<
       tx.remove(invoice);
       await tx.flush();
     });
+  },
+  async redo({ input, ctx, logEntry }) {
+    const original = extractUndoPayload<InvoiceUndoPayload>(logEntry)?.after?.invoice;
+    if (!original) return createInvoiceCommand.execute(input, ctx);
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: {
+        id: original.id,
+        documentNumber: original.invoiceNumber,
+        tenantId: original.tenantId,
+        organizationId: original.organizationId,
+        lines: [],
+      },
+    };
+    const issueDate = original.issueDate ? new Date(original.issueDate) : input.issueDate;
+    const dueDate = original.dueDate ? new Date(original.dueDate) : input.dueDate;
+    return createInvoiceCommand.execute({ ...input, issueDate, dueDate }, replayCtx);
   },
 };
 
@@ -12320,7 +12364,7 @@ const createCreditMemoCommand: CommandHandler<
       { includeDeleted: true },
     );
 
-    const creditMemoId = randomUUID();
+    const creditMemoId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
     const creditMemo = em.create(SalesCreditMemo, {
       id: creditMemoId,
       organizationId: parsed.organizationId,
@@ -12471,6 +12515,22 @@ const createCreditMemoCommand: CommandHandler<
       tx.remove(creditMemo);
       await tx.flush();
     });
+  },
+  async redo({ input, ctx, logEntry }) {
+    const original = extractUndoPayload<CreditMemoUndoPayload>(logEntry)?.after?.creditMemo;
+    if (!original) return createCreditMemoCommand.execute(input, ctx);
+    const replayCtx: DocumentCreateReplayContext = {
+      ...ctx,
+      [documentCreateReplay]: {
+        id: original.id,
+        documentNumber: original.creditMemoNumber,
+        tenantId: original.tenantId,
+        organizationId: original.organizationId,
+        lines: [],
+      },
+    };
+    const issueDate = original.issueDate ? new Date(original.issueDate) : input.issueDate;
+    return createCreditMemoCommand.execute({ ...input, issueDate }, replayCtx);
   },
 };
 
@@ -12821,66 +12881,35 @@ const deleteCreditMemoCommand: CommandHandler<
     const payload = extractUndoPayload<CreditMemoUndoPayload>(logEntry);
     const before = payload?.before;
     if (!before) return;
+    const scope = { tenantId: before.creditMemo.tenantId, organizationId: before.creditMemo.organizationId };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
+    const identifiers = { id: before.creditMemo.id, ...scope };
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    ensureOrganizationScope(ctx, before.creditMemo.organizationId);
-    ensureTenantScope(ctx, before.creditMemo.tenantId);
-    const restored = em.create(SalesCreditMemo, {
-      id: before.creditMemo.id,
-      organizationId: before.creditMemo.organizationId,
-      tenantId: before.creditMemo.tenantId,
-      creditMemoNumber: before.creditMemo.creditMemoNumber,
-      order: before.creditMemo.orderId
-        ? em.getReference(SalesOrder, before.creditMemo.orderId)
-        : null,
-      invoice: before.creditMemo.invoiceId
-        ? em.getReference(SalesInvoice, before.creditMemo.invoiceId)
-        : null,
-      statusEntryId: before.creditMemo.statusEntryId,
-      status: before.creditMemo.status,
-      reason: before.creditMemo.reason,
-      issueDate: before.creditMemo.issueDate ? new Date(before.creditMemo.issueDate as string) : new Date(),
-      currencyCode: before.creditMemo.currencyCode,
-      subtotalNetAmount: before.creditMemo.subtotalNetAmount,
-      subtotalGrossAmount: before.creditMemo.subtotalGrossAmount,
-      taxTotalAmount: before.creditMemo.taxTotalAmount,
-      grandTotalNetAmount: before.creditMemo.grandTotalNetAmount,
-      grandTotalGrossAmount: before.creditMemo.grandTotalGrossAmount,
-      metadata: before.creditMemo.metadata,
-      customFieldSetId: before.creditMemo.customFieldSetId,
-      deletedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+    const restored = await em.transactional(async (tx) => {
+      const creditMemo = await findOneWithDecryption(
+        tx,
+        SalesCreditMemo,
+        { ...identifiers, deletedAt: { $ne: null } },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      );
+      if (!creditMemo) {
+        const { translate } = await resolveTranslations();
+        throw badRequest(translate("sales.documents.detail.notFound", "Document not found."));
+      }
+      creditMemo.deletedAt = null;
+      creditMemo.updatedAt = new Date();
+      return creditMemo;
     });
-    em.persist(restored);
-    for (const line of before.lines) {
-      em.persist(em.create(SalesCreditMemoLine, {
-        id: line.id,
-        creditMemo: restored,
-        orderLineId: line.orderLineId,
-        organizationId: before.creditMemo.organizationId,
-        tenantId: before.creditMemo.tenantId,
-        lineNumber: line.lineNumber,
-        kind: line.kind ?? "product",
-        serviceId: line.serviceId ?? null,
-        name: line.name,
-        sku: line.sku,
-        description: line.description,
-        quantity: line.quantity,
-        quantityUnit: line.quantityUnit,
-        normalizedQuantity: line.normalizedQuantity,
-        normalizedUnit: line.normalizedUnit,
-        uomSnapshot: line.uomSnapshot,
-        currencyCode: line.currencyCode,
-        unitPriceNet: line.unitPriceNet,
-        unitPriceGross: line.unitPriceGross,
-        taxRate: line.taxRate,
-        taxAmount: line.taxAmount,
-        totalNetAmount: deriveExactLineNetFromGross(line.totalNetAmount, line.totalGrossAmount, line.taxRate),
-        totalGrossAmount: line.totalGrossAmount,
-        metadata: line.metadata,
-      }));
-    }
-    await em.flush();
+
+    await emitCrudUndoSideEffects({
+      dataEngine: ctx.container.resolve("dataEngine") as DataEngine,
+      action: "created",
+      entity: restored,
+      identifiers,
+      indexer: { entityType: E.sales.sales_credit_memo },
+    });
   },
 };
 

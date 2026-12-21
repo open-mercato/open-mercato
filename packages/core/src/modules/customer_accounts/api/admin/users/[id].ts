@@ -91,7 +91,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     customerEntityId: user.customerEntityId || null,
     personEntityId: user.personEntityId || null,
     createdAt: user.createdAt,
-    updatedAt: user.updatedAt || null,
+    updatedAt: user.updatedAt ?? user.createdAt ?? null,
     roles,
     sessions,
   })
