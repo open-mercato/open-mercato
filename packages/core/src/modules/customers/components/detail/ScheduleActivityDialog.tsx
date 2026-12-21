@@ -568,8 +568,8 @@ export function ScheduleActivityDialog({
       if (!isCurrentScope()) return
       flash(t('customers.schedule.saved', 'Activity scheduled'), 'success')
       onClose()
-      // Delay data reload so the dialog can unmount cleanly and Radix restores body scroll
-      requestAnimationFrame(() => { if (isCurrentScope()) onActivityCreated?.() })
+      if (isSaveEdit) onActivityCreated?.()
+      else requestAnimationFrame(() => { if (isCurrentScope()) onActivityCreated?.() })
     } catch (err) {
       if (!isCurrentScope()) return
       // An optimistic-lock 409 was already surfaced as the persistent conflict
