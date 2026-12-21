@@ -177,7 +177,7 @@ const JsonNode = React.memo(function JsonNode({ name, value, depth, isLast, maxI
 
   if (!isContainer(value)) {
     return (
-      <div role="treeitem" className="flex min-w-0 rounded-sm hover:bg-muted">
+      <div role="treeitem" aria-selected={false} className="flex min-w-0 rounded-sm hover:bg-muted">
         <span className="w-4 shrink-0" aria-hidden />
         <span className="min-w-0">
           <KeyLabel name={name} />
@@ -193,7 +193,7 @@ const JsonNode = React.memo(function JsonNode({ name, value, depth, isLast, maxI
 
   if (entries.length === 0) {
     return (
-      <div role="treeitem" className="flex min-w-0 rounded-sm hover:bg-muted">
+      <div role="treeitem" aria-selected={false} className="flex min-w-0 rounded-sm hover:bg-muted">
         <span className="w-4 shrink-0" aria-hidden />
         <span className="min-w-0">
           <KeyLabel name={name} />
@@ -210,7 +210,7 @@ const JsonNode = React.memo(function JsonNode({ name, value, depth, isLast, maxI
     : t('ui.jsonDisplay.keys', '{count} keys', { count: entries.length })
 
   return (
-    <div role="treeitem" aria-expanded={expanded}>
+    <div role="treeitem" aria-selected={false} aria-expanded={expanded}>
       <div className="flex min-w-0 rounded-sm hover:bg-muted">
         <IconButton
           type="button"
