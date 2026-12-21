@@ -161,3 +161,67 @@ export function filterS3ObjectsToTenant<T extends S3ScopedObject>(
   if (!resolveScopeSegments(scope)) return files
   return files.filter((file) => isS3KeyScopedToTenant(file.key, scope, pathPrefix))
 }
+
+function validateScopeIdentifier(value: string, label: 'organization' | 'tenant'): string {
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  if (
+    !trimmed
+    || trimmed === '.'
+    || trimmed === '..'
+    || trimmed.includes('/')
+    || trimmed.includes('\\')
+    || /[\u0000-\u001f]/.test(trimmed)
+  ) {
+    throw new Error(`[internal] Invalid ${label} identifier for S3 scope prefix`)
+  }
+  return trimmed
+}
+
+export function normalizeS3PathPrefix(pathPrefix?: string): string {
+  if (typeof pathPrefix !== 'string') return ''
+  const trimmed = pathPrefix.trim().replace(/^\/+|\/+$/g, '')
+  if (!trimmed) return ''
+  if (
+    trimmed.split('/').some((segment) => segment === '..' || segment === '.' || segment === '')
+    || trimmed.includes('\\')
+    || /[\u0000-\u001f]/.test(trimmed)
+  ) {
+    throw new Error('[internal] Invalid S3 pathPrefix')
+  }
+  return `${trimmed}/`
+}
+
+export function buildTenantS3UploadPrefix(
+  orgId: string,
+  tenantId: string,
+  pathPrefix?: string,
+): string {
+  const orgSegment = `org_${validateScopeIdentifier(orgId, 'organization')}`
+  const tenantSegment = `tenant_${validateScopeIdentifier(tenantId, 'tenant')}`
+  const normalizedPrefix = normalizeS3PathPrefix(pathPrefix)
+  return `${normalizedPrefix}uploads/${orgSegment}/${tenantSegment}/`
+}
+
+export function buildTenantS3QuotaPrefixes(
+  orgId: string,
+  tenantId: string,
+  pathPrefix?: string,
+): string[] {
+  const orgSegment = `org_${validateScopeIdentifier(orgId, 'organization')}`
+  const tenantSegment = `tenant_${validateScopeIdentifier(tenantId, 'tenant')}`
+  const normalizedPrefix = normalizeS3PathPrefix(pathPrefix)
+  return [
+    `${normalizedPrefix}uploads/${orgSegment}/${tenantSegment}/`,
+    `${normalizedPrefix}${orgSegment}/${tenantSegment}/`,
+  ]
+}
+
+export function isS3KeyWithinUploadPrefix(key: string, uploadPrefix: string): boolean {
+  if (!uploadPrefix.endsWith('/')) return false
+  if (!key.startsWith(uploadPrefix)) return false
+  if (key.includes('\\') || /[\u0000-\u001f]/.test(key)) return false
+  const relativePath = key.slice(uploadPrefix.length)
+  if (!relativePath || relativePath.endsWith('/')) return false
+  const segments = relativePath.split('/')
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+}

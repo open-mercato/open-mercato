@@ -515,6 +515,13 @@ describe('S3StorageDriver', () => {
     })
   })
 
+  describe('getPathPrefix()', () => {
+    it('returns an empty string by default and exposes the configured pathPrefix', () => {
+      expect(new S3StorageDriver(BASE_CONFIG).getPathPrefix()).toBe('')
+      expect(new S3StorageDriver({ ...BASE_CONFIG, pathPrefix: 'backups/' }).getPathPrefix()).toBe('backups/')
+    })
+  })
+
   describe('listObjects()', () => {
     it('returns files from S3 response', async () => {
       mockSend.mockResolvedValueOnce({

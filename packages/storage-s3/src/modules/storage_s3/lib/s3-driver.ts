@@ -550,6 +550,10 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
     return this.bucket
   }
 
+  getPathPrefix(): string {
+    return this.pathPrefix
+  }
+
   async listObjects(input: {
     prefix: string
     maxKeys?: number

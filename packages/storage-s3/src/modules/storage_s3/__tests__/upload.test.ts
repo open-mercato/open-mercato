@@ -40,9 +40,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 const mockListObjects = jest.fn()
 const mockPutObject = jest.fn()
+let configuredPathPrefix = ''
 jest.mock('../lib/s3-driver', () => ({
   S3StorageDriver: jest.fn().mockImplementation(() => ({
     getBucket: () => 'test-bucket',
+    getPathPrefix: () => configuredPathPrefix,
     listObjects: (...args: unknown[]) => mockListObjects(...args),
     putObject: (...args: unknown[]) => mockPutObject(...args),
   })),
@@ -52,6 +54,7 @@ import { POST } from '../api/post/storage-providers/s3/upload'
 
 describe('storage_s3 direct upload route', () => {
   const originalMaxUploadMb = process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+  const originalTenantQuotaMb = process.env.OM_ATTACHMENT_TENANT_QUOTA_MB
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -65,13 +68,17 @@ describe('storage_s3 direct upload route', () => {
     mockListObjects.mockResolvedValue({ files: [], truncated: false })
     mockPutObject.mockResolvedValue(undefined)
     mockReconcileStandaloneObjects.mockResolvedValue(undefined)
+    configuredPathPrefix = ''
     quotaServiceRegistered = false
     delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+    delete process.env.OM_ATTACHMENT_TENANT_QUOTA_MB
   })
 
   afterAll(() => {
     if (originalMaxUploadMb === undefined) delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
     else process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = originalMaxUploadMb
+    if (originalTenantQuotaMb === undefined) delete process.env.OM_ATTACHMENT_TENANT_QUOTA_MB
+    else process.env.OM_ATTACHMENT_TENANT_QUOTA_MB = originalTenantQuotaMb
   })
 
   it('rejects oversized streamed metadata without trusting content length', async () => {
@@ -170,6 +177,191 @@ describe('storage_s3 direct upload route', () => {
       await expect(response.json()).resolves.toEqual({
         error: 'translated:storage_s3.errors.quotaUnavailable',
       })
+    })
+  })
+
+  describe('tenant quota prefix scoping (#2387)', () => {
+    function uploadRequest(options?: { bytes?: number; key?: string; name?: string }): Request {
+      const form = new FormData()
+      const payload = new Uint8Array(options?.bytes ?? 4).fill(97)
+      form.set('file', new File([payload], options?.name ?? 'safe.txt', { type: 'text/plain' }))
+      if (options?.key !== undefined) form.set('key', options.key)
+      return new Request('http://example.test/api/storage-providers/s3/upload', { method: 'POST', body: form })
+    }
+
+    it('scans tenant-and-org-scoped uploads and legacy prefixes instead of an empty bucket prefix', async () => {
+      const response = await POST(uploadRequest())
+
+      expect(response.status).toBe(200)
+      const prefixes = mockListObjects.mock.calls.map(([prefix]) => prefix)
+      expect(prefixes).toEqual([
+        'uploads/org_org-1/tenant_tenant-1/',
+        'org_org-1/tenant_tenant-1/',
+      ])
+      expect(prefixes).not.toContain('')
+      for (const call of mockListObjects.mock.calls) {
+        expect(call[1]).toBe(1000)
+      }
+    })
+
+    it('paginates scoped listObjects calls and blocks uploads when combined usage exceeds quota', async () => {
+      process.env.OM_ATTACHMENT_TENANT_QUOTA_MB = '0.0001' // ~104 bytes
+      mockListObjects.mockImplementation(async (prefix: string, _maxKeys: number, token?: string) => {
+        if (prefix === 'uploads/org_org-1/tenant_tenant-1/' && !token) {
+          return {
+            files: [{ key: 'uploads/org_org-1/tenant_tenant-1/part-1.bin', size: 60, lastModified: new Date() }],
+            truncated: true,
+            nextContinuationToken: 'page-2',
+          }
+        }
+        if (prefix === 'uploads/org_org-1/tenant_tenant-1/' && token === 'page-2') {
+          return {
+            files: [{ key: 'uploads/org_org-1/tenant_tenant-1/part-2.bin', size: 42, lastModified: new Date() }],
+            truncated: false,
+          }
+        }
+        return { files: [], truncated: false }
+      })
+
+      const response = await POST(uploadRequest({ bytes: 4 }))
+
+      expect(response.status).toBe(413)
+      await expect(response.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.quotaExceeded',
+      })
+      expect(mockListObjects).toHaveBeenCalledWith('uploads/org_org-1/tenant_tenant-1/', 1000, undefined)
+      expect(mockListObjects).toHaveBeenCalledWith('uploads/org_org-1/tenant_tenant-1/', 1000, 'page-2')
+      expect(mockListObjects).toHaveBeenCalledWith('org_org-1/tenant_tenant-1/', 1000, undefined)
+      expect(mockPutObject).not.toHaveBeenCalled()
+    })
+
+    it('enforces trailing-slash boundaries against sibling tenant and organization prefixes', async () => {
+      process.env.OM_ATTACHMENT_TENANT_QUOTA_MB = '0.0001' // ~104 bytes
+      const bucket = [
+        { key: 'uploads/org_org-1/tenant_tenant-10/big.bin', size: 1000, lastModified: new Date() },
+        { key: 'uploads/org_org-10/tenant_tenant-1/big.bin', size: 1000, lastModified: new Date() },
+        { key: 'org_org-1/tenant_tenant-10/legacy-big.bin', size: 1000, lastModified: new Date() },
+        { key: 'uploads/org_org-1/tenant_tenant-1/own.bin', size: 20, lastModified: new Date() },
+      ]
+      mockListObjects.mockImplementation(async (prefix: string) => ({
+        // Include a sibling key even if the driver were misbehaving to confirm defense in depth.
+        files: prefix === 'uploads/org_org-1/tenant_tenant-1/'
+          ? bucket.filter((item) => item.key.startsWith(prefix) || item.key.includes('tenant_tenant-10'))
+          : bucket.filter((item) => item.key.startsWith(prefix)),
+        truncated: false,
+      }))
+
+      const response = await POST(uploadRequest({ bytes: 10 }))
+
+      expect(response.status).toBe(200)
+      expect(mockListObjects.mock.calls.map(([prefix]) => prefix)).toEqual([
+        'uploads/org_org-1/tenant_tenant-1/',
+        'org_org-1/tenant_tenant-1/',
+      ])
+    })
+
+    it('counts legacy unnamespaced tenant objects and avoids double-counting duplicate keys', async () => {
+      process.env.OM_ATTACHMENT_TENANT_QUOTA_MB = '0.0001' // ~104 bytes
+      mockListObjects.mockImplementation(async (prefix: string) => {
+        if (prefix === 'uploads/org_org-1/tenant_tenant-1/') {
+          return {
+            files: [{ key: 'org_org-1/tenant_tenant-1/legacy.bin', size: 60, lastModified: new Date() }],
+            truncated: false,
+          }
+        }
+        if (prefix === 'org_org-1/tenant_tenant-1/') {
+          return {
+            files: [{ key: 'org_org-1/tenant_tenant-1/legacy.bin', size: 60, lastModified: new Date() }],
+            truncated: false,
+          }
+        }
+        return { files: [], truncated: false }
+      })
+
+      const allowed = await POST(uploadRequest({ bytes: 40 }))
+      expect(allowed.status).toBe(200)
+
+      mockListObjects.mockImplementation(async (prefix: string) => ({
+        files: prefix === 'org_org-1/tenant_tenant-1/'
+          ? [{ key: 'org_org-1/tenant_tenant-1/legacy.bin', size: 102, lastModified: new Date() }]
+          : [],
+        truncated: false,
+      }))
+      const blocked = await POST(uploadRequest({ bytes: 4 }))
+      expect(blocked.status).toBe(413)
+    })
+
+    it('handles configured pathPrefix without undercounting and places new uploads under it', async () => {
+      configuredPathPrefix = '/backups'
+      process.env.OM_ATTACHMENT_TENANT_QUOTA_MB = '0.0001' // ~104 bytes
+      const bucket = [
+        { key: 'backups/uploads/org_org-1/tenant_tenant-1/existing.bin', size: 102, lastModified: new Date() },
+        { key: 'backups/uploads/org_org-1/tenant_tenant-10/other.bin', size: 500, lastModified: new Date() },
+      ]
+      mockListObjects.mockImplementation(async (prefix: string) => ({
+        files: bucket.filter((item) => item.key.startsWith(prefix)),
+        truncated: false,
+      }))
+
+      const blocked = await POST(uploadRequest({ bytes: 4 }))
+      expect(blocked.status).toBe(413)
+      expect(mockListObjects.mock.calls.map(([prefix]) => prefix)).toEqual([
+        'backups/uploads/org_org-1/tenant_tenant-1/',
+        'backups/org_org-1/tenant_tenant-1/',
+      ])
+
+      mockListObjects.mockClear()
+      mockListObjects.mockResolvedValue({ files: [], truncated: false })
+      const ok = await POST(uploadRequest({ bytes: 4 }))
+      expect(ok.status).toBe(200)
+      expect(mockPutObject.mock.calls[0]?.[0]).toMatch(/^backups\/uploads\/org_org-1\/tenant_tenant-1\//)
+    })
+
+    it('allows valid uploads-scoped key overrides and rejects overrides that could bypass quota', async () => {
+      const allowed = await POST(uploadRequest({ key: 'uploads/org_org-1/tenant_tenant-1/sub/report.txt' }))
+      expect(allowed.status).toBe(200)
+      expect(mockPutObject).toHaveBeenCalledWith(
+        'uploads/org_org-1/tenant_tenant-1/sub/report.txt',
+        expect.any(Buffer),
+        'text/plain',
+      )
+
+      const rejectedKeys = [
+        'docs/org_org-1/tenant_tenant-1/bypass.txt',
+        '/uploads/org_org-1/tenant_tenant-1/leading-slash.txt',
+        'uploads/org_org-1/tenant_tenant-1/../tenant_tenant-2/traversal.txt',
+        'uploads/org_org-1/tenant_tenant-1/./dot.txt',
+        'uploads/org_org-1/tenant_tenant-1\\backslash.txt',
+        'uploads/org_org-1/tenant_tenant-1/',
+        'uploads/org_org-1/tenant_tenant-10/sibling.txt',
+      ]
+      for (const key of rejectedKeys) {
+        mockListObjects.mockClear()
+        mockPutObject.mockClear()
+        const response = await POST(uploadRequest({ key }))
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toEqual({
+          error: 'translated:storage_s3.errors.keyOverrideAccessDenied',
+        })
+        expect(mockListObjects).not.toHaveBeenCalled()
+        expect(mockPutObject).not.toHaveBeenCalled()
+      }
+
+      configuredPathPrefix = 'backups/'
+      mockListObjects.mockClear()
+      mockPutObject.mockClear()
+      const missingPrefix = await POST(uploadRequest({ key: 'uploads/org_org-1/tenant_tenant-1/no-pfx.txt' }))
+      expect(missingPrefix.status).toBe(403)
+      expect(mockListObjects).not.toHaveBeenCalled()
+      expect(mockPutObject).not.toHaveBeenCalled()
+
+      const withPrefix = await POST(uploadRequest({ key: 'backups/uploads/org_org-1/tenant_tenant-1/ok.txt' }))
+      expect(withPrefix.status).toBe(200)
+      expect(mockPutObject).toHaveBeenCalledWith(
+        'backups/uploads/org_org-1/tenant_tenant-1/ok.txt',
+        expect.any(Buffer),
+        'text/plain',
+      )
     })
   })
 })
