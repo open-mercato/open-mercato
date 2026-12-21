@@ -516,13 +516,13 @@
     "@open-mercato/cart": "workspace:*",
     "@open-mercato/customer-groups": "workspace:*",
     "@open-mercato/ecommerce": "workspace:*",
+    "@open-mercato/inbox-ops": "workspace:*",
     "@open-mercato/ledger": "workspace:*",
     "@open-mercato/promotions": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "@open-mercato/ui": "workspace:*",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "@open-mercato/inbox-ops": "workspace:*"
+    "react-dom": "^19.0.0"
   },
   "peerDependenciesMeta": {
     "@open-mercato/assisted-selling": {
@@ -540,13 +540,13 @@
     "@open-mercato/ecommerce": {
       "optional": true
     },
+    "@open-mercato/inbox-ops": {
+      "optional": true
+    },
     "@open-mercato/ledger": {
       "optional": true
     },
     "@open-mercato/promotions": {
-      "optional": true
-    },
-    "@open-mercato/inbox-ops": {
       "optional": true
     }
   },
