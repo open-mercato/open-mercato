@@ -706,4 +706,42 @@ describe('Enterprise APM Phase 2: collector, sampler, flusher, and two-entrypoin
     expect(result).toBe('ok')
     expect(suppressedCalls).toBe(1)
   })
+
+  it('advances idle 5-minute tenant window boundary when tenants.size === 0 so resumed traffic never flushes with a stale bucket_ts', async () => {
+    let nowMs = Date.parse('2026-12-20T12:00:10.000Z')
+    const config = loadApmConfig({
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+      OM_APM_TENANT_ATTRIBUTION: 'health',
+    })
+    const collector = new ApmCollector({ config, role: 'worker', now: () => nowMs })
+
+    // Advance across 30 minutes of complete idle (zero HTTP/job traffic)
+    nowMs = Date.parse('2026-12-20T12:30:00.000Z')
+    const idleSealed = collector.rotate(nowMs)
+    expect(idleSealed).not.toBeNull()
+    expect(idleSealed!.tenantWindow).toBeNull()
+
+    // Traffic arrives at 12:31:00Z -> must land in the 12:30:00Z 5m window, NOT 12:00:00Z
+    nowMs = Date.parse('2026-12-20T12:31:00.000Z')
+    collector.recordHttp({
+      method: 'GET',
+      route: '/api/resumed',
+      status: 200,
+      durationMs: 25,
+      wallStartEpochMs: nowMs,
+      tenantId: '11111111-1111-1111-1111-111111111111',
+    })
+
+    // Cross into 12:35:00Z and seal
+    nowMs = Date.parse('2026-12-20T12:35:00.000Z')
+    const activeSealed = collector.rotate(nowMs)
+    expect(activeSealed).not.toBeNull()
+    expect(activeSealed!.tenantWindow).not.toBeNull()
+    expect(new Date(activeSealed!.tenantWindow!.boundaryMs).toISOString()).toBe('2026-12-20T12:30:00.000Z')
+
+    const payload = await collector.serializeSealedWindow(activeSealed!)
+    expect(payload.tenantHealthBuckets).toHaveLength(1)
+    expect(payload.tenantHealthBuckets[0].bucketTs).toBe('2026-12-20T12:30:00.000Z')
+  })
 })

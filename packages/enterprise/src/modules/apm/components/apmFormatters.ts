@@ -155,7 +155,7 @@ export function computeKpiVariants(overview: ApmOverviewResponse): {
     errors:
       kpis.reqCount === 0
         ? 'neutral'
-        : kpis.err5xxRate >= 1
+        : kpis.err5xxRate >= kpis.critical5xxPct
           ? 'error'
           : kpis.err5xxRate > 0
             ? 'warning'

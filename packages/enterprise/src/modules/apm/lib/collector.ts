@@ -614,6 +614,9 @@ export class ApmCollector {
       sealedTenant = this.activeTenant
       this.lastTenantFlushedBoundaryMs = Math.max(this.lastTenantFlushedBoundaryMs, sealedTenant.boundaryMs)
       this.activeTenant = createTenantWindow(Math.max(sealedTenant.boundaryMs + FIVE_MIN_MS, currentFiveMinBoundary))
+    } else if (currentFiveMinBoundary > this.activeTenant.boundaryMs && this.activeTenant.tenants.size === 0) {
+      // Advance idle 5-minute window boundary without emitting an empty sealed tenant window
+      this.activeTenant = createTenantWindow(currentFiveMinBoundary)
     }
 
     return {

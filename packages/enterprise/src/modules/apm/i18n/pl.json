@@ -69,6 +69,7 @@
   "apm.kpi.throughputUnit": "żąd./min",
   "apm.loading": "Ładowanie metryk wydajności...",
   "apm.nav.title": "Monitorowanie wydajności",
+  "apm.optionalRequires.configs": "Link do strony statusu kolejek z karty KPI oczekiwania w kolejce",
   "apm.page.description": "Stan aplikacji w czasie rzeczywistym, SLO opóźnień, wydajność środowiska uruchomieniowego i niezawodność najemców.",
   "apm.page.title": "Monitorowanie wydajności",
   "apm.probe.failed": "Błąd połączenia ({{state}}): {{detail}}",

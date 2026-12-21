@@ -34,21 +34,53 @@ export function ApmSetupState({ mode, errorDetail, onRetry }: ApmSetupStateProps
     abortRef.current = controller
     setProbing(true)
     try {
-      const res = await apiCall<ApmProbeResult>('/api/apm/probe', {
+      const res = await apiCall<ApmProbeResult & { error?: string; detail?: string }>('/api/apm/probe', {
         signal: controller.signal,
       })
-      if (!controller.signal.aborted && res.result) {
-        setProbeResult(res.result)
-        if (res.result.ok && onRetry) {
+      if (controller.signal.aborted) return
+      const payload = res.result
+      if (
+        res.ok
+        && payload
+        && typeof payload.configured === 'boolean'
+        && typeof payload.ok === 'boolean'
+      ) {
+        setProbeResult(payload)
+        if (payload.ok && onRetry) {
           onRetry()
         }
+      } else {
+        setProbeResult({
+          configured: true,
+          ok: false,
+          latencyMs: 0,
+          isolationState: 'unverified_pending_probe',
+          clusterIdentityVerified: null,
+          partitionHorizonDays: null,
+          detail:
+            payload?.detail
+            ?? payload?.error
+            ?? t('apm.errors.unavailable', 'Performance monitoring storage is temporarily unreachable.'),
+        })
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        setProbeResult({
+          configured: true,
+          ok: false,
+          latencyMs: 0,
+          isolationState: 'unverified_pending_probe',
+          clusterIdentityVerified: null,
+          partitionHorizonDays: null,
+          detail: t('apm.errors.unavailable', 'Performance monitoring storage is temporarily unreachable.'),
+        })
       }
     } finally {
       if (!controller.signal.aborted) {
         setProbing(false)
       }
     }
-  }, [onRetry])
+  }, [onRetry, t])
 
   const probeStatus: 'success' | 'warning' | 'error' = probeResult
     ? probeResult.ok

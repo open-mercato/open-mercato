@@ -1,3 +1,4 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { ApmConfig, ApmTenantAttributionMode } from './config'
 import {
   computeHistogramPercentileMs,
@@ -105,6 +106,7 @@ export type ApmOverviewResponse = {
     sampleCount: number
     lowConfidence: boolean
     err5xxRate: number
+    critical5xxPct: number
     conflict409Count: number
     sloCompliancePct: number | null
     sloTargetMs: number
@@ -122,7 +124,7 @@ export type ApmOverviewResponse = {
     queueJobs: number
     queueFailedRate: number
     queueWaitP95Ms: number | null
-    queueStatusHref: '/backend/config/queues-status'
+    queueStatusHref: '/backend/config/queues-status' | null
   }
   latencySeries: ApmLatencyPoint[]
   trafficSeries: ApmTrafficPoint[]
@@ -150,6 +152,12 @@ export type ApmOverviewResponse = {
 }
 
 const SLICE_COUNT = 24
+function resolveQueueStatusHref(): '/backend/config/queues-status' | null {
+  return !hasEnabledModulesRegistry() || isModuleEnabled('configs')
+    ? '/backend/config/queues-status'
+    : null
+}
+
 const HEARTBEAT_MISSING_MS = 3 * 60_000
 const REPLICA_LAG_DEGRADED_MS = 5_000
 const EVENT_LOOP_EXCESS_DEGRADED_MS = 50
@@ -241,6 +249,7 @@ export function buildUnconfiguredOverview(config: ApmConfig): ApmOverviewRespons
       sampleCount: 0,
       lowConfidence: false,
       err5xxRate: 0,
+      critical5xxPct: config.critical5xxPct,
       conflict409Count: 0,
       sloCompliancePct: null,
       sloTargetMs: config.sloLatencyMs,
@@ -258,7 +267,7 @@ export function buildUnconfiguredOverview(config: ApmConfig): ApmOverviewRespons
       queueJobs: 0,
       queueFailedRate: 0,
       queueWaitP95Ms: null,
-      queueStatusHref: '/backend/config/queues-status',
+      queueStatusHref: resolveQueueStatusHref(),
     },
     latencySeries: [],
     trafficSeries: [],
@@ -562,7 +571,19 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
           queueFailed: t.queueFailed,
         }
       })
-  const tenantItems: ApmTenantHealthItem[] = allEvaluatedTenants.slice(0, 25)
+  const isBreachingTenantItem = (t: ApmTenantHealthItem): boolean =>
+    t.tenantId !== '__unscoped__'
+    && t.tenantId !== '__other__'
+    && (
+      (t.sloCompliancePct !== null && t.sloCompliancePct < config.sloTargetPct)
+      || (t.reqCount > 0 && t.err5xxRate >= config.critical5xxPct)
+    )
+
+  const tenantItems: ApmTenantHealthItem[] = allEvaluatedTenants
+    .map((item, idx) => ({ item, idx, breaching: isBreachingTenantItem(item) }))
+    .sort((a, b) => Number(b.breaching) - Number(a.breaching) || a.idx - b.idx)
+    .slice(0, 25)
+    .map((entry) => entry.item)
 
   // 6. Instances & heartbeat status
   let activeServer = 0
@@ -732,6 +753,7 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
       sampleCount: p95Res.sampleCount,
       lowConfidence: p95Res.lowConfidence,
       err5xxRate,
+      critical5xxPct: config.critical5xxPct,
       conflict409Count,
       sloCompliancePct,
       sloTargetMs: config.sloLatencyMs,
@@ -749,7 +771,7 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
       queueJobs,
       queueFailedRate,
       queueWaitP95Ms,
-      queueStatusHref: '/backend/config/queues-status',
+      queueStatusHref: resolveQueueStatusHref(),
     },
     latencySeries,
     trafficSeries,

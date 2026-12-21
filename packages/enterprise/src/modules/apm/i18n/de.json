@@ -69,6 +69,7 @@
   "apm.kpi.throughputUnit": "Anfr./Min.",
   "apm.loading": "Leistungsmetriken werden geladen...",
   "apm.nav.title": "Leistungsüberwachung",
+  "apm.optionalRequires.configs": "Link zur Warteschlangenstatus-Einstellungsseite aus der Warteschlangen-KPI-Karte",
   "apm.page.description": "Echtzeit-Anwendungszustand, Latenz-SLOs, Laufzeitkapazität und Mandantenzuverlässigkeit.",
   "apm.page.title": "Leistungsüberwachung",
   "apm.probe.failed": "Verbindung fehlgeschlagen ({{state}}): {{detail}}",

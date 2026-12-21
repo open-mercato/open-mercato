@@ -123,6 +123,24 @@ export async function register(): Promise<void> {
           nodeProcess.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
           nodeProcess.exit(1)
         }
+        try {
+          const [{ createLogger }, { reportTelemetryError }] = await Promise.all([
+            import('@open-mercato/shared/lib/logger'),
+            import('@open-mercato/shared/lib/telemetry/runtime'),
+          ])
+          const safeMessage =
+            err instanceof Error
+              ? err.message.replace(/(\b[a-z][a-z0-9+.-]*:\/\/|\/\/)([^/\s?#]*@)/gi, '$1[redacted]@')
+              : String(err)
+          const safeErr = new Error(safeMessage)
+          createLogger('apm').child({ component: 'instrumentation' }).warn(
+            'Enterprise APM runtime failed to start; continuing fail-open',
+            { err: safeErr },
+          )
+          reportTelemetryError(safeErr, { module: 'apm', code: 'apm.server_bootstrap_failed' })
+        } catch {
+          // Never block server startup if fail-open telemetry logging itself fails.
+        }
       }
     }
 

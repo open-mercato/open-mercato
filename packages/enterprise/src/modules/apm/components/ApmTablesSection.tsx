@@ -23,6 +23,7 @@ import {
 
 export type ApmTablesSectionProps = {
   paused: boolean
+  critical5xxPct?: number
   instances: ApmInstanceItem[]
   replicas: ApmReplicaKpi[]
   topEndpoints: ApmEndpointItem[]
@@ -34,6 +35,7 @@ export type ApmTablesSectionProps = {
 
 export function ApmTablesSection({
   paused,
+  critical5xxPct = 1,
   instances,
   replicas,
   topEndpoints,
@@ -84,7 +86,7 @@ export function ApmTablesSection({
         formatter: (value) => {
           const rate = typeof value === 'number' ? value : 0
           return (
-            <StatusBadge variant={paused ? 'neutral' : rate >= 1 ? 'error' : rate > 0 ? 'warning' : 'success'}>
+            <StatusBadge variant={paused ? 'neutral' : rate >= critical5xxPct ? 'error' : rate > 0 ? 'warning' : 'success'}>
               {formatPct(rate)}
             </StatusBadge>
           )
@@ -105,7 +107,7 @@ export function ApmTablesSection({
         ),
       },
     ],
-    [paused, t],
+    [critical5xxPct, paused, t],
   )
 
   const tenantColumns = React.useMemo<TopNTableColumn<ApmTenantHealthItem>[]>(
@@ -142,7 +144,7 @@ export function ApmTablesSection({
         formatter: (value) => {
           const rate = typeof value === 'number' ? value : 0
           return (
-            <StatusBadge variant={paused ? 'neutral' : rate >= 1 ? 'error' : rate > 0 ? 'warning' : 'success'}>
+            <StatusBadge variant={paused ? 'neutral' : rate >= critical5xxPct ? 'error' : rate > 0 ? 'warning' : 'success'}>
               {formatPct(rate)}
             </StatusBadge>
           )
@@ -171,7 +173,7 @@ export function ApmTablesSection({
         formatter: (value) => <span className="tabular-nums">{String(value ?? 0)}</span>,
       },
     ],
-    [paused, t],
+    [critical5xxPct, paused, t],
   )
 
   return (

@@ -69,6 +69,7 @@
   "apm.kpi.throughputUnit": "req/min",
   "apm.loading": "Loading performance metrics...",
   "apm.nav.title": "Performance Monitoring",
+  "apm.optionalRequires.configs": "Link to the Queues Status settings page from the Queue Wait KPI card",
   "apm.page.description": "Real-time application health, latency SLOs, runtime capacity, and multi-tenant reliability.",
   "apm.page.title": "Performance Monitoring",
   "apm.probe.failed": "Connection failed ({{state}}): {{detail}}",

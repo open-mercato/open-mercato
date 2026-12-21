@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { authorizeApmPrincipal, buildApmAuthErrorResponse } from '../lib/authorization'
+import { computeKpiVariants } from '../components/apmFormatters'
 import { loadApmConfig } from '../lib/config'
 import { evaluateApmOverview } from '../lib/health'
 import { createEmptyHistogram, observeHistogramMs } from '../lib/histogram'
@@ -795,5 +796,75 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(enforcedOff.tenantHealth.items).toEqual([])
     expect(enforcedOff.health.reasons).not.toContain('tenant_degraded')
     expect(enforcedOff.health.status).toBe('healthy')
+  })
+
+  it('orders breaching tenants ahead of healthy higher-traffic tenants before slicing to 25 and exposes custom critical5xxPct to UI formatters', () => {
+    const config = loadApmConfig({
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+      OM_APM_CRITICAL_5XX_PCT: '5',
+    })
+    const nowMs = Date.parse('2026-12-20T12:00:00.000Z')
+    const histFast = createEmptyHistogram()
+    for (let i = 0; i < 40; i += 1) observeHistogramMs(histFast, 45)
+
+    // 30 healthy higher-traffic tenants + 1 low-traffic breaching tenant at index 30
+    const tenants = Array.from({ length: 31 }, (_, idx) => {
+      const isBreaching = idx === 30
+      return {
+        tenantId: `${String(idx + 1).padStart(8, '0')}-9999-9999-9999-999999999999`,
+        reqCount: isBreaching ? 20 : 500 - idx,
+        err5xxCount: isBreaching ? 2 : 0, // 10% 5xx >= custom 5% threshold
+        conflict409Count: 0,
+        sloMet: isBreaching ? 18 : 500 - idx,
+        sloTotal: isBreaching ? 20 : 500 - idx,
+        bucketsAll: histFast,
+        queueJobs: 0,
+        queueFailed: 0,
+        queueMsSum: 0,
+      }
+    })
+    const breachingId = tenants[30].tenantId
+
+    const overview = evaluateApmOverview({
+      raw: makeSampleRaw({
+        httpSeries: [
+          {
+            bucketTs: '2026-12-20T11:55:00.000Z',
+            reqCount: 100,
+            okCount: 98,
+            err5xxCount: 2, // 2% 5xx: warning (< 5%), NOT error
+            conflict409Count: 0,
+            sloMet: 98,
+            sloTotal: 100,
+            apdexS: 98,
+            apdexT: 0,
+            apdexF: 2,
+            bucketsAll: histFast,
+            bucketsOk: histFast,
+          },
+        ],
+        tenantHealth: tenants,
+      }),
+      config,
+      collectionEnabled: true,
+      nowMs,
+    })
+
+    // Breaching low-traffic tenant must appear first in the 25-row display slice
+    expect(overview.tenantHealth.items).toHaveLength(25)
+    expect(overview.tenantHealth.items[0].tenantId).toBe(breachingId)
+    expect(overview.health.reasons).toContain('tenant_degraded')
+
+    // Custom critical5xxPct (5%) is exposed and reflected in computeKpiVariants (2% -> warning, not error)
+    expect(overview.kpis.critical5xxPct).toBe(5)
+    const variantsBelowThreshold = computeKpiVariants(overview)
+    expect(variantsBelowThreshold.errors).toBe('warning')
+
+    const variantsAtThreshold = computeKpiVariants({
+      ...overview,
+      kpis: { ...overview.kpis, err5xxRate: 5 },
+    })
+    expect(variantsAtThreshold.errors).toBe('error')
   })
 })

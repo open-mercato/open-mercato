@@ -69,6 +69,7 @@
   "apm.kpi.throughputUnit": "요청/분",
   "apm.loading": "성능 메트릭을 불러오는 중...",
   "apm.nav.title": "성능 모니터링",
+  "apm.optionalRequires.configs": "대기열 대기 KPI 카드에서 대기열 상태 설정 페이지로 이동하는 링크",
   "apm.page.description": "실시간 애플리케이션 상태, 지연 시간 SLO, 런타임 용량 및 멀티테넌트 안정성.",
   "apm.page.title": "성능 모니터링",
   "apm.probe.failed": "연결 실패 ({{state}}): {{detail}}",

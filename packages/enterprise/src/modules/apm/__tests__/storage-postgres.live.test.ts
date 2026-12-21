@@ -598,4 +598,141 @@ describeLive('Enterprise APM live PostgreSQL storage, guards, and rollups', () =
       await orm.close(true)
     }
   })
+
+  it('batches multi-chunk writeWindow inserts with exact conflictDroppedRows, surfaces breaching tenants outside top 100, and lets blocking migrate/runMaintenance outlive pool query_timeout', async () => {
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: 'development',
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+      OM_APM_ENABLED: 'true',
+      OM_APM_DATABASE_URL: TEST_APM_URL!,
+      DATABASE_URL: TEST_APP_URL!,
+      OM_APM_DATABASE_SSL: 'false',
+      OM_APM_ALLOW_SHARED_PG_CLUSTER: 'true',
+    }
+    const config = loadApmConfig(env)
+    // Intentionally tiny pool queryTimeoutMs (500 ms) to verify blocking migrate & runMaintenance
+    // use dedicated clients and are NOT aborted by the pool-wide query_timeout.
+    const storage = createPostgresApmStorage({ config, env, queryTimeoutMs: 500 })
+    const lockHolder = new Client({ connectionString: TEST_APM_URL! })
+    await lockHolder.connect()
+    try {
+      await storage.verifyIsolation({ deferOnUnavailable: false })
+
+      // 1. Hold migration advisory lock for 750 ms (> 500 ms pool query_timeout) while blocking migrate waits
+      await lockHolder.query(`SELECT pg_advisory_lock(hashtext('om_apm_migrate'))`)
+      const releaseTimer = setTimeout(() => {
+        void lockHolder.query(`SELECT pg_advisory_unlock(hashtext('om_apm_migrate'))`).catch(() => undefined)
+      }, 750)
+      try {
+        const migStarted = Date.now()
+        const mig = await storage.migrate({ mode: 'blocking', lockTimeoutMs: 5_000 })
+        const migElapsed = Date.now() - migStarted
+        expect(mig.lockAcquired).toBe(true)
+        expect(migElapsed).toBeGreaterThanOrEqual(650)
+      } finally {
+        clearTimeout(releaseTimer)
+      }
+
+      // 2. Multi-chunk batched writeWindow (300 HTTP rows > 250 chunk size + 105 tenants where #105 breaches SLO/5xx)
+      const histFast = createEmptyHistogram()
+      for (let i = 0; i < 30; i += 1) observeHistogramMs(histFast, 40)
+      const batchTs = '2026-12-20T15:10:00.000Z'
+      const batchNowMs = Date.parse('2026-12-20T15:15:00.000Z')
+      const httpRows = Array.from({ length: 300 }, (_, i) => ({
+        bucketTs: batchTs,
+        instanceId: 'server:batch-pod:1:bbbb0001',
+        routeKey: `GET /api/batch/r-${String(i).padStart(3, '0')}`,
+        moduleId: 'catalog',
+        reqCount: 30,
+        okCount: 30,
+        err5xxCount: 0,
+        conflict409Count: 0,
+        sloMet: 30,
+        sloTotal: 30,
+        apdexS: 30,
+        apdexT: 0,
+        apdexF: 0,
+        bucketsAll: histFast,
+        bucketsOk: histFast,
+        partial: false,
+      }))
+      const breachingTenantId = '00000105-7777-7777-7777-777777777777'
+      const tenantRows = Array.from({ length: 105 }, (_, i) => {
+        const isBreaching = i === 104
+        return {
+          bucketTs: batchTs,
+          instanceId: 'server:batch-pod:1:bbbb0001',
+          tenantId: isBreaching
+            ? breachingTenantId
+            : `${String(i + 1).padStart(8, '0')}-7777-7777-7777-777777777777`,
+          reqCount: isBreaching ? 20 : 400 - i,
+          err5xxCount: isBreaching ? 5 : 0,
+          conflict409Count: 0,
+          sloMet: isBreaching ? 15 : 400 - i,
+          sloTotal: isBreaching ? 20 : 400 - i,
+          bucketsAll: histFast,
+          queueJobs: 0,
+          queueFailed: 0,
+          queueMsSum: 0,
+        }
+      })
+
+      const firstWrite = await storage.writeWindow({
+        httpBuckets: httpRows,
+        signalBuckets: [],
+        tenantHealthBuckets: tenantRows,
+        completeness: null,
+        heartbeat: {
+          instanceId: 'server:batch-pod:1:bbbb0001',
+          role: 'server',
+          hostname: 'batch-pod',
+          pid: 1,
+          appVersion: '0.12.0',
+          startedAt: '2026-12-20T15:00:00.000Z',
+          lastSeenAt: '2026-12-20T15:14:30.000Z',
+          stoppedAt: null,
+        },
+      })
+      expect(firstWrite.conflictDroppedRows).toBe(0)
+
+      // Partial duplicate batch: 10 duplicate HTTP rows + 1 new HTTP row -> conflictDroppedRows === 10
+      const partialDup = await storage.writeWindow({
+        httpBuckets: [
+          ...httpRows.slice(0, 10),
+          {
+            ...httpRows[0],
+            routeKey: 'GET /api/batch/r-new',
+          },
+        ],
+        signalBuckets: [],
+        tenantHealthBuckets: [],
+        completeness: null,
+        heartbeat: {
+          instanceId: 'server:batch-pod:1:bbbb0001',
+          role: 'server',
+          hostname: 'batch-pod',
+          pid: 1,
+          appVersion: '0.12.0',
+          startedAt: '2026-12-20T15:00:00.000Z',
+          lastSeenAt: '2026-12-20T15:14:40.000Z',
+          stoppedAt: null,
+        },
+      })
+      expect(partialDup.conflictDroppedRows).toBe(10)
+
+      // 3. runMaintenance succeeds on dedicated client & rolls up all 105 tenants; queryOverview returns breaching tenant #105 first
+      const maint = await storage.runMaintenance(batchNowMs)
+      expect(maint.lockAcquired).toBe(true)
+
+      const overview = await storage.queryOverview('1h', batchNowMs)
+      expect(overview.tenantHealthSummary?.observedTenantCount).toBeGreaterThanOrEqual(105)
+      expect(overview.tenantHealthSummary?.degradedTenantCount).toBeGreaterThanOrEqual(1)
+      expect(overview.tenantHealth[0]?.tenantId).toBe(breachingTenantId)
+    } finally {
+      await lockHolder.query(`SELECT pg_advisory_unlock_all()`).catch(() => undefined)
+      await lockHolder.end()
+      await storage.close()
+    }
+  })
 })

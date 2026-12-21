@@ -545,7 +545,8 @@ $$`
     }
 
     const lockTimeoutMs = Math.max(250, Math.floor(options.lockTimeoutMs ?? 10_000))
-    return this.withClient(async (client) => {
+    const blockingTimeoutMs = Math.max(lockTimeoutMs + 15_000, Math.floor(options.timeoutMs ?? 30_000))
+    return this.withDedicatedClient(blockingTimeoutMs, 'APM blocking migration', async (client) => {
       await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'`)
       try {
         await client.query('SELECT pg_advisory_lock(hashtext($1))', [MIGRATE_LOCK_KEY])
@@ -561,6 +562,39 @@ $$`
         await client.query('RESET lock_timeout').catch(() => undefined)
       }
     })
+  }
+
+  private async insertBatchedRows<T>(
+    client: PgQueryClientLike,
+    rows: readonly T[],
+    chunkSize: number,
+    tableSql: string,
+    columnsSql: string,
+    conflictSql: string,
+    extractValues: (row: T) => readonly unknown[],
+  ): Promise<{ expected: number; inserted: number }> {
+    let inserted = 0
+    for (let offset = 0; offset < rows.length; offset += chunkSize) {
+      const chunk = rows.slice(offset, offset + chunkSize)
+      const params: unknown[] = []
+      const tuples: string[] = []
+      for (const row of chunk) {
+        const vals = extractValues(row)
+        const base = params.length
+        const placeholders: string[] = []
+        for (let i = 0; i < vals.length; i += 1) {
+          params.push(vals[i])
+          placeholders.push(`$${base + i + 1}`)
+        }
+        tuples.push(`(${placeholders.join(',')})`)
+      }
+      const res = await client.query(
+        `INSERT INTO ${tableSql} (${columnsSql}) VALUES ${tuples.join(',')} ${conflictSql}`,
+        params,
+      )
+      inserted += res.rowCount ?? 0
+    }
+    return { expected: rows.length, inserted }
   }
 
   async writeWindow(payload: ApmWindowPayload): Promise<ApmWriteWindowResult> {
@@ -590,92 +624,87 @@ $$`
 
       await client.query('BEGIN')
       try {
-        for (const row of payload.httpBuckets) {
-          expectedRows += 1
-          const res = await client.query(
-            `INSERT INTO apm_http_buckets_1m (
-               bucket_ts, instance_id, route_key, module_id,
-               req_count, ok_count, err_5xx_count, conflict_409_count,
-               slo_met, slo_total, apdex_s, apdex_t, apdex_f,
-               buckets_all, buckets_ok, partial
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-             ON CONFLICT (bucket_ts, instance_id, route_key) DO NOTHING`,
-            [
-              row.bucketTs,
-              row.instanceId,
-              row.routeKey,
-              row.moduleId,
-              row.reqCount,
-              row.okCount,
-              row.err5xxCount,
-              row.conflict409Count,
-              row.sloMet,
-              row.sloTotal,
-              row.apdexS,
-              row.apdexT,
-              row.apdexF,
-              row.bucketsAll,
-              row.bucketsOk,
-              row.partial,
-            ],
-          )
-          insertedRows += res.rowCount ?? 0
-        }
+        await client.query(`SET LOCAL statement_timeout = '3000ms'`)
 
-        for (const row of payload.signalBuckets) {
-          expectedRows += 1
-          const res = await client.query(
-            `INSERT INTO apm_signal_buckets_1m (
-               bucket_ts, instance_id, series_id, signal_type, metric_name,
-               target_key, variant, sample_count, val_sum, val_min, val_max, hist, partial
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-             ON CONFLICT (bucket_ts, instance_id, series_id) DO NOTHING`,
-            [
-              row.bucketTs,
-              row.instanceId,
-              row.seriesId,
-              row.signalType,
-              row.metricName,
-              row.targetKey,
-              row.variant,
-              row.sampleCount,
-              row.valSum,
-              row.valMin,
-              row.valMax,
-              row.hist,
-              row.partial,
-            ],
-          )
-          insertedRows += res.rowCount ?? 0
-        }
+        const httpRes = await this.insertBatchedRows(
+          client,
+          payload.httpBuckets,
+          250,
+          'apm_http_buckets_1m',
+          'bucket_ts, instance_id, route_key, module_id, req_count, ok_count, err_5xx_count, conflict_409_count, slo_met, slo_total, apdex_s, apdex_t, apdex_f, buckets_all, buckets_ok, partial',
+          'ON CONFLICT (bucket_ts, instance_id, route_key) DO NOTHING',
+          (row) => [
+            row.bucketTs,
+            row.instanceId,
+            row.routeKey,
+            row.moduleId,
+            row.reqCount,
+            row.okCount,
+            row.err5xxCount,
+            row.conflict409Count,
+            row.sloMet,
+            row.sloTotal,
+            row.apdexS,
+            row.apdexT,
+            row.apdexF,
+            row.bucketsAll,
+            row.bucketsOk,
+            row.partial,
+          ],
+        )
+        expectedRows += httpRes.expected
+        insertedRows += httpRes.inserted
 
-        for (const row of payload.tenantHealthBuckets) {
-          expectedRows += 1
-          const res = await client.query(
-            `INSERT INTO apm_tenant_health_raw_5m (
-               bucket_ts, instance_id, tenant_id,
-               req_count, err_5xx_count, conflict_409_count,
-               slo_met, slo_total, buckets_all,
-               queue_jobs, queue_failed, queue_ms_sum
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-             ON CONFLICT (bucket_ts, instance_id, tenant_id) DO NOTHING`,
-            [
-              row.bucketTs,
-              row.instanceId,
-              row.tenantId,
-              row.reqCount,
-              row.err5xxCount,
-              row.conflict409Count,
-              row.sloMet,
-              row.sloTotal,
-              row.bucketsAll,
-              row.queueJobs,
-              row.queueFailed,
-              row.queueMsSum,
-            ],
-          )
-          insertedRows += res.rowCount ?? 0
-        }
+        const sigRes = await this.insertBatchedRows(
+          client,
+          payload.signalBuckets,
+          250,
+          'apm_signal_buckets_1m',
+          'bucket_ts, instance_id, series_id, signal_type, metric_name, target_key, variant, sample_count, val_sum, val_min, val_max, hist, partial',
+          'ON CONFLICT (bucket_ts, instance_id, series_id) DO NOTHING',
+          (row) => [
+            row.bucketTs,
+            row.instanceId,
+            row.seriesId,
+            row.signalType,
+            row.metricName,
+            row.targetKey,
+            row.variant,
+            row.sampleCount,
+            row.valSum,
+            row.valMin,
+            row.valMax,
+            row.hist,
+            row.partial,
+          ],
+        )
+        expectedRows += sigRes.expected
+        insertedRows += sigRes.inserted
+
+        const tenantRes = await this.insertBatchedRows(
+          client,
+          payload.tenantHealthBuckets,
+          250,
+          'apm_tenant_health_raw_5m',
+          'bucket_ts, instance_id, tenant_id, req_count, err_5xx_count, conflict_409_count, slo_met, slo_total, buckets_all, queue_jobs, queue_failed, queue_ms_sum',
+          'ON CONFLICT (bucket_ts, instance_id, tenant_id) DO NOTHING',
+          (row) => [
+            row.bucketTs,
+            row.instanceId,
+            row.tenantId,
+            row.reqCount,
+            row.err5xxCount,
+            row.conflict409Count,
+            row.sloMet,
+            row.sloTotal,
+            row.bucketsAll,
+            row.queueJobs,
+            row.queueFailed,
+            row.queueMsSum,
+          ],
+        )
+        expectedRows += tenantRes.expected
+        insertedRows += tenantRes.inserted
 
         if (payload.completeness) {
           const c = payload.completeness
@@ -758,11 +787,14 @@ $$`
       return { lockAcquired: false, partitionsCreated: 0, partitionsDropped: 0 }
     }
 
-    return this.withClient(async (client) => {
-      const lockRes = await client.query(
-        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
-        [ROLLUP_LOCK_KEY],
-      )
+    return this.withDedicatedClient(
+      Math.max(15_000, this.config.startupTimeoutMs),
+      'APM rollup maintenance',
+      async (client) => {
+        const lockRes = await client.query(
+          'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+          [ROLLUP_LOCK_KEY],
+        )
       if (!lockRes.rows[0]?.locked) {
         return { lockAcquired: false, partitionsCreated: 0, partitionsDropped: 0 }
       }
@@ -1071,7 +1103,7 @@ $$`
     })
   }
 
-  private async dropExpiredPartitions(client: PgClientLike, todayStartMs: number): Promise<number> {
+  private async dropExpiredPartitions(client: PgQueryClientLike, todayStartMs: number): Promise<number> {
     let dropped = 0
     for (const spec of PARTITIONED_TABLES) {
       const retentionDays = spec.retentionDays(this.config)
@@ -1480,23 +1512,67 @@ $$`
     toIso: string,
   ): Promise<ApmNormalizedTenantRow[]> {
     const res = await client.query(
-      `SELECT
-         tenant_id,
-         SUM(req_count) AS req_count,
-         SUM(err_5xx_count) AS err_5xx_count,
-         SUM(conflict_409_count) AS conflict_409_count,
-         SUM(slo_met) AS slo_met,
-         SUM(slo_total) AS slo_total,
-         apm_sum_hist(buckets_all) AS buckets_all,
-         SUM(queue_jobs) AS queue_jobs,
-         SUM(queue_failed) AS queue_failed,
-         SUM(queue_ms_sum) AS queue_ms_sum
-       FROM ${table}
-       WHERE bucket_ts >= $1::timestamptz AND bucket_ts <= $2::timestamptz
-       GROUP BY tenant_id
-       ORDER BY SUM(req_count) + SUM(queue_jobs) DESC
-       LIMIT 100`,
-      [fromIso, toIso],
+      `WITH per_tenant AS (
+         SELECT
+           tenant_id,
+           SUM(req_count) AS req_count,
+           SUM(err_5xx_count) AS err_5xx_count,
+           SUM(conflict_409_count) AS conflict_409_count,
+           SUM(slo_met) AS slo_met,
+           SUM(slo_total) AS slo_total,
+           apm_sum_hist(buckets_all) AS buckets_all,
+           SUM(queue_jobs) AS queue_jobs,
+           SUM(queue_failed) AS queue_failed,
+           SUM(queue_ms_sum) AS queue_ms_sum
+         FROM ${table}
+         WHERE bucket_ts >= $1::timestamptz AND bucket_ts <= $2::timestamptz
+         GROUP BY tenant_id
+       ),
+       scored AS (
+         SELECT
+           p.*,
+           (
+             p.tenant_id NOT IN ('__unscoped__', '__other__')
+             AND (
+               (p.slo_total > 0 AND ROUND((p.slo_met::numeric / p.slo_total::numeric) * 100, 2) < $3::numeric)
+               OR (p.req_count > 0 AND ROUND((p.err_5xx_count::numeric / p.req_count::numeric) * 100, 2) >= $4::numeric)
+             )
+           ) AS is_breaching,
+           CASE WHEN p.req_count > 0 THEN p.err_5xx_count::float8 / p.req_count::float8 ELSE 0.0 END AS err_5xx_ratio,
+           CASE WHEN p.slo_total > 0 THEN (p.slo_met::float8 / p.slo_total::float8) * 100.0 ELSE 100.0 END AS slo_pct
+         FROM per_tenant p
+       ),
+       candidates AS (
+         (
+           SELECT tenant_id
+           FROM scored
+           WHERE is_breaching
+           ORDER BY err_5xx_ratio DESC, slo_pct ASC, req_count DESC, tenant_id ASC
+           LIMIT 50
+         )
+         UNION
+         (
+           SELECT tenant_id
+           FROM scored
+           ORDER BY req_count + queue_jobs DESC, tenant_id ASC
+           LIMIT 100
+         )
+       )
+       SELECT
+         s.tenant_id,
+         s.req_count,
+         s.err_5xx_count,
+         s.conflict_409_count,
+         s.slo_met,
+         s.slo_total,
+         s.buckets_all,
+         s.queue_jobs,
+         s.queue_failed,
+         s.queue_ms_sum
+       FROM scored s
+       INNER JOIN candidates c ON c.tenant_id = s.tenant_id
+       ORDER BY s.is_breaching DESC, s.req_count + s.queue_jobs DESC, s.tenant_id ASC`,
+      [fromIso, toIso, this.config.sloTargetPct, this.config.critical5xxPct],
     )
     return normalizeTenantRows(res.rows)
   }

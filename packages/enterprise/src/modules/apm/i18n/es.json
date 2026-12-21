@@ -69,6 +69,7 @@
   "apm.kpi.throughputUnit": "sol/min",
   "apm.loading": "Cargando métricas de rendimiento...",
   "apm.nav.title": "Supervisión de rendimiento",
+  "apm.optionalRequires.configs": "Enlace a la página de estado de colas desde la tarjeta KPI de espera en cola",
   "apm.page.description": "Estado en tiempo real de la aplicación, SLO de latencia, capacidad de ejecución y fiabilidad multi-inquilino.",
   "apm.page.title": "Supervisión de rendimiento",
   "apm.probe.failed": "Error de conexión ({{state}}): {{detail}}",
