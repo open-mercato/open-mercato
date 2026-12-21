@@ -4,7 +4,6 @@ import { ChevronUp, ChevronDown, GripVertical, RotateCcw, Trash2, Plus, Search, 
 import { DndContext, closestCenter, PointerSensor, KeyboardSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy, useSortable, arrayMove } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import Image from 'next/image'
 import { resolveInjectedIcon } from '../injection/resolveInjectedIcon'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '../../primitives/button'
@@ -28,6 +27,7 @@ import { surfaceRecordConflict } from '../conflicts'
 import { flash } from '../FlashMessages'
 import { Page, PageBody } from '../Page'
 import { useBackendChrome } from '../BackendChromeProvider'
+import { ShellBrandLogo, useShellBrand } from '../AppShell'
 import { useConfirmDialog } from '../confirm-dialog'
 import { useGuardedMutation } from '../injection/useGuardedMutation'
 import {
@@ -1564,6 +1564,7 @@ function SidebarPreview({
   pickFirstActive: boolean
 }) {
   const t = useT()
+  const shellBrand = useShellBrand()
   // Pre-compute the first visible item so we can render it as the "active" preview state.
   // This shows the user what the active state of their sidebar will look like.
   const activeKey = React.useMemo<string | null>(() => {
@@ -1584,12 +1585,11 @@ function SidebarPreview({
         {/* Brand block — same classes as AppShell brand tile */}
         <div className="mb-2 px-3">
           <div className="flex items-center gap-3 rounded-xl p-3">
-            <Image
-              src="/open-mercato.svg"
-              alt={productName}
-              width={40}
-              height={40}
-              className="rounded-full shrink-0"
+            <ShellBrandLogo
+              logo={shellBrand?.logo}
+              darkLogo={shellBrand?.darkLogo}
+              brandName={shellBrand?.brandName ?? productName}
+              unoptimized={shellBrand?.unoptimized}
             />
             <span className="text-sm font-medium text-foreground truncate">{productName}</span>
           </div>

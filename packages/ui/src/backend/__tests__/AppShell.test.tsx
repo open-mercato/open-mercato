@@ -4,7 +4,7 @@
 
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { AppShell, ApplyBreadcrumb } from '../AppShell'
+import { AppShell, ApplyBreadcrumb, useShellBrand } from '../AppShell'
 import { saveBrandStyle } from '../../theme/brand-style'
 import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
 import { clearNavBadge, setNavBadge } from '../nav/navBadges'
@@ -379,6 +379,14 @@ describe('AppShell', () => {
     expect(screen.getByAltText('Original brand')).toHaveAttribute('src', '/original-logo.png')
   })
 
+  it('exposes the resolved shell brand to page content through useShellBrand', () => {
+    function BrandProbe() {
+      const brand = useShellBrand()
+      return <span data-testid="brand-probe">{brand?.logo?.src}</span>
+    }
+    renderWithProviders(<AppShell email="demo@example.com" groups={groups} logo={{ src: '/original-logo.png' }}><BrandProbe /></AppShell>, { dict })
+    expect(screen.getByTestId('brand-probe')).toHaveTextContent('/original-logo.png')
+  })
   it('hides the backend footer status bar when requested', () => {
     renderWithProviders(
       <AppShell

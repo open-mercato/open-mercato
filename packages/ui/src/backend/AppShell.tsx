@@ -258,7 +258,7 @@ function renderSingleShellLogoImage({
   )
 }
 
-function ShellBrandLogo({
+export function ShellBrandLogo({
   logo,
   darkLogo,
   brandName,
@@ -537,6 +537,20 @@ function renderIcon(
   return fallback
 }
 
+export type ShellBrandContextValue = {
+  logo?: ShellLogo
+  darkLogo?: ShellLogo
+  brandName: string
+  unoptimized: boolean
+}
+const ShellBrandContext = createContext<ShellBrandContextValue | null>(null)
+/**
+ * Read the brand (logo, dark logo, name) the backend shell currently renders.
+ * Returns `null` outside `AppShell` so standalone renders and tests never crash.
+ */
+export function useShellBrand(): ShellBrandContextValue | null {
+  return useContext(ShellBrandContext)
+}
 const HeaderContext = createContext<{
   setBreadcrumb: (b?: Breadcrumb) => void
   setTitle: (t?: string) => void
@@ -712,6 +726,15 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
     usingTenantLogo
     || shouldBypassLogoOptimization(resolvedLogo?.src)
     || shouldBypassLogoOptimization(resolvedDarkLogo?.src)
+  const shellBrandValue = React.useMemo<ShellBrandContextValue>(
+    () => ({
+      logo: resolvedLogo,
+      darkLogo: resolvedDarkLogo,
+      brandName: resolvedBrandName,
+      unoptimized: resolvedLogoBypassesOptimization,
+    }),
+    [resolvedLogo, resolvedDarkLogo, resolvedBrandName, resolvedLogoBypassesOptimization],
+  )
   const [mobileOpen, setMobileOpen] = React.useState(false)
   // When the mobile drawer opens on a settings/profile route, it follows the
   // section sidebar by default. Set to 'main' to force-show the main nav even
@@ -1540,6 +1563,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
   )
 
   return (
+    <ShellBrandContext.Provider value={shellBrandValue}>
     <HeaderContext.Provider value={headerCtxValue}>
     <SidebarCollapseContext.Provider value={sidebarCollapseValue}>
     <div
@@ -1862,5 +1886,6 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
     <UmesDevToolsPanel />
     </SidebarCollapseContext.Provider>
     </HeaderContext.Provider>
+    </ShellBrandContext.Provider>
   )
 }
