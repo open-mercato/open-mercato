@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { InitSetupContext, ModuleSetupConfig, TenantSetupContext } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import { ReportFolder, ReportSchedule } from './data/entities'
 import { REPORTS_MATERIALIZE_REFRESH_QUEUE, REPORTS_SCHEDULE_RUNNER_QUEUE } from './lib/queues'
 import { REPORTS_EXECUTIONS_PRUNE_QUEUE } from './lib/prune'
@@ -57,10 +57,7 @@ type SchedulerRegistration = {
 type SchedulerServiceLike = { register: (registration: SchedulerRegistration) => Promise<void> }
 
 /** `scheduled_jobs.id` is a uuid: hash the stable key so re-registration upserts. */
-export function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
+export { stableScheduleUuid }
 
 /** Runner tick in seconds (`OM_REPORTS_SCHEDULE_TICK_S`, default 60, min 30). */
 export function readScheduleTickSeconds(env: NodeJS.ProcessEnv = process.env): number {
