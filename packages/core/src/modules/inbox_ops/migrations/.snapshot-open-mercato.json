@@ -782,6 +782,15 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "inbox_emails_retention_clear_updated_at_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"inbox_emails_retention_clear_updated_at_idx\" on \"inbox_emails\" (\"updated_at\") where \"status\" in ('processed', 'failed') and (\"raw_text\" is not null or \"raw_html\" is not null or \"cleaned_text\" is not null or \"thread_messages\" is not null)"
         }
       ],
       "checks": [],
