@@ -15,6 +15,17 @@ export const metadata = {
   },
 }
 
+const IN_PROCESS_ONLY_METADATA_KEYS = ['crmPersonId', 'crmVisibility'] as const
+
+function omitInProcessOnlyMetadataKeys(
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!metadata) return metadata
+  const sanitized: Record<string, unknown> = { ...metadata }
+  for (const key of IN_PROCESS_ONLY_METADATA_KEYS) delete sanitized[key]
+  return sanitized
+}
+
 const bodySchema = z.object({
   /** ID of the user-owned channel to send from. Caller MUST own the channel. */
   userChannelId: z.string().uuid(),
@@ -32,12 +43,12 @@ const bodySchema = z.object({
   inReplyTo: z.string().min(1).max(500).regex(/^[^\r\n]*$/).optional(),
   references: z.array(z.string().min(1).max(500).regex(/^[^\r\n]*$/)).optional(),
   /**
-   * Free-form metadata persisted on the resulting MessageChannelLink. Used by
-   * downstream subscribers (e.g. the customers module's link-channel-message
-   * subscriber) to anchor the sent message back to a CRM Person or honor a
-   * caller-specified visibility flag. Keys are caller-defined; the hub does
-   * not interpret them, except that it owns `outboundAttachments` and drops a
-   * caller-supplied value.
+   * Free-form metadata persisted on the resulting MessageChannelLink. Keys are
+   * caller-defined; the hub does not interpret them, except that it owns
+   * `outboundAttachments` and drops a caller-supplied value. The CRM anchoring
+   * hints (`crmPersonId`, `crmVisibility`) are dropped on this HTTP route: the
+   * customers module trusts them, so only its own Person-authorized compose
+   * route may set them through the in-process facade.
    */
   channelMetadata: z.record(z.string(), z.unknown()).optional(),
   /**
@@ -64,7 +75,8 @@ export async function POST(req: Request): Promise<Response> {
 
   let body: z.infer<typeof bodySchema>
   try {
-    body = bodySchema.parse(await readJsonSafe(req, null))
+    const parsed = bodySchema.parse(await readJsonSafe(req, null))
+    body = { ...parsed, channelMetadata: omitInProcessOnlyMetadataKeys(parsed.channelMetadata) }
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Invalid request body' },
