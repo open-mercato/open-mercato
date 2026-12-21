@@ -26,7 +26,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   },
 }))
 
-import { DealForm, resetDealPipelineMetadataCacheForTests } from '../DealForm'
+import { DealForm } from '../DealForm'
 
 const PIPELINE_ID = 'pipeline-1'
 const CURRENT_STAGE_ID = 'stage-1'
@@ -75,7 +75,6 @@ function probabilityWrites(setFormValue: jest.Mock) {
 
 describe('DealForm stage default probability with seeded pipeline metadata', () => {
   beforeEach(() => {
-    resetDealPipelineMetadataCacheForTests()
     apiCallMock.mockReset()
     readApiResultOrThrowMock.mockReset()
     crudFormMock.mockReset()

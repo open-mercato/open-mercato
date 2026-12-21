@@ -71,7 +71,7 @@ export function ActivityLogTab({
   onEditActivity,
   onCancelActivity,
   runGuardedMutation,
-  refreshKey = 0,
+  refreshKey,
   useCanonicalInteractions = false,
   canViewLegacyActivities,
   addActionLabel,

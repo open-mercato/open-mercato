@@ -131,6 +131,35 @@ describe('history search', () => {
     )
   }
 
+  it('appends each browse and search cursor once and rebuilds the visible depth on a host refresh', async () => {
+    mockCanonicalHandler.mockImplementation(async (params) => {
+      const prefix = params.has('search') ? 'search' : 'browse'
+      const page = Number(params.get('cursor') ?? 1)
+      return {
+        items: [row(`${prefix}-${page}`, `Match ${prefix} ${page}`)],
+        nextCursor: page < 5 ? String(page + 1) : undefined,
+      }
+    })
+    const { rerender } = render(<ActivitiesSection {...sectionProps} serverHistoryControls refreshKey={0} />)
+    await screen.findByText('Match browse 1')
+    mockCanonicalHandler.mockClear()
+    searchFor('match')
+    await screen.findByText('Match search 1')
+    for (let page = 2; page <= 5; page++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+      await screen.findByText(`Match search ${page}`)
+    }
+    expect(renderedTitles()).toHaveLength(10)
+    for (const search of [true, false]) {
+      expect(canonicalRequests().filter((params) => params.has('search') === search)
+        .map((params) => params.get('cursor'))).toEqual([null, '2', '3', '4', '5'])
+    }
+    mockCanonicalHandler.mockClear()
+    rerender(<ActivitiesSection {...sectionProps} serverHistoryControls refreshKey={1} />)
+    await waitFor(() => expect(mockCanonicalHandler).toHaveBeenCalledTimes(10))
+    expect(renderedTitles()).toHaveLength(10)
+  })
+
   it('finds on the company tab a row whose only match is beyond the first page', async () => {
     mockCanonicalHandler.mockImplementation(async (params) => {
       if (params.get('search') === 'renewal') return { items: [row('page-2-row', 'Renewal call')] }
