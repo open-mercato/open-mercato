@@ -74,8 +74,10 @@ export interface ResumeBranchOptions {
  * Idempotent: a re-delivered signal/timer/task on an already-ACTIVE or terminal
  * branch is a no-op. Overlapping deliveries all read the same PAUSED snapshot,
  * so the branch leaves its wait through a conditional UPDATE pinned to the
- * observed status and step: exactly one caller wins it. Returns false when
- * there is nothing to resume or another delivery already claimed the wait.
+ * observed status and step: exactly one caller wins it. A failure after the
+ * claim releases it back to the observed status so the delivery can be retried.
+ * Returns false when there is nothing to resume or another delivery already
+ * claimed the wait.
  */
 export async function resumeBranch(
   em: EntityManager,
@@ -95,6 +97,8 @@ export async function resumeBranch(
   }
 
   const now = new Date()
+  const observedStatus = branch.status
+  const observedStepId = branch.currentStepId
   const claimed = await em.nativeUpdate(
     WorkflowBranchInstance,
     {
@@ -102,34 +106,88 @@ export async function resumeBranch(
       workflowInstanceId: options.instanceId,
       tenantId: options.tenantId,
       organizationId: options.organizationId,
-      status: branch.status,
-      currentStepId: branch.currentStepId,
+      status: observedStatus,
+      currentStepId: observedStepId,
     },
-    { status: 'ACTIVE', pendingTransition: null, updatedAt: now },
+    { status: 'ACTIVE', updatedAt: now },
   )
   if (claimed === 0) return false
+  const preClaim = {
+    contextNamespace: branch.contextNamespace,
+    pendingTransition: branch.pendingTransition,
+    updatedAt: branch.updatedAt,
+  }
   branch.status = 'ACTIVE'
-  branch.pendingTransition = null
-  branch.updatedAt = now
 
-  if (options.contextMerge) {
-    branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
-  }
+  try {
+    branch.pendingTransition = null
+    branch.updatedAt = now
 
-  if (options.exitStepInstanceId) {
-    const stepInstance = await em.findOne(StepInstance, {
-      id: options.exitStepInstanceId,
-      workflowInstanceId: options.instanceId,
-      status: 'ACTIVE',
-    })
-    if (stepInstance) {
-      await stepHandler.exitStep(em, stepInstance, options.exitOutput)
+    if (options.contextMerge) {
+      branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
     }
-  }
 
-  await em.flush()
+    if (options.exitStepInstanceId) {
+      const stepInstance = await em.findOne(StepInstance, {
+        id: options.exitStepInstanceId,
+        workflowInstanceId: options.instanceId,
+        status: 'ACTIVE',
+      })
+      if (stepInstance) {
+        await stepHandler.exitStep(em, stepInstance, options.exitOutput)
+      }
+    }
+
+    await em.flush()
+  } catch (error) {
+    await releaseBranchClaim(em, branch, options, observedStatus, observedStepId, preClaim)
+    throw error
+  }
 
   return true
+}
+
+async function releaseBranchClaim(
+  em: EntityManager,
+  branch: WorkflowBranchInstance,
+  options: ResumeBranchOptions,
+  observedStatus: WorkflowBranchInstance['status'],
+  observedStepId: string,
+  preClaim: Pick<WorkflowBranchInstance, 'contextNamespace' | 'pendingTransition' | 'updatedAt'>,
+): Promise<void> {
+  branch.status = observedStatus
+  branch.contextNamespace = preClaim.contextNamespace
+  branch.pendingTransition = preClaim.pendingTransition
+  branch.updatedAt = preClaim.updatedAt
+  try {
+    await em.nativeUpdate(
+      WorkflowBranchInstance,
+      {
+        id: branch.id,
+        workflowInstanceId: options.instanceId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+        status: 'ACTIVE',
+        currentStepId: observedStepId,
+      },
+      { status: observedStatus, updatedAt: new Date() },
+    )
+  } catch (releaseError) {
+    logger.error('Failed to release branch resume claim', {
+      instanceId: options.instanceId,
+      branchInstanceId: branch.id,
+      err: releaseError,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(releaseError, {
+        module: 'workflows',
+        code: 'workflows.branch_resume_claim_release_failed',
+        attributes: { instanceId: options.instanceId, branchInstanceId: branch.id, stepId: observedStepId },
+      })
+    } catch (reportingError) {
+      logger.warn('Failed to report branch resume claim release error', { err: reportingError })
+    }
+  }
 }
 
 interface ParallelContext {

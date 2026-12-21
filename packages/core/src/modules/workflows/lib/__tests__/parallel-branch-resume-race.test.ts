@@ -125,4 +125,34 @@ describe('resumeBranch claim', () => {
     expect(stepHandler.exitStep).not.toHaveBeenCalled()
     expect(storedBranch.status).toBe('PAUSED')
   })
+
+  test('AC-3: a failure after the claim releases the branch so the delivery can be retried', async () => {
+    const storedBranch: Row = {
+      id: BRANCH_ID,
+      workflowInstanceId: INSTANCE_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      currentStepId: 'wait_timer',
+      status: 'PAUSED',
+      contextNamespace: {},
+      pendingTransition: null,
+    }
+    const options = {
+      instanceId: INSTANCE_ID,
+      branchInstanceId: BRANCH_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      exitStepInstanceId: STEP_INSTANCE_ID,
+    }
+    jest.mocked(stepHandler.exitStep).mockRejectedValueOnce(new Error('connection lost'))
+
+    const failing = makeContender(storedBranch, Promise.resolve())
+    await expect(resumeBranch(failing.em, options)).rejects.toThrow('connection lost')
+    expect(storedBranch.status).toBe('PAUSED')
+
+    const retry = makeContender(storedBranch, Promise.resolve())
+    await expect(resumeBranch(retry.em, options)).resolves.toBe(true)
+    expect(stepHandler.exitStep).toHaveBeenCalledTimes(2)
+    expect(storedBranch.status).toBe('ACTIVE')
+  })
 })
