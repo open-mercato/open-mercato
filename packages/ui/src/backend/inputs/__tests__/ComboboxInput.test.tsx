@@ -942,3 +942,72 @@ describe('ComboboxInput labelling and validation attributes', () => {
     expect(input).not.toHaveAttribute('aria-describedby')
   })
 })
+
+describe('ComboboxInput underscore search and modified Enter', () => {
+  it('matches underscored options when searching with spaces and selects on Enter', () => {
+    const onChange = jest.fn()
+    render(
+      <Harness
+        allowCustomValues={false}
+        onChange={onChange}
+        suggestions={[
+          { value: 'America/New_York', label: 'America/New_York' },
+          { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    expect(screen.getByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Europe/Warsaw' })).not.toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'America/New York' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('America/New_York')
+    expect(input).toHaveValue('America/New_York')
+  })
+
+  it('prefers an exact label match over an underscore/space normalized match', () => {
+    const onChange = jest.fn()
+    render(
+      <Harness
+        allowCustomValues={false}
+        onChange={onChange}
+        suggestions={[
+          { value: 'underscored', label: 'New_York' },
+          { value: 'spaced', label: 'New York' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('spaced')
+  })
+
+  it('lets Cmd/Ctrl+Enter bubble to the enclosing form without swallowing it', () => {
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          initialValue="red"
+          allowCustomValues={false}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+})

@@ -1,8 +1,11 @@
 "use client"
 
 import { useOptionalLocale } from '@open-mercato/shared/lib/i18n/context'
+import type { ResolvedDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/types'
 import type { Locale as DateFnsLocale } from 'date-fns/locale'
 import { resolveDateFnsLocale } from './date-fns-locales'
+import { useDateLocaleSettings } from './date-locale-settings'
+import { getActiveDateLocaleSettings } from './date-locale-store'
 
 export { resolveDateFnsLocale }
 
@@ -42,7 +45,22 @@ export function deriveTimeDisplayFormat(locale?: string | null): TimeDisplayForm
   return resolved
 }
 
-/** The clock convention of the active `I18nProvider` locale; `12h` outside a provider. */
+export function resolveTimeDisplayFormat(
+  locale?: string | null,
+  settings: Pick<ResolvedDateLocaleSettings, 'locale' | 'timeFormat'> = getActiveDateLocaleSettings(),
+): TimeDisplayFormat {
+  const unquoted = settings.timeFormat?.replace(/'(?:[^']|'')*'?/g, '')
+  if (unquoted) {
+    if (unquoted.includes('H') || unquoted.includes('k')) return '24h'
+    if (unquoted.includes('h') || unquoted.includes('K')) return '12h'
+  }
+  return deriveTimeDisplayFormat(settings.locale ?? locale)
+}
+
+/**
+ * The clock convention of the active date/time settings, falling back to the `I18nProvider`
+ * locale (`12h` outside a provider).
+ */
 export function useTimeDisplayFormat(): TimeDisplayFormat {
-  return deriveTimeDisplayFormat(useOptionalLocale())
+  return resolveTimeDisplayFormat(useOptionalLocale(), useDateLocaleSettings())
 }

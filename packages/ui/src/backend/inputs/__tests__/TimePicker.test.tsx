@@ -9,7 +9,10 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
+import { render as renderClient } from '@testing-library/react'
 import { TimePicker } from '../TimePicker'
+import { DateLocaleSettingsProvider } from '../../../primitives/date-locale-settings'
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
 
 beforeEach(() => {
   mockLocale = 'en'
@@ -51,6 +54,19 @@ describe('TimePicker SSR render', () => {
     mockLocale = 'pl'
     const html = render(<TimePicker value="14:30" onChange={jest.fn()} format="12h" />)
     expect(html).toContain('02:30 PM')
+  })
+
+  it('uses 24h when the tenant pins HH:mm even under an English UI locale', () => {
+    mockLocale = 'en'
+    const settings = resolveDateLocaleSettings({ tenant: { timeFormat: 'HH:mm' } })
+    const { container, unmount } = renderClient(
+      <DateLocaleSettingsProvider value={settings}>
+        <TimePicker value="23:00" onChange={jest.fn()} />
+      </DateLocaleSettingsProvider>,
+    )
+    expect(container.innerHTML).toContain('23:00')
+    expect(container.innerHTML).not.toContain('PM')
+    unmount()
   })
 
   it('falls back to the 12h clock when rendered outside an i18n provider', () => {

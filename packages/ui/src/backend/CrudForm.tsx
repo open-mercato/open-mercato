@@ -2885,6 +2885,29 @@ function CrudFormImpl<
     form?.requestSubmit()
   }, [formId, formReadOnly, canSubmit])
 
+  const handleFormKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    if (event.nativeEvent.isComposing) return
+    if (formReadOnly || !canSubmit || pending) return
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
+    event.preventDefault()
+    requestSubmit()
+  }, [canSubmit, formReadOnly, pending, requestSubmit])
+
+  const handleFormKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    if (event.nativeEvent.isComposing) return
+    if (formReadOnly || !canSubmit || pending) return
+    const target = event.target instanceof Element ? event.target.closest('[data-slot="select-trigger"]') : null
+    if (!target || !event.currentTarget.contains(target)) return
+    if (target.getAttribute('aria-expanded') !== 'false') return
+    event.preventDefault()
+    event.stopPropagation()
+    requestSubmit()
+  }, [canSubmit, formReadOnly, pending, requestSubmit])
+
   const lastFocusedFieldRef = React.useRef<string | null>(null)
   const lastFocusedElementRef = React.useRef<EventTarget | null>(null)
 
@@ -4805,6 +4828,8 @@ function CrudFormImpl<
               id={formId}
               aria-busy={recordGuardsLoading || undefined}
               onSubmit={handleSubmit}
+              onKeyDownCapture={handleFormKeyDownCapture}
+              onKeyDown={handleFormKeyDown}
               className={`${densityStackLg} ${dialogFormPadding}`}
             >
             {resolvedInjectionSpotId ? (
@@ -4902,6 +4927,8 @@ function CrudFormImpl<
             id={formId}
             aria-busy={recordGuardsLoading || undefined}
             onSubmit={handleSubmit}
+            onKeyDownCapture={handleFormKeyDownCapture}
+            onKeyDown={handleFormKeyDown}
             className={`${embedded ? densityStackLg : `rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`} ${dialogFormPadding}`}
           >
             {resolvedInjectionSpotId ? (

@@ -4,7 +4,7 @@ import { enUS } from 'date-fns/locale/en-US'
 import { es } from 'date-fns/locale/es'
 import { ko } from 'date-fns/locale/ko'
 import { pl } from 'date-fns/locale/pl'
-import { deriveTimeDisplayFormat, resolveDateFnsLocale } from '../date-locale'
+import { deriveTimeDisplayFormat, resolveDateFnsLocale, resolveTimeDisplayFormat } from '../date-locale'
 
 describe('resolveDateFnsLocale', () => {
   it('maps every locale the app ships to its date-fns locale', () => {
@@ -55,5 +55,32 @@ describe('deriveTimeDisplayFormat', () => {
     expect(deriveTimeDisplayFormat(undefined)).toBe('12h')
     expect(deriveTimeDisplayFormat(null)).toBe('12h')
     expect(deriveTimeDisplayFormat('not a locale tag')).toBe('12h')
+  })
+})
+
+describe('resolveTimeDisplayFormat', () => {
+  it('lets a pinned 24-hour time pattern override an English UI locale', () => {
+    expect(resolveTimeDisplayFormat('en', { locale: null, timeFormat: 'HH:mm' })).toBe('24h')
+    expect(resolveTimeDisplayFormat('en', { locale: 'en-US', timeFormat: 'H:mm' })).toBe('24h')
+    expect(resolveTimeDisplayFormat('ko', { locale: null, timeFormat: 'kk:mm' })).toBe('24h')
+  })
+
+  it('lets a pinned 12-hour time pattern override a Polish UI locale', () => {
+    expect(resolveTimeDisplayFormat('pl', { locale: null, timeFormat: 'h:mm a' })).toBe('12h')
+    expect(resolveTimeDisplayFormat('de', { locale: 'de-DE', timeFormat: 'K:mm a' })).toBe('12h')
+  })
+
+  it('ignores hour tokens inside quoted literals', () => {
+    expect(resolveTimeDisplayFormat('en', { locale: null, timeFormat: "'H' h:mm a" })).toBe('12h')
+  })
+
+  it('derives the clock from the formatting locale before the UI locale', () => {
+    expect(resolveTimeDisplayFormat('en', { locale: 'pl-PL', timeFormat: null })).toBe('24h')
+    expect(resolveTimeDisplayFormat('pl', { locale: 'en-US', timeFormat: null })).toBe('12h')
+  })
+
+  it('falls back to the UI locale when no time pattern or formatting locale is set', () => {
+    expect(resolveTimeDisplayFormat('pl', { locale: null, timeFormat: null })).toBe('24h')
+    expect(resolveTimeDisplayFormat('en', { locale: null, timeFormat: null })).toBe('12h')
   })
 })

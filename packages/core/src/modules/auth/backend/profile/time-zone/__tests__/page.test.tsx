@@ -91,3 +91,24 @@ test.each([
   ))
   expect(picker).not.toHaveAttribute('aria-invalid', 'true')
 })
+
+test('saves on Ctrl+Enter and Meta+Enter from the time zone field', async () => {
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.keyDown(picker, { key: 'Enter', ctrlKey: true })
+  await waitFor(() => expect(updateCrud).toHaveBeenCalledWith(
+    'auth/profile', { timezone: 'Europe/Warsaw' }, expect.anything(),
+  ))
+  const refreshedPicker = await screen.findByRole('combobox', { name: 'Time zone' })
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Save time zone' })[0]).not.toBeDisabled())
+
+  fireEvent.keyDown(refreshedPicker, { key: 'Enter', metaKey: true })
+  await waitFor(() => expect(updateCrud).toHaveBeenCalledTimes(2))
+})
+
+test('matches a typed time zone with spaces instead of underscores', async () => {
+  await typeAndSave('America/New York')
+  await waitFor(() => expect(updateCrud).toHaveBeenCalledWith(
+    'auth/profile', { timezone: 'America/New_York' }, expect.anything(),
+  ))
+})
