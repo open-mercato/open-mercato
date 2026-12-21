@@ -374,6 +374,8 @@ export type ListConfig<TList> = {
   decryptEncryptedFields?: boolean
   /** When true, skip server-side CRUD GET cache for this list (avoids stale empty payloads after mutations). */
   disableListCache?: boolean
+  /** Request the bounded total in the page statement when supported. */
+  inlineListCount?: boolean
   /** When true for a validated query, serve the response without reading or storing the CRUD cache. */
   disableListCacheForQuery?: (query: TList, ctx: CrudCtx) => boolean
   /**
@@ -2886,6 +2888,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           withDeleted,
           ...(registeredCustomFields ? { authorizedCustomFields: registeredCustomFields } : {}),
         }
+        if (opts.list.inlineListCount) queryOpts.inlineListCount = true
         if (opts.list.customFieldSources) {
           queryOpts.customFieldSources = opts.list.customFieldSources
         }

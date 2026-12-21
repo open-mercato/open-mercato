@@ -101,7 +101,7 @@ import {
   selectSortedPage,
   sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
-import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
+import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
 import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
@@ -1246,28 +1246,14 @@ export class HybridQueryEngine implements QueryEngine {
         (src) => src.entity !== String(entity) || src.recordIdColumn !== 'b.id'
       )
 
-      // A list such as companies checks profile coverage even when only the base
-      // index is projected. Read both sets of definitions once, then restrict each
-      // consumer to its original sources (profile-only keys must not leak into selection).
-      let listDefinitions: CustomFieldDefRow[] | undefined
       // Additional partial-coverage checks for customFieldSources
       if (!partialIndexWarning && Array.isArray(opts.customFieldSources) && opts.customFieldSources.length > 0 && this.isForcePartialIndexEnabled()) {
-        if (opts.includeCustomFields === true) {
-          const ids = new Set([String(entity), ...opts.customFieldSources.map((source) => String(source.entityId))])
-          try {
-            listDefinitions = await this.resolveCustomFieldDefs([...ids], opts.tenantId ?? null)
-          } catch (err) {
-            logger.debug('Falling back to individual custom field lookups', { entity, err })
-          }
-        }
         const seen = new Set<string>([entity])
         for (const source of opts.customFieldSources) {
           const targetEntity = source?.entityId ? String(source.entityId) : null
           if (!targetEntity || seen.has(targetEntity)) continue
           seen.add(targetEntity)
-          const sourceHasCustomFields = listDefinitions
-            ? listDefinitions.some((def) => def.entityId === targetEntity)
-            : await this.entityHasActiveCustomFields(targetEntity, opts.tenantId ?? null)
+          const sourceHasCustomFields = await this.entityHasActiveCustomFields(targetEntity, opts.tenantId ?? null)
           if (!sourceHasCustomFields) {
             if (debugEnabled) this.debug('query:coverage:skip-no-custom-fields', { entity: targetEntity })
             continue
@@ -1806,10 +1792,7 @@ export class HybridQueryEngine implements QueryEngine {
       if (opts.includeCustomFields === true) {
         const entityIds = Array.from(new Set(indexSources.map((src) => String(src.entityId))))
         try {
-          if (listDefinitions) listDefinitions = listDefinitions.filter((def) => entityIds.includes(def.entityId))
-          const resolvedKeys = listDefinitions
-            ? Array.from(new Set(listDefinitions.map((def) => def.key)))
-            : await this.resolveAvailableCustomFieldKeys(entityIds, opts.tenantId ?? null)
+          const resolvedKeys = await this.resolveAvailableCustomFieldKeys(entityIds, opts.tenantId ?? null)
           resolvedKeys.forEach((key) => selectFieldSet.add(`cf:${key}`))
           if (this.isDebugVerbosity()) this.debug('query:cf:resolved-keys', { entity, keys: resolvedKeys })
         } catch (err) {
@@ -1894,7 +1877,7 @@ export class HybridQueryEngine implements QueryEngine {
       // timing so operators can keep telling the two shapes apart.
       // TODO(2026-08-12): remove `canOptimizeCount` once the shape convergence
       // has soaked (tracked in the #4552 spec as the Phase 2 follow-up).
-      const runBoundedCount = async (wasOptimizable: boolean): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+      const prepareCount = async () => {
         const countCap = resolveListCountCap()
         const countRoot = db.selectFrom(`${baseTable} as b` as any)
         const shape = await applyCountShape(countRoot)
@@ -1903,25 +1886,31 @@ export class HybridQueryEngine implements QueryEngine {
               .selectFrom(shape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
               .select(sql<string>`count(*)`.as('count'))
           : shape.select(sql<string>`count(*)`.as('count'))
-        if (debugEnabled && sqlDebugEnabled) {
-          const compiled = countQuery.compile()
-          this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+        const run = async () => {
+          if (debugEnabled && sqlDebugEnabled) {
+            const compiled = countQuery.compile()
+            this.debug('query:sql:count', { entity, sql: compiled.sql, bindings: compiled.parameters })
+          }
+          const countRow = await this.captureSqlTiming(
+            'query:sql:count', entity,
+            () => countQuery.executeTakeFirst(),
+            { optimized: canOptimizeCount }, profiler,
+          )
+          return this.parseCount(countRow)
         }
-        const countRow = await this.captureSqlTiming(
-          'query:sql:count', entity,
-          () => countQuery.executeTakeFirst(),
-          { optimized: wasOptimizable }, profiler,
-        )
-        const probed = this.parseCount(countRow)
-        if (countCap !== null && probed > countCap) {
-          return { total: countCap, warning: { entity, cap: countCap } }
+        const result = (probed: number): { total: number; warning?: ListCountCapWarning } => {
+          if (countCap !== null && probed > countCap) {
+            return { total: countCap, warning: { entity, cap: countCap } }
+          }
+          return { total: probed }
         }
-        return { total: probed }
+        return { countQuery, run, result }
       }
-
-      const counted = rowsOnly && !requiresPlaintextSort && !partialIndexWarning
-        ? null
-        : await runBoundedCount(canOptimizeCount)
+      const count = rowsOnly && !requiresPlaintextSort && !partialIndexWarning ? null : await prepareCount()
+      // An uncorrelated scalar retains the independent capped probe and its row-access
+      // predicates. An empty page has no scalar to read, so execute the same probe alone.
+      const inlineCount = count && opts.inlineListCount && !requiresPlaintextSort && !rowsOnly ? count : null
+      let counted = count && !inlineCount ? count.result(await count.run()) : null
 
       const dekKeyCache = new Map<string | null, string | null>()
       // Resolved lazily and only once per query, then memoized per scope: rows of one
@@ -1934,7 +1923,6 @@ export class HybridQueryEngine implements QueryEngine {
           customFieldKinds = this.resolveCustomFieldKindIndex(
             Array.from(new Set(indexSources.map((src) => String(src.entityId)))),
             opts.tenantId ?? null,
-            listDefinitions,
           ).then((index) => createCustomFieldKindMapResolver(index))
         }
         return customFieldKinds
@@ -2079,6 +2067,7 @@ export class HybridQueryEngine implements QueryEngine {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
         let dataBuilder = await applyQueryShape(dataRoot)
         dataBuilder = applySelection(dataBuilder)
+        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
         dataBuilder = applySort(dataBuilder)
         dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
 
@@ -2099,6 +2088,7 @@ export class HybridQueryEngine implements QueryEngine {
           },
           { page, pageSize }, profiler,
         ) as Record<string, unknown>[]
+        if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
       }
       reportDecryptRefusals()
@@ -3662,10 +3652,9 @@ export class HybridQueryEngine implements QueryEngine {
   private async resolveCustomFieldKindIndex(
     entityIds: string[],
     tenantId: string | null,
-    preloaded?: CustomFieldDefRow[],
   ): Promise<CustomFieldKindIndex> {
     try {
-      const defs = preloaded ?? await this.resolveCustomFieldDefs(entityIds, tenantId)
+      const defs = await this.resolveCustomFieldDefs(entityIds, tenantId)
       const byEntityId = new Map<string, CustomFieldDefRow[]>()
       for (const def of defs) {
         const group = byEntityId.get(def.entityId) ?? []

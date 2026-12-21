@@ -73,7 +73,7 @@ import {
   resolveEncryptedSortMaxRows,
   selectSortedPage,
 } from './encrypted-sort'
-import { resolveListCountCap } from './count-cap'
+import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from './count-cap'
 import { registerExportContinuation, type ExportPage } from './export-continuation'
 import type { ScopedIdRead } from './scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
@@ -1951,20 +1951,30 @@ export class BasicQueryEngine implements QueryEngine {
     // `count(*)` needs no DISTINCT (completing #2227) and — when the cap is
     // active — the LIMIT sits on a row-producing inner query with no
     // aggregate/sort barrier below it, so it actually bounds the scan.
-    const runCount = async (): Promise<{ total: number; warning?: ListCountCapWarning }> => {
+    const prepareCount = async () => {
       const countCap = resolveListCountCap()
       const { builder: countShape } = await buildQuery('count')
-      const countQuery = countCap !== null
+      const probe = countCap !== null
         ? db.selectFrom(countShape.select(sql<number>`1`.as('one')).limit(countCap + 1).as('om_count_probe') as any)
         : countShape
-      const countRow = await countQuery.select(sql<string>`count(*)`.as('count')).executeTakeFirst() as { count: unknown } | undefined
-      const probed = Number((countRow as any)?.count ?? 0)
-      if (countCap !== null && probed > countCap) {
-        return { total: countCap, warning: { entity, cap: countCap } }
+      const countQuery = probe.select(sql<string>`count(*)`.as('count'))
+      const run = async () => {
+        const countRow = await countQuery.executeTakeFirst() as { count: unknown } | undefined
+        return Number(countRow?.count ?? 0)
       }
-      return { total: probed }
+      const result = (probed: number): { total: number; warning?: ListCountCapWarning } => {
+        if (countCap !== null && probed > countCap) {
+          return { total: countCap, warning: { entity, cap: countCap } }
+        }
+        return { total: probed }
+      }
+      return { countQuery, run, result }
     }
-    const counted = rowsOnly && !requiresPlaintextSort && !opts.forceCustomEntityStorage ? null : await runCount()
+    const count = rowsOnly && !requiresPlaintextSort && !opts.forceCustomEntityStorage ? null : await prepareCount()
+    // An uncorrelated scalar retains the independent capped probe and its row-access
+    // predicates. An empty page has no scalar to read, so execute the same probe alone.
+    const inlineCount = count && opts.inlineListCount && !requiresPlaintextSort && !rowsOnly ? count : null
+    let counted = count && !inlineCount ? count.result(await count.run()) : null
 
     const svc = encryptionService
     const activeDecryptTrx = this.getActiveTransaction()
@@ -2093,12 +2103,14 @@ export class BasicQueryEngine implements QueryEngine {
           .filter((row): row is ResultRow => row != null)
       }
     } else {
-      const dataQuery = qFull.limit(pageSize).offset((page - 1) * pageSize)
+      const pageQuery = inlineCount ? qFull.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS)) : qFull
+      const dataQuery = pageQuery.limit(pageSize).offset((page - 1) * pageSize)
       const items = readIds && opts.decryptEncryptedFields === false && requestedFields?.length === 1 && requestedFields[0] === 'id'
         ? (await readIds(db, dataQuery, 'id', async () =>
           (await dataQuery.execute() as ResultRow[]).map((row) => row.id).filter((id): id is string => typeof id === 'string')))
           .map((id) => ({ id }))
         : await dataQuery.execute() as ResultRow[]
+      if (inlineCount) counted = inlineCount.result(takeListCount(items) ?? await inlineCount.run())
       normalizeCfJsonAliases(items)
       stripCfSortAliases(items)
       pagedItems = decryptPayload

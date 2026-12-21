@@ -207,6 +207,8 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     disableListCache: true,
+    // Leave room for the viewer-specific last-contact read in the list request budget.
+    inlineListCount: true,
     entityId: E.customers.customer_entity,
     fields: companyListFields,
     advancedFilterFields: companyAdvancedFilterFields,

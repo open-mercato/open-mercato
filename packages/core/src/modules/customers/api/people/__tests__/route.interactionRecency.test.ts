@@ -110,6 +110,9 @@ describe.each([
     expect(loadRecency).toHaveBeenCalledTimes(2)
     expect(loadRecency).toHaveBeenCalledWith(expect.objectContaining({ tenantId, target }))
     expect(mockQuery).toHaveBeenCalledTimes(name === 'companies' ? 2 : 1)
+    if (name === 'companies') {
+      expect(mockQuery).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ inlineListCount: true }))
+    }
     expect(mockCache.set).toHaveBeenCalledTimes(name === 'companies' ? 0 : 1)
   })
 
