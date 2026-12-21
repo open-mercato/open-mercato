@@ -327,7 +327,7 @@ export function registerBuiltinActivityTypes(): void {
       { id: 'args', component: 'json' },
     ],
     execute: async (config, ctx, deps) =>
-      (await loadExecutor()).executeFunction(config, ctx, deps.container, deps.signal),
+      (await loadExecutor()).executeFunction(config, ctx, deps.container, deps.signal, deps.em),
     async: { capable: true },
     mock: 'refuse',
   })

@@ -730,6 +730,15 @@ export class StepInstance {
   @Property({ name: 'status', type: 'varchar', length: 20 })
   status!: StepInstanceStatus
 
+  /**
+   * Optional progress key an external activity reported for the step while it
+   * ran (e.g. `ringing`, `on_call`). Never part of the step state machine; the
+   * last reported value is kept after the step leaves ACTIVE. Written only by
+   * `reportStepProgress` (`lib/step-progress.ts`).
+   */
+  @Property({ name: 'sub_status', type: 'varchar', length: 64, nullable: true })
+  subStatus?: string | null
+
   @Property({ name: 'input_data', type: 'jsonb', nullable: true })
   inputData?: any | null
 

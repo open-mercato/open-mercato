@@ -72,6 +72,7 @@ import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
 import { logWorkflowEvent } from './event-logger'
+import { createStepProgressReporter, type StepProgressReporter } from './step-progress'
 import { MAX_INLINE_WAIT_MS, assertInProcessWaitDelay, calculateWaitDelayMs, parseDuration } from './duration'
 
 export { calculateWaitDelayMs } from './duration'
@@ -232,6 +233,9 @@ export interface ActivityContext {
   // Async activities enforce strict mode at enqueue-time, so the worker-side
   // context deliberately leaves this unset.
   interpolationMode?: WorkflowInterpolationMode
+  // Bound by EXECUTE_FUNCTION only, when the activity runs against a step
+  // attempt: report a sub-status and/or a run-log message (lib/step-progress.ts).
+  reportProgress?: StepProgressReporter
 }
 
 type RbacFeatureResolver = {
@@ -1499,6 +1503,22 @@ export async function executeCallWebhook(
   }, deps.timeoutMs && deps.timeoutMs > 0 ? deps.timeoutMs : WEBHOOK_TIMEOUT_MS)
 }
 
+function withStepProgressReporter(context: ActivityContext, em?: EntityManager): ActivityContext {
+  if (!em || !context.stepInstanceId || context.reportProgress) return context
+  const instance = context.workflowInstance
+  if (!instance?.id || !instance.tenantId || !instance.organizationId) return context
+  return {
+    ...context,
+    reportProgress: createStepProgressReporter(em, {
+      instanceId: instance.id,
+      stepInstanceId: context.stepInstanceId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+      userId: context.userId ?? null,
+    }),
+  }
+}
+
 /**
  * EXECUTE_FUNCTION activity handler
  *
@@ -1510,7 +1530,8 @@ export async function executeFunction(
   config: any,
   context: ActivityContext,
   container: AwilixContainer,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  em?: EntityManager
 ): Promise<any> {
   const { functionName, args = {} } = config
 
@@ -1532,8 +1553,9 @@ export async function executeFunction(
 
     // Call function with args, context, and optional abort signal (additive —
     // existing two-arg functions ignore the third parameter).
+    const functionContext = withStepProgressReporter(context, em)
     const result = await raceAbortable(
-      Promise.resolve(fn(args, context, signal)),
+      Promise.resolve(fn(args, functionContext, signal)),
       signal
     )
     throwIfAborted(signal)

@@ -52,6 +52,8 @@ import { useAgentLabels } from '../../../components/run/useAgentLabels'
 import { formatElapsedSince, formatRunDuration } from '../../../lib/run-duration'
 import { localizeRuntimeErrorMessage, resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
 import { isRunMilestoneEvent } from '../../../lib/run-event-tone'
+import { describeRunLogLine } from '../../../lib/run-log'
+import { describeStepSubStatus, formatStepSubStatus } from '../../../lib/step-sub-status'
 import type { Node } from '@xyflow/react'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -63,6 +65,14 @@ const logger = createLogger('workflows')
 class RetryRefusedError extends Error {}
 
 type RunTab = 'flow' | 'timeline' | 'context' | 'raw'
+
+function stepNodeDomAttributes(stepId: string): Node['domAttributes'] {
+  const anchor: Record<string, string> = {
+    ...tourAnchorProps('workflows.instance.step-node', { stepKey: stepId }),
+    'data-testid': `workflow-run-step-${stepId}`,
+  }
+  return anchor
+}
 
 type StepInstancesResponse = {
   data: RunStepInstanceInput[]
@@ -250,7 +260,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     queryClient.invalidateQueries({ queryKey: ['workflow-instance-children'] })
   }, [queryClient, id])
 
-  useLiveRunUpdates({ instanceId: id ?? null, onRefresh: refreshRun, enabled: !!id })
+  useLiveRunUpdates({ instanceId: id ?? null, onRefresh: refreshRun, enabled: !!id, includeStepEvents: true })
 
   const goToInstance = React.useCallback((targetId: string) => {
     router.push(`/backend/instances/${targetId}`)
@@ -349,13 +359,19 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
         tooltipLines.push(`${t('workflows.instances.fields.duration', 'Duration')}: ${duration}`)
       }
 
+      const attempts = executionsByStepId.get(node.id)
+      const latestAttempt = attempts ? attempts[attempts.length - 1] : null
+      const subStatusReason =
+        latestAttempt?.status === 'ACTIVE' ? describeStepSubStatus(latestAttempt.subStatus) : null
+
       return {
         ...node,
+        domAttributes: stepNodeDomAttributes(node.id),
         data: {
           ...node.data,
           status,
           duration,
-          runReason: presentation.reason,
+          runReason: subStatusReason ?? presentation.reason,
           runStartedAt: presentation.startedAt,
           tooltip: tooltipLines.join('\n'),
           childInstanceIds: (childrenByStepId.get(node.id) ?? []).map((child) => child.id),
@@ -375,7 +391,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     })
 
     return { graphNodes: styledNodes, graphEdges: styledEdges }
-  }, [workflowDefinition, execution, agentLabels, instance?.currentStepId, instance?.status, childrenByStepId, selectedStepId, t, locale])
+  }, [workflowDefinition, execution, executionsByStepId, agentLabels, instance?.currentStepId, instance?.status, childrenByStepId, selectedStepId, t, locale])
 
   const calculateDuration = React.useCallback(
     (startedAt: string | Date, completedAt: string | Date | null | undefined) =>
@@ -812,7 +828,11 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                     <div className="order-2 lg:order-1 lg:w-64 lg:flex-shrink-0">
                       <WorkflowLegend />
                     </div>
-                    <div className="order-1 h-[62svh] min-h-[360px] flex-1 overflow-hidden rounded-lg border lg:order-2 lg:h-[640px]">
+                    <div
+                      className="order-1 h-[62svh] min-h-[360px] flex-1 overflow-hidden rounded-lg border lg:order-2 lg:h-[640px]"
+                      data-testid="workflow-run-canvas"
+                      {...tourAnchorProps('workflows.instance.flow-canvas')}
+                    >
                       <WorkflowGraphReadOnly
                         nodes={graphNodes}
                         edges={graphEdges}
@@ -891,7 +911,11 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                   )}
                 </div>
 
-                <div className="rounded-lg border bg-card p-6">
+                <div
+                  className="rounded-lg border bg-card p-6"
+                  data-testid="workflow-run-log"
+                  {...tourAnchorProps('workflows.instance.timeline')}
+                >
                   <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
                     {t('workflows.instances.sections.executionTimeline', 'Execution Timeline')}
                   </h3>
@@ -928,6 +952,24 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                                 {event.eventData.toStepId}
                               </p>
                             )}
+                            {(() => {
+                              const logLine = describeRunLogLine(event.eventData)
+                              if (!logLine) return null
+                              const subStatusLabel = formatStepSubStatus(logLine.subStatus, t)
+                              return (
+                                <p className="mt-1 text-sm text-foreground" data-testid="workflow-run-log-message">
+                                  {logLine.stepId ? (
+                                    <span className="mr-2 font-mono text-xs text-muted-foreground">{logLine.stepId}</span>
+                                  ) : null}
+                                  {subStatusLabel ? (
+                                    <span className="mr-2 inline-flex items-center rounded bg-status-info-bg px-2 py-0.5 text-xs font-medium text-status-info-text">
+                                      {subStatusLabel}
+                                    </span>
+                                  ) : null}
+                                  {logLine.message}
+                                </p>
+                              )
+                            })()}
                           </div>
                         </div>
                       ))}

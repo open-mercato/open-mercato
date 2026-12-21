@@ -55,6 +55,37 @@ describe('RunStepInspector', () => {
     expect(screen.getByText('2')).toBeInTheDocument()
   })
 
+  it('shows the live sub-status of a running step and anchors its latest result card', () => {
+    renderWithProviders(
+      <RunStepInspector
+        stepId="call"
+        stepLabel="Call customer"
+        executions={[
+          { id: 'si-1', stepId: 'call', status: 'FAILED', subStatus: 'ringing' },
+          { id: 'si-2', stepId: 'call', status: 'ACTIVE', subStatus: 'on_call' },
+        ]}
+      />
+    )
+
+    const badges = screen.getAllByTestId('workflow-step-sub-status')
+    expect(badges[0]).toHaveTextContent('Last progress: Ringing')
+    expect(badges[1]).toHaveTextContent('On call')
+    const cards = screen.getAllByTestId('workflow-step-result')
+    expect(cards[0]).not.toHaveAttribute('data-tour')
+    expect(cards[1]).toHaveAttribute('data-tour', 'workflows.instance.step-result')
+    expect(cards[1]).toHaveAttribute('data-tour-params', JSON.stringify({ stepKey: 'call' }))
+  })
+
+  it('humanizes a sub-status key it has no label for', () => {
+    renderWithProviders(
+      <RunStepInspector
+        stepId="call"
+        executions={[{ id: 'si-1', stepId: 'call', status: 'ACTIVE', subStatus: 'agent_thinking' }]}
+      />
+    )
+    expect(screen.getByTestId('workflow-step-sub-status')).toHaveTextContent('Agent thinking')
+  })
+
   it('keeps every execution of a repeated step, newest last', () => {
     renderWithProviders(
       <RunStepInspector

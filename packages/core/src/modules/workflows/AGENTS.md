@@ -619,6 +619,11 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   advance produces, and refreshes on `om:bridge:reconnected`. The broadcast payload is instance
   identity and state only — the bridge forwards it to every backoffice connection in the tenant +
   organization WITHOUT evaluating ACL features, which is why the task events stay off it.
+  `workflows.step.changed` (`lib/step-state-events.ts`, ephemeral, `clientPayloadFields` allowlist)
+  is published after every step transition and progress change — `enterStep`, `exitStep`,
+  `markStepInstanceFailed` and the three direct FAILED writes (condition timeout, sub-workflow parent,
+  INVOKE_AGENT worker). A new place that writes `StepInstance.status` MUST call `emitStepChanged`.
+  The run detail opts in with `useLiveRunUpdates({ includeStepEvents: true })`; run lists do not.
   Call `emitInstanceParkTransition` with the writing entity manager and previous status so park
   events publish after commit. Use `resumeObservedInstanceWait` for scoped instance resumes and
   perform related writes in its transaction. Condition waits and signals publish from their own
@@ -1028,6 +1033,7 @@ Treat a regression here as a broken feature, not a nit.
 | `conditionHandler` | Evaluate and wake WAIT_FOR_CONDITION waiters (`evaluateWaitCondition` from the queue backstop, `wakeConditionWaiters` from a context write) |
 | `eventLogger` | Log workflow events for audit trail |
 | `taskCompletionGuards` | Register / evaluate host vetoes on user-task completion (`lib/task-completion-guards.ts`) |
+| `workflowStepProgress` | `{ report }` — set a running step's `subStatus` key and/or log a `STEP_PROGRESS` run-log `message` (`lib/step-progress.ts`). Never moves the step state machine; a sub-status is refused (`step_not_active`) once the attempt left ACTIVE. Also reachable as `POST api/instances/[id]/step-progress`, the inbound `workflows.step.progress_reported` event, and `context.reportProgress` in EXECUTE_FUNCTION |
 | `workflowDeferredAgentCompletion` | `{ complete }` — apply a deferred (`pending`) INVOKE_AGENT outcome from an external runtime; claim is atomic, outcome runs the worker's shared tail (`lib/invoke-agent-deferred-completion.ts`). The `output_data.deferredInvokeAgent` envelope is server-only — never return it from an API |
 
 ## Adding a New Activity Type

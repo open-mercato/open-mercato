@@ -11,6 +11,8 @@ import { localizeStepErrorData } from '../../lib/workflow-failure-message'
 import type { RunStepInstanceInput } from '../../lib/run-execution'
 import { stepInstanceStatusToRunStatus } from '../../lib/run-execution'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
+import { formatStepSubStatus } from '../../lib/step-sub-status'
 
 export type RunStepInspectorProps = {
   /** The node the author selected on the painted canvas, `null` when nothing is selected. */
@@ -56,19 +58,40 @@ export function ExternalAgentWait({
 function ExecutionRecord({
   execution,
   attemptLabel,
+  isLatest,
 }: {
   execution: RunStepInstanceInput
   attemptLabel: string | null
+  isLatest: boolean
 }) {
   const t = useT()
   const locale = useLocale()
   const duration = formatRunDuration(execution.enteredAt, execution.exitedAt, execution.executionTimeMs)
   const attempts = typeof execution.retryCount === 'number' ? execution.retryCount + 1 : 1
+  const subStatusLabel = formatStepSubStatus(execution.subStatus, t)
+  const isRunning = execution.status === 'ACTIVE'
 
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
+    <div
+      className="rounded-lg border border-border bg-card p-4"
+      data-testid="workflow-step-result"
+      {...(isLatest ? tourAnchorProps('workflows.instance.step-result', { stepKey: execution.stepId }) : {})}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <RunStatusBadge status={stepInstanceStatusToRunStatus(execution.status)} />
+        {subStatusLabel ? (
+          <span
+            className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ${
+              isRunning ? 'bg-status-info-bg text-status-info-text' : 'bg-status-neutral-bg text-status-neutral-text'
+            }`}
+            data-testid="workflow-step-sub-status"
+            title={t('workflows.instances.run.inspector.subStatus', 'Progress')}
+          >
+            {isRunning
+              ? subStatusLabel
+              : t('workflows.instances.run.inspector.lastSubStatus', 'Last progress: {label}', { label: subStatusLabel })}
+          </span>
+        ) : null}
         {attemptLabel ? <span className="text-xs text-muted-foreground">{attemptLabel}</span> : null}
         {execution.branchInstanceId ? (
           <span className="text-xs text-muted-foreground">
@@ -191,6 +214,7 @@ export function RunStepInspector({
             <ExecutionRecord
               key={execution.id ?? `${execution.stepId}-${index}`}
               execution={execution}
+              isLatest={index === executions.length - 1}
               attemptLabel={
                 executions.length > 1
                   ? t('workflows.instances.run.inspector.execution', 'Execution {n}', { n: String(index + 1) })

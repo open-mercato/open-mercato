@@ -263,6 +263,23 @@
           "enumItems": [],
           "mappedType": "string"
         },
+        "sub_status": {
+          "name": "sub_status",
+          "type": "varchar(64)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 64,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
+        },
         "tenant_id": {
           "name": "tenant_id",
           "type": "uuid",
