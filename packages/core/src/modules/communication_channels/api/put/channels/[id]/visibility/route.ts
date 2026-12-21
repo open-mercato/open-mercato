@@ -7,6 +7,14 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '../../../../../data/entities'
+import {
+  buildChannelCommandOrgContext,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import {
   CHANNEL_VISIBILITY_VALUES,
   COMMUNICATION_CHANNELS_SET_VISIBILITY_COMMAND_ID,
@@ -59,6 +67,35 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const { orgFilter, organizationId } = orgScope
+
+  const em = (container.resolve('em') as EntityManager).fork()
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id,
+      tenantId: auth.tenantId as string,
+      ...orgFilter.where,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: auth.tenantId as string, organizationId },
+  )
+  if (
+    !channel ||
+    isOutOfScopeOrglessPersonalChannel(channel, organizationId) ||
+    (channel as { userId?: string | null }).userId !== (auth.sub as string)
+  ) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+
   const guard = await validateRouteMutationGuard({
     container,
     req,
@@ -72,7 +109,6 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   })
   if ('response' in guard) return guard.response
 
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const commandBus = container.resolve('commandBus') as CommandBus
 
   const input: SetChannelVisibilityInput = {
@@ -82,7 +118,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     // Absent header ⇒ no expectation; the shared assertion helper skips the check
     // rather than blocking clients that never send it.
     expectedUpdatedAt: readOptimisticLockExpected(req),
-    scope: { tenantId: auth.tenantId as string, organizationId },
+    scope: { tenantId: auth.tenantId as string, organizationId: channelOrgId },
   }
 
   let result: SetChannelVisibilityResult
@@ -95,9 +131,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
       ctx: {
         container,
         auth: auth as never,
-        organizationScope: null,
-        selectedOrganizationId: organizationId,
-        organizationIds: organizationId ? [organizationId] : null,
+        ...buildChannelCommandOrgContext(orgScope, channelOrgId ?? organizationId),
       },
     })
     result = executed.result
@@ -152,7 +186,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 200, description: 'Visibility updated (or already at that value)' },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not owned by current user' },
         { status: 409, description: 'Optimistic lock conflict' },

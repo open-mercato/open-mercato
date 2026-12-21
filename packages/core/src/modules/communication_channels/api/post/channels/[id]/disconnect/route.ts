@@ -14,6 +14,11 @@ import {
   type DisconnectChannelResult,
 } from '../../../../../commands/disconnect-channel'
 import { CommunicationChannel } from '../../../../../data/entities'
+import {
+  buildChannelCommandOrgContext,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 export const metadata = {
@@ -41,17 +46,21 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
-  const organizationId = auth.orgId ?? null
   const container = await createRequestContainer()
-  const scope = { tenantId: auth.tenantId, organizationId }
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) return channelNotFound()
+  const { orgFilter, organizationId } = orgScope
   const channel = await findOneWithDecryption(
     container.resolve<EntityManager>('em').fork(),
     CommunicationChannel,
-    { id, ...scope, userId: auth.sub, deletedAt: null },
-    { fields: ['id'] },
-    scope,
+    { id, tenantId: auth.tenantId, ...orgFilter.where, userId: auth.sub, deletedAt: null },
+    { fields: ['id', 'organizationId', 'channelType', 'userId'] },
+    { tenantId: auth.tenantId, organizationId },
   )
-  if (!channel) return channelNotFound()
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) return channelNotFound()
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  const scope = { tenantId: auth.tenantId, organizationId: channelOrgId }
 
   const guard = await validateRouteMutationGuard({
     container,
@@ -76,9 +85,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         ctx: {
           container,
           auth,
-          organizationScope: null,
-          selectedOrganizationId: organizationId,
-          organizationIds: organizationId ? [organizationId] : null,
+          ...buildChannelCommandOrgContext(orgScope, channelOrgId ?? organizationId),
         },
       },
     )

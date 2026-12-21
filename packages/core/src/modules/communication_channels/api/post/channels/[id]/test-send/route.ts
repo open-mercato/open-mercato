@@ -12,8 +12,12 @@ import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton
 import {
   ChannelAccessDeniedError,
   assertCanManageChannel,
-  channelOrgScopeWhere,
+  channelOrgScopeWhereFromFilter,
 } from '../../../../../lib/access-control'
+import {
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import { refreshCredentialsIfNeeded } from '../../../../../lib/credential-refresh'
 import {
   MAX_OUTBOUND_RECIPIENT_LENGTH,
@@ -105,8 +109,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const { orgFilter, organizationId } = orgScope
   const em = (container.resolve('em') as EntityManager).fork()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const dscope = { tenantId: auth.tenantId as string, organizationId }
   const channel = await findOneWithDecryption(
     em,
@@ -114,15 +123,16 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     {
       id,
       tenantId: auth.tenantId as string,
-      ...channelOrgScopeWhere(organizationId),
+      ...channelOrgScopeWhereFromFilter(orgFilter),
       deletedAt: null,
     },
     undefined,
     dscope,
   )
-  if (!channel) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   // Resolve credentials at the channel's OWN org, not the caller's selected org.
   // Tenant-wide channels store `organization_id = NULL` and their credentials
   // live at `organization_id = tenantId` (see connect-credential-channel.ts), so
@@ -139,7 +149,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: channelOrgId ?? organizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
@@ -309,7 +319,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 200, description: 'Test send result' },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Not allowed to manage this channel' },
         { status: 404, description: 'Channel or adapter not found' },

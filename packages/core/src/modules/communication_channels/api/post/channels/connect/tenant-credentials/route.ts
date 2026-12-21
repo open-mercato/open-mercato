@@ -10,6 +10,10 @@ import {
   type ConnectCredentialChannelResult,
 } from '../../../../../commands/connect-credential-channel'
 import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
+import {
+  buildChannelCommandOrgContext,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 export const metadata = {
@@ -43,6 +47,11 @@ export async function POST(req: Request): Promise<Response> {
   const body = parsed.data
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Organization access is denied' }, { status: 403 })
+  }
 
   // Reject providers that are NOT tenant-scoped so an admin can't force a
   // per-user provider (Gmail/IMAP) into a shared tenant-wide channel. Push
@@ -83,7 +92,7 @@ export async function POST(req: Request): Promise<Response> {
   if ('response' in guard) return guard.response
 
   const commandBus = container.resolve('commandBus') as CommandBus
-  const orgId = (auth as { orgId?: string | null }).orgId ?? null
+  const orgId = orgScope.organizationId
 
   const input: ConnectCredentialChannelInput = {
     providerKey: body.providerKey,
@@ -106,9 +115,7 @@ export async function POST(req: Request): Promise<Response> {
     ctx: {
       container,
       auth: auth as never,
-      organizationScope: null,
-      selectedOrganizationId: orgId,
-      organizationIds: orgId ? [orgId] : null,
+      ...buildChannelCommandOrgContext(orgScope, orgId),
     },
   })
 

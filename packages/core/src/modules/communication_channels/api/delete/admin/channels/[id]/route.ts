@@ -9,8 +9,12 @@ import { CommunicationChannel } from '../../../../../data/entities'
 import {
   ChannelAccessDeniedError,
   assertCanManageChannel,
-  channelOrgScopeWhere,
+  channelOrgScopeWhereFromFilter,
 } from '../../../../../lib/access-control'
+import {
+  buildChannelCommandOrgContext,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_ADMIN_DELETE_CHANNEL_COMMAND_ID,
   type AdminDeleteChannelInput,
@@ -59,8 +63,13 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const { orgFilter, organizationId } = orgScope
   const em = (container.resolve('em') as EntityManager).fork()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const dscope = { tenantId: auth.tenantId as string, organizationId }
 
   const channel = await findOneWithDecryption(
@@ -69,7 +78,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     {
       id,
       tenantId: auth.tenantId as string,
-      ...channelOrgScopeWhere(organizationId),
+      ...channelOrgScopeWhereFromFilter(orgFilter),
       deletedAt: null,
     },
     undefined,
@@ -80,13 +89,14 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   if (!channel || (channel as { userId?: string | null }).userId != null) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
+  const channelOrganizationId = (channel as { organizationId?: string | null }).organizationId ?? null
 
   let userFeatures: string[] = []
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: channelOrganizationId ?? organizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
@@ -121,7 +131,6 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   const commandBus = container.resolve('commandBus') as CommandBus
   // Use the CHANNEL's own org (not the caller's session org) so push teardown
   // and credential resolution key where the channel stored them.
-  const channelOrganizationId = (channel as { organizationId?: string | null }).organizationId ?? null
   const input: AdminDeleteChannelInput = {
     channelId: id,
     scope: { tenantId: auth.tenantId as string, organizationId: channelOrganizationId },
@@ -133,9 +142,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
       ctx: {
         container,
         auth: auth as never,
-        organizationScope: null,
-        selectedOrganizationId: organizationId,
-        organizationIds: organizationId ? [organizationId] : null,
+        ...buildChannelCommandOrgContext(orgScope, channelOrganizationId ?? organizationId),
       },
     },
   )
@@ -157,7 +164,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 204, description: 'Channel deleted' },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not a tenant-wide channel' },
       ],

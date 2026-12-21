@@ -9,8 +9,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveChannelRequestOrgScope, isOutOfScopeOrglessPersonalChannel, buildChannelCommandOrgContext } from '../../../../lib/request-org-scope'
 import { CommunicationChannel } from '../../../../data/entities'
 import {
   ChannelAccessDeniedError,
@@ -71,12 +70,12 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  if (scope.selectionRejected || (scope.tenantId && scope.tenantId !== auth.tenantId)) {
-    return NextResponse.json({ error: 'Invalid organization scope' }, { status: 400 })
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
-  const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-  const organizationId = scope.selectedId ?? orgFilter.rbacOrganizationId ?? null
+  const { orgFilter, organizationId } = orgScope
   const dscope = { tenantId: auth.tenantId as string, organizationId }
 
   const channel = await findOneWithDecryption(
@@ -98,12 +97,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
   // Non-calendar personal channels stay strictly within the caller's selected org scope
   // when a specific organization is selected; tenant-wide (userId == null) and calendar channels
   // are allowed across their permitted organization filter (including org-less calendar channels).
-  if (
-    channelOrgId === null &&
-    (channel as { channelType?: string }).channelType !== 'calendar' &&
-    (channel as { userId?: string | null }).userId != null &&
-    organizationId !== null
-  ) {
+  if (isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
 
@@ -171,9 +165,7 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
         ctx: {
           container,
           auth: auth as never,
-          organizationScope: scope,
-          selectedOrganizationId: channelOrgId ?? organizationId,
-          organizationIds: orgFilter.organizationIds ?? (channelOrgId ? [channelOrgId] : organizationId ? [organizationId] : null),
+          ...buildChannelCommandOrgContext(orgScope, channelOrgId ?? organizationId),
         },
       },
     )

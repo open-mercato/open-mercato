@@ -10,6 +10,10 @@ import {
   type ConnectCredentialChannelResult,
 } from '../../../../../commands/connect-credential-channel'
 import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
+import {
+  buildChannelCommandOrgContext,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 export const metadata = {
@@ -43,6 +47,12 @@ export async function POST(req: Request): Promise<Response> {
   const body = parsed.data
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Organization access is denied' }, { status: 403 })
+  }
+  const { organizationId } = orgScope
 
   // Tenant-scoped providers (push: FCM/APNs/Expo) must go through the admin-gated
   // tenant route, not this per-user one (granted to manager/employee via
@@ -88,7 +98,7 @@ export async function POST(req: Request): Promise<Response> {
     userId: auth.sub as string,
     scope: {
       tenantId: auth.tenantId as string,
-      organizationId: (auth as { orgId?: string | null }).orgId ?? null,
+      organizationId,
     },
   }
   const { result } = await commandBus.execute<
@@ -99,11 +109,7 @@ export async function POST(req: Request): Promise<Response> {
     ctx: {
       container,
       auth: auth as never,
-      organizationScope: null,
-      selectedOrganizationId: (auth as { orgId?: string | null }).orgId ?? null,
-      organizationIds: (auth as { orgId?: string | null }).orgId
-        ? [(auth as { orgId?: string | null }).orgId!]
-        : null,
+      ...buildChannelCommandOrgContext(orgScope, organizationId),
     },
   })
 
@@ -156,6 +162,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 201, description: 'Channel connected' },
+        { status: 400, description: 'Invalid organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Provider is tenant-scoped — use the tenant connect route' },
         { status: 404, description: 'Unknown provider' },

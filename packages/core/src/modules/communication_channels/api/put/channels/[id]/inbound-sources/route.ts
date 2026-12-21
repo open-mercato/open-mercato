@@ -9,6 +9,15 @@ import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimi
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '../../../../../data/entities'
+import { channelOrgScopeWhereFromFilter } from '../../../../../lib/access-control'
+import {
+  buildChannelCommandOrgContext,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
   type SetInboundSourcesCommandInput,
@@ -100,6 +109,39 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   if (limited) return limited
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
+      { status: 404 },
+    )
+  }
+  const { orgFilter, organizationId } = orgScope
+  const em = (container.resolve('em') as EntityManager).fork()
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id,
+      tenantId: auth.tenantId as string,
+      ...channelOrgScopeWhereFromFilter(orgFilter),
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: auth.tenantId as string, organizationId },
+  )
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
+      { status: 404 },
+    )
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  const targetOrganizationId = channelOrgId ?? organizationId
+
   const guard = await validateRouteMutationGuard({
     container,
     req,
@@ -113,15 +155,14 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   })
   if ('response' in guard) return guard.response
 
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
-  const userFeatures = await loadInboundSourcesUserFeatures(container, auth.sub as string, auth.tenantId as string, organizationId)
+  const userFeatures = await loadInboundSourcesUserFeatures(container, auth.sub as string, auth.tenantId as string, targetOrganizationId)
   const commandBus = container.resolve('commandBus') as CommandBus
   try {
     const { result } = await commandBus.execute<SetInboundSourcesCommandInput, SetInboundSourcesResult>(
       COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
       {
         input: {
-          scope: { tenantId: auth.tenantId as string, organizationId, userId: auth.sub as string, userFeatures },
+          scope: { tenantId: auth.tenantId as string, organizationId: targetOrganizationId, userId: auth.sub as string, userFeatures },
           channelId: id,
           inboundSources: parsed.data.inboundSources,
           expectedVersion: readOptimisticLockExpected(req),
@@ -129,9 +170,7 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
         ctx: {
           container,
           auth: auth as never,
-          organizationScope: null,
-          selectedOrganizationId: organizationId,
-          organizationIds: organizationId ? [organizationId] : null,
+          ...buildChannelCommandOrgContext(orgScope, targetOrganizationId),
         },
       },
     )

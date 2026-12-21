@@ -7,7 +7,15 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { CommunicationChannel } from '../../../../../../data/entities'
-import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../../../lib/access-control'
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../../lib/access-control'
+import {
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../../../../../../lib/request-org-scope'
 import { pushRegister } from '../../../../../../commands/push-register'
 import { validateRouteMutationGuard } from '../../../../../../lib/route-mutation-guard'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -55,12 +63,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
-  if (!organizationId) {
-    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
-  }
-
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const { orgFilter, organizationId } = orgScope
 
   // Defense-in-depth: `push.manage` is admin-default, but enforce per-user
   // ownership anyway so a non-admin operator who is granted `push.manage`
@@ -72,19 +81,29 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,
-    { id, tenantId: auth.tenantId as string, organizationId, deletedAt: null },
+    {
+      id,
+      tenantId: auth.tenantId as string,
+      ...channelOrgScopeWhereFromFilter(orgFilter),
+      deletedAt: null,
+    },
     undefined,
     { tenantId: auth.tenantId as string, organizationId },
   )
-  if (!channel) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  const targetOrganizationId = channelOrgId ?? organizationId
+  if (!targetOrganizationId) {
+    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
   }
   let userFeatures: string[] = []
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: targetOrganizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
@@ -120,7 +139,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   try {
     const result = await pushRegister({
       container,
-      scope: { tenantId: auth.tenantId as string, organizationId, userId: auth.sub as string },
+      scope: { tenantId: auth.tenantId as string, organizationId: targetOrganizationId, userId: auth.sub as string },
       input: { channelId: id },
     })
     await guard.afterSuccess()

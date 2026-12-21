@@ -3,6 +3,13 @@ import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '../../../data/entities'
+import {
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../../../lib/request-org-scope'
 import { sendAsUser } from '../../../lib/send-as-user'
 import { validateRouteMutationGuard } from '../../../lib/route-mutation-guard'
 import { outboundAttachmentRefSchema } from '../../../lib/outbound-attachments'
@@ -73,7 +80,29 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const container = await createRequestContainer()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const { orgFilter, organizationId } = orgScope
+  const em = (container.resolve('em') as EntityManager).fork()
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id: body.userChannelId,
+      tenantId: auth.tenantId as string,
+      ...orgFilter.where,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: auth.tenantId as string, organizationId },
+  )
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const guard = await validateRouteMutationGuard({
     container,
     req,
@@ -89,7 +118,7 @@ export async function POST(req: Request): Promise<Response> {
 
   const result = await sendAsUser(
     container,
-    { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId, auth },
+    { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId: channelOrgId, auth },
     body,
   )
 

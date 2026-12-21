@@ -8,7 +8,15 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../../data/entities'
-import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../../lib/access-control'
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../lib/access-control'
+import {
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+} from '../../../../../lib/request-org-scope'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../../../../../lib/queue'
 import { isHubPolledChannel } from '../../../../../lib/polling-eligibility'
 import type { PollChannelJobPayload } from '../../../../../workers/poll-channel'
@@ -80,8 +88,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  }
+  const { orgFilter, organizationId } = orgScope
   const em = (container.resolve('em') as EntityManager).fork()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const dscope = { tenantId: auth.tenantId as string, organizationId }
 
   const channel = await findOneWithDecryption(
@@ -90,15 +103,16 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     {
       id,
       tenantId: auth.tenantId as string,
-      organizationId,
+      ...channelOrgScopeWhereFromFilter(orgFilter),
       deletedAt: null,
     },
     undefined,
     dscope,
   )
-  if (!channel) {
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, organizationId)) {
     return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
   }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
 
   // Load features via RBAC so admin bypass is honoured.
   let userFeatures: string[] = []
@@ -106,7 +120,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: channelOrgId ?? organizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
@@ -205,7 +219,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     channelId: channel.id,
     scope: {
       tenantId: auth.tenantId as string,
-      organizationId: organizationId ?? null,
+      organizationId: channelOrgId,
     },
     attempt: 1,
   }
@@ -231,7 +245,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 202, description: 'Poll job enqueued' },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found' },
         {
