@@ -5,6 +5,8 @@ import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { StaffTeamMember, StaffTimeProject } from '../data/entities'
 
 export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
@@ -128,6 +130,35 @@ export async function requireTeamMember(
   const { translate } = await resolveTranslations()
   throw new CrudHttpError(404, {
     error: message ?? translate('staff.teamMembers.form.errors.notFound', 'Team member not found.'),
+  })
+}
+
+/**
+ * Ensures a supplied `authorUserId` resolves to a live user belonging to the
+ * record's tenant scope. Mirrors `customers/lib/interactionUsers.ts`
+ * (`requireInteractionUsersInScope`): fails closed when either `tenantId` or
+ * `organizationId` is missing, filters by `{ id, tenantId, deletedAt: null }`,
+ * and preserves tenant-wide attribution across home organizations within the
+ * same tenant.
+ */
+export async function requireAuthorUserInScope(
+  em: EntityManager,
+  userId: string,
+  scope: StaffSnapshotScope,
+): Promise<void> {
+  if (scope.tenantId && scope.organizationId) {
+    const user = await findOneWithDecryption(
+      em,
+      User,
+      { id: userId, tenantId: scope.tenantId, deletedAt: null },
+      undefined,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
+    if (user) return
+  }
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate('auth.users.form.errors.notFound', 'User not found'),
   })
 }
 
