@@ -47,6 +47,20 @@ function parseEventName(eventName: string): { entityType: string; eventType: str
   return { entityType, eventType }
 }
 
+const MAX_ENTITY_ID_LENGTH = 255
+
+function extractEntityId(data: Record<string, unknown>): string | undefined {
+  for (const candidate of [data.id, data.entityId]) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim()
+      if (trimmed.length > 0 && trimmed.length <= MAX_ENTITY_ID_LENGTH) {
+        return trimmed
+      }
+    }
+  }
+  return undefined
+}
+
 type CrudRuleTriggerContext = {
   resolve: <T = unknown>(name: string) => T
   eventName?: string
@@ -73,11 +87,13 @@ export default async function handle(
   const em = ctx.resolve<EntityManager>('em')
   const cache = resolveBusinessRuleDiscoveryCache(ctx.resolve)
   const rbacService = resolveBusinessRuleRbacService(ctx.resolve)
+  const entityId = extractEntityId(data)
 
   try {
     await executeRules(em, {
       entityType: parsed.entityType,
       eventType: parsed.eventType,
+      ...(entityId ? { entityId } : {}),
       data,
       tenantId,
       organizationId,

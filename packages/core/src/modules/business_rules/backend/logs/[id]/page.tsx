@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { extractLogEventType } from '../../../lib/execution-log'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
@@ -239,7 +240,7 @@ export default function ExecutionLogDetailPage({ params }: { params?: { id?: str
                   {t('business_rules.logs.fields.eventType')}
                 </dt>
                 <dd className="mt-1 text-sm text-foreground">
-                  {log.eventType || t('common.none')}
+                  {log.eventType?.trim() || extractLogEventType(log.inputContext) || t('common.none')}
                 </dd>
               </div>
               {log.entityId && (
