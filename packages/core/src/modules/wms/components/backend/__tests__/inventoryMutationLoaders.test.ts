@@ -5,18 +5,84 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import {
   BalanceLookupError,
+  buildCycleCountScopeQueue,
   fetchBalanceAvailable,
   fetchBalanceOnHand,
   fetchCycleCountOnHand,
+  hasStagingLocations,
   loadAssigneeOptions,
+  loadInventoryProfileForVariant,
   loadLocationOptions,
+  loadLotOptions,
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
   resolveAssigneeLabel,
+  resolveCatalogVariantLabel,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
+
+type ApiCallResult = Awaited<ReturnType<typeof apiCall>>
+
+function listResult(items: Array<Record<string, unknown>>): ApiCallResult {
+  return { ok: true, status: 200, result: { items } } as unknown as ApiCallResult
+}
+
+describe('cycle count serial numbers (issue #11339)', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('looks up the on-hand of the serial being counted', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ lot_id: null, serial_number: 'SN-2', quantity_on_hand: 1 }]))
+
+    const onHand = await fetchBalanceOnHand({
+      warehouseId: 'wh-1',
+      locationId: 'loc-1',
+      catalogVariantId: 'variant-1',
+      serialNumber: ' SN-2 ',
+    })
+
+    expect(onHand).toBe(1)
+    const url = String(mockApiCall.mock.calls[0][0])
+    expect(new URLSearchParams(url.split('?')[1]).get('serialNumber')).toBe('SN-2')
+  })
+
+  it('reads the serial row of the selected lot only, so the shown on-hand matches the posted bucket', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ lot_id: 'lot-a', serial_number: 'SN-2', quantity_on_hand: 1 }]))
+    const input = { warehouseId: 'wh-1', locationId: 'loc-1', catalogVariantId: 'variant-1', serialNumber: 'SN-2' }
+
+    await expect(fetchBalanceOnHand({ ...input, lotId: 'lot-a' })).resolves.toBe(1)
+  })
+
+  it('requires the lot when the counted serial is already stored in one, instead of showing a zero on-hand preview', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ lot_id: 'lot-a', serial_number: 'SN-2', quantity_on_hand: 1 }]))
+    const input = { warehouseId: 'wh-1', locationId: 'loc-1', catalogVariantId: 'variant-1', serialNumber: 'SN-2' }
+
+    await expect(fetchBalanceOnHand(input)).rejects.toMatchObject({
+      name: 'BalanceLookupError',
+      code: 'LOT_REQUIRED',
+      candidateLotIds: ['lot-a'],
+    })
+  })
+
+  it('keeps the serial number of each balance row in the scope queue', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/wms/locations')) {
+        return listResult([{ id: 'loc-1', code: 'A-01', type: 'bin' }])
+      }
+      return listResult([
+        { location_id: 'loc-1', catalog_variant_id: 'variant-1', lot_id: null, serial_number: 'SN-1', quantity_on_hand: 1 },
+        { location_id: 'loc-1', catalog_variant_id: 'variant-1', lot_id: null, serial_number: null, quantity_on_hand: 3 },
+      ])
+    })
+
+    const queue = await buildCycleCountScopeQueue({ warehouseId: 'wh-1', fromLocationId: 'loc-1' })
+
+    expect(queue.map((item) => item.serialNumber)).toEqual(['SN-1', null])
+  })
+})
 
 describe('optional assignee directory lookups', () => {
   beforeEach(() => {
@@ -46,6 +112,33 @@ describe('optional assignee directory lookups', () => {
 
     await expect(loadAssigneeOptions()).resolves.toEqual({ canListUsers: false, options: [] })
     await expect(resolveAssigneeLabel('other-user')).resolves.toBeNull()
+  })
+})
+
+describe('resolveCatalogVariantLabel', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('uses the WMS label endpoint and silences global forbidden feedback', async () => {
+    mockApiCall.mockResolvedValue({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: { error: 'Forbidden' },
+      cacheStatus: null,
+    })
+
+    await expect(resolveCatalogVariantLabel('variant-1')).rejects.toMatchObject({ name: 'ForbiddenError' })
+    expect(mockApiCall).toHaveBeenCalledWith(
+      expect.stringContaining('/api/wms/catalog-variant-labels?'),
+      expect.objectContaining({ headers: { 'x-om-forbidden-redirect': '0' } }),
+    )
+  })
+
+  it('returns the SKU when the variant is readable', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ id: 'variant-1', sku: 'SKU-1', name: 'Variant' }]))
+    await expect(resolveCatalogVariantLabel('variant-1')).resolves.toBe('SKU-1')
   })
 })
 
@@ -156,6 +249,10 @@ describe('fetchBalanceOnHand', () => {
 describe('fetchCycleCountOnHand', () => {
   const scope = { warehouseId: 'wh-1', locationId: 'loc-1', catalogVariantId: 'variant-1' }
 
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
   it('uses the exact lot bucket without using a serial balance or losing decimal precision', async () => {
     mockApiCall.mockResolvedValue({
       ok: true,
@@ -199,6 +296,81 @@ describe('fetchCycleCountOnHand', () => {
       code: 'LOT_REQUIRED',
       candidateLotIds: ['lot-a'],
     })
+  })
+
+  it('reads the exact serial bucket and requires a lot when the serial is stored in one', async () => {
+    mockApiCall.mockResolvedValueOnce(listResult([{ lot_id: null, serial_number: 'SN-2', quantity_on_hand: '1' }]))
+    await expect(fetchCycleCountOnHand({ ...scope, serialNumber: ' SN-2 ' })).resolves.toBe('1')
+    const firstUrl = String(mockApiCall.mock.calls[0][0])
+    expect(new URLSearchParams(firstUrl.split('?')[1]).get('serialNumber')).toBe('SN-2')
+
+    mockApiCall.mockResolvedValueOnce(listResult([{ lot_id: 'lot-a', serial_number: 'SN-2', quantity_on_hand: '1' }]))
+    await expect(fetchCycleCountOnHand({ ...scope, serialNumber: 'SN-2', lotId: 'lot-a' })).resolves.toBe('1')
+
+    mockApiCall.mockResolvedValueOnce(listResult([{ lot_id: 'lot-a', serial_number: 'SN-2', quantity_on_hand: '1' }]))
+    await expect(fetchCycleCountOnHand({ ...scope, serialNumber: 'SN-2' })).rejects.toMatchObject({
+      name: 'BalanceLookupError',
+      code: 'LOT_REQUIRED',
+      candidateLotIds: ['lot-a'],
+    })
+
+    mockApiCall.mockResolvedValueOnce(listResult([]))
+    await expect(fetchCycleCountOnHand({ ...scope, serialNumber: 'SN-NEW' })).resolves.toBe('0')
+  })
+})
+
+describe('loadInventoryProfileForVariant', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('returns the profile set directly on the variant without checking the product', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/wms/inventory-profiles')) {
+        return listResult([{ track_lot: false, track_serial: true }])
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    const profile = await loadInventoryProfileForVariant('variant-1')
+
+    expect(profile).toEqual({ track_lot: false, track_serial: true })
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to the product-level profile when the variant has none of its own', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/wms/inventory-profiles?') && url.includes('catalogVariantId=')) {
+        return listResult([])
+      }
+      if (url.startsWith('/api/catalog/variants')) {
+        return listResult([{ id: 'variant-1', product_id: 'product-1' }])
+      }
+      if (url.startsWith('/api/wms/inventory-profiles?') && url.includes('catalogProductId=')) {
+        return listResult([{ track_lot: false, track_serial: true }])
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    const profile = await loadInventoryProfileForVariant('variant-1')
+
+    expect(profile).toEqual({ track_lot: false, track_serial: true })
+  })
+
+  it('returns null when neither the variant nor its product has a profile', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/wms/inventory-profiles')) {
+        return listResult([])
+      }
+      if (url.startsWith('/api/catalog/variants')) {
+        return listResult([{ id: 'variant-1', product_id: 'product-1' }])
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    const profile = await loadInventoryProfileForVariant('variant-1')
+
+    expect(profile).toBeNull()
   })
 })
 
@@ -333,6 +505,32 @@ describe('loadLotOptionsForBalanceLocation', () => {
 
     expect(options).toEqual([])
     expect(mockApiCall).not.toHaveBeenCalled()
+  })
+})
+
+describe('loadLotOptions', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('uses the lot ID as the option value and the lot number with expiry as the label', async () => {
+    const response: Partial<Awaited<ReturnType<typeof apiCall>>> = {
+      ok: true,
+      result: {
+        items: [
+          {
+            id: '4b5a7a52-6f0c-4c55-9f0e-1f6f3c2d9a10',
+            lot_number: 'LOT-A',
+            expires_at: '2099-12-31T12:00:00.000Z',
+          },
+        ],
+      },
+    }
+    mockApiCall.mockResolvedValue(response as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(loadLotOptions('variant-1')).resolves.toEqual([
+      { value: '4b5a7a52-6f0c-4c55-9f0e-1f6f3c2d9a10', label: 'LOT-A · exp 2099-12-31' },
+    ])
   })
 })
 
@@ -496,5 +694,51 @@ describe('loadLocationOptions and loadStagingLocationOptions inactive handling (
       { value: 'stg-1', label: 'STG-1' },
       { value: 'dock-1', label: 'DOCK-1' },
     ])
+  })
+})
+
+describe('hasStagingLocations', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  function respondWithLocations(byType: Record<string, unknown[]>) {
+    mockApiCall.mockImplementation(async (url: string) => {
+      const type = new URLSearchParams(String(url).split('?')[1]).get('type') ?? ''
+      return { ok: true, result: { items: byType[type] ?? [], total: 0, totalPages: 0 } } as any
+    })
+  }
+
+  it('returns false when the warehouse has neither Staging nor Dock locations', async () => {
+    respondWithLocations({})
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(false)
+
+    const requestedTypes = mockApiCall.mock.calls
+      .map(([url]) => new URLSearchParams(String(url).split('?')[1]))
+      .map((params) => `${params.get('type')}:${params.get('warehouseId')}:${params.get('pageSize')}:${params.get('isActive')}`)
+      .sort()
+    expect(requestedTypes).toEqual(['dock:wh-1:1:true', 'staging:wh-1:1:true'])
+  })
+
+  it('returns true when only a Dock location exists', async () => {
+    respondWithLocations({ dock: [{ id: 'loc-dock', code: 'DOCK-01' }] })
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(true)
+  })
+
+  it('returns false when the only Staging or Dock locations are inactive', async () => {
+    respondWithLocations({
+      staging: [{ id: 'loc-staging', code: 'STG-01', is_active: false }],
+      dock: [{ id: 'loc-dock', code: 'DOCK-01', isActive: false }],
+    })
+
+    await expect(hasStagingLocations('wh-1')).resolves.toBe(false)
+  })
+
+  it('rejects instead of reporting no locations when the lookup fails', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, result: null } as any)
+
+    await expect(hasStagingLocations('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
   })
 })

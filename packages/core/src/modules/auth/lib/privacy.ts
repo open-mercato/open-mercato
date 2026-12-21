@@ -475,6 +475,8 @@ export function createAuthPrivacyHandler(
             documentKind: entry.documentKind ?? null,
             documentVersion: entry.documentVersion ?? null,
             documentContentHash: entry.documentContentHash ?? null,
+            labelKey: entry.labelKey ?? null,
+            labelHash: entry.labelHash ?? null,
             anonymizedAt: toIso(entry.anonymizedAt),
             createdAt: toIso(entry.createdAt),
           })),
@@ -819,10 +821,11 @@ export function createAuthPrivacyHandler(
       if (cache && rootRef && !result.blockers?.length) {
         await invalidateCrudCache(
           { resolve: () => cache } as never,
-          'auth.users',
+          'auth.user',
           { id: rootRef.recordId, organizationId: rootRef.organizationId, tenantId: request.scope.tenantId },
           request.scope.tenantId,
           'privacy_erase',
+          ['auth.users'],
         ).catch((error: unknown) => {
           getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.privacy_cache_invalidation_failed' })
         })

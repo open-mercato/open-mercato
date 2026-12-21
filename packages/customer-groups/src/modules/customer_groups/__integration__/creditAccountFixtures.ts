@@ -80,13 +80,27 @@ export async function listCreditAccounts(
   return { status: response.status(), items: body?.items ?? [] };
 }
 
+export type SeedLedgerEntry = {
+  type: string;
+  amount: string;
+  balance: string;
+  note: string | null;
+  minutesAgo: number;
+  id?: string;
+  sourceType?: string;
+  sourceId?: string | null;
+  relatedEntryId?: string | null;
+  linkedOrderId?: string | null;
+  idempotencyKey?: string;
+};
+
 export async function seedLedgerEntries(input: {
   tenantId: string;
   organizationId: string;
   accountId: string;
   currencyCode: string;
   stamp: string;
-  entries: Array<{ type: string; amount: string; balance: string; note: string | null; minutesAgo: number }>;
+  entries: SeedLedgerEntry[];
 }): Promise<void> {
   await withClient(async (client) => {
     for (const [index, entry] of input.entries.entries()) {
@@ -94,11 +108,11 @@ export async function seedLedgerEntries(input: {
         `insert into customer_credit_ledger_entries
            (id, tenant_id, organization_id, credit_account_id, entry_type,
             amount_amount, amount_currency_code, amount_currency_decimal_places,
-            source_type, idempotency_key,
+            source_type, source_id, related_entry_id, linked_order_id, idempotency_key,
             balance_after_amount, balance_after_currency_code, balance_after_currency_decimal_places,
             created_by_actor_type, note, created_at)
-         values (gen_random_uuid(), $1, $2, $3, $4, $5, $6, 2, 'manual', $7, $8, $6, 2, 'staff_user', $9,
-                 now() - ($10 || ' minutes')::interval)`,
+         values (coalesce($11::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, 2, $12, $13, $14, $15, $7, $8, $6, 2,
+                 'staff_user', $9, now() - ($10 || ' minutes')::interval)`,
         [
           input.tenantId,
           input.organizationId,
@@ -106,10 +120,15 @@ export async function seedLedgerEntries(input: {
           entry.type,
           entry.amount,
           input.currencyCode,
-          `qa-cgrp-credit-${input.stamp}-${input.accountId}-${index}`,
+          entry.idempotencyKey ?? `qa-cgrp-credit-${input.stamp}-${input.accountId}-${index}`,
           entry.balance,
           entry.note,
           String(entry.minutesAgo),
+          entry.id ?? null,
+          entry.sourceType ?? 'manual',
+          entry.sourceId ?? null,
+          entry.relatedEntryId ?? null,
+          entry.linkedOrderId ?? null,
         ],
       );
     }

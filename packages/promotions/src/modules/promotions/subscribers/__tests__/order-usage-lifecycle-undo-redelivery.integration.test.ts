@@ -760,7 +760,7 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
     expect(await codeCounter(fixture)).toEqual({ used: 1, active: false })
   }, CASE_TIMEOUT_MS)
 
-  it('the refusal rolls back when the order status changed before the cancel could commit', async () => {
+  it('the refusal still cancels when the order moved to another live status before the cancel could commit', async () => {
     const { fixture, confirmed } = await seedRevivalWithClaimedCode()
 
     const refusalAboutToCancel = pauses.arm('before:sales.orders.update')
@@ -771,9 +771,43 @@ describeWithPostgres('promotions order usage revert under redelivery and real Po
     refusalAboutToCancel.release()
     await refusal
 
-    expect(await orderStatus(fixture.orderId)).toBe('on_hold')
+    expect(await orderStatus(fixture.orderId)).toBe('canceled')
+    expect(cancelledEvents).toEqual([expect.objectContaining({ orderId: fixture.orderId, previousStatus: 'on_hold' })])
+    expect(notifiedOutcomes()).toEqual(['cancelled'])
+    expect(await usageOf(fixture, fixture.orderId)).toEqual({ promotionUsageLive: true, codeUsageLive: false })
+  }, CASE_TIMEOUT_MS)
+
+  it('the refusal is superseded when the order was cancelled before the cancel could commit', async () => {
+    const { fixture, confirmed } = await seedRevivalWithClaimedCode()
+
+    const refusalAboutToCancel = pauses.arm('before:sales.orders.update')
+    const refusal = handleOrderConfirmed(confirmed, subscriberCtx())
+    await refusalAboutToCancel.reached
+    await setOrderStatus(fixture.orderId, 'canceled')
+
+    refusalAboutToCancel.release()
+    await expect(refusal).resolves.toBeUndefined()
+
+    expect(await orderStatus(fixture.orderId)).toBe('canceled')
     expect(cancelledEvents).toEqual([])
     expect(notifiedOutcomes()).toEqual([])
+  }, CASE_TIMEOUT_MS)
+
+  it('a move to another live status that sales refuses to cancel leaves the order live and notifies "not cancelled"', async () => {
+    const { fixture, confirmed } = await seedRevivalWithClaimedCode()
+    ordersRefusingCancel.add(fixture.orderId)
+
+    const refusalAboutToCancel = pauses.arm('before:sales.orders.update')
+    const refusal = handleOrderConfirmed(confirmed, subscriberCtx())
+    await refusalAboutToCancel.reached
+    await setOrderStatus(fixture.orderId, 'on_hold')
+
+    refusalAboutToCancel.release()
+    await expect(refusal).resolves.toBeUndefined()
+
+    expect(await orderStatus(fixture.orderId)).toBe('on_hold')
+    expect(cancelledEvents).toEqual([])
+    expect(notifiedOutcomes()).toEqual(['not_cancelled'])
   }, CASE_TIMEOUT_MS)
 
   it('a confirmation redelivered while the refusal cancel is in flight waits on the fence and then skips the cancelled order', async () => {

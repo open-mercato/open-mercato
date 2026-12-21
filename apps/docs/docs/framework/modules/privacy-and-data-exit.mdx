@@ -1,0 +1,75 @@
+---
+title: Module privacy and Data Exit
+description: Declare data ownership, retention, subject handling, tenant exports, and purge rules for every Open Mercato module.
+---
+
+Create and maintain both `privacy.ts` and `data-exit.ts` at the root of every app, workspace, or official module, including adapters and other tableless modules. Use the same rule when extending an existing module. Review both declarations whenever you change tables, fields, nested payloads, associations, storage providers, or derived data. Classify extension tables in the module that owns their schema. Coordinate with the owning module when your change affects a store it owns.
+
+## Start with both declarations
+
+A module with no tables, derived stores, or external objects can start with these declarations:
+
+```ts title="privacy.ts"
+import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
+
+export const privacy: PrivacyModuleDeclaration = { dataClasses: [] }
+export default privacy
+```
+
+```ts title="data-exit.ts"
+import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {}
+export default dataExit
+```
+
+A tableless module can still own files, search documents, or other copies. Declare those responsibilities and implement scoped handlers where applicable. Keep `privacy.ts` import-light and declarative. Put worker and handler implementations in the owning module. Run `yarn generate` to refresh discovery after changing either file.
+
+## Inventory and subject handling
+
+Account for every owned table in the migration snapshot through `dataClasses[].tables` or `exemptTables` with a specific reason. Group data by how it is located, exported, erased, and retained. An exemption from privacy class coverage does not configure tenant export or purge. Review those separately.
+
+For classes tied to people, declare `subjectKinds` and at least one `identifierKinds` entry. Declare only supported capabilities, erasure modes and phases, and register the handler under its declared scoped DI key. Preserve tenant and organization boundaries in reads, dry runs, writes and returned references. Cover records that identify subjects through relations, snapshots or files. Handle derived copies in `post_erase` where appropriate and require provider acknowledgment for external deletion. See [handler authoring](./overview) and [subject export and erasure](../../enterprise/gdpr-subject-export).
+
+## Retention policy and schedules
+
+Declare a `retentionPolicy` for every data class. Choose the policy that describes what actually happens to its data.
+
+| Mode | Declaration |
+| --- | --- |
+| `configurable` | Set `retentionSetting` and include `'retention'` in `capabilities`. |
+| `operational` | Provide a nonempty `scheduleKeys` list, or a nonempty `reason` when cleanup happens through another mechanism. A reason is optional with schedule keys. |
+| `controller_managed` | Provide a `reason` describing the controller's retention procedure. |
+| `derived_cleanup` | Provide a `reason` explaining how derived copies are removed or rebuilt. |
+
+With `retentionSetting`, optionally declare `labelKey` in the owning module's translations, an integer `retentionMinDays` from 1 to 36500, and `retentionRecommendedDays` as an integer within the allowed range or `null`. The default floor is 1 day. The recommendation is guidance and does not set a tenant's retention period. The Enterprise settings UI and runner use the module's bounds.
+
+Put operational schedules in `privacy.operationalRetention`. Each declaration requires a stable, globally unique `key` prefixed with the module ID and a colon, a `name`, and a nonempty `tables` list from the module's migration snapshot. Optional fields are `description`, `queue`, `cron`, `timezone`, `targetPayload`, and `envVars`. Defaults are `retention-prune`, `0 3 * * *`, and `UTC`. The default payload is `{ module: moduleId }` on the shared queue and `{}` on other queues. Use `envVars` to document supported controls. Implement the actual age and eligibility rules in the owner worker.
+
+Call `registerModuleRetentionSchedules(container, moduleId, privacy, options)` from the owner registration helper used by `seedDefaults`. Both this helper and `registerDeclaredRetentionSchedules` live in `@open-mercato/shared/lib/retention/schedule`. The upgrade action discovers schedules from enabled module declarations. Preserve existing keys and queue routing when changing metadata. See [operational configuration and upgrade instructions](../../deployment/gdpr/retention#registering-operational-schedules-on-existing-installations).
+
+## Tenant return projections
+
+Use entity keys in the form `module:entity` in `dataExit.gdprReturn.entities`. For each source included in a decrypted GDPR return, explicitly allowlist top-level columns through `allowFields` and structured JSON leaf paths through `allowNestedPaths`. For row-specific JSON schemas, use `dynamicNestedColumns` with `resolveDynamicNestedPaths` to return scoped paths or an unresolved result. Keep secrets out of all profiles. Use `exclude` with a reason for deliberate omissions and `denyFields` for additional secret fields. For organization-scoped exports, review whether `includeTenantSharedRowsInOrgScope` is appropriate and verify the resulting exclusions in the manifest. Review the separate standard profile behavior and scoped strategy interface in [Data Exit](../../enterprise/data-exit#add-your-module-to-the-export).
+
+Enumerate owned external objects through `gdprReturn.externalObjects` using stable source IDs, kinds, and scoped `enumerate(ctx)` functions. Verify each returned object belongs to the requested scope. Missing projections make a GDPR return incomplete. Check the manifest even when the archive downloads successfully. See [tenant offboarding](../../deployment/gdpr/tenant-offboarding).
+
+## Tenant purge exceptions
+
+Use optional `privacy.tenantPurge` rules keyed by physical table name for owner-specific exceptions to normal tenant or foreign-key scoping. Inventory applies a rule only to a table in its declaring module's snapshot. For a module absent from the registry, inventory can load its declaration beside its snapshot.
+
+| Kind | Required metadata |
+| --- | --- |
+| `global` or `retained_evidence` | `reason` describing why rows are outside ordinary tenant purge. |
+| `parent_links` | Nonempty `links` identifying how to scope through parent rows. |
+| `nullable_tenant_fallback` | Nonempty `links` for parent-based scoping when the direct tenant reference is null. |
+| `discriminator_scope` | `discriminatorColumn`, `discriminatorValue`, `tenantColumn`, and optional `extraParentLinks`. |
+
+Each link declares `column`, `parentTable`, and `parentColumn`. Use existing columns and parent tables and test ambiguous or cyclic links. Use lowercase SQL identifiers for discriminator and tenant columns. Invalid declarations or unmapped ownership block destructive purge until resolved.
+
+## Maintain coverage
+
+- Run `checkPrivacyCoverage` with `requirePrivacyFile: true`, `requireRetentionPolicy: true`, and `maxBaseline: 0` for your module roots. The two strict flags default to `false` for existing callers. Inspect generator warnings for missing declarations, including on tableless app modules.
+- Verify export and erasure with fixtures for same-tenant and foreign-tenant rows, organization scope, nested JSON, attachments and derived stores. Check dry runs for zero writes, compare results with the actual affected records, and inspect retained evidence and provider failures.
+- Verify schedule registration and worker eligibility independently. Include disabled modules, administratively paused schedules, and retained records at the cutoff.
+- Exercise the manual procedures with Enterprise disabled. OSS can discover the declarations and run operational pruners with the appropriate modules, scheduler, and workers enabled. The bundled subject runner, tenant return, tenant purge and business-record retention workflows require the corresponding Enterprise modules. See the [deployment verification checklist](../../deployment/gdpr/#deployment-verification).

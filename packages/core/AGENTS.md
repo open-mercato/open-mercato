@@ -502,7 +502,7 @@ Grant new features per § ACL Grant Sync.
 - Only encrypt/decrypt when tenant data encryption is enabled
 - Query index: keep `entity_indexes.doc` encrypted at rest; use `decryptIndexDocCustomFields`, `decryptIndexDocForSearch`
 - Vector search: `result_title`/`result_subtitle`/`result_icon` encrypted at rest
-- GDPR fields: declare in `encryption.ts` `defaultEncryptionMaps` (plus `buildEncryptionMapBackfillSql` migration with empty `down()` for deployed modules); register every new table in `privacy.ts` (`dataClasses` or `exemptTables` with a reason) so `privacy-table-coverage.test.ts` stays green
+- GDPR fields: use `encryption.ts` default maps and `buildEncryptionMapBackfillSql` with empty `down()` for deployed modules. Classify each new table and update `privacy.ts` and `data-exit.ts` per [module development](../../.ai/docs/module-development.md).
 
 ## Command Side Effects
 

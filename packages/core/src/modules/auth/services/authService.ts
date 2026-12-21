@@ -198,6 +198,11 @@ export class AuthService {
     await this.em.nativeDelete(Session, { user: userId })
   }
 
+  /** @internal Operator maintenance command. The caller owns the transaction. */
+  async deleteSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
+    return em.nativeDelete(Session, tenantId === null ? {} : { user: { tenantId } })
+  }
+
   async isSessionEligible(session: Session, _user: User): Promise<boolean> {
     return session.ssoProvenance == null
   }

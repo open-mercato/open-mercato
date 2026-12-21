@@ -17,7 +17,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: (
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: () => mockContainer() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({ t: (key: string) => key }) }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({ selectedId: null, filterIds: null, allowedIds: null }),
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { tenantId: string } }) => ({ selectedId: null, filterIds: null, allowedIds: null, tenantId: auth.tenantId }),
 }))
 jest.mock('../../lib/global-search-config', () => ({ resolveGlobalSearchStrategies: async () => ['vector'] }))
 jest.mock('../../lib/provider-probe', () => ({
@@ -62,7 +62,10 @@ function requestContainer(root: AppContainer, configs: Map<string, EmbeddingProv
       setValue: async (_module: string, _key: string, value: EmbeddingProviderConfig, scope: { tenantId: string }) => { configs.set(scope.tenantId, value) },
     }),
     em: asValue({ transactional: async (callback: () => Promise<void>) => callback() }),
-    rbacService: asValue({ loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }) }),
+    rbacService: asValue({
+      loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }),
+      loadOrganizationAcls: async () => new Map([[null, { isSuperAdmin: true, features: ['*'], organizations: null }]]),
+    }),
   })
   return { container, getValue, getRecord }
 }

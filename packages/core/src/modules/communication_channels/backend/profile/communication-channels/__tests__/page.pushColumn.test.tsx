@@ -159,20 +159,54 @@ function menuItemNames(): string[] {
   return screen.getAllByRole('menuitem').map((item) => item.textContent?.trim() ?? '')
 }
 
-async function mountPage() {
+async function mountPage(items: ChannelRow[] = []) {
   capturedColumns = []
   capturedRowActions = null
-  apiCallMock.mockResolvedValue({ ok: true, result: { items: [] } } as never)
+  apiCallMock.mockResolvedValue({ ok: true, result: { items } } as never)
   await act(async () => {
     render(<ProfileCommunicationChannelsPage />)
   })
   await waitFor(() => expect(capturedColumns.length).toBeGreaterThan(0))
 }
 
+it('explains mailbox sync and offers the history import path for a connected Gmail account', async () => {
+  const channel = buildRow({ providerKey: 'gmail', channelType: 'email', supportsRealtimePush: false })
+  await mountPage([channel])
+
+  expect(screen.getByText(/Email sync brings in new messages from CRM contacts/)).toHaveTextContent(
+    'To bring in older email, choose “Import history” in the mailbox actions.',
+  )
+  openRowActions(channel)
+  expect(screen.getByRole('menuitem', { name: 'Import history' })).toBeVisible()
+})
+
 describe('profile communication channels — push column and poll action', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
     await mountPage()
+  })
+
+  it('explains polling failures even while the mailbox remains connected', () => {
+    renderCell('status', buildRow({
+      providerKey: 'gmail',
+      channelType: 'email',
+      lastError: 'Gmail API GET /gmail/v1/users/me/history timed out',
+    }))
+
+    expect(screen.getByText('Connected')).toBeVisible()
+    expect(screen.getByText('The mailbox did not respond in time.')).toBeVisible()
+  })
+
+  it('shows a disabled provider API without exposing raw diagnostics', () => {
+    renderCell('status', buildRow({
+      providerKey: 'gmail',
+      channelType: 'email',
+      status: 'error',
+      lastError: 'Gmail API has not been used in project 123456789 before or it is disabled.',
+    }))
+
+    expect(screen.getByText('The provider API is disabled. Enable it in the provider settings.')).toBeVisible()
+    expect(screen.queryByText(/123456789/)).not.toBeInTheDocument()
   })
 
   it('titles the column "Push", not the "Push active" status string', () => {
@@ -263,7 +297,7 @@ describe('profile communication channels — push column and poll action', () =>
     )
     expect(
       screen.getByText('Push expired — re-register to resume delivery').closest('[data-slot="tag"]'),
-    ).toHaveClass('max-w-60')
+    ).toHaveClass('max-w-60', 'h-auto', 'min-h-6', 'whitespace-normal')
     unmount()
 
     renderCell(
@@ -275,7 +309,7 @@ describe('profile communication channels — push column and poll action', () =>
         pushStatus: 'failed',
       }),
     )
-    expect(screen.getByText('Push failed — using polling').closest('[data-slot="tag"]')).toHaveClass('max-w-60')
+    expect(screen.getByText('Push failed — using polling').closest('[data-slot="tag"]')).toHaveClass('max-w-60', 'h-auto', 'min-h-6', 'whitespace-normal')
   })
 
   it('keeps a live Gmail watch as "Push active" without a re-register action', () => {

@@ -549,6 +549,7 @@
   "ai_assistant.playground.tabs.chat": "Chat",
   "ai_assistant.playground.tabs.object": "Object mode",
   "ai_assistant.playground.title": "AI Playground",
+  "ai_assistant.privacy.retention.conversations": "AI assistant conversations",
   "ai_assistant.runs.channel.chat": "Chat",
   "ai_assistant.runs.channel.internal": "Internal",
   "ai_assistant.runs.channel.mcp": "MCP",

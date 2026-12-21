@@ -49,6 +49,13 @@ const events = [
   },
   // ── Channel lifecycle events ─────────────────────────────
   {
+    id: 'communication_channels.channel.connected',
+    label: 'Channel Connected',
+    entity: 'communication_channel',
+    category: 'lifecycle',
+    clientBroadcast: true,
+  },
+  {
     id: 'communication_channels.channel.requires_reauth',
     label: 'Channel Requires Re-authentication',
     entity: 'communication_channel',

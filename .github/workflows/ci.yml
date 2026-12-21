@@ -280,10 +280,23 @@ jobs:
             fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`)
           }
 
+          const source = read('ci-scope.json')
+          let raw, config
           try {
-            const config = resolver.parseCiScopeConfig(JSON.parse(read('ci-scope.json')))
+            raw = JSON.parse(source)
+            config = resolver.parseCiScopeConfig(raw)
+          } catch (error) {
+            const invalidConfig = raw === undefined ? error instanceof SyntaxError : error instanceof resolver.CiScopeError
+            if (!invalidConfig) throw error
+            console.log('::warning title=CI scope::Invalid base .github/ci-scope.json. Running full CI.')
+            config = null
+          }
+
+          try {
             const changedFiles = lines('changed-files.txt')
-            const result = resolver.resolveCiScope({
+            const result = config === null ? {
+              level: 'full', modules: [], skipIntegration: false, summary: 'full · invalid base .github/ci-scope.json',
+            } : resolver.resolveCiScope({
               event: 'pull_request',
               changedFiles,
               labels: lines('labels.txt'),
@@ -300,7 +313,7 @@ jobs:
               skip = true
               summary = `${result.level} · no integration tests (all changed specs were deleted)`
             }
-            const stepScope = typeof resolver.resolveStepScope === 'function'
+            const stepScope = config !== null && typeof resolver.resolveStepScope === 'function'
               ? resolver.resolveStepScope({
                   level: result.level,
                   changedFiles,
@@ -387,7 +400,18 @@ jobs:
             report('Package-scoped jobs: all run · the base resolver predates direct workspace scoping')
             process.exit(0)
           }
-          const config = resolver.parseCiScopeConfig(JSON.parse(read('ci-scope.json')))
+          const source = read('ci-scope.json')
+          let raw, config
+          try {
+            raw = JSON.parse(source)
+            config = resolver.parseCiScopeConfig(raw)
+          } catch (error) {
+            const invalidConfig = raw === undefined ? error instanceof SyntaxError : error instanceof resolver.CiScopeError
+            if (!invalidConfig) throw error
+            console.log('::warning title=CI scope::Invalid base .github/ci-scope.json. Running all package suites.')
+            report('Package-scoped jobs: all run · invalid base .github/ci-scope.json')
+            process.exit(0)
+          }
           const level = env.SCOPE_LEVEL
           if (level !== config.default && !config.levels.includes(`ci-${level}`)) {
             report('Package-scoped jobs: all run · integration scope level unavailable')
@@ -1639,9 +1663,22 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/core,')) }}
         run: yarn workspace @open-mercato/core test:pg-integration
 
+      - name: Run documents module suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' }}
+        run: yarn workspace @open-mercato/documents test:pg-integration
+
       - name: Run Discord auto-reply repeat-delivery suite against real Postgres
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/channel-discord,')) }}
         run: yarn workspace @open-mercato/channel-discord test:pg-integration
+
+      - name: Run calendar sync and provider webhook suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/calendar-sync,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/enterprise-channel-google-calendar,')) }}
+        env:
+          OM_CALENDAR_SYNC_PG_URL: postgresql://webhook_durability:webhook_durability@127.0.0.1:${{ job.services.webhook_postgres.ports[5432] }}/webhook_durability
+          OM_ENABLE_ENTERPRISE_MODULES: 'true'
+        run: |
+          yarn workspace @open-mercato/calendar-sync test --runInBand --runTestsByPath src/modules/calendar_sync/lib/__tests__/calendar-sync.pg.test.ts
+          yarn workspace @open-mercato/enterprise-channel-google-calendar test --runInBand --runTestsByPath src/modules/channel_google_calendar/lib/__tests__/webhook.pg.test.ts
 
       - name: Run checkout migration suite against real Postgres
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/checkout,')) }}
@@ -1895,13 +1932,6 @@ jobs:
       JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min'
       OM_SECURITY_MFA_SETUP_SECRET: 'ci-ephemeral-test-mfa-setup-secret'
       OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true'
-      # The forms module refuses its DEV-ONLY deterministic KMS adapter under
-      # NODE_ENV=production, which is how the ephemeral harness runs the app.
-      # Without a master key `formsEncryptionService` does not resolve and every
-      # route that touches an encrypted payload answers a bare 500 — the whole
-      # public and portal runtime, the submissions inbox, revisions, audit,
-      # anonymize, export, PDF and analytics. Must decode to exactly 32 bytes.
-      FORMS_ENCRYPTION_MASTER_KEY: '63692d657068656d6572616c2d746573742d666f726d732d6d61737465722d31'
       OM_WEBHOOKS_ALLOW_PRIVATE_URLS: '1'
       # The mock inbound webhook adapter now requires a real HMAC-SHA256
       # signature (#2707). The ephemeral harness spawns the app under
@@ -1922,6 +1952,11 @@ jobs:
       # OM_OPTIMISTIC_LOCK and OM_OPTIMISTIC_LOCK_DEBUG are set at the
       # workflow level so both the build and the run-time stack agree.
     steps:
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          printf 'FORMS_ENCRYPTION_MASTER_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
       - name: Compute shard metadata
         id: shard-meta
         env:

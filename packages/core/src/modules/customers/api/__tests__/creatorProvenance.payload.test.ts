@@ -256,12 +256,11 @@ describe('creator provenance list shaping', () => {
   })
 
   it('normalizes company creator ids while decorating profiles', async () => {
-    mockFindWithDecryption
-      .mockResolvedValueOnce([
-        { entity: { id: COMPANY_ID } },
-        { entity: { id: SECOND_COMPANY_ID } },
-      ])
-      .mockResolvedValueOnce([])
+    const companyRelationshipTypes = { getItems: () => [] }
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { id: COMPANY_ID, companyProfile: { legalName: 'First company' }, companyRelationshipTypes },
+      { id: SECOND_COMPANY_ID, companyProfile: null, companyRelationshipTypes },
+    ])
     const payload: ListPayload = {
       items: [
         { id: COMPANY_ID },
@@ -271,7 +270,7 @@ describe('creator provenance list shaping', () => {
 
     await runAfterList('customers.companies.create', payload)
 
-    expect(payload.items[0]).toMatchObject({ created_by_user_id: null })
+    expect(payload.items[0]).toMatchObject({ created_by_user_id: null, legal_name: 'First company' })
     expect(payload.items[1]).toMatchObject({ created_by_user_id: CREATOR_ID })
   })
 

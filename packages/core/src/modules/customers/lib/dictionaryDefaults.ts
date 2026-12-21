@@ -1,5 +1,6 @@
 import { COMPANY_RELATIONSHIP_TYPE_DEFAULTS, COMPANY_RELATIONSHIP_TYPE_KIND } from './companyRelationshipTypeConstants'
 import { DEAL_TYPE_DEFAULTS, DEAL_TYPE_KIND } from './dealTypeConstants'
+import { RELATIONSHIP_HEALTH_DEFAULTS, RELATIONSHIP_HEALTH_KIND } from './relationshipHealthConstants'
 
 type DictionaryDefault = {
   value: string
@@ -144,6 +145,7 @@ export const CUSTOMER_DICTIONARY_DEFAULTS: Record<string, readonly DictionaryDef
   pipeline_stage: PIPELINE_STAGE_DEFAULTS,
   industry: INDUSTRY_DEFAULTS,
   temperature: TEMPERATURE_DEFAULTS,
+  [RELATIONSHIP_HEALTH_KIND]: RELATIONSHIP_HEALTH_DEFAULTS,
   person_company_role: PERSON_COMPANY_ROLE_DEFAULTS,
   [COMPANY_RELATIONSHIP_TYPE_KIND]: COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
 }

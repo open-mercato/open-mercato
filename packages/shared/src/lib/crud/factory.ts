@@ -63,6 +63,7 @@ import {
   type ResolvedCustomFieldDefinitions,
 } from './custom-field-definition-index'
 import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, disambiguateExportColumns, type CrudExportFormat, type PreparedExport } from './exporters'
+import { hasCrudExportFilters, logDataExport } from './export-audit'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
@@ -99,7 +100,7 @@ import type { EnricherContext } from './response-enricher'
 import type { ApiInterceptorMethod, InterceptorRequest, InterceptorResponse } from './api-interceptor'
 import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor-runner'
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
-import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
+import { mergeIdFilter, parseIdsParam, isIdsParamProvided, isUuid } from './ids'
 import { buildQueryParams } from './query-params'
 import { isAddressCustomFieldHost } from '../../modules/entities/address-field-hosts'
 import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
@@ -1056,10 +1057,6 @@ function cloneInterceptorQuery(value: Record<string, unknown>): Record<string, u
     // detects an in-place rewrite of them.
     return value
   }
-}
-
-function isUuid(v: any): v is string {
-  return typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v)
 }
 
 type AccessLogServiceLike = {
@@ -2429,6 +2426,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScopeParam = (queryParams as any).exportScope ?? (queryParams as any).export_scope
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
+      const exportResourceKind = opts.list.entityId
+        ? String(opts.list.entityId)
+        : opts.indexer?.entityType
+          ? String(opts.indexer.entityType)
+          : resourceKind
+      const exportFiltered = hasCrudExportFilters({
+        rawQueryParams,
+        exportFullRequested,
+        interceptorRewroteQuery,
+        interceptorQuery: interceptorRequest.query ?? null,
+        idsParamProvided,
+      })
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
       const listRowAccess = withContributedAccessTerms(
         await runOnPrimary(() => resolveListRowAccess(request, ctx)),
@@ -3076,6 +3085,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
           const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
           const serialized = serializeExport(prepared, requestedExport)
+          await logDataExport({
+            container: ctx.container,
+            auth: ctx.auth,
+            tenantId: ctx.auth.tenantId ?? null,
+            organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+            resourceKind: exportResourceKind,
+            format: requestedExport,
+            scope: exportFullRequested ? 'full' : 'page',
+            rowCount: prepared.rows.length,
+            filtered: exportFiltered,
+          })
           const response = new Response(serialized.body, {
             headers: {
               'content-type': serialized.contentType,
@@ -3309,6 +3329,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
         const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
         const serialized = serializeExport(prepared, requestedExport)
+        await logDataExport({
+          container: ctx.container,
+          auth: ctx.auth,
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+          resourceKind: exportResourceKind,
+          format: requestedExport,
+          scope: exportFullRequested ? 'full' : 'page',
+          rowCount: prepared.rows.length,
+          filtered: exportFiltered,
+        })
         const response = new Response(serialized.body, {
           headers: {
             'content-type': serialized.contentType,

@@ -176,6 +176,29 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
         const dictionaryTile = page.locator('[aria-pressed]').filter({ hasText: dictionaryName });
         await expect(dictionaryTile).toBeVisible();
 
+        if (locale === 'en') {
+          await dictionaryTile.click();
+          const editEntry = page.getByRole('button', { name: `Edit ${entryLabel}`, exact: true });
+          await editEntry.click();
+          const editor = page.getByRole('dialog', { name: 'Edit dictionary entry' });
+          const label = editor.locator('#dictionary-entry-label');
+          const draft = `${entryLabel} draft`;
+          await label.fill(draft);
+          const endpoint = `**/api/dictionaries/${dictionaryId}/entries/*`;
+          const reason = 'This entry is in use.';
+          for (const rejection of [
+            { status: 422, json: { error: reason }, message: reason },
+            { status: 403, json: { error: 'Forbidden', requiredFeatures: ['dictionaries.manage'] }, message: 'dictionaries.manage' },
+          ]) {
+            await page.route(endpoint, (route) => route.fulfill({ status: rejection.status, json: rejection.json }), { times: 1 });
+            await editor.getByRole('button', { name: text.save, exact: true }).click();
+            await expect(page.locator('[data-slot="alert"]')).toContainText(rejection.message);
+            await expect(label).toHaveValue(draft);
+          }
+          await editor.getByRole('button', { name: text.entryCancel, exact: true }).click();
+          await expect(editEntry).toBeVisible();
+        }
+
         // Delete through Settings -> Dictionaries.
         const dictionaryRow = page.locator('li').filter({ hasText: dictionaryName });
         await dictionaryRow.getByRole('button').last().click();

@@ -5,6 +5,7 @@ export async function register(): Promise<void> {
   // Refuse to serve traffic in production with a missing, placeholder, or too-short JWT signing
   // secret: those tokens are forgeable by anyone who has read the published compose files. Skipped
   // during `next build`, which has no need to sign anything and runs where secrets may be absent.
+  // Refuse to serve traffic when tenant data encryption is on without a key source.
   if (
     process.env.NEXT_RUNTIME === 'nodejs'
     && process.env.NEXT_PHASE !== 'phase-production-build'
@@ -12,6 +13,10 @@ export async function register(): Promise<void> {
     const { assertJwtSecretPolicy } = await import('@open-mercato/shared/lib/auth/jwt')
     try {
       assertJwtSecretPolicy()
+      const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+      assertEncryptionKeyPolicy()
+      const { assertTenantEncryptionKeyConfigured } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+      assertTenantEncryptionKeyConfigured()
     } catch (err) {
       // Next.js reports a throwing instrumentation hook as an unhandled rejection and then leaves
       // the process running, answering 500s — an orchestrator would read that container as healthy
@@ -91,7 +96,10 @@ export async function register(): Promise<void> {
     }
     const { enabledModuleIds } = await import('@/.mercato/generated/enabled-module-ids.generated')
     if (enabledModuleIds.includes('maintenance')) {
-      await import('@open-mercato/enterprise/modules/maintenance/di')
+      // Load the optional maintenance DI module at runtime only when enabled,
+      // keeping public-only TypeScript and Next.js builds free of static Enterprise imports.
+      const maintenanceDiSpecifier = ['@open-mercato', 'enterprise', 'modules', 'maintenance', 'di'].join('/')
+      await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ maintenanceDiSpecifier)
     }
 
     if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)) {
@@ -106,6 +114,9 @@ export async function register(): Promise<void> {
     // starts after a delay so the server bundle load does not push its requests past their deadline.
     const { startVaultCapabilityCheck, VAULT_CAPABILITY_CHECK_START_DELAY_MS } = await import('@open-mercato/shared/lib/encryption/kms')
     void startVaultCapabilityCheck({ startDelayMs: VAULT_CAPABILITY_CHECK_START_DELAY_MS })
+
+    const { emitEnterpriseGdprStartupNoticeOnce } = await import('@open-mercato/shared/lib/enterprise/gdpr-warning-server')
+    emitEnterpriseGdprStartupNoticeOnce({ env: process.env })
   }
 
 }

@@ -42,6 +42,7 @@
   "onboarding.errors.emailSendFailed": "Nie udało się wysłać emaila weryfikacyjnego. Spróbuj ponownie lub skontaktuj się z pomocą techniczną.",
   "onboarding.errors.firstNameRequired": "Imię jest wymagane.",
   "onboarding.errors.lastNameRequired": "Nazwisko jest wymagane.",
+  "onboarding.errors.marketingLabelMismatch": "Treść zgody marketingowej uległa zmianie. Odśwież stronę i przeczytaj ją przed wysłaniem formularza.",
   "onboarding.errors.organizationNameRequired": "Nazwa organizacji jest wymagana.",
   "onboarding.errors.passwordMismatch": "Hasła muszą się zgadzać.",
   "onboarding.errors.passwordRequired": "Hasło musi spełniać wymagania: {requirements}.",

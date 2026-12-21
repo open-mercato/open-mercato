@@ -6,9 +6,11 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
+import { isOrganizationSlugConflict, organizationSlugFilter } from '@open-mercato/core/modules/directory/lib/organizationSlug'
 import { normalizeTenantId } from './tenantAccess'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { getDefaultEncryptionMaps, type Module } from '@open-mercato/shared/modules/registry'
+import { tryGetModules as tryGetRegisteredModules } from '@open-mercato/shared/lib/modules/registry'
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { upsertCanonicalEncryptionMap } from '@open-mercato/core/modules/entities/lib/encryption-maps'
@@ -271,7 +273,7 @@ export async function setupInitialTenant(
     const slugConflict = await findOneWithDecryption(
       em,
       Organization,
-      { slug: options.orgSlug },
+      organizationSlugFilter(options.orgSlug),
       {},
       { tenantId: null, organizationId: null },
     )
@@ -443,6 +445,9 @@ export async function setupInitialTenant(
             defaultEncryptionMaps,
           )
         }
+      }).catch((error: unknown) => {
+        if (options.orgSlug && isOrganizationSlugConflict(error)) throw new OrgSlugExistsError(options.orgSlug)
+        throw error
       })
 
       await em.transactional(async (tem) => {
@@ -945,12 +950,17 @@ export async function deactivateDemoUsersIfSelfOnboardingEnabled(
  */
 const deactivateDemoSuperAdminIfSelfOnboardingEnabled = deactivateDemoUsersIfSelfOnboardingEnabled
 
-/** Try to get modules from runtime registry; returns empty array if not yet registered. */
+/**
+ * Modules from the runtime registry, for callers that do not pass a list.
+ * Read through a static import: this package is ESM, where a bare `require()` is
+ * undefined, so a lazy `require` lookup returned an empty list in every CLI and
+ * worker process even when the registry was populated.
+ */
 function tryGetModules(): Module[] {
-  try {
-    const { getModules } = require('@open-mercato/shared/lib/modules/registry')
-    return getModules()
-  } catch {
+  const modules = tryGetRegisteredModules()
+  if (!modules) {
+    logger.warn('Module registry is not populated; pass the module list to the auth setup helpers explicitly')
     return []
   }
+  return modules
 }

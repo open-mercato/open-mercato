@@ -19,7 +19,8 @@ import {
   readHasExpectedCloseAtParam,
 } from '../../../lib/dealsListHref'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -37,6 +38,8 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { Briefcase, AlertTriangle, X } from 'lucide-react'
 import { isLostDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { useDealStatusVocabulary } from '../../../components/hooks/useDealStatusVocabulary'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import {
@@ -199,6 +202,8 @@ function formatGroupedAmount(amount: number | null | undefined): string | null {
 
 export default function CustomersDealsPage() {
   const t = useT()
+  const { payload: chrome } = useBackendChrome()
+  const canManageDeals = hasFeature(chrome?.grantedFeatures, 'customers.deals.manage')
   // Resolved through the component registry so downstream apps can hide a view
   // (or replace the whole switcher) without forking this page.
   const DealsViewTabsRow = useRegisteredComponent<ViewTabsRowProps>(
@@ -211,6 +216,7 @@ export default function CustomersDealsPage() {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
+  const { vocabulary: dealStatusVocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
   const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs([E.customers.customer_deal], {
     keyExtras: [scopeVersion],
   })
@@ -1061,11 +1067,11 @@ export default function CustomersDealsPage() {
             subtitle = (
               <span className="text-xs text-status-error-text">{t('customers.deals.list.close.overdue')}</span>
             )
-          } else if (isWonDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isWonDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.won')}</span>
             )
-          } else if (isLostDealStatus(row.original.status)) {
+          } else if (!vocabularyLoading && !vocabularyError && isLostDealStatus(row.original.status, dealStatusVocabulary)) {
             subtitle = (
               <span className="text-xs text-muted-foreground">{t('customers.deals.list.close.lost')}</span>
             )
@@ -1211,7 +1217,7 @@ export default function CustomersDealsPage() {
       },
       ...customColumns,
     ]
-  }, [customFieldDefs, dealTypeFilterOptions, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t])
+  }, [customFieldDefs, dealTypeFilterOptions, dealStatusVocabulary, dictionaryMaps, dictionaryOptions, isDealOverdue, loadOwnerFilterOptions, locale, ownerNames, pipelineNames, resolvedOwnerFilterOptions, t, vocabularyError, vocabularyLoading])
 
   const { advancedFilterFields } = useAutoDiscoveredFields({ columns, customFieldDefs })
 
@@ -1285,6 +1291,9 @@ export default function CustomersDealsPage() {
     <Page>
       <PageBody>
         <DealsViewTabsRow active="list" className="mb-4" />
+        {vocabularyError ? (
+          <ErrorMessage label={t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')} />
+        ) : null}
         <DealsKpiStrip
           ownerNames={ownerNames}
           stageDictionary={dictionaryMaps['pipeline-stages'] ?? {}}
@@ -1300,13 +1309,13 @@ export default function CustomersDealsPage() {
           actionsColumnAlign="center"
           title={t('customers.deals.list.title')}
           titleHeadingLevel={1}
-          actions={(
+          actions={canManageDeals ? (
             <Button asChild>
               <Link href="/backend/customers/deals/create">
                 {t('customers.deals.list.actions.new', 'New deal')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
           columnChooser={{ auto: true }}
           data={rows}
@@ -1503,7 +1512,7 @@ export default function CustomersDealsPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('customers.deals.entityPlural', 'deals')}
-              createHref="/backend/customers/deals/create"
+              createHref={canManageDeals ? '/backend/customers/deals/create' : undefined}
               createLabel={t('customers.deals.list.actions.new', 'New deal')}
             />
           )}

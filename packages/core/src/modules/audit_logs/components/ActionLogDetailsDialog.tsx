@@ -10,6 +10,7 @@ import {
   ChangedFieldsTable,
   CollapsibleJsonSection,
   extractChangeRows,
+  formatActionLabel,
   formatDate,
   formatResource,
 } from '../lib/display-helpers'
@@ -18,6 +19,7 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
   const t = useT()
   const locale = useLocale()
   const noneLabel = t('audit_logs.common.none')
+  const actionLabel = formatActionLabel(item, t)
   const [mounted, setMounted] = React.useState(false)
 
   React.useEffect(() => {
@@ -73,7 +75,7 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
               {t('audit_logs.actions.details.title')}
             </p>
             <h2 id="action-log-details-heading" className="truncate text-lg font-semibold">
-              {item.actionLabel || item.commandId}
+              {actionLabel}
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
               {formatDate(item.createdAt, locale)}
@@ -95,7 +97,7 @@ export function ActionLogDetailsDialog({ item, onClose }: { item: ActionLogItem;
                 <dt className="text-xs uppercase tracking-wide text-muted-foreground">
                   {t('audit_logs.actions.columns.action')}
                 </dt>
-                <dd className="text-sm">{item.actionLabel || item.commandId}</dd>
+                <dd className="text-sm">{actionLabel}</dd>
               </div>
               <div>
                 <dt className="text-xs uppercase tracking-wide text-muted-foreground">

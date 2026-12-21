@@ -15,6 +15,7 @@ export type OnboardingTermsSnapshot = {
 }
 
 type CreateRequestOptions = {
+  renderedMarketingLabel?: string
   expiresInHours?: number
   termsSnapshot?: OnboardingTermsSnapshot | null
 }
@@ -62,6 +63,10 @@ export class OnboardingService {
         }
       }
 
+      if (input.marketingConsent && !options.renderedMarketingLabel) {
+        throw new Error('[internal] Missing server-rendered onboarding marketing label')
+      }
+
       const requestValues = {
         emailHash,
         tokenHash,
@@ -72,6 +77,9 @@ export class OnboardingService {
         locale: input.locale ?? existing?.locale ?? 'en',
         termsAccepted: true,
         marketingConsent: input.marketingConsent ?? false,
+        marketingLabelHash: input.marketingConsent && options.renderedMarketingLabel
+          ? createHash('sha256').update(options.renderedMarketingLabel).digest('hex')
+          : null,
         termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
         termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
         termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,

@@ -1,6 +1,16 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'data_sync:retention-prune',
+      name: 'Data sync operational retention prune',
+      description:
+        'Prunes terminal data sync runs past their retention window on an installation-wide daily schedule.',
+      tables: ['sync_runs'],
+      envVars: ['OM_DATA_SYNC_SYNC_RUNS_RETENTION_DAYS'],
+    },
+  ],
   dataClasses: [],
   exemptTables: {
     sync_cursors: {
