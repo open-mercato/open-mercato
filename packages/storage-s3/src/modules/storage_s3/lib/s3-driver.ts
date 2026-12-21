@@ -44,6 +44,7 @@ import {
   assertS3KeyScopedToTenant,
   assertS3ListPrefixScopedToTenant,
   filterS3ObjectsToTenant,
+  normalizeS3PathPrefix,
   type S3TenantScope,
 } from './key-scope'
 import { tenantS3AuthenticationSchema } from '../data/validators'
@@ -186,12 +187,18 @@ function sanitizeFileName(fileName: string): string {
 }
 
 function resolveOrgSegment(orgId: string | null | undefined): string {
-  if (typeof orgId === 'string' && orgId.trim().length > 0) return `org_${orgId}`
+  if (typeof orgId === 'string') {
+    const trimmed = orgId.trim()
+    if (trimmed.length > 0) return `org_${trimmed}`
+  }
   return 'org_shared'
 }
 
 function resolveTenantSegment(tenantId: string | null | undefined): string {
-  if (typeof tenantId === 'string' && tenantId.trim().length > 0) return `tenant_${tenantId}`
+  if (typeof tenantId === 'string') {
+    const trimmed = tenantId.trim()
+    if (trimmed.length > 0) return `tenant_${trimmed}`
+  }
   return 'tenant_shared'
 }
 
@@ -242,7 +249,7 @@ export class S3StorageDriver implements StorageDriver, StorageDriverInstance {
     const env = cfg.env ?? process.env
     this.bucket = cfg.bucket
     this.endpoint = cfg.endpoint
-    this.pathPrefix = cfg.pathPrefix ?? ''
+    this.pathPrefix = normalizeS3PathPrefix(cfg.pathPrefix)
     this.scope = cfg.organizationId && cfg.tenantId
       ? { organizationId: cfg.organizationId, tenantId: cfg.tenantId }
       : null

@@ -37,8 +37,9 @@ function stripConfiguredPrefix(value: string, pathPrefix?: string): string {
   const normalized = normalizePath(value)
   const normalizedPrefix = normalizePath(pathPrefix ?? '')
   if (!normalizedPrefix) return normalized
-  return normalized.startsWith(normalizedPrefix)
-    ? normalized.slice(normalizedPrefix.length).replace(/^\/+/, '')
+  const boundaryPrefix = normalizedPrefix.endsWith('/') ? normalizedPrefix : `${normalizedPrefix}/`
+  return normalized.startsWith(boundaryPrefix)
+    ? normalized.slice(boundaryPrefix.length).replace(/^\/+/, '')
     : normalized
 }
 
@@ -162,15 +163,19 @@ export function filterS3ObjectsToTenant<T extends S3ScopedObject>(
   return files.filter((file) => isS3KeyScopedToTenant(file.key, scope, pathPrefix))
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f]/
+
 function validateScopeIdentifier(value: string, label: 'organization' | 'tenant'): string {
-  const trimmed = typeof value === 'string' ? value.trim() : ''
+  if (typeof value !== 'string' || CONTROL_CHAR_PATTERN.test(value)) {
+    throw new Error(`[internal] Invalid ${label} identifier for S3 scope prefix`)
+  }
+  const trimmed = value.trim()
   if (
     !trimmed
     || trimmed === '.'
     || trimmed === '..'
     || trimmed.includes('/')
     || trimmed.includes('\\')
-    || /[\u0000-\u001f]/.test(trimmed)
   ) {
     throw new Error(`[internal] Invalid ${label} identifier for S3 scope prefix`)
   }
@@ -179,13 +184,12 @@ function validateScopeIdentifier(value: string, label: 'organization' | 'tenant'
 
 export function normalizeS3PathPrefix(pathPrefix?: string): string {
   if (typeof pathPrefix !== 'string') return ''
+  if (pathPrefix.includes('\\') || CONTROL_CHAR_PATTERN.test(pathPrefix)) {
+    throw new Error('[internal] Invalid S3 pathPrefix')
+  }
   const trimmed = pathPrefix.trim().replace(/^\/+|\/+$/g, '')
   if (!trimmed) return ''
-  if (
-    trimmed.split('/').some((segment) => segment === '..' || segment === '.' || segment === '')
-    || trimmed.includes('\\')
-    || /[\u0000-\u001f]/.test(trimmed)
-  ) {
+  if (trimmed.split('/').some((segment) => segment === '..' || segment === '.' || segment === '')) {
     throw new Error('[internal] Invalid S3 pathPrefix')
   }
   return `${trimmed}/`
@@ -219,7 +223,7 @@ export function buildTenantS3QuotaPrefixes(
 export function isS3KeyWithinUploadPrefix(key: string, uploadPrefix: string): boolean {
   if (!uploadPrefix.endsWith('/')) return false
   if (!key.startsWith(uploadPrefix)) return false
-  if (key.includes('\\') || /[\u0000-\u001f]/.test(key)) return false
+  if (key.includes('\\') || CONTROL_CHAR_PATTERN.test(key)) return false
   const relativePath = key.slice(uploadPrefix.length)
   if (!relativePath || relativePath.endsWith('/')) return false
   const segments = relativePath.split('/')

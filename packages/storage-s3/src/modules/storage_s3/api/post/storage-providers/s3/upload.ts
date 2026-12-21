@@ -64,6 +64,7 @@ async function readTenantStorageUsageBytes(
   let totalBytes = 0
 
   for (const prefix of prefixes) {
+    const seenTokens = new Set<string>()
     let continuationToken: string | undefined
     do {
       const page = await driver.listObjects(prefix, 1000, continuationToken)
@@ -74,7 +75,16 @@ async function readTenantStorageUsageBytes(
           totalBytes += file.size
         }
       }
-      continuationToken = page.truncated ? page.nextContinuationToken : undefined
+      if (page.truncated) {
+        const nextToken = page.nextContinuationToken
+        if (!nextToken || seenTokens.has(nextToken)) {
+          throw new Error('[internal] Incomplete or repeating S3 pagination during quota check')
+        }
+        seenTokens.add(nextToken)
+        continuationToken = nextToken
+      } else {
+        continuationToken = undefined
+      }
     } while (continuationToken)
   }
 
@@ -112,7 +122,16 @@ export async function POST(req: Request) {
 
   const keyOverride = form.get('key') ? String(form.get('key')) : null
 
-  if (keyOverride !== null && !isS3KeyScopedToTenant(keyOverride, scope.organizationId, scope.tenantId)) {
+  if (
+    keyOverride !== null
+    && (
+      keyOverride.startsWith('/')
+      || keyOverride.endsWith('/')
+      || keyOverride.includes('\\')
+      || /[\u0000-\u001f\u007f-\u009f]/.test(keyOverride)
+      || keyOverride.split('/').some((segment) => segment === '.' || segment === '..')
+    )
+  ) {
     return NextResponse.json(
       { error: t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.') },
       { status: 403 },
@@ -140,6 +159,7 @@ export async function POST(req: Request) {
 
   let pathPrefix: string
   try {
+    // Optional call preserves compatibility with minimal test mocks; real S3StorageDriver exposes getPathPrefix().
     pathPrefix = normalizeS3PathPrefix(driver.getPathPrefix?.())
   } catch {
     return NextResponse.json({ error: t('storage_s3.errors.integrationNotConfigured', 'S3 integration is not configured.') }, { status: 400 })
@@ -149,10 +169,10 @@ export async function POST(req: Request) {
   try {
     uploadPrefix = buildTenantS3UploadPrefix(scope.organizationId, scope.tenantId, pathPrefix)
   } catch {
-    return NextResponse.json(
-      { error: t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.') },
-      { status: 403 },
-    )
+    const errorKey = keyOverride !== null
+      ? t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.')
+      : t('storage_s3.errors.keyAccessDenied', 'Access denied: key is not scoped to this tenant.')
+    return NextResponse.json({ error: errorKey }, { status: 403 })
   }
 
   if (
@@ -232,7 +252,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: t('storage_s3.errors.quotaUnavailable', 'Storage quota accounting is unavailable.') }, { status: 500 })
     }
   } else {
-    const tenantUsageBytes = await readTenantStorageUsageBytes(driver, scope.tenantId, scope.organizationId, pathPrefix)
+    let tenantUsageBytes: number
+    try {
+      tenantUsageBytes = await readTenantStorageUsageBytes(driver, scope.tenantId, scope.organizationId, pathPrefix)
+    } catch {
+      return NextResponse.json({ error: t('storage_s3.errors.quotaUnavailable', 'Storage quota accounting is unavailable.') }, { status: 500 })
+    }
     if (willExceedAttachmentTenantQuota(tenantUsageBytes, buffer.length)) {
       return NextResponse.json({ error: t('storage_s3.errors.quotaExceeded', 'Attachment storage quota exceeded for this tenant.') }, { status: 413 })
     }

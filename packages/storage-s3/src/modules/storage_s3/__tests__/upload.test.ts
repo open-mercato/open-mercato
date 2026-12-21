@@ -204,19 +204,32 @@ describe('storage_s3 direct upload route', () => {
       }
     })
 
-    it('paginates scoped listObjects calls and blocks uploads when combined usage exceeds quota', async () => {
+    it('paginates scoped listObjects calls across uploads and legacy prefixes and blocks uploads over quota', async () => {
       process.env.OM_ATTACHMENT_TENANT_QUOTA_MB = '0.0001' // ~104 bytes
       mockListObjects.mockImplementation(async (prefix: string, _maxKeys: number, token?: string) => {
         if (prefix === 'uploads/org_org-1/tenant_tenant-1/' && !token) {
           return {
-            files: [{ key: 'uploads/org_org-1/tenant_tenant-1/part-1.bin', size: 60, lastModified: new Date() }],
+            files: [{ key: 'uploads/org_org-1/tenant_tenant-1/part-1.bin', size: 40, lastModified: new Date() }],
             truncated: true,
             nextContinuationToken: 'page-2',
           }
         }
         if (prefix === 'uploads/org_org-1/tenant_tenant-1/' && token === 'page-2') {
           return {
-            files: [{ key: 'uploads/org_org-1/tenant_tenant-1/part-2.bin', size: 42, lastModified: new Date() }],
+            files: [{ key: 'uploads/org_org-1/tenant_tenant-1/part-2.bin', size: 22, lastModified: new Date() }],
+            truncated: false,
+          }
+        }
+        if (prefix === 'org_org-1/tenant_tenant-1/' && !token) {
+          return {
+            files: [{ key: 'org_org-1/tenant_tenant-1/legacy-1.bin', size: 20, lastModified: new Date() }],
+            truncated: true,
+            nextContinuationToken: 'legacy-2',
+          }
+        }
+        if (prefix === 'org_org-1/tenant_tenant-1/' && token === 'legacy-2') {
+          return {
+            files: [{ key: 'org_org-1/tenant_tenant-1/legacy-2.bin', size: 20, lastModified: new Date() }],
             truncated: false,
           }
         }
@@ -232,6 +245,37 @@ describe('storage_s3 direct upload route', () => {
       expect(mockListObjects).toHaveBeenCalledWith('uploads/org_org-1/tenant_tenant-1/', 1000, undefined)
       expect(mockListObjects).toHaveBeenCalledWith('uploads/org_org-1/tenant_tenant-1/', 1000, 'page-2')
       expect(mockListObjects).toHaveBeenCalledWith('org_org-1/tenant_tenant-1/', 1000, undefined)
+      expect(mockListObjects).toHaveBeenCalledWith('org_org-1/tenant_tenant-1/', 1000, 'legacy-2')
+      expect(mockPutObject).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 500 when pagination is truncated without a next token or repeats a token', async () => {
+      mockListObjects.mockResolvedValueOnce({
+        files: [{ key: 'uploads/org_org-1/tenant_tenant-1/part-1.bin', size: 10, lastModified: new Date() }],
+        truncated: true,
+        nextContinuationToken: undefined,
+      })
+
+      const missingToken = await POST(uploadRequest({ bytes: 4 }))
+      expect(missingToken.status).toBe(500)
+      await expect(missingToken.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.quotaUnavailable',
+      })
+      expect(mockPutObject).not.toHaveBeenCalled()
+
+      mockListObjects.mockReset()
+      mockListObjects.mockResolvedValue({
+        files: [],
+        truncated: true,
+        nextContinuationToken: 'stuck-token',
+      })
+
+      const repeatedToken = await POST(uploadRequest({ bytes: 4 }))
+      expect(repeatedToken.status).toBe(500)
+      await expect(repeatedToken.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.quotaUnavailable',
+      })
+      expect(mockListObjects).toHaveBeenCalledTimes(2)
       expect(mockPutObject).not.toHaveBeenCalled()
     })
 
@@ -241,12 +285,13 @@ describe('storage_s3 direct upload route', () => {
         { key: 'uploads/org_org-1/tenant_tenant-10/big.bin', size: 1000, lastModified: new Date() },
         { key: 'uploads/org_org-10/tenant_tenant-1/big.bin', size: 1000, lastModified: new Date() },
         { key: 'org_org-1/tenant_tenant-10/legacy-big.bin', size: 1000, lastModified: new Date() },
+        { key: 'org_org-10/tenant_tenant-1/legacy-big.bin', size: 1000, lastModified: new Date() },
         { key: 'uploads/org_org-1/tenant_tenant-1/own.bin', size: 20, lastModified: new Date() },
       ]
       mockListObjects.mockImplementation(async (prefix: string) => ({
-        // Include a sibling key even if the driver were misbehaving to confirm defense in depth.
+        // Include sibling tenant and org keys even if the driver were misbehaving to confirm defense in depth.
         files: prefix === 'uploads/org_org-1/tenant_tenant-1/'
-          ? bucket.filter((item) => item.key.startsWith(prefix) || item.key.includes('tenant_tenant-10'))
+          ? bucket.filter((item) => item.key.startsWith(prefix) || item.key.includes('tenant_tenant-10') || item.key.includes('org_org-10'))
           : bucket.filter((item) => item.key.startsWith(prefix)),
         truncated: false,
       }))
@@ -281,6 +326,7 @@ describe('storage_s3 direct upload route', () => {
       const allowed = await POST(uploadRequest({ bytes: 40 }))
       expect(allowed.status).toBe(200)
 
+      mockPutObject.mockClear()
       mockListObjects.mockImplementation(async (prefix: string) => ({
         files: prefix === 'org_org-1/tenant_tenant-1/'
           ? [{ key: 'org_org-1/tenant_tenant-1/legacy.bin', size: 102, lastModified: new Date() }]
@@ -289,13 +335,15 @@ describe('storage_s3 direct upload route', () => {
       }))
       const blocked = await POST(uploadRequest({ bytes: 4 }))
       expect(blocked.status).toBe(413)
+      expect(mockPutObject).not.toHaveBeenCalled()
     })
 
-    it('handles configured pathPrefix without undercounting and places new uploads under it', async () => {
+    it('handles configured pathPrefix without undercounting uploads or legacy keys and places new uploads under it', async () => {
       configuredPathPrefix = '/backups'
       process.env.OM_ATTACHMENT_TENANT_QUOTA_MB = '0.0001' // ~104 bytes
       const bucket = [
-        { key: 'backups/uploads/org_org-1/tenant_tenant-1/existing.bin', size: 102, lastModified: new Date() },
+        { key: 'backups/uploads/org_org-1/tenant_tenant-1/existing.bin', size: 60, lastModified: new Date() },
+        { key: 'backups/org_org-1/tenant_tenant-1/legacy.bin', size: 42, lastModified: new Date() },
         { key: 'backups/uploads/org_org-1/tenant_tenant-10/other.bin', size: 500, lastModified: new Date() },
       ]
       mockListObjects.mockImplementation(async (prefix: string) => ({
@@ -309,12 +357,44 @@ describe('storage_s3 direct upload route', () => {
         'backups/uploads/org_org-1/tenant_tenant-1/',
         'backups/org_org-1/tenant_tenant-1/',
       ])
+      expect(mockPutObject).not.toHaveBeenCalled()
 
       mockListObjects.mockClear()
       mockListObjects.mockResolvedValue({ files: [], truncated: false })
       const ok = await POST(uploadRequest({ bytes: 4 }))
       expect(ok.status).toBe(200)
       expect(mockPutObject.mock.calls[0]?.[0]).toMatch(/^backups\/uploads\/org_org-1\/tenant_tenant-1\//)
+    })
+
+    it('supports pathPrefix values containing org_/tenant_ segments and fails closed on invalid prefix or scope', async () => {
+      configuredPathPrefix = 'org_ops/tenant_platform/'
+      const ok = await POST(uploadRequest({ key: 'org_ops/tenant_platform/uploads/org_org-1/tenant_tenant-1/ok.txt' }))
+      expect(ok.status).toBe(200)
+      expect(mockListObjects.mock.calls.map(([prefix]) => prefix)).toEqual([
+        'org_ops/tenant_platform/uploads/org_org-1/tenant_tenant-1/',
+        'org_ops/tenant_platform/org_org-1/tenant_tenant-1/',
+      ])
+
+      configuredPathPrefix = '../bad'
+      mockListObjects.mockClear()
+      mockPutObject.mockClear()
+      const badPrefix = await POST(uploadRequest())
+      expect(badPrefix.status).toBe(400)
+      await expect(badPrefix.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.integrationNotConfigured',
+      })
+      expect(mockListObjects).not.toHaveBeenCalled()
+      expect(mockPutObject).not.toHaveBeenCalled()
+
+      configuredPathPrefix = ''
+      mockGetAuthFromRequest.mockResolvedValueOnce({ tenantId: 'tenant-1/evil', orgId: 'org-1', sub: 'user-1' })
+      const badScope = await POST(uploadRequest())
+      expect(badScope.status).toBe(403)
+      await expect(badScope.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.keyAccessDenied',
+      })
+      expect(mockListObjects).not.toHaveBeenCalled()
+      expect(mockPutObject).not.toHaveBeenCalled()
     })
 
     it('allows valid uploads-scoped key overrides and rejects overrides that could bypass quota', async () => {
