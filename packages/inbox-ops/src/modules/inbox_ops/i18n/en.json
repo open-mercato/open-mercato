@@ -1,6 +1,4 @@
 {
-  "inbox_ops.optionalRequires.attachments": "Store and download inbound email attachments",
-  "inbox_ops.optionalRequires.scheduler": "Schedule attachment maintenance",
   "inbox_ops.action.accept": "Accept",
   "inbox_ops.action.accept_all": "Accept All",
   "inbox_ops.action.accept_all_confirm": "Execute {count} pending actions?",
@@ -207,6 +205,8 @@
   "inbox_ops.no_actions": "No actionable items detected in this thread",
   "inbox_ops.no_email_content": "No email content available",
   "inbox_ops.notifications.renderer.actionCount": "{count} proposed actions",
+  "inbox_ops.optionalRequires.attachments": "Store and download inbound email attachments",
+  "inbox_ops.optionalRequires.scheduler": "Schedule attachment maintenance",
   "inbox_ops.participants": "Participants",
   "inbox_ops.placeholder.comma_separated": "Comma-separated",
   "inbox_ops.placeholder.one_note_per_line": "One note per line",

@@ -1,6 +1,4 @@
 {
-  "inbox_ops.optionalRequires.attachments": "수신 이메일 첨부 파일 저장 및 다운로드",
-  "inbox_ops.optionalRequires.scheduler": "첨부 파일 유지 관리 예약",
   "inbox_ops.action.accept": "수락",
   "inbox_ops.action.accept_all": "모두 수락",
   "inbox_ops.action.accept_all_confirm": "대기 중인 작업 {count}개를 실행하시겠습니까?",
@@ -207,6 +205,8 @@
   "inbox_ops.no_actions": "이 스레드에서 처리할 수 있는 항목이 발견되지 않았습니다",
   "inbox_ops.no_email_content": "표시할 이메일 내용이 없습니다",
   "inbox_ops.notifications.renderer.actionCount": "제안된 작업 {count}건",
+  "inbox_ops.optionalRequires.attachments": "수신 이메일 첨부 파일 저장 및 다운로드",
+  "inbox_ops.optionalRequires.scheduler": "첨부 파일 유지 관리 예약",
   "inbox_ops.participants": "참여자",
   "inbox_ops.placeholder.comma_separated": "쉼표로 구분",
   "inbox_ops.placeholder.one_note_per_line": "한 줄에 하나씩 입력",
