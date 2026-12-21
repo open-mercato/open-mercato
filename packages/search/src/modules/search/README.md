@@ -465,7 +465,7 @@ yarn mercato search worker fulltext-indexing --concurrency=5
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | Maximum distinct token rows across all values of one field; `0` disables the limit; token strategy only | `5000` |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | Maximum token rows across all fields in one indexed record; `0` disables the limit; token strategy only | `20000` |
 | `OM_SEARCH_MAX_QUERY_TERMS` | Maximum distinct query words the `tokens` strategy looks up; later words are ignored; `0` disables the limit | `10` |
-| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | Exclude encrypted fields from Meilisearch indexing | `false` |
+| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | Exclude mapped encrypted fields from full-text indexing | Follows tenant data encryption |
 | `QUEUE_STRATEGY` | Queue strategy (`local` or `async`) | `local` |
 | `REDIS_URL` | Redis connection URL for async queues | - |
 | `QUEUE_REDIS_URL` | Alternative Redis URL for queues | - |
@@ -480,11 +480,7 @@ OM_SEARCH_DEBUG=true
 
 ### Encrypted Field Exclusion
 
-By default, all fields (including decrypted values of encrypted fields) are indexed into Meilisearch for full-text search. For security-sensitive deployments, you can exclude encrypted fields from indexing by setting:
-
-```env
-SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true
-```
+When tenant data encryption is enabled, full-text indexing excludes mapped fields by default. Set `SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true` to force exclusion or `false` to restore legacy behavior, which can store decrypted values. A blank or unrecognized value inherits the tenant encryption setting.
 
 When enabled, fields defined in `encryption_maps` are automatically excluded from the Meilisearch index. This includes fields like:
 - Customer PII: `display_name`, `primary_email`, `primary_phone`
@@ -493,7 +489,9 @@ When enabled, fields defined in `encryption_maps` are automatically excluded fro
 - Comments and activities: `body`, `subject`
 - And other fields configured in the encryption maps
 
-**Note:** This only affects Meilisearch indexing. Vector search uses its own field configuration via `buildSource`. Consider adjusting your `buildSource` implementation if you also need to exclude sensitive fields from vector embeddings.
+Exclusion also removes presenter titles and subtitles and replaces descriptive link labels. Keep `tokens` enabled to match encrypted names. Authorized search results recover display names at query time. Vector search uses its own `buildSource` configuration.
+
+After changing policy, restart web and worker processes and rebuild full-text indexes in each affected scope with `POST /api/search/reindex`. The CLI `search reindex` command handles the query index and embeddings separately. Review historical snapshots and dumps for retained plaintext.
 
 ## Configuring Entities for Search
 

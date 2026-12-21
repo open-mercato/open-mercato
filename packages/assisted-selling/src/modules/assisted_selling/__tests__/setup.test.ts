@@ -1,7 +1,14 @@
+const mockReport = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: (...args: unknown[]) => mockReport(...args) }))
+
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { InitSetupContext } from '@open-mercato/shared/modules/setup'
 import { features } from '../acl'
 import { metadata } from '../index'
 import { setup } from '../setup'
 import { eventsConfig } from '../events'
+import { idleCloseScheduleId, retentionScheduleId } from '../lib/scheduling'
 
 describe('assisted_selling registration (§6.9)', () => {
   it('declares the six §6.9 features', () => {
@@ -53,5 +60,51 @@ describe('assisted_selling events (§6.8)', () => {
     const degraded = eventsConfig.events.find((event) => event.id === 'assisted_selling.attribution.degraded')
     expect(degraded).toBeDefined()
     expect(degraded?.clientBroadcast).not.toBe(true)
+  })
+})
+
+describe('assisted_selling schedule registration in setup (§5.10, #8462)', () => {
+  const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
+
+  function setupContext(register: jest.Mock | null): InitSetupContext {
+    const container = {
+      hasRegistration: (name: string) => name === 'schedulerService' && register !== null,
+      resolve: () => ({ ensureModuleSchedule: register }),
+    } as unknown as AppContainer
+    return { ...scope, em: {} as EntityManager, container } as InitSetupContext
+  }
+
+  beforeEach(() => {
+    mockReport.mockClear()
+    jest.useFakeTimers()
+  })
+  afterEach(() => jest.useRealTimers())
+
+  it.each(['seedDefaults', 'onOrganizationCreated'] as const)('%s registers both schedules of the organization', async (hook) => {
+    const register = jest.fn(async () => undefined)
+    await setup[hook]!(setupContext(register))
+    expect(register.mock.calls.map(([registration]) => (registration as { id: string }).id)).toEqual([
+      idleCloseScheduleId(scope.organizationId),
+      retentionScheduleId(scope.organizationId),
+    ])
+    expect(mockReport).not.toHaveBeenCalled()
+  })
+
+  it.each(['seedDefaults', 'onOrganizationCreated'] as const)('%s resolves and reports when register keeps failing', async (hook) => {
+    const register = jest.fn(async () => {
+      throw new Error('scheduler down')
+    })
+    const pending = setup[hook]!(setupContext(register))
+    await jest.advanceTimersByTimeAsync(2500)
+    await expect(pending).resolves.toBeUndefined()
+    expect(mockReport).toHaveBeenCalledWith(expect.any(AggregateError), {
+      module: 'assisted_selling',
+      code: 'assisted_selling.schedule_registration_failed',
+    })
+  })
+
+  it.each(['seedDefaults', 'onOrganizationCreated'] as const)('%s resolves and reports without the scheduler module', async (hook) => {
+    await expect(setup[hook]!(setupContext(null))).resolves.toBeUndefined()
+    expect(mockReport).toHaveBeenCalledWith(expect.any(Error), { module: 'assisted_selling', code: 'assisted_selling.scheduler_unavailable' })
   })
 })

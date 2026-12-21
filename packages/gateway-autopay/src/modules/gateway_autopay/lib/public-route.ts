@@ -5,6 +5,7 @@ import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/serv
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
 import {
   LAUNCH_PAGE_CONTENT_SECURITY_POLICY,
+  type MessagePageLink,
   NO_STORE_HEADERS,
   renderMessagePage,
 } from './launch'
@@ -76,8 +77,12 @@ export function htmlResponse(html: string, status: number, contentSecurityPolicy
   })
 }
 
-export function messageResponse(copy: { title: string; message: string }, status: number): Response {
-  return htmlResponse(renderMessagePage(copy), status, LAUNCH_PAGE_CONTENT_SECURITY_POLICY)
+export function messageResponse(
+  copy: { title: string; message: string },
+  status: number,
+  link?: MessagePageLink | null,
+): Response {
+  return htmlResponse(renderMessagePage(copy, link), status, LAUNCH_PAGE_CONTENT_SECURITY_POLICY)
 }
 
 export function redirectResponse(location: string): Response {

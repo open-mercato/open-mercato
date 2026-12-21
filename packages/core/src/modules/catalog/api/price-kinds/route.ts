@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CatalogPriceKind } from '../../data/entities'
 import { priceKindCreateSchema, priceKindUpdateSchema } from '../../data/validators'
 import { parseScopedCommandInput, resolveCrudRecordId } from '../utils'
@@ -15,8 +17,16 @@ import {
   defaultOkResponseSchema,
 } from '../openapi'
 
+const PRICE_KINDS_READ_FEATURES = [
+  'catalog.products.view',
+  'catalog.variants.manage',
+  'catalog.pricing.manage',
+  'catalog.settings.view',
+  'catalog.settings.manage',
+] as const
+
 const routeMetadata = {
-  GET: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
+  GET: { requireAuth: true },
   POST: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['catalog.settings.manage'] },
@@ -88,6 +98,30 @@ const crud = makeCrudRoute({
         filters[F.is_active] = isActive
       }
       return filters
+    },
+  },
+  hooks: {
+    beforeList: async (_query, ctx) => {
+      const { auth, organizationScope, organizationIds, selectedOrganizationId } = ctx
+      if (!auth?.tenantId) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(401, { error: translate('api.errors.unauthorized', 'Unauthorized') })
+      }
+
+      if (!organizationScope?.selectionRejected && organizationIds?.length !== 0) {
+        const rbac = ctx.container.resolve<RbacService>('rbacService')
+        const candidateIds = selectedOrganizationId ? [selectedOrganizationId] : organizationIds
+        const acls = await rbac.loadOrganizationAcls(auth.sub, auth.tenantId, candidateIds)
+        for (const acl of acls.values()) {
+          if (PRICE_KINDS_READ_FEATURES.some((feature) => authorizeFeatures([feature], {
+            grantedFeatures: acl.features,
+            unrestricted: acl.isSuperAdmin,
+          }))) return
+        }
+      }
+
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
     },
   },
   actions: {
