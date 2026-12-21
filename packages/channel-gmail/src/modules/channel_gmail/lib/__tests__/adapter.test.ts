@@ -331,6 +331,7 @@ describe('GmailChannelAdapter.sendMessage', () => {
     const result = await getGmailChannelAdapter().sendMessage(sendInput)
     expect(result.status).toBe('sent')
     expect(result.externalMessageId).toMatch(/^<[^@]+@gmail\.com>$/)
+    expect(result.metadata).toMatchObject({ gmailMessageId: 'gm-out-1', providerMessageId: 'gm-out-1' })
     expect(result.metadata).not.toHaveProperty('messageId')
   })
 
@@ -404,7 +405,11 @@ describe('GmailChannelAdapter.sendMessage', () => {
 
       expect(result.status).toBe('sent')
       expect(result.externalMessageId).toMatch(/^<[^@]+@gmail\.com>$/)
-      expect(result.metadata).toMatchObject({ gmailMessageId: 'gm-out-1', gmailThreadId: 'gm-thread-out' })
+      expect(result.metadata).toMatchObject({
+        gmailMessageId: 'gm-out-1',
+        providerMessageId: 'gm-out-1',
+        gmailThreadId: 'gm-thread-out',
+      })
       expect(result.metadata).not.toHaveProperty('messageId')
       expect(reportError).toHaveBeenCalledTimes(1)
       expect(reportError.mock.calls[0][1]).toMatchObject({

@@ -23,6 +23,7 @@ jest.mock('../../events', () => ({
 }))
 
 jest.mock('../../lib/thread-matcher', () => ({
+  ...jest.requireActual('../../lib/thread-matcher'),
   matchThread: jest.fn(async () => null),
 }))
 

@@ -8,6 +8,7 @@ jest.mock('../../events', () => ({
 }))
 
 jest.mock('../../lib/thread-matcher', () => ({
+  ...jest.requireActual('../../lib/thread-matcher'),
   matchThread: jest.fn(async () => null),
 }))
 
@@ -30,6 +31,7 @@ import ingestInboundMessageCommand, { type IngestInboundMessageInput } from '../
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { classifyOutboundError } from '../../lib/error-classification'
+import { matchThread } from '../../lib/thread-matcher'
 import {
   ChannelThreadMapping,
   CommunicationChannel,
@@ -808,5 +810,257 @@ describe('ingest_inbound — thread mapping race on a new conversation (#11164)'
     expect(result.status).toBe('duplicate')
     expect(forks[1].persist).not.toHaveBeenCalled()
     expect(mockReportError).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ingest_inbound — Gmail sent-copy dedup and read-back window (#9077)', () => {
+  const mockMatchThread = matchThread as jest.MockedFunction<typeof matchThread>
+  const THREAD_ID = '550e8400-e29b-41d4-a716-446655440099'
+  const PLACEHOLDER_REF = `outbound:${THREAD_ID}`
+  const GMAIL_THREAD_REF = 'gmail-thread:gm-thread-9077'
+
+  afterEach(() => {
+    mockMatchThread.mockReset()
+    mockMatchThread.mockResolvedValue(null)
+  })
+
+  function seedGmailChannel(store: ReturnType<typeof createStore>) {
+    store.table(CommunicationChannel).push({
+      id: CHANNEL_ID,
+      externalIdentifier: 'alice@gmail.com',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      channelType: 'email',
+      deletedAt: null,
+      isActive: true,
+      userId: OWNER_ID,
+    })
+  }
+
+  function seedPlaceholderConversation(store: ReturnType<typeof createStore>) {
+    const conversation: Row = {
+      id: randomUUID(),
+      channelId: CHANNEL_ID,
+      externalConversationId: PLACEHOLDER_REF,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      lastMessageAt: null,
+    }
+    const mapping: Row = {
+      id: randomUUID(),
+      channelId: CHANNEL_ID,
+      externalConversationId: conversation.id,
+      messageThreadId: THREAD_ID,
+      externalThreadRef: PLACEHOLDER_REF,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }
+    const link: Row = {
+      id: randomUUID(),
+      messageId: randomUUID(),
+      externalConversationId: conversation.id,
+      externalMessageId: null,
+      direction: 'outbound',
+      deliveryStatus: 'pending',
+      channelMetadata: { to: ['bob@example.com'], subject: 'Quote', inReplyTo: null },
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }
+    store.table(ExternalConversation).push(conversation)
+    store.table(ChannelThreadMapping).push(mapping)
+    store.table(MessageChannelLink).push(link)
+    return { conversation, mapping, link }
+  }
+
+  function attachStoreConnection(store: ReturnType<typeof createStore>, ctx: Row) {
+    const rootEm = (ctx.container as { resolve: (name: string) => any }).resolve('em')
+    const originalFork = rootEm.fork
+    const decorate = (em: any) => {
+      em.transactional = (cb: (tx: unknown) => Promise<unknown>) => cb(em)
+      em.fork = () => decorate(originalFork())
+      em.getConnection = () => ({
+        execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes("link.direction = 'outbound'") && sql.includes('link.external_message_id IS NULL')) {
+            return store
+              .table(MessageChannelLink)
+              .filter((row) => row.direction === 'outbound' && row.deliveryStatus === 'pending' && row.externalMessageId == null)
+              .map((row) => ({
+                id: row.id,
+                message_id: row.messageId,
+                external_conversation_id: row.externalConversationId,
+                channel_metadata: row.channelMetadata,
+              }))
+          }
+          if (sql.includes("link.direction = 'outbound'") && sql.includes('providerMessageId')) {
+            const matches = store.table(MessageChannelLink).filter((row) => {
+              const meta = (row.channelMetadata ?? {}) as Record<string, unknown>
+              return (
+                row.direction === 'outbound' &&
+                params.some((param) => param === meta.messageId || param === meta.providerMessageId)
+              )
+            })
+            return matches.map((row) => ({
+              id: row.id,
+              message_id: row.messageId,
+              external_conversation_id: row.externalConversationId,
+            }))
+          }
+          return []
+        }),
+      })
+      return em
+    }
+    rootEm.fork = () => decorate(originalFork())
+  }
+
+  it('dedups Gmail SENT copy by providerMessageId when Message-ID read-back failed', async () => {
+    const store = createStore()
+    seedGmailChannel(store)
+    const { conversation, link } = seedPlaceholderConversation(store)
+    link.deliveryStatus = 'sent'
+    link.externalMessageId = randomUUID()
+    link.channelMetadata = { messageId: 'client-built@gmail.com', providerMessageId: 'gm-msg-1' }
+    const { ctx, commandBus } = createRuntime(store)
+    attachStoreConnection(store, ctx)
+
+    const result = await ingestInboundMessageCommand.execute(
+      emailInput({
+        externalMessageId: 'gmail-minted@mail.gmail.com',
+        externalConversationId: GMAIL_THREAD_REF,
+        senderIdentifier: 'alice@gmail.com',
+        channelMetadata: {
+          messageId: 'gmail-minted@mail.gmail.com',
+          providerMessageId: 'gm-msg-1',
+          isSentCopy: true,
+        },
+      }) as never,
+      ctx,
+    )
+
+    expect(result).toEqual({
+      status: 'duplicate',
+      externalConversationId: GMAIL_THREAD_REF,
+      externalMessageId: 'gmail-minted@mail.gmail.com',
+      messageId: link.messageId,
+      channelLinkId: link.id,
+      conversationId: conversation.id,
+      existingDirection: 'outbound',
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('adopts the outbound placeholder and skips the SENT copy when polled during read-back', async () => {
+    const store = createStore()
+    seedGmailChannel(store)
+    const { conversation, mapping, link } = seedPlaceholderConversation(store)
+    mockMatchThread.mockResolvedValueOnce({
+      messageThreadId: THREAD_ID,
+      matchedBy: 'token-references',
+      confidence: 'high',
+    })
+    const { ctx, commandBus } = createRuntime(store)
+    attachStoreConnection(store, ctx)
+
+    const result = await ingestInboundMessageCommand.execute(
+      emailInput({
+        externalMessageId: 'gmail-minted@mail.gmail.com',
+        externalConversationId: GMAIL_THREAD_REF,
+        senderIdentifier: 'alice@gmail.com',
+        subject: 'Quote',
+        channelPayload: { to: [{ address: 'bob@example.com' }] },
+        channelMetadata: {
+          messageId: 'gmail-minted@mail.gmail.com',
+          providerMessageId: 'gm-msg-2',
+          isSentCopy: true,
+        },
+      }) as never,
+      ctx,
+    )
+
+    expect(result).toEqual({
+      status: 'duplicate',
+      externalConversationId: GMAIL_THREAD_REF,
+      externalMessageId: 'gmail-minted@mail.gmail.com',
+      messageId: link.messageId,
+      channelLinkId: link.id,
+      conversationId: conversation.id,
+      existingDirection: 'outbound',
+    })
+    expect(store.table(ExternalConversation)).toHaveLength(1)
+    expect(conversation.externalConversationId).toBe(GMAIL_THREAD_REF)
+    expect(mapping.externalThreadRef).toBe(GMAIL_THREAD_REF)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('adopts the outbound placeholder and ingests a customer reply that lands during read-back', async () => {
+    const store = createStore()
+    seedGmailChannel(store)
+    const { conversation, mapping } = seedPlaceholderConversation(store)
+    mockMatchThread.mockResolvedValueOnce({
+      messageThreadId: THREAD_ID,
+      matchedBy: 'token-references',
+      confidence: 'high',
+    })
+    const { ctx, commandBus } = createRuntime(store)
+    attachStoreConnection(store, ctx)
+
+    const result = await ingestInboundMessageCommand.execute(
+      emailInput({
+        externalMessageId: 'customer-reply@example.com',
+        externalConversationId: GMAIL_THREAD_REF,
+        senderIdentifier: 'bob@example.com',
+        subject: 'Re: Quote',
+        channelPayload: { to: [{ address: 'alice@gmail.com' }] },
+        channelMetadata: {
+          messageId: 'customer-reply@example.com',
+          providerMessageId: 'gm-reply-1',
+          isSentCopy: false,
+        },
+      }) as never,
+      ctx,
+    )
+
+    expect(result.status).toBe('created')
+    expect(result.externalConversationId).toBe(conversation.id)
+    expect(store.table(ExternalConversation)).toHaveLength(1)
+    expect(store.table(ChannelThreadMapping)).toHaveLength(1)
+    expect(conversation.externalConversationId).toBe(GMAIL_THREAD_REF)
+    expect(mapping.externalThreadRef).toBe(GMAIL_THREAD_REF)
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not suppress an inbound message with isSentCopy=false even when From matches the mailbox', async () => {
+    const store = createStore()
+    seedGmailChannel(store)
+    const { conversation } = seedPlaceholderConversation(store)
+    mockMatchThread.mockResolvedValueOnce({
+      messageThreadId: THREAD_ID,
+      matchedBy: 'token-references',
+      confidence: 'high',
+    })
+    const { ctx, commandBus } = createRuntime(store)
+    attachStoreConnection(store, ctx)
+
+    const result = await ingestInboundMessageCommand.execute(
+      emailInput({
+        externalMessageId: 'spoofed@example.com',
+        externalConversationId: GMAIL_THREAD_REF,
+        senderIdentifier: 'alice@gmail.com',
+        subject: 'Quote',
+        channelPayload: { to: [{ address: 'bob@example.com' }] },
+        channelMetadata: {
+          messageId: 'spoofed@example.com',
+          providerMessageId: 'gm-spoof-1',
+          isSentCopy: false,
+        },
+      }) as never,
+      ctx,
+    )
+
+    expect(result.status).toBe('created')
+    expect(result.externalConversationId).toBe(conversation.id)
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
   })
 })
