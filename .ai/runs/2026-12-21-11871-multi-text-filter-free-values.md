@@ -37,4 +37,4 @@ Test-only change; the spec must still pass against an ephemeral environment.
 
 ### Phase 2: Review follow-up
 
-- [ ] 2.1 Make the TC-ENTITIES-11871 cleanup best-effort
+- [x] 2.1 Make the TC-ENTITIES-11871 cleanup best-effort — 76e9cbcbf2
