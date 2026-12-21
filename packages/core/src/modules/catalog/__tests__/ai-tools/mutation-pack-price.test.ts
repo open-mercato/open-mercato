@@ -477,7 +477,99 @@ describe('catalog AI mutation tools — price updates (issue #7505)', () => {
     expect(ctx.commandBus.undo).toHaveBeenCalledWith('undo-price-1', expect.objectContaining({ selectedOrganizationId: ORG_ID }))
   })
 
-  it('rolls back price write when PUT /catalog/products throws and preserves scope keys after guard modification', async () => {
+  it('single loadBeforeRecord throws on invalid price scope instead of emitting a raw fallback card', async () => {
+    const product = makeProduct()
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CatalogProduct) return product
+      return null
+    })
+    findWithDecryptionMock.mockResolvedValue([makePrice({ currencyCode: 'USD' })])
+    const ctx = makeCtx()
+
+    await expect(
+      findTool('catalog.update_product').loadBeforeRecord!(
+        {
+          productId: PRODUCT_A,
+          price: { amount: 12.5, currencyCode: 'EUR', priceKindId: PRICE_KIND_REGULAR },
+        } as never,
+        ctx as never,
+      ),
+    ).rejects.toMatchObject({ code: 'currency_out_of_scope' })
+  })
+
+  it('uses a forked EntityManager when executing writes to avoid stale confirm-recheck identity maps', async () => {
+    const staleProduct = makeProduct({ updatedAt: PRODUCT_UPDATED_AT })
+    const freshProduct = makeProduct({ updatedAt: new Date('2026-10-15T10:20:00.000Z') })
+    const forkEm = { flush: jest.fn().mockResolvedValue(undefined) }
+    const em = { flush: jest.fn().mockResolvedValue(undefined), fork: jest.fn(() => forkEm) }
+    findOneWithDecryptionMock.mockImplementation(async (passedEm: unknown, entity: unknown) => {
+      if (entity === CatalogProduct) return passedEm === forkEm ? freshProduct : staleProduct
+      return null
+    })
+    findWithDecryptionMock.mockResolvedValue([makePrice()])
+    const ctx = makeCtx({ expectedRecordVersions: { [PRODUCT_A]: PRODUCT_UPDATED_AT.toISOString() } })
+    ;(ctx.container as unknown as { resolve: jest.Mock }).resolve.mockImplementation((name: string) => {
+      if (name === 'em') return em
+      if (name === 'commandBus') return ctx.commandBus
+      if (name === 'rbacService') return ctx.rbacService
+      if (name === 'currencyPrecisionService') return undefined
+      throw new Error(`unexpected resolve: ${name}`)
+    })
+
+    await expect(
+      findTool('catalog.update_product').handler(
+        {
+          productId: PRODUCT_A,
+          price: { amount: 12.5, currencyCode: 'USD', priceKindId: PRICE_KIND_REGULAR },
+        } as never,
+        ctx as never,
+      ),
+    ).rejects.toMatchObject({ code: 'optimistic_lock_conflict' })
+    expect(em.fork).toHaveBeenCalled()
+    expect(ctx.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('reports telemetry when combined product failure happens after a price write without an undoToken', async () => {
+    const product = makeProduct()
+    const price = makePrice()
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CatalogProduct) return product
+      return null
+    })
+    findWithDecryptionMock.mockResolvedValue([price])
+    runMock.mockResolvedValueOnce({
+      success: false,
+      statusCode: 409,
+      error: 'record_modified',
+      details: { code: 'optimistic_lock_conflict' },
+    })
+    const commandBus = {
+      execute: jest.fn().mockResolvedValue({ result: { priceId: PRICE_A }, logEntry: null }),
+      undo: jest.fn(),
+    }
+    const ctx = makeCtx({ commandBus })
+
+    await expect(
+      findTool('catalog.update_product').handler(
+        {
+          productId: PRODUCT_A,
+          title: 'Renamed',
+          price: { amount: 12.5, currencyCode: 'USD', priceKindId: PRICE_KIND_REGULAR },
+        } as never,
+        ctx as never,
+      ),
+    ).rejects.toMatchObject({
+      code: 'optimistic_lock_conflict',
+      message: expect.stringContaining('price rollback unavailable'),
+    })
+    expect(commandBus.undo).not.toHaveBeenCalled()
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ module: 'catalog', code: 'catalog.ai_price_rollback_failed' }),
+    )
+  })
+
+  it('rolls back price write when PUT /catalog/products throws and preserves scope/targeting keys after guard modification', async () => {
     const product = makeProduct()
     const price = makePrice()
     findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
@@ -487,7 +579,16 @@ describe('catalog AI mutation tools — price updates (issue #7505)', () => {
     findWithDecryptionMock.mockResolvedValue([price])
     runRouteMutationGuardsMock.mockResolvedValue({
       ok: true,
-      modifiedPayload: { tenantId: 'evil-tenant', organizationId: 'evil-org', id: 'evil-id', unitPriceGross: '12.50' },
+      modifiedPayload: {
+        tenantId: 'evil-tenant',
+        organizationId: 'evil-org',
+        id: 'evil-id',
+        priceKindId: PRICE_KIND_SALE,
+        currencyCode: 'EUR',
+        variantId: 'evil-variant',
+        offerId: 'evil-offer',
+        unitPriceGross: '12.50',
+      },
       runAfterSuccess: jest.fn().mockResolvedValue(undefined),
     })
     runMock.mockRejectedValueOnce(Object.assign(new Error('runner exploded'), { code: 'runner_crash' }))
@@ -504,12 +605,15 @@ describe('catalog AI mutation tools — price updates (issue #7505)', () => {
       ),
     ).rejects.toMatchObject({ code: 'runner_crash', message: 'runner exploded' })
 
-    expect(runRouteMutationGuardsMock.mock.calls[0][0].auth.organizationScope).toEqual({
+    const guardAuth = runRouteMutationGuardsMock.mock.calls[0][0].auth
+    expect(guardAuth.organizationScope).toEqual({
       selectedId: ORG_ID,
       filterIds: [ORG_ID],
       allowedIds: [ORG_ID],
       tenantId: TENANT_ID,
     })
+    expect(guardAuth).not.toHaveProperty('userFeatures')
+    expect(guardAuth).not.toHaveProperty('featurePrincipalId')
     expect(ctx.commandBus.execute).toHaveBeenCalledWith(
       'catalog.prices.update',
       expect.objectContaining({

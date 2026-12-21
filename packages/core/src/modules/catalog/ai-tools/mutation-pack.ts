@@ -568,6 +568,7 @@ async function buildProductPreviewWithPrice(
   scope: AiToolScope,
   row: CatalogProduct,
   input: ProductPatchInput,
+  options: { failOnInvalidPrice: boolean },
 ): Promise<{
   before: Record<string, unknown>
   after?: Record<string, unknown>
@@ -585,7 +586,14 @@ async function buildProductPreviewWithPrice(
   }
 
   const pricePlan = await resolveProductPricePlan(em, scope.tenantId, row.organizationId, row, input.price)
-  if (!pricePlan.ok) return { before }
+  if (!pricePlan.ok) {
+    if (options.failOnInvalidPrice) {
+      throw createCodedError(pricePlan.code, pricePlan.message)
+    }
+    // Bulk previews keep invalid rows in the batch so one bad row does not abort
+    // confirmation recheck for valid siblings; handler rejects the row individually.
+    return { before }
+  }
 
   const beforeWithPrice: Record<string, unknown> = { ...before, price: pricePlan.beforePrice }
   const afterWithPrice: Record<string, unknown> = {
@@ -692,6 +700,7 @@ async function applyProductAndPricePatch(params: {
   }
 
   let appliedPriceId: string | null = pricePlan?.priceId ?? null
+  let priceDidWrite = false
   let priceUndoToken: string | null = null
   let runPriceAfterSuccess: ((resourceId?: string) => Promise<void>) | null = null
   let commandBus: CommandBus | null = null
@@ -700,7 +709,7 @@ async function applyProductAndPricePatch(params: {
   if (pricePlan && !pricePlan.isNoOp) {
     const expectedPriceVersion =
       pricePlan.operation === 'update' && pricePlan.priceId
-        ? expectedRecordVersionFor(ctx, pricePlan.priceId) ?? pricePlan.updatedAt
+        ? expectedRecordVersionFor(ctx, pricePlan.priceId)
         : null
     if (pricePlan.operation === 'update' && pricePlan.priceId && expectedPriceVersion) {
       try {
@@ -737,9 +746,10 @@ async function applyProductAndPricePatch(params: {
               : { unitPriceNet: pricePlan.amountDecimal }),
           }
 
+    const guardPriceVersion = expectedPriceVersion ?? (pricePlan.operation === 'update' ? pricePlan.updatedAt : null)
     const guardHeaders = new Headers()
-    if (expectedPriceVersion) {
-      guardHeaders.set(OPTIMISTIC_LOCK_HEADER_NAME, expectedPriceVersion)
+    if (guardPriceVersion) {
+      guardHeaders.set(OPTIMISTIC_LOCK_HEADER_NAME, guardPriceVersion)
     }
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
@@ -749,7 +759,6 @@ async function applyProductAndPricePatch(params: {
       },
       auth: {
         userId: ctx.principalApiKeyId ? `api_key:${ctx.principalApiKeyId}` : (ctx.userId ?? ''),
-        ...(ctx.principalApiKeyId && ctx.apiKeyUserId ? { featurePrincipalId: ctx.apiKeyUserId } : {}),
         tenantId,
         organizationId,
         organizationScope: {
@@ -758,7 +767,6 @@ async function applyProductAndPricePatch(params: {
           allowedIds: scope.organizationIds ?? [organizationId],
           tenantId,
         },
-        ...(ctx.isSuperAdmin ? {} : { userFeatures: ctx.userFeatures }),
       },
       input: {
         resourceKind: 'catalog.price',
@@ -778,15 +786,29 @@ async function applyProductAndPricePatch(params: {
           : 'Price update blocked by mutation guard.'
       throw createCodedError(errorCode, errorMessage)
     }
-    const effectivePricePayload = guardResult.modifiedPayload
+    const effectivePricePayload: Record<string, unknown> = guardResult.modifiedPayload
       ? {
           ...pricePayload,
           ...guardResult.modifiedPayload,
           tenantId,
           organizationId,
-          ...(pricePlan.priceId ? { id: pricePlan.priceId } : { productId: row.id }),
+          ...(pricePlan.operation === 'update'
+            ? { id: pricePlan.priceId }
+            : {
+                productId: row.id,
+                priceKindId: pricePlan.priceKindId,
+                currencyCode: pricePlan.currencyCode,
+              }),
         }
       : pricePayload
+    if (guardResult.modifiedPayload) {
+      delete effectivePricePayload.variantId
+      delete effectivePricePayload.offerId
+      if (pricePlan.operation === 'update') {
+        delete effectivePricePayload.priceKindId
+        delete effectivePricePayload.currencyCode
+      }
+    }
 
     commandBus = ctx.container.resolve<CommandBus>('commandBus')
     commandCtx = buildPriceCommandContext(ctx, scope, organizationId)
@@ -801,6 +823,7 @@ async function applyProductAndPricePatch(params: {
       const { code, message } = extractErrorInfo(error)
       throw createCodedError(code, message)
     }
+    priceDidWrite = true
     appliedPriceId = commandOutcome?.result?.priceId ?? pricePlan.priceId
     priceUndoToken =
       typeof commandOutcome?.logEntry?.undoToken === 'string' && commandOutcome.logEntry.undoToken.length > 0
@@ -817,7 +840,18 @@ async function applyProductAndPricePatch(params: {
       ...patchFields,
     }
     const rollbackPriceIfNeeded = async (): Promise<string> => {
-      if (!priceUndoToken || !commandBus || !commandCtx) return ''
+      if (!priceDidWrite) return ''
+      if (!priceUndoToken || !commandBus || !commandCtx) {
+        logger.error('Catalog price mutation committed without an undo token after product update failure', {
+          productId: row.id,
+          priceId: appliedPriceId,
+        })
+        reportTelemetryError(new Error('Catalog price undo token unavailable'), {
+          module: 'catalog',
+          code: 'catalog.ai_price_rollback_failed',
+        })
+        return ' (price rollback unavailable — manual verification required)'
+      }
       try {
         await commandBus.undo(priceUndoToken, commandCtx)
         return ''
@@ -881,7 +915,9 @@ const updateProductInput = z
     subtitle: z.string().trim().max(255).nullable().optional(),
     description: z.string().trim().max(4000).nullable().optional(),
     isActive: z.boolean().optional(),
-    price: pricePatchSchema.optional().describe('Optional price adjustment; must match an existing currency for the product.'),
+    price: pricePatchSchema
+      .optional()
+      .describe('Optional base price adjustment; updates a matching base price or creates one when none exists and currencyCode + priceKindId are provided.'),
   })
   .strict()
 
@@ -906,7 +942,9 @@ const updateProductTool: CatalogAiToolDefinition = {
     const em = resolveEm(ctx)
     const row = await loadProductForScope(em, scope, input.productId)
     if (!row) return null
-    const preview = await buildProductPreviewWithPrice(em, ctx, scope, row, input)
+    const preview = await buildProductPreviewWithPrice(em, ctx, scope, row, input, {
+      failOnInvalidPrice: true,
+    })
     return {
       recordId: row.id,
       entityType: 'catalog.product',
@@ -919,7 +957,9 @@ const updateProductTool: CatalogAiToolDefinition = {
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductInput = updateProductInput.parse(rawInput)
-    const em = resolveEm(ctx)
+    const baseEm = resolveEm(ctx)
+    // Fork so reads bypass any identity-map snapshot cached during confirm recheck.
+    const em = typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
     const row = await loadProductForScope(em, scope, input.productId)
     if (!row) {
       throw new Error(`Product "${input.productId}" is not accessible to the caller.`)
@@ -996,7 +1036,9 @@ const bulkUpdateProductsTool: CatalogAiToolDefinition = {
     for (const entry of input.records) {
       const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) continue
-      const preview = await buildProductPreviewWithPrice(em, ctx, scope, product, entry)
+      const preview = await buildProductPreviewWithPrice(em, ctx, scope, product, entry, {
+        failOnInvalidPrice: false,
+      })
       rows.push({
         recordId: product.id,
         entityType: 'catalog.product',
@@ -1012,7 +1054,9 @@ const bulkUpdateProductsTool: CatalogAiToolDefinition = {
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
     const input: BulkUpdateProductsInput = bulkUpdateProductsInput.parse(rawInput)
-    const em = resolveEm(ctx)
+    const baseEm = resolveEm(ctx)
+    // Fork so reads bypass any identity-map snapshot cached during confirm recheck.
+    const em = typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
     const results: BulkRecordResult[] = []
     const failedRecordIds: string[] = []

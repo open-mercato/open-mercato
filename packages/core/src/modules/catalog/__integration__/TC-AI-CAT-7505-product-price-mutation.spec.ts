@@ -8,6 +8,7 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures';
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import {
   createProductFixture,
@@ -68,7 +69,7 @@ async function readPriceRow(priceId: string): Promise<PriceRow> {
       unit_price_net: string | null;
       updated_at: Date;
     }>(
-      'select unit_price_gross, unit_price_net, updated_at from catalog_product_prices where id = $1',
+      'select unit_price_gross, unit_price_net, updated_at from catalog_product_variant_prices where id = $1',
       [priceId],
     );
     const row = result.rows[0];
@@ -140,13 +141,16 @@ async function createPriceKindFixture(
   token: string,
   stamp: string,
   cleanups: Cleanup[],
+  displayMode: 'including-tax' | 'excluding-tax' = 'including-tax',
+  headers?: Record<string, string>,
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', '/api/catalog/price-kinds', {
     token,
+    headers,
     data: {
       code: `qa_7505_${stamp}`,
-      title: `QA 7505 Regular ${stamp}`,
-      displayMode: 'including-tax',
+      title: `QA 7505 ${stamp}`,
+      displayMode,
     },
   });
   expect(response.status(), `price kind create failed: ${response.status()}`).toBe(201);
@@ -407,12 +411,222 @@ test.describe('TC-AI-CAT-7505: catalog AI mutation tools persist price updates',
         token: adminToken,
         data: {},
       });
-      expect(confirm.status()).toBe(200);
+      expect(confirm.status()).toBe(500);
       const body = await readJsonSafe<ConfirmResponse>(confirm);
-      expect(body?.ok).toBe(false);
-      expect(body?.pendingAction?.status).toBe('failed');
-      expect(body?.pendingAction?.executionResult?.error?.code).toBe('currency_out_of_scope');
+      expect(body?.error ?? '').toContain('not configured for product');
       expect(Number((await readPriceRow(priceId)).unitPriceGross)).toBe(10);
+    } finally {
+      await runCleanups(cleanups);
+    }
+  });
+
+  test('single confirm creates a new base price and updates excluding-tax net prices', async ({ request }) => {
+    test.slow();
+    const adminToken = await getAuthToken(request, 'admin');
+    const { tenantId, organizationId, userId } = getTokenScope(adminToken);
+    const stamp = randomUUID().slice(0, 8);
+    const cleanups: Cleanup[] = [];
+    try {
+      const currency = await createRandomCurrencyFixture(request, adminToken, { name: `QA 7505 Net ${stamp}`, decimalPlaces: 2 });
+      cleanups.push(() => deleteCurrenciesEntityIfExists(request, adminToken, '/api/currencies/currencies', currency.id));
+      const netKindId = await createPriceKindFixture(request, adminToken, `net_${stamp}`, cleanups, 'excluding-tax');
+      const productId = await createProductFixture(request, adminToken, {
+        title: `IT 7505 CREATE ${stamp}`,
+        sku: `IT-7505-CREATE-${stamp}`,
+      });
+      cleanups.push(() => deleteCatalogProductIfExists(request, adminToken, productId));
+      const product = await readProductRow(productId);
+
+      const createPendingId = await seedPendingAction({
+        tenantId,
+        organizationId: organizationId || null,
+        createdByUserId: userId,
+        toolName: SINGLE_TOOL,
+        targetRecordId: productId,
+        recordVersion: product.version,
+        normalizedInput: {
+          productId,
+          price: { amount: 19.99, currencyCode: currency.code, priceKindId: netKindId },
+        },
+        fieldDiff: [
+          {
+            field: 'price',
+            before: null,
+            after: {
+              priceId: null,
+              priceKindId: netKindId,
+              currencyCode: currency.code,
+              mode: 'net',
+              amount: '19.99',
+              updatedAt: null,
+            },
+          },
+        ],
+      });
+      cleanups.push(() => deletePendingAction(createPendingId));
+
+      const createConfirm = await apiRequest(request, 'POST', `${ACTIONS}/${createPendingId}/confirm`, {
+        token: adminToken,
+        data: {},
+      });
+      expect(createConfirm.status()).toBe(200);
+      expect((await readJsonSafe<ConfirmResponse>(createConfirm))?.ok).toBe(true);
+
+      const createdPrice = await withClient(async (client) => {
+        const res = await client.query<{ id: string; unit_price_net: string | null; updated_at: Date }>(
+          'select id, unit_price_net, updated_at from catalog_product_variant_prices where product_id = $1 and price_kind_id = $2',
+          [productId, netKindId],
+        );
+        return res.rows[0] ?? null;
+      });
+      expect(createdPrice).toBeTruthy();
+      cleanups.push(() => deleteGeneralEntityIfExists(request, adminToken, '/api/catalog/prices', createdPrice!.id));
+      expect(Number(createdPrice!.unit_price_net)).toBe(19.99);
+
+      const updatePendingId = await seedPendingAction({
+        tenantId,
+        organizationId: organizationId || null,
+        createdByUserId: userId,
+        toolName: SINGLE_TOOL,
+        targetRecordId: productId,
+        recordVersion: product.version,
+        normalizedInput: {
+          productId,
+          price: { amount: 15.25, currencyCode: currency.code, priceKindId: netKindId },
+        },
+        fieldDiff: [
+          {
+            field: 'price',
+            before: {
+              priceId: createdPrice!.id,
+              priceKindId: netKindId,
+              currencyCode: currency.code,
+              mode: 'net',
+              amount: '19.99',
+              updatedAt: new Date(createdPrice!.updated_at).toISOString(),
+            },
+            after: {
+              priceId: createdPrice!.id,
+              priceKindId: netKindId,
+              currencyCode: currency.code,
+              mode: 'net',
+              amount: '15.25',
+              updatedAt: new Date(createdPrice!.updated_at).toISOString(),
+            },
+          },
+        ],
+      });
+      cleanups.push(() => deletePendingAction(updatePendingId));
+
+      const updateConfirm = await apiRequest(request, 'POST', `${ACTIONS}/${updatePendingId}/confirm`, {
+        token: adminToken,
+        data: {},
+      });
+      expect(updateConfirm.status()).toBe(200);
+      expect((await readJsonSafe<ConfirmResponse>(updateConfirm))?.ok).toBe(true);
+      expect(Number((await readPriceRow(createdPrice!.id)).unitPriceNet)).toBe(15.25);
+    } finally {
+      await runCleanups(cleanups);
+    }
+  });
+
+  test('non-superadmin multi-org admin updates price in selected non-home organization', async ({ request }) => {
+    test.slow();
+    const stamp = randomUUID().slice(0, 8);
+    const actor = await createMultiOrgAdmin(request, {
+      label: `7505-multiorg-${stamp}`,
+      features: [
+        'ai_assistant.view',
+        'catalog.products.view',
+        'catalog.products.manage',
+        'catalog.pricing.manage',
+        'catalog.settings.manage',
+        'currencies.view',
+        'currencies.manage',
+        'dictionaries.view',
+      ],
+    });
+    const cleanups: Cleanup[] = [() => actor.cleanup()];
+    try {
+      expect(actor.otherOrgId).toBeTruthy();
+      const orgHeaders = actor.selectedOrgHeaders;
+      const currencyCode = 'Q' + randomUUID().replace(/-/g, '').slice(0, 2).split('').map((ch) =>
+        String.fromCharCode(65 + (parseInt(ch, 16) % 26)),
+      ).join('');
+      const currencyRes = await apiRequest(request, 'POST', '/api/currencies/currencies', {
+        token: actor.token,
+        headers: orgHeaders,
+        data: {
+          organizationId: actor.otherOrgId,
+          tenantId: actor.tenantId,
+          code: currencyCode,
+          name: `QA 7505 Multi ${stamp}`,
+          isActive: true,
+          decimalPlaces: 2,
+        },
+      });
+      expect([200, 201]).toContain(currencyRes.status());
+      const currencyBody = await readJsonSafe<{ id?: string }>(currencyRes);
+      if (currencyBody?.id) {
+        cleanups.push(() => deleteCurrenciesEntityIfExists(request, actor.token, '/api/currencies/currencies', currencyBody.id!, { headers: orgHeaders }));
+      }
+      const priceKindId = await createPriceKindFixture(request, actor.token, `mo_${stamp}`, cleanups, 'including-tax', orgHeaders);
+      const productRes = await apiRequest(request, 'POST', '/api/catalog/products', {
+        token: actor.token,
+        headers: orgHeaders,
+        data: {
+          title: `IT 7505 MULTI ${stamp}`,
+          sku: `IT-7505-MULTI-${stamp}`,
+          description: 'Multi-org price update regression test product description.',
+        },
+      });
+      expect(productRes.status()).toBe(201);
+      const productId = expectId((await readJsonSafe<{ id?: string }>(productRes))?.id, 'multi-org product id');
+      cleanups.push(() => apiRequest(request, 'DELETE', `/api/catalog/products?id=${encodeURIComponent(productId)}`, { token: actor.token, headers: orgHeaders }).then(() => undefined));
+
+      const priceRes = await apiRequest(request, 'POST', '/api/catalog/prices', {
+        token: actor.token,
+        headers: orgHeaders,
+        data: { productId, priceKindId, currencyCode, unitPriceGross: 10 },
+      });
+      expect(priceRes.status()).toBe(201);
+      const priceId = expectId((await readJsonSafe<{ id?: string }>(priceRes))?.id, 'multi-org price id');
+      cleanups.push(() => apiRequest(request, 'DELETE', `/api/catalog/prices?id=${encodeURIComponent(priceId)}`, { token: actor.token, headers: orgHeaders }).then(() => undefined));
+
+      const product = await readProductRow(productId);
+      const price = await readPriceRow(priceId);
+      const pendingId = await seedPendingAction({
+        tenantId: actor.tenantId,
+        organizationId: actor.otherOrgId,
+        createdByUserId: actor.userId,
+        toolName: SINGLE_TOOL,
+        targetRecordId: productId,
+        recordVersion: product.version,
+        normalizedInput: {
+          productId,
+          price: { amount: 21.5, currencyCode, priceKindId },
+        },
+        fieldDiff: [
+          makePriceDiffEntry({
+            priceId,
+            priceKindId,
+            currencyCode,
+            beforeAmount: '10',
+            afterAmount: '21.5',
+            updatedAt: price.version,
+          }),
+        ],
+      });
+      cleanups.push(() => deletePendingAction(pendingId));
+
+      const confirm = await apiRequest(request, 'POST', `${ACTIONS}/${pendingId}/confirm`, {
+        token: actor.token,
+        headers: orgHeaders,
+        data: {},
+      });
+      expect(confirm.status()).toBe(200);
+      expect((await readJsonSafe<ConfirmResponse>(confirm))?.ok).toBe(true);
+      expect(Number((await readPriceRow(priceId)).unitPriceGross)).toBe(21.5);
     } finally {
       await runCleanups(cleanups);
     }
@@ -495,8 +709,8 @@ test.describe('TC-AI-CAT-7505: catalog AI mutation tools persist price updates',
         data: {},
       });
       const body = await readJsonSafe<ConfirmResponse>(confirm);
-      expect(confirm.status() >= 400 || body?.ok === false).toBe(true);
-      expect(body?.pendingAction?.status).not.toBe('confirmed');
+      expect(confirm.status()).toBe(500);
+      expect(body?.error ?? '').toContain('catalog.pricing.manage');
       expect(Number((await readPriceRow(priceId)).unitPriceGross)).toBe(10);
     } finally {
       await runCleanups(cleanups);
