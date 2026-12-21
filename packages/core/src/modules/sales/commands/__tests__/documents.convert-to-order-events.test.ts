@@ -121,6 +121,7 @@ function setup(options: { existingOrder?: boolean; callerTransaction?: boolean }
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn(),
     nativeDelete: jest.fn(async () => 0),
+    nativeUpdate: jest.fn(async () => 0),
     remove: jest.fn(),
     flush: jest.fn(async () => undefined),
   }
