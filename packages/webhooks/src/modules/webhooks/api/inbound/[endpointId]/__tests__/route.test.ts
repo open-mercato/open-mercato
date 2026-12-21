@@ -579,6 +579,34 @@ describe('POST rate-limit failure posture', () => {
     )
   })
 
+  it('stays fail-open even when telemetry reporting throws after a limiter error', async () => {
+    const rateLimiterError = new Error('redis down')
+    const rateLimiterService = {
+      trustProxyDepth: 0,
+      consume: jest.fn(async () => {
+        throw rateLimiterError
+      }),
+    }
+    mockReportError.mockImplementationOnce(() => {
+      throw new Error('telemetry down')
+    })
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'em') return mockRootEm
+        if (name === 'rateLimiterService') return rateLimiterService
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    })
+
+    const response = await POST(createRequest('{"ok":true}'), routeContext)
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('could not be reported'),
+      expect.objectContaining({ endpointId: 'mock_inbound' }),
+    )
+  })
+
   it('logs the misconfiguration and skips rate limiting instead of returning 503 when no limiter is registered', async () => {
     mockCreateRequestContainer.mockResolvedValue(mockContainer)
 

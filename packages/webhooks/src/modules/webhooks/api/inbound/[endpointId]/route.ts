@@ -98,11 +98,17 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
         endpointId: params.endpointId,
         err: error,
       })
-      getTelemetryRuntime()?.reportError(error, {
-        module: 'webhooks',
-        code: 'webhooks.inbound_rate_limit_failed',
-        attributes: { endpointId: params.endpointId },
-      })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'webhooks',
+          code: 'webhooks.inbound_rate_limit_failed',
+          attributes: { endpointId: params.endpointId },
+        })
+      } catch {
+        logger.warn('Inbound webhook rate limit failure could not be reported', {
+          endpointId: params.endpointId,
+        })
+      }
     }
 
     if (rateLimitResponse) return rateLimitResponse
