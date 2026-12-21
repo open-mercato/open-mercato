@@ -299,7 +299,7 @@ function readDocumentCreateReplay(ctx: CommandRuntimeContext, scope: { tenantId:
 
 type DocumentCreationKeyLookup = { tenantId: string; organizationId: string; creationKey: string };
 
-type AfterDocumentCommit = (effect: () => Promise<void>) => Promise<void>;
+type AfterDocumentCommit = (effect: (dataEngine?: DataEngine) => Promise<void>) => Promise<void>;
 
 async function runKeyedDocumentCreate<TResult extends object>(
   em: EntityManager,
@@ -309,14 +309,24 @@ async function runKeyedDocumentCreate<TResult extends object>(
   write: (afterCommit: AfterDocumentCommit, documentId?: string) => Promise<TResult>,
   duplicate: (documentId: string) => TResult,
   beforeClaim: () => Promise<void>,
+  ctx: CommandRuntimeContext,
+  input: OrderCreateInput | QuoteCreateInput,
 ): Promise<TResult> {
-  if (!creationKey) return write(async (effect) => effect());
-  const effects: Array<() => Promise<void>> = [];
+  if (!creationKey && !ctx.transactionalEm && !ctx.beforeTransactionalWrite) return write(async (effect) => effect());
+  const effects: Array<(dataEngine?: DataEngine) => Promise<void>> = [];
   const callerTransaction = em.isInTransaction();
+  const dataEngine = callerTransaction && !ctx.transactionLifetime
+    ? ctx.container.resolve("dataEngine") as DataEngine
+    : undefined;
+  const commandEffects = dataEngine?.createCommandTransactionScope?.(em, ctx.container);
+  if (dataEngine && (!commandEffects || commandEffects.dataEngine === dataEngine)) {
+    throw new Error("[internal] Joined document creation requires an isolated data engine scope");
+  }
   let result: TResult | undefined;
   await withAtomicFlush(em, [async () => {
-    await lockDocumentCreationKey(em, creationKey);
-    if (!replayed) {
+    await ctx.beforeTransactionalWrite?.(em, input);
+    if (creationKey) await lockDocumentCreationKey(em, creationKey);
+    if (creationKey && !replayed) {
       const recorded = await findDocumentCreationKey(em, creationKey, {
         lockMode: LockMode.PESSIMISTIC_WRITE,
         disableIdentityMap: true,
@@ -326,7 +336,7 @@ async function runKeyedDocumentCreate<TResult extends object>(
         return;
       }
     }
-    const documentId = replayed ? undefined : randomUUID();
+    const documentId = creationKey && !replayed ? randomUUID() : undefined;
     if (documentId) {
       await beforeClaim();
       await recordDocumentCreationKey(em, { ...creationKey, documentKind, documentId });
@@ -335,6 +345,14 @@ async function runKeyedDocumentCreate<TResult extends object>(
   }], { transaction: true });
   if (!result) throw new Error("[internal] Document creation transaction returned no result");
   const publish = async () => {
+    if (commandEffects) {
+      try {
+        for (const effect of effects) await effect(commandEffects.dataEngine);
+      } finally {
+        await commandEffects.complete("committed", ctx.bulkImport);
+      }
+      return;
+    }
     for (const effect of effects) await effect();
   };
   if (effects.length) {
@@ -6053,9 +6071,7 @@ const createQuoteCommand = {
       : null;
     const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
     if (creationKey) ensureQuoteScope(ctx, initial.organizationId, initial.tenantId);
-    const em = creationKey && ctx.transactionalEm
-      ? ctx.transactionalEm
-      : (ctx.container.resolve("em") as EntityManager).fork();
+    const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager).fork();
     return runKeyedDocumentCreate<CreateQuoteResult>(em, creationKey, replayingCreate, "quote", async (afterCommit, claimedDocumentId) => {
     const quoteNumber = await resolveDocumentCreateNumber(ctx, initial, "quote", initial.quoteNumber);
     const parsed = quoteCreateSchema.parse({ ...initial, quoteNumber });
@@ -6364,14 +6380,14 @@ const createQuoteCommand = {
         async () => {
           recurrence = await writeQuoteRecurrence(em, quote, parsed.recurrence);
         },
-        ...(hasAddressEdit ? [async () => {
+        ...(hasAddressEdit || ctx.transactionalEm ? [async () => {
           createdSnapshot = await loadQuoteSnapshot(em.fork({ keepTransactionContext: true }), quote.id, recurrence ?? null);
         }] : []),
       ],
       { transaction: true },
     );
 
-    await afterCommit(async () => {
+    await afterCommit(async (dataEngineOverride) => {
     // Create notification for users with sales.quotes.manage feature
     try {
       const notificationService = resolveNotificationService(ctx.container);
@@ -6411,7 +6427,7 @@ const createQuoteCommand = {
     }
 
     // Emit CRUD side effects to trigger workflow event listeners
-    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    const dataEngine = dataEngineOverride ?? (ctx.container.resolve("dataEngine") as DataEngine);
     await queueCreatedLineIndexes(dataEngine, linesWithCustomFields, E.sales.sales_quote_line);
     await emitCrudSideEffects({
       dataEngine,
@@ -6450,7 +6466,7 @@ const createQuoteCommand = {
     return result;
     }, (quoteId) => ({ quoteId, duplicate: true }), async () => {
       if (initial.quoteNumber !== undefined) await ensureDocumentNumberEditPermission(ctx, initial);
-    });
+    }, ctx, rawInput);
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
@@ -6907,7 +6923,7 @@ async function captureLockedOrderGraphAfter(
 ): Promise<OrderGraphSnapshot | null> {
   const locked = lockedOrderGraphSnapshots.get(result);
   if (locked) return locked.after;
-  const em = (ctx.container.resolve("em") as EntityManager).fork();
+  const em = ctx.transactionalEm?.fork({ keepTransactionContext: true }) ?? (ctx.container.resolve("em") as EntityManager).fork();
   return loadOrderSnapshot(em, orderId, recurrence);
 }
 
@@ -6919,7 +6935,7 @@ async function captureLockedQuoteGraphAfter(
 ): Promise<QuoteGraphSnapshot | null> {
   const locked = lockedQuoteGraphSnapshots.get(result);
   if (locked) return locked.after;
-  const em = (ctx.container.resolve("em") as EntityManager).fork();
+  const em = ctx.transactionalEm?.fork({ keepTransactionContext: true }) ?? (ctx.container.resolve("em") as EntityManager).fork();
   return loadQuoteSnapshot(em, quoteId, recurrence);
 }
 
@@ -7708,9 +7724,7 @@ const createOrderCommand = {
       : null;
     const replayingCreate = Boolean(readDocumentCreateReplay(ctx, initial));
     if (creationKey) ensureOrderScope(ctx, initial.organizationId, initial.tenantId);
-    const em = creationKey && ctx.transactionalEm
-      ? ctx.transactionalEm
-      : (ctx.container.resolve("em") as EntityManager).fork();
+    const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager).fork();
     return runKeyedDocumentCreate<CreateOrderResult>(em, creationKey, replayingCreate, "order", async (afterCommit, claimedDocumentId) => {
     if (deprecatedPaymentLedgerFields.length && !warnedDeprecatedOrderPaymentLedgerInput) {
       warnedDeprecatedOrderPaymentLedgerInput = true
@@ -8087,14 +8101,14 @@ const createOrderCommand = {
         async () => {
           recurrence = await writeOrderRecurrence(em, order, parsed.recurrence);
         },
-        ...(hasAddressEdit ? [async () => {
+        ...(hasAddressEdit || ctx.transactionalEm ? [async () => {
           createdSnapshot = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id, recurrence ?? null);
         }] : []),
       ],
       { transaction: true },
     );
 
-    await afterCommit(async () => {
+    await afterCommit(async (dataEngineOverride) => {
     // Create notification for users with sales.orders.manage feature
     if (!replayingCreate) try {
       const notificationService = resolveNotificationService(ctx.container);
@@ -8134,7 +8148,7 @@ const createOrderCommand = {
     }
 
     // Emit CRUD side effects to trigger workflow event listeners
-    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    const dataEngine = dataEngineOverride ?? (ctx.container.resolve("dataEngine") as DataEngine);
     await queueCreatedLineIndexes(dataEngine, linesWithCustomFields, E.sales.sales_order_line);
     await emitCrudSideEffects({
       dataEngine,
@@ -8192,7 +8206,7 @@ const createOrderCommand = {
     return result;
     }, (orderId) => ({ orderId, duplicate: true }), async () => {
       if (initial.orderNumber !== undefined) await ensureDocumentNumberEditPermission(ctx, initial);
-    });
+    }, ctx, rawInput);
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),

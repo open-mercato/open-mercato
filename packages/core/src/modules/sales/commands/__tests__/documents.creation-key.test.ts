@@ -1,3 +1,4 @@
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import { LockMode } from '@mikro-orm/core'
 /** @jest-environment node */
@@ -416,6 +417,7 @@ describe('sales document creation key', () => {
     })
     await em.begin()
     ctx.transactionalEm = em as never
+    ctx.container.register('dataEngine', asValue(new DefaultDataEngine(em as never, ctx.container)))
 
     await getHandler('sales.orders.create').execute(buildInput({ creationKey: 'ambient-key' }) as never, ctx)
 

@@ -12,6 +12,10 @@ import { CurrencyPrecisionService } from '@open-mercato/core/modules/currencies/
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import * as salesEntities from '../../data/entities'
@@ -82,13 +86,13 @@ describeWithPostgres('scoped document key arbitration before numbering against P
     return scope
   }
 
-  function context(scope: Scope, generator: SalesDocumentNumberGenerator, beforeCalculation?: () => Promise<void>): CommandRuntimeContext {
+  function context(scope: Scope, generator: SalesDocumentNumberGenerator, beforeCalculation?: () => Promise<void>, realDataEngine = false): CommandRuntimeContext {
     const em = orm.em.fork()
     const calculation = new DefaultSalesCalculationService(null)
     const container = createContainer()
     container.register({
       em: asValue(em),
-      dataEngine: asValue({ markOrmEntityChange: (change: Change) => { marked.push(change) }, flushOrmEntityChanges: async () => undefined }),
+      dataEngine: asValue(realDataEngine ? new DefaultDataEngine(em, container) : { markOrmEntityChange: (change: Change) => { marked.push(change) }, flushOrmEntityChanges: async () => undefined }),
       eventBus: asValue({ emit: async () => undefined, emitEvent: async () => undefined }),
       actionLogService: asValue(new ActionLogService(em)),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
@@ -186,5 +190,112 @@ describeWithPostgres('scoped document key arbitration before numbering against P
       expect(generate).not.toHaveBeenCalled()
       expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
     }, 60_000)
+
+    describe.each(['token', 'without-token'] as const)('caller-owned %s transaction', (mode) => {
+      it.each(['commit', 'rollback', 'bulk'] as const)('retains the addressless undo graph and publishes real queued work only on %s', async (outcome) => {
+        const scope = await seed()
+        const generator = new SalesDocumentNumberGenerator(orm.em.fork())
+        const ctx = context(scope, generator, undefined, true)
+        const em = ctx.container.resolve<EntityManager>('em')
+        const dataEngine = ctx.container.resolve<DefaultDataEngine>('dataEngine')
+        const events: Array<{ name: string; payload: Record<string, unknown> }> = []
+        ctx.container.register('eventBus', asValue({ emit: async () => undefined, emitEvent: async (name: string, payload: Record<string, unknown>) => {
+          events.push({ name, payload })
+        } }))
+        const bus = new CommandBus()
+        const creationKey = `caller:${randomUUID()}`
+        const admitted = jest.fn(async (manager: EntityManager, finalInput: unknown) => {
+          expect(manager).toBe(em)
+          expect(manager.isInTransaction()).toBe(true)
+          expect(finalInput).toEqual(expect.objectContaining({ ...scope, creationKey }))
+        })
+        ctx.beforeTransactionalWrite = admitted
+        if (outcome === 'bulk') ctx.bulkImport = { skipEvents: true, skipReindex: true, skipNotifications: true }
+        let documentId: string | undefined
+        let undoToken: string | null = null
+        const run = async () => {
+          const answer = await create(bus, kind, scope, { ...ctx, transactionalEm: em,
+            ...(mode === 'token' ? { transactionLifetime: getTransactionLifetime(em)! } : {}),
+          }, { creationKey })
+          documentId = resultId(answer.result)
+          undoToken = answer.logEntry?.undoToken ?? null
+          expect(undoToken).toBeTruthy()
+          expect(answer.logEntry?.snapshotAfter).toEqual(expect.objectContaining({
+            [kind]: expect.objectContaining({ id: documentId, ...scope }),
+            lines: [expect.objectContaining({ name: 'Item' })],
+          }))
+          expect(answer.logEntry?.commandPayload).toEqual(expect.objectContaining({ undo: expect.objectContaining({ after: answer.logEntry?.snapshotAfter }) }))
+          expect(await orm.em.fork().count(document, { ...scope, id: documentId })).toBe(0)
+          expect(await orm.em.fork().count(ActionLog, { ...scope, commandId: `sales.${kind}s.create` })).toBe(0)
+          expect(events.filter((event) => event.name === `sales.${kind}.created` || event.name === 'query_index.upsert_one')).toHaveLength(0)
+          expect(mockCreateForFeature).not.toHaveBeenCalled()
+          if (outcome === 'rollback') throw new Error('caller rollback')
+        }
+        try {
+          if (mode === 'token') {
+            const execution = withAtomicFlush(em, [run], { transaction: true })
+            if (outcome === 'rollback') await expect(execution).rejects.toThrow('caller rollback')
+            else await execution
+          } else {
+            await em.begin()
+            if (outcome === 'rollback') { await expect(run()).rejects.toThrow('caller rollback'); await em.rollback() }
+            else { await run(); await em.commit() }
+          }
+        } finally {
+          if (em.isInTransaction()) await em.rollback()
+        }
+        expect(admitted).toHaveBeenCalledTimes(1)
+        expect(await orm.em.fork().count(document, { ...scope, id: documentId })).toBe(outcome === 'rollback' ? 0 : 1)
+        expect(await orm.em.fork().count(SalesDocumentCreationKey, { ...scope, creationKey })).toBe(outcome === 'rollback' ? 0 : 1)
+        expect(await orm.em.fork().count(ActionLog, { ...scope, commandId: `sales.${kind}s.create` })).toBe(outcome === 'rollback' ? 0 : 1)
+        expect(events.filter((event) => event.name === `sales.${kind}.created`)).toHaveLength(outcome === 'commit' ? 1 : 0)
+        expect(events.filter((event) => event.name === 'query_index.upsert_one').map((event) => event.payload.recordId)).toEqual(outcome === 'commit' ? [documentId] : [])
+        expect(mockCreateForFeature).toHaveBeenCalledTimes(outcome === 'commit' ? 1 : 0)
+        const delivered = events.length
+        await dataEngine.flushOrmEntityChanges()
+        expect(events).toHaveLength(delivered)
+        if (outcome === 'rollback') return
+        await bus.undo(undoToken!, ctx)
+        expect(await orm.em.fork().count(document, { ...scope, id: documentId })).toBe(0)
+        const line = kind === 'order' ? salesEntities.SalesOrderLine : salesEntities.SalesQuoteLine
+        expect(await orm.em.fork().count(line, scope)).toBe(0)
+        expect(await orm.em.fork().findOneOrFail(SalesDocumentCreationKey, { ...scope, creationKey })).toMatchObject({ state: 'removed' })
+      }, 60_000)
+
+      it('admits a committed-key duplicate without allocating, logging, events or a later flush leak', async () => {
+        const scope = await seed()
+        const generator = new SalesDocumentNumberGenerator(orm.em.fork())
+        const ctx = context(scope, generator, undefined, true)
+        const em = ctx.container.resolve<EntityManager>('em')
+        const bus = new CommandBus()
+        const creationKey = `duplicate:${randomUUID()}`
+        const first = await create(bus, kind, scope, ctx, { creationKey })
+        const generate = jest.spyOn(generator, 'generate')
+        const events = jest.fn(async () => undefined)
+        ctx.container.register('eventBus', asValue({ emitEvent: events, emit: async () => undefined }))
+        mockCreateForFeature.mockClear()
+        ctx.beforeTransactionalWrite = jest.fn(async (manager: EntityManager, finalInput: unknown) => {
+          expect(manager).toBe(em)
+          expect(finalInput).toEqual(expect.objectContaining({ ...scope, creationKey }))
+        })
+        const run = async () => {
+          const duplicate = await create(bus, kind, scope, { ...ctx, transactionalEm: em,
+            ...(mode === 'token' ? { transactionLifetime: getTransactionLifetime(em)! } : {}),
+          }, { creationKey })
+          expect(duplicate.result).toEqual({ [`${kind}Id`]: resultId(first.result), duplicate: true })
+          expect(duplicate.logEntry).toBeNull()
+        }
+        try {
+          if (mode === 'token') await withAtomicFlush(em, [run], { transaction: true })
+          else { await em.begin(); await run(); await em.commit() }
+        } finally { if (em.isInTransaction()) await em.rollback() }
+        expect(ctx.beforeTransactionalWrite).toHaveBeenCalledTimes(1)
+        expect(generate).not.toHaveBeenCalled()
+        expect(await orm.em.fork().count(ActionLog, { ...scope, commandId: `sales.${kind}s.create` })).toBe(1)
+        await ctx.container.resolve<DefaultDataEngine>('dataEngine').flushOrmEntityChanges()
+        expect(events).not.toHaveBeenCalled()
+        expect(mockCreateForFeature).not.toHaveBeenCalled()
+      }, 60_000)
+    })
   })
 })
