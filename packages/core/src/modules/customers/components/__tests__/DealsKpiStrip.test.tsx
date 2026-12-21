@@ -100,6 +100,19 @@ describe('DealsKpiStrip', () => {
     window.localStorage.clear()
   })
 
+  it('cancels a superseded summary read and releases the active read on unmount', () => {
+    mockedApiCall.mockImplementation(() => new Promise(() => {}))
+    const { rerender, unmount } = renderStrip()
+    const previous = mockedApiCall.mock.calls[0][1]?.signal
+    expect(previous?.aborted).toBe(false)
+    rerender(<DealsKpiStrip ownerNames={{}} stageDictionary={{}} pipelineCount={0} reloadToken={1} />)
+    const current = mockedApiCall.mock.calls.at(-1)?.[1]?.signal
+    expect(previous?.aborted).toBe(true)
+    expect(current?.aborted).toBe(false)
+    unmount()
+    expect(current?.aborted).toBe(true)
+  })
+
   it('starts folded to the metric row and opens the chart on the active metric click', async () => {
     mockedApiCall.mockResolvedValue({ ok: true, result: validSummary, cacheStatus: null } as unknown as ApiResult)
     const { container } = renderStrip()
@@ -114,7 +127,7 @@ describe('DealsKpiStrip', () => {
     expect(pipelineTab).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('kpi-chart')).toHaveTextContent('line|Pipeline inflow by month|May=100,Jun=900')
     expect(lineChartMock.mock.calls.at(-1)?.[0]).toMatchObject({ animate: false, bare: true, accessibilityLayer: false, areaOpacity: 0.12, colors: ['var(--chart-indigo)'] })
-    expect(mockedApiCall).toHaveBeenCalledWith('/api/customers/deals/summary?range=6m')
+    expect(mockedApiCall).toHaveBeenCalledWith('/api/customers/deals/summary?range=6m', { signal: expect.any(AbortSignal) })
     expect(container.textContent).not.toContain('·')
     expect(screen.queryByRole('button', { name: /need attention/ })).not.toBeInTheDocument()
 

@@ -130,7 +130,7 @@ export function MessagesInboxPageClient() {
       JSON.stringify(filterValues),
       scopeVersion,
     ],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const params = buildMessagesListParams({
         folder,
         page,
@@ -139,7 +139,7 @@ export function MessagesInboxPageClient() {
         filterValues,
       })
 
-      const call = await apiCall<MessageListResponse>(`/api/messages?${params.toString()}`)
+      const call = await apiCall<MessageListResponse>(`/api/messages?${params.toString()}`, { signal })
       if (!call.ok) {
         throw new Error(
           toErrorMessage(call.result)

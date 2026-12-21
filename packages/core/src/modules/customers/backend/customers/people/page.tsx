@@ -444,15 +444,16 @@ export default function CustomersPeoplePage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setCacheStatus(null)
       try {
         const fallback: PeopleResponse = { items: [], total: 0, totalPages: 1 }
-        const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, undefined, { fallback })
+        const call = await apiCall<PeopleResponse>(`/api/customers/people?${queryParams}`, { signal }, { fallback })
         if (!call.ok) {
-          if (cancelled) return
+          if (signal.aborted) return
           const payload = call.result as { error?: string } | undefined
           const message = typeof payload?.error === 'string' && payload.error.trim() ? payload.error : t('customers.people.list.error.load')
           setCacheStatus(null)
@@ -461,7 +462,7 @@ export default function CustomersPeoplePage() {
           return
         }
         const payload = call.result ?? fallback
-        if (cancelled) return
+        if (signal.aborted) return
         setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
@@ -481,18 +482,18 @@ export default function CustomersPeoplePage() {
         setTotalPages(resolvedTotalPages)
         setTotalIsCapped(resolvedIsCapped)
       } catch (err) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setCacheStatus(null)
           const message = err instanceof Error && !(err instanceof TypeError) && err.message.trim() ? err.message : t('customers.people.list.error.load')
           setLoadError(message)
           flash(message, 'error')
         }
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryParams, reloadToken, scopeVersion, t])
 
   const handleRefresh = React.useCallback(() => {

@@ -405,22 +405,23 @@ export default function CustomersDealsPage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setCacheStatus(null)
       try {
         const fallback: DealsResponse = { items: [], total: 0, totalPages: 1 }
-        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, undefined, { fallback })
+        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, { signal }, { fallback })
         if (!call.ok) {
-          if (cancelled) return
+          if (signal.aborted) return
           setLoadFailed(true)
           const payload = call.result as { error?: string } | undefined
           flash(typeof payload?.error === 'string' ? payload.error : t('customers.deals.list.error.load'), 'error')
           return
         }
         const payload = call.result ?? fallback
-        if (cancelled) return
+        if (signal.aborted) return
         setLoadFailed(false)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
@@ -432,16 +433,16 @@ export default function CustomersDealsPage() {
         setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
         setTotalIsCapped(payload.totalIsCapped === true)
       } catch (err) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setLoadFailed(true)
           flash(err instanceof Error ? err.message : t('customers.deals.list.error.load'), 'error')
         }
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryParams, reloadToken, scopeVersion, t])
 
   React.useEffect(() => {
