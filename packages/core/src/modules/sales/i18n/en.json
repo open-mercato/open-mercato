@@ -872,6 +872,7 @@
   "sales.documents.detail.tabs.addresses": "Addresses",
   "sales.documents.detail.tabs.adjustments": "Adjustments",
   "sales.documents.detail.tabs.comments": "Comments",
+  "sales.documents.detail.tabs.invoices": "Invoices",
   "sales.documents.detail.tabs.items": "Items",
   "sales.documents.detail.tabs.payments": "Payments",
   "sales.documents.detail.tabs.returns": "Returns",

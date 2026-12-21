@@ -86,6 +86,7 @@ import { useSalesChannelsEnabled } from '@open-mercato/core/modules/sales/compon
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { QuoteSendDialog } from '@open-mercato/core/modules/sales/components/documents/QuoteSendDialog'
+import { OrderBillingDocumentsSection } from '@open-mercato/core/modules/sales/components/billing/OrderBillingDocumentsSection'
 import type { SalesRecurrenceFrequency } from '@open-mercato/core/modules/sales/lib/recurrence'
 import { formatRecurringTotalLabel } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
 import { documentEmailForCustomerChange, readDocumentEmail, resolveSavedContactEmail, syncDocumentEmailWithSnapshot } from '@open-mercato/core/modules/sales/lib/documentEmail'
@@ -4196,6 +4197,14 @@ function ScopedSalesDocumentDetail({
   )
 
   const canComposeMessages = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'messages.compose')
+  const canViewInvoices = backendChromeReady && (
+    hasFeature(backendChromePayload?.grantedFeatures, 'sales.invoices.view')
+    || hasFeature(backendChromePayload?.grantedFeatures, 'sales.invoices.manage')
+  )
+  const canViewCreditMemos = backendChromeReady && (
+    hasFeature(backendChromePayload?.grantedFeatures, 'sales.credit_memos.view')
+    || hasFeature(backendChromePayload?.grantedFeatures, 'sales.credit_memos.manage')
+  )
 
   const tabInjectionSpotId = React.useMemo(
     () => resolveExtensionPointPattern(extensionPoints.hosts.documentDetail.pattern, { kind, surface: 'tabs' }),
@@ -4242,6 +4251,9 @@ function ScopedSalesDocumentDetail({
           { id: 'payments', label: t('sales.documents.detail.tabs.payments', 'Payments') },
           { id: 'returns', label: t('sales.documents.detail.tabs.returns', 'Returns') },
         )
+        if (canViewInvoices) {
+          tabs.push({ id: 'invoices', label: t('sales.documents.detail.tabs.invoices', 'Invoices') })
+        }
       }
       injectedTabs.forEach((tab) => {
         tabs.push({ id: tab.id, label: tab.label })
@@ -4249,7 +4261,7 @@ function ScopedSalesDocumentDetail({
       tabs.push({ id: 'comments', label: t('sales.documents.detail.tabs.comments', 'Comments') })
       return tabs
     },
-    [injectedTabs, kind, t],
+    [canViewInvoices, injectedTabs, kind, t],
   )
 
   React.useEffect(() => {
@@ -4494,6 +4506,9 @@ function ScopedSalesDocumentDetail({
           />
         </div>
       )
+    }
+    if (activeTab === 'invoices' && kind === 'order' && canViewInvoices) {
+      return <OrderBillingDocumentsSection orderId={record.id} canViewCreditMemos={canViewCreditMemos} />
     }
     if (activeTab === 'returns') {
       if (kind !== 'order') {
