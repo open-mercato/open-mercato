@@ -615,7 +615,7 @@ describe('wms inventory reserve command', () => {
       em,
       Warehouse,
       { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
-      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { organizationId: ORG, tenantId: TENANT },
     )
     expect(findWithDecryption).not.toHaveBeenCalled()

@@ -32,6 +32,8 @@ test.describe('TC-CRM-031: DataTable Advanced Filter Builder', () => {
       await login(page, 'admin');
       await page.goto('/backend/customers/people', { waitUntil: 'domcontentloaded' });
       await page.getByText('Loading table', { exact: false }).waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+      // Wait until the lazy backend chrome has loaded before opening its nested popovers.
+      await expect(page.getByRole('button', { name: /^Organization:/ }).first()).toBeVisible();
 
       const advancedFilterToggle = page.getByTestId('advanced-filter-trigger').first();
       await expect(advancedFilterToggle).toBeVisible();
@@ -81,12 +83,19 @@ test.describe('TC-CRM-031: DataTable Advanced Filter Builder', () => {
 
     try {
       token = await getAuthToken(request);
-      for (const suffix of ['A', 'B']) {
-        const label = `QA Status ${suffix} ${ts}`;
-        const response = await apiRequest(request, 'POST', '/api/customers/dictionaries/statuses', {
-          token,
-          data: { value: `qa_status_${suffix.toLowerCase()}_${ts}`, label },
-        });
+      const previousTimestamp = ts - 1;
+      const entries = [
+        // The People filter sorts by label; group fixtures by run before suffix
+        // so the keyboard destination is stable when older statuses remain.
+        { value: `qa_status_${ts}_a`, label: `QA Status ${ts} A` },
+        { value: `qa_status_${ts}_b`, label: `QA Status ${ts} B` },
+        // Simulate records left by a previous interrupted test attempt.
+        { value: `qa_status_a_${previousTimestamp}`, label: `QA Status A ${previousTimestamp}` },
+        { value: `qa_status_b_${previousTimestamp}`, label: `QA Status B ${previousTimestamp}` },
+      ];
+      for (const data of entries) {
+        const { label } = data;
+        const response = await apiRequest(request, 'POST', '/api/customers/dictionaries/statuses', { token, data });
         expect(response.status(), await response.text()).toBe(201);
         const created = (await readJsonSafe<{ id?: string; updatedAt?: string }>(response)) ?? {};
         expect(created.id).toBeTruthy();
@@ -97,6 +106,8 @@ test.describe('TC-CRM-031: DataTable Advanced Filter Builder', () => {
       await login(page, 'admin');
       await page.goto('/backend/customers/people', { waitUntil: 'domcontentloaded' });
       await page.getByText('Loading table', { exact: false }).waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+      // Wait until the lazy backend chrome has loaded before opening its nested popovers.
+      await expect(page.getByRole('button', { name: /^Organization:/ }).first()).toBeVisible();
 
       await page.getByTestId('advanced-filter-trigger').first().click();
       const panel = page.locator('[data-testid="advanced-filter-panel"]').first();
@@ -129,6 +140,7 @@ test.describe('TC-CRM-031: DataTable Advanced Filter Builder', () => {
       await expect(firstOption.locator('[data-state="unchecked"]')).toHaveCount(1);
       await page.keyboard.press('Space');
       await expect(firstOption).toHaveAttribute('aria-selected', 'true');
+      await expect(firstOption).toBeFocused();
 
       await page.keyboard.press('Tab');
       await expect(secondOption).toBeFocused();
