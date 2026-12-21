@@ -80,12 +80,20 @@ function readPropertyInitializer(
   return undefined
 }
 
+function hasParseDiagnostics(sourceFile: ts.SourceFile): boolean {
+  const diagnostics = (
+    sourceFile as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }
+  ).parseDiagnostics
+  return Boolean(diagnostics?.length)
+}
+
 function parseGeneratedModuleEntityNames(filePath: string, moduleId: string): string[] {
   if (!fs.existsSync(filePath)) return []
 
   const source = fs.readFileSync(filePath, 'utf8')
   const scriptKind = filePath.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.ES2020, true, scriptKind)
+  if (hasParseDiagnostics(sf)) return []
 
   for (const statement of sf.statements) {
     if (!ts.isVariableStatement(statement)) continue
@@ -115,12 +123,13 @@ function parseGeneratedModuleEntityNames(filePath: string, moduleId: string): st
   return []
 }
 
-function parseGeneratedEntityFieldsFile(filePath: string): string[] {
-  if (!fs.existsSync(filePath)) return []
+function parseGeneratedEntityFieldsFile(filePath: string): string[] | null {
+  if (!fs.existsSync(filePath)) return null
 
   const source = fs.readFileSync(filePath, 'utf8')
   const scriptKind = filePath.endsWith('.js') ? ts.ScriptKind.JS : ts.ScriptKind.TS
   const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.ES2020, true, scriptKind)
+  if (hasParseDiagnostics(sf)) return null
   const fields: string[] = []
 
   for (const statement of sf.statements) {
@@ -135,44 +144,58 @@ function parseGeneratedEntityFieldsFile(filePath: string): string[] {
   return Array.from(new Set(fields))
 }
 
-function resolveExistingFile(candidates: string[]): string | null {
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate
-  }
-  return null
+function isWorkspaceOwnedPackage(resolver: PackageResolver, packageName: string): boolean {
+  if (typeof resolver.isWorkspacePackage === 'function') return resolver.isWorkspacePackage(packageName)
+  return resolver.isMonorepo()
 }
 
 function loadStandaloneGeneratedPackageEntities(
   resolver: PackageResolver,
   entry: ModuleEntry,
 ): { entityNames: string[]; entityFieldMap: EntityFieldMap } | null {
-  if (resolver.isMonorepo() || !entry.from || entry.from === '@app') return null
+  if (!entry.from || entry.from === '@app' || isWorkspaceOwnedPackage(resolver, entry.from)) return null
 
   const packageRoot = resolver.getPackageRoot(entry.from)
-  const generatedRoot = fs.existsSync(path.join(packageRoot, 'generated'))
-    ? path.join(packageRoot, 'generated')
-    : path.join(packageRoot, 'dist', 'generated')
-  const idsFile = resolveExistingFile([
-    path.join(generatedRoot, 'entities.ids.generated.ts'),
-    path.join(generatedRoot, 'entities.ids.generated.js'),
-  ])
-  if (!idsFile) return null
-  const entityNames = parseGeneratedModuleEntityNames(idsFile, entry.id)
+  const candidateRoots = [
+    path.join(packageRoot, 'dist', 'generated'),
+    path.join(packageRoot, 'generated'),
+  ]
 
-  if (entityNames.length === 0) return null
+  for (const generatedRoot of candidateRoots) {
+    if (!fs.existsSync(generatedRoot)) continue
 
-  const entityFieldMap: EntityFieldMap = {}
-  for (const entityName of entityNames) {
-    const fieldsFile = resolveExistingFile([
-      path.join(generatedRoot, 'entities', entityName, 'index.ts'),
-      path.join(generatedRoot, 'entities', entityName, 'index.js'),
-    ])
-    if (!fieldsFile) continue
-    const fields = parseGeneratedEntityFieldsFile(fieldsFile)
-    entityFieldMap[entityName] = fields
+    const idsFiles = [
+      path.join(generatedRoot, 'entities.ids.generated.ts'),
+      path.join(generatedRoot, 'entities.ids.generated.js'),
+    ]
+    for (const idsFile of idsFiles) {
+      if (!fs.existsSync(idsFile)) continue
+      const entityNames = parseGeneratedModuleEntityNames(idsFile, entry.id)
+      if (entityNames.length === 0) continue
+
+      const entityFieldMap: EntityFieldMap = {}
+      for (const entityName of entityNames) {
+        const candidateFieldsFiles = [
+          path.join(generatedRoot, 'entities', entityName, 'index.ts'),
+          path.join(generatedRoot, 'entities', entityName, 'index.js'),
+        ]
+        let fields: string[] = []
+        for (const fieldsFile of candidateFieldsFiles) {
+          if (!fs.existsSync(fieldsFile)) continue
+          const parsedFields = parseGeneratedEntityFieldsFile(fieldsFile)
+          if (parsedFields !== null) {
+            fields = parsedFields
+            break
+          }
+        }
+        entityFieldMap[entityName] = fields
+      }
+
+      return { entityNames, entityFieldMap }
+    }
   }
 
-  return { entityNames, entityFieldMap }
+  return null
 }
 
 function parseEntityFieldsFromFile(filePath: string, exportedClassNames: string[]): EntityFieldMap {
@@ -446,7 +469,7 @@ export async function generateEntityIds(options: EntityIdsOptions): Promise<Gene
   // Write per-group outputs
   const groups = Object.keys(grouped) as GroupKey[]
   for (const g of groups) {
-    if (!resolver.isMonorepo() && g !== '@app') {
+    if (g !== '@app' && !isWorkspaceOwnedPackage(resolver, g)) {
       continue
     }
 

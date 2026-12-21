@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ModuleScanContext } from '../extension'
 import { createAgentFilesExtension } from '../extensions/agent-files'
+import { createResolver } from '../../resolver'
 
 /**
  * Build a fake repo root with `docker/opencode` + `packages` markers (so the
@@ -781,6 +782,61 @@ describe('createAgentFilesExtension', () => {
         ),
       ),
     ).toBe(true)
+  })
+
+  it('writes app-local targets and leaves shared files untouched in an installed-core workspace that owns enterprise', () => {
+    const fixture = makeRepoFixture()
+    repoRoot = fixture.repoRoot
+    const appDir = path.join(repoRoot, 'apps', 'mercato')
+    const outputDir = path.join(appDir, '.mercato', 'generated')
+    fs.writeFileSync(
+      path.join(repoRoot, 'package.json'),
+      JSON.stringify({ name: 'acme-root', private: true, workspaces: ['apps/*', 'packages/*'] }),
+    )
+    fs.mkdirSync(path.join(repoRoot, 'node_modules/@open-mercato/core'), { recursive: true })
+    fs.writeFileSync(
+      path.join(repoRoot, 'node_modules/@open-mercato/core/package.json'),
+      JSON.stringify({ name: '@open-mercato/core', version: '0.0.0' }),
+    )
+    fs.mkdirSync(path.join(repoRoot, 'packages/enterprise/src/modules'), { recursive: true })
+    fs.writeFileSync(
+      path.join(repoRoot, 'packages/enterprise/package.json'),
+      JSON.stringify({ name: '@open-mercato/enterprise', version: '0.0.0' }),
+    )
+    fs.mkdirSync(path.join(repoRoot, 'packages/orders/src/modules/orders'), { recursive: true })
+    fs.writeFileSync(
+      path.join(repoRoot, 'packages/orders/package.json'),
+      JSON.stringify({ name: '@acme/orders', version: '1.0.0' }),
+    )
+    fs.mkdirSync(path.join(appDir, 'src'), { recursive: true })
+    fs.writeFileSync(
+      path.join(appDir, 'src', 'modules.ts'),
+      "export const enabledModules = [{ id: 'orders', from: '@acme/orders' }]\n",
+    )
+    const resolver = createResolver(appDir)
+    expect(resolver.isMonorepo()).toBe(true)
+    expect(resolver.isWorkspacePackage?.('@open-mercato/enterprise')).toBe(true)
+    expect(resolver.isInstalledCoreWorkspace?.()).toBe(true)
+
+    const sharedAgent = path.join(repoRoot, 'docker/opencode/agents/sibling.md')
+    const sharedManifest = path.join(
+      repoRoot,
+      'packages/enterprise/src/modules/agent_orchestrator/generated/file-agents.generated.ts',
+    )
+    fs.mkdirSync(path.dirname(sharedAgent), { recursive: true })
+    fs.mkdirSync(path.dirname(sharedManifest), { recursive: true })
+    fs.writeFileSync(sharedAgent, 'sibling agent', 'utf8')
+    fs.writeFileSync(sharedManifest, 'sibling manifest', 'utf8')
+
+    const extension = createAgentFilesExtension(resolver)
+    extension.scanModule(createScanContext('agent_examples', fixture.appBase, fixture.pkgBase))
+    const outputs = extension.generateOutput()
+
+    expect(outputs.size).toBe(0)
+    expect(fs.readFileSync(sharedAgent, 'utf8')).toBe('sibling agent')
+    expect(fs.readFileSync(sharedManifest, 'utf8')).toBe('sibling manifest')
+    expect(fs.existsSync(path.join(outputDir, 'file-agents.generated.ts'))).toBe(true)
+    expect(fs.existsSync(path.join(appDir, 'docker/opencode/agents/deals_health_check.md'))).toBe(true)
   })
 
   describe('standalone app layout', () => {
