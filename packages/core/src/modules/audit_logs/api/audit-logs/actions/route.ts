@@ -14,6 +14,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { ACTION_LOG_FILTER_TYPES } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['audit_logs.view_self'] },
@@ -243,15 +244,25 @@ export async function GET(req: Request) {
     throw err
   }
 
+  // Redact viewer-restricted resources (e.g. `messages.*`) before serialization.
+  // Fails closed (suppresses payloads) when the owning module's provider is absent or fails.
+  const redactedItems = await redactActionLogEntries(
+    container,
+    em,
+    { tenantId: auth.tenantId ?? '', organizationId: organizationId ?? null },
+    auth.sub,
+    list.items,
+  )
+
   const displayMaps = await loadAuditLogDisplayMaps(em, {
-    userIds: list.items.map((entry: any) => entry.actorUserId).filter((value: any): value is string => !!value),
-    tenantIds: list.items.map((entry: any) => entry.tenantId).filter((value: any): value is string => !!value),
-    organizationIds: list.items.map((entry: any) => entry.organizationId).filter((value: any): value is string => !!value),
+    userIds: redactedItems.map((entry: any) => entry.actorUserId).filter((value: any): value is string => !!value),
+    tenantIds: redactedItems.map((entry: any) => entry.tenantId).filter((value: any): value is string => !!value),
+    organizationIds: redactedItems.map((entry: any) => entry.organizationId).filter((value: any): value is string => !!value),
   })
 
   const { locale, dict } = await resolveTranslations()
   const localizeActionLabel = await createActionLabelLocalizer({ viewerLocale: locale, viewerDict: dict })
-  const items = list.items.map((entry: any) => ({
+  const items = redactedItems.map((entry: any) => ({
     id: entry.id,
     commandId: entry.commandId,
     actionLabel: localizeActionLabel(entry),
