@@ -49,7 +49,13 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (token: string) => {
       const services: Record<string, unknown> = {
         em: { getMetadata: () => ({ getByClassName: () => undefined }) },
-        rbacService: { userHasAllFeatures: mockUserHasAllFeatures },
+        rbacService: {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          loadOrganizationAcls: async () => new Map([
+            [allowedOrg, { features: ['customers.interactions.view'], isSuperAdmin: false }],
+            [deniedOrg, { features: [], isSuperAdmin: false }],
+          ]),
+        },
         queryEngine: { query: mockQuery },
         cache: mockCache,
       }

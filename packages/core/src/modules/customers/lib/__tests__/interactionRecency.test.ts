@@ -27,8 +27,13 @@ const sharedChannelRelation = {
 function accessFixture() {
   const provider = createRecordAccessFixture()
   const userHasAllFeatures = jest.fn().mockResolvedValue(true)
+  const loadOrganizationAcls = jest.fn().mockResolvedValue(new Map([
+    ['org-1', { features: ['customers.interactions.*'], isSuperAdmin: false }],
+    ['org-2', { features: ['customers.people.view'], isSuperAdmin: false }],
+    ['org-3', { features: [], isSuperAdmin: true }],
+  ]))
   const container = createContainer().register({
-    rbacService: asValue({ userHasAllFeatures }),
+    rbacService: asValue({ userHasAllFeatures, loadOrganizationAcls }),
     accessScopeQueryHook: asValue(provider.queryHook),
     accessScopeFieldHook: asValue(provider.fieldHook),
   })
@@ -39,19 +44,21 @@ function accessFixture() {
     em: { getMetadata } as unknown as EntityManager,
     tenantId: 'selected-tenant', target: 'entity', organizationIds: ['org-1'],
   }
-  return { input, userHasAllFeatures, provider, getMetadata, find }
+  return { input, loadOrganizationAcls, userHasAllFeatures, provider, getMetadata, find }
 }
 
 describe('resolveLastContactAccess', () => {
-  it('uses the realm wildcard decision once per distinct organization in the parent tenant', async () => {
-    const { input, userHasAllFeatures, find } = accessFixture()
-    userHasAllFeatures.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
-    input.organizationIds = ['org-1', '', 'org-2', 'org-1', '   ', 'org-3']
+  it.each(['viewer', 'api_key:key-1'])('batches a cold page for %s and denies missing or unrelated scopes', async (sub) => {
+    const { input, userHasAllFeatures, loadOrganizationAcls, find } = accessFixture()
+    const ids = Array.from({ length: 100 }, (_, index) => `org-${index + 1}`)
+    input.organizationIds = [...ids, '', 'org-1', '   ']
+    if (sub !== 'viewer') input.auth = { ...auth, sub, isApiKey: true, keyId: 'key-1', userId: 'backing-user' }
     const access = await resolveLastContactAccess(input)
-    expect(userHasAllFeatures.mock.calls).toEqual(['org-1', 'org-2', 'org-3'].map((organizationId) => [
-      'viewer', ['customers.interactions.view'], { tenantId: 'selected-tenant', organizationId },
-    ]))
-    expect(access).toEqual({ ...denied, allowedOrganizationIds: ['org-1', 'org-3'] })
+    expect(loadOrganizationAcls.mock.calls).toEqual([[sub, 'selected-tenant', ids]])
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(access).toEqual({
+      ...denied, viewerUserId: sub === 'viewer' ? sub : null, allowedOrganizationIds: ['org-1', 'org-3'],
+    })
     expect(find).toHaveBeenCalledTimes(1)
   })
 

@@ -835,6 +835,32 @@ describe('HybridQueryEngine', () => {
     warnSpy.mockRestore()
   })
 
+  test.each([true, false])('shares one definition read for profile coverage and selection (search %s)', async (search) => {
+    process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
+    const db = createFakeKysely({
+      baseTable: 'customer_entities', hasIndexAny: true, baseCount: 5, indexCount: 5,
+      customFieldKeys: { 'customers:customer_entity': ['base_key'], 'customers:customer_company_profile': ['profile_key'] },
+    })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as unknown as ConstructorParameters<typeof HybridQueryEngine>[1])
+    const availability = engine as unknown as { searchAvailability: () => { staticEnabled: () => Promise<boolean> } }
+    jest.spyOn(availability, 'searchAvailability').mockReturnValue({ staticEnabled: async () => search })
+    await engine.query('customers:customer_entity', {
+      tenantId: 't1', organizationId: 'org1', fields: ['id'], includeCustomFields: true,
+      customFieldSources: [{
+        entityId: 'customers:customer_company_profile',
+        table: 'customer_companies', alias: 'company_profile', recordIdColumn: 'id',
+        join: { fromField: 'id', toField: 'entity_id' },
+      }],
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(db._chains.filter((chain: ChainLog) => chain.table === 'custom_field_defs')).toHaveLength(1)
+    const selections = db._chains.filter((chain: ChainLog) => chain.table === 'customer_entities')
+      .flatMap((chain: ChainLog) => chain.selects)
+      .map((selection: { alias?: string }) => selection?.alias)
+    expect(selections).toContain('cf_base_key')
+    expect(selections.includes('cf_profile_key')).toBe(search)
+  })
+
   test('propagates partial coverage metadata from custom field sources', async () => {
     process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
     const db = createFakeKysely({ baseTable: 'customer_entities', hasIndexAny: true, baseCount: 5, indexCount: 5 })

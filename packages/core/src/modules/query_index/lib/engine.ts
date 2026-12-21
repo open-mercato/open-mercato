@@ -1246,14 +1246,28 @@ export class HybridQueryEngine implements QueryEngine {
         (src) => src.entity !== String(entity) || src.recordIdColumn !== 'b.id'
       )
 
+      // A list such as companies checks profile coverage even when only the base
+      // index is projected. Read both sets of definitions once, then restrict each
+      // consumer to its original sources (profile-only keys must not leak into selection).
+      let listDefinitions: CustomFieldDefRow[] | undefined
       // Additional partial-coverage checks for customFieldSources
       if (!partialIndexWarning && Array.isArray(opts.customFieldSources) && opts.customFieldSources.length > 0 && this.isForcePartialIndexEnabled()) {
+        if (opts.includeCustomFields === true) {
+          const ids = new Set([String(entity), ...opts.customFieldSources.map((source) => String(source.entityId))])
+          try {
+            listDefinitions = await this.resolveCustomFieldDefs([...ids], opts.tenantId ?? null)
+          } catch (err) {
+            logger.debug('Falling back to individual custom field lookups', { entity, err })
+          }
+        }
         const seen = new Set<string>([entity])
         for (const source of opts.customFieldSources) {
           const targetEntity = source?.entityId ? String(source.entityId) : null
           if (!targetEntity || seen.has(targetEntity)) continue
           seen.add(targetEntity)
-          const sourceHasCustomFields = await this.entityHasActiveCustomFields(targetEntity, opts.tenantId ?? null)
+          const sourceHasCustomFields = listDefinitions
+            ? listDefinitions.some((def) => def.entityId === targetEntity)
+            : await this.entityHasActiveCustomFields(targetEntity, opts.tenantId ?? null)
           if (!sourceHasCustomFields) {
             if (debugEnabled) this.debug('query:coverage:skip-no-custom-fields', { entity: targetEntity })
             continue
@@ -1792,7 +1806,10 @@ export class HybridQueryEngine implements QueryEngine {
       if (opts.includeCustomFields === true) {
         const entityIds = Array.from(new Set(indexSources.map((src) => String(src.entityId))))
         try {
-          const resolvedKeys = await this.resolveAvailableCustomFieldKeys(entityIds, opts.tenantId ?? null)
+          if (listDefinitions) listDefinitions = listDefinitions.filter((def) => entityIds.includes(def.entityId))
+          const resolvedKeys = listDefinitions
+            ? Array.from(new Set(listDefinitions.map((def) => def.key)))
+            : await this.resolveAvailableCustomFieldKeys(entityIds, opts.tenantId ?? null)
           resolvedKeys.forEach((key) => selectFieldSet.add(`cf:${key}`))
           if (this.isDebugVerbosity()) this.debug('query:cf:resolved-keys', { entity, keys: resolvedKeys })
         } catch (err) {
@@ -1917,6 +1934,7 @@ export class HybridQueryEngine implements QueryEngine {
           customFieldKinds = this.resolveCustomFieldKindIndex(
             Array.from(new Set(indexSources.map((src) => String(src.entityId)))),
             opts.tenantId ?? null,
+            listDefinitions,
           ).then((index) => createCustomFieldKindMapResolver(index))
         }
         return customFieldKinds
@@ -3644,9 +3662,10 @@ export class HybridQueryEngine implements QueryEngine {
   private async resolveCustomFieldKindIndex(
     entityIds: string[],
     tenantId: string | null,
+    preloaded?: CustomFieldDefRow[],
   ): Promise<CustomFieldKindIndex> {
     try {
-      const defs = await this.resolveCustomFieldDefs(entityIds, tenantId)
+      const defs = preloaded ?? await this.resolveCustomFieldDefs(entityIds, tenantId)
       const byEntityId = new Map<string, CustomFieldDefRow[]>()
       for (const def of defs) {
         const group = byEntityId.get(def.entityId) ?? []
