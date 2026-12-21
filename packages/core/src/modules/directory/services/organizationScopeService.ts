@@ -5,7 +5,7 @@ import type {
   OrganizationScopeRequest,
 } from '@open-mercato/shared/lib/auth/principal-service'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScope, resolveOrganizationScopeForRequest } from '../utils/organizationScope'
+import { resolveAuthorizedOrganizationIdForRequest, resolveOrganizationScope, resolveOrganizationScopeForRequest } from '../utils/organizationScope'
 
 type OrganizationScopeRbac = {
   invalidateUserCache(userId: string): Promise<void>
@@ -80,6 +80,19 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
       request: input.request,
       selectedId: input.selectedId,
       tenantId: input.tenantId,
+    })
+  }
+
+  resolveAuthorizedOrganizationIdForRequest(input: {
+    auth: AuthContext | null | undefined
+    request: OrganizationScopeRequest
+    allowAllOrganizations?: boolean
+  }) {
+    return resolveAuthorizedOrganizationIdForRequest({
+      container: this.container,
+      auth: input.auth,
+      request: input.request,
+      allowAllOrganizations: input.allowAllOrganizations,
     })
   }
 }
