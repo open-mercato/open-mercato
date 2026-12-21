@@ -14,6 +14,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 
@@ -746,7 +747,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
       proposalCartId: null,
       customerId: survivorCart.customerId ?? null,
       customerUserId: survivorCart.customerUserId ?? null,
-    })
+    }, { persistent: true, ...organizationEventScope(survivorCart) })
     if (strategy === 'replace') {
       await emitCartEvent('cart.cart.adopted', {
         cartId: survivorCart.id,
@@ -754,7 +755,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
         organizationId: survivorCart.organizationId,
         customerId: survivorCart.customerId ?? null,
         customerUserId: survivorCart.customerUserId ?? null,
-      })
+      }, { persistent: true, ...organizationEventScope(survivorCart) })
     }
 
     await locked.reprice.emitSideEffects()

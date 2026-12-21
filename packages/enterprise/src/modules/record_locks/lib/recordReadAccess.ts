@@ -34,6 +34,7 @@ type ReadPolicy = {
   tenantOnly?: boolean
   inheritedOrganizations?: boolean
   ownerFeatures?: string[]
+  ownerField?: 'member' | 'staffMemberId'
 }
 
 export type RecordLockReadAccessFactory = (em: EntityManager) => RecordAccess
@@ -42,6 +43,13 @@ const leaveRequestPolicy: ReadPolicy = {
   entity: 'StaffLeaveRequest',
   feature: 'staff.leave_requests.manage',
   ownerFeatures: ['staff.leave_requests.send', 'staff.my_leave_requests.send', 'staff.my_leave_requests.view'],
+}
+
+const timeEntryPolicy: ReadPolicy = {
+  entity: 'StaffTimeEntry',
+  feature: 'staff.timesheets.manage_all',
+  ownerFeatures: ['staff.timesheets.view', 'staff.timesheets.manage_own'],
+  ownerField: 'staffMemberId',
 }
 
 const priceKindPolicy = { entity: 'CatalogPriceKind', feature: 'catalog.settings.manage', tenantOnly: true }
@@ -98,6 +106,8 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'staff.teamRole': { entity: 'StaffTeamRole', feature: 'staff.view' },
   'staff.team_role': { entity: 'StaffTeamRole', feature: 'staff.view' },
   'staff.team': { entity: 'StaffTeam', feature: 'staff.view' },
+  'staff.timesheets.time_entry': timeEntryPolicy,
+  'staff.timesheets.time.entry': timeEntryPolicy,
   'webhooks.endpoint': { entity: 'WebhookEntity', feature: 'webhooks.view' },
   'workflows.definition': { entity: 'WorkflowDefinition', feature: 'workflows.definitions.view' },
 }))
@@ -197,7 +207,7 @@ type ReadBatchContext = {
   checks: Map<string, Promise<boolean>>
   superAdminUsers?: Promise<Set<string>>
   contactParent?: Promise<{ id: string; feature: string } | null>
-  leaveTarget?: Promise<Record<string, unknown> | null>
+  ownerTarget?: Promise<Record<string, unknown> | null>
   customTarget?: Promise<{ entityType: string; classification: Awaited<ReturnType<typeof classifyCustomEntity>> } | null>
   conversationInputs?: Promise<Map<string, ConversationVisibilityInputs>>
   interactionTarget?: Promise<Record<string, unknown> | null>
@@ -438,15 +448,16 @@ async function canReadTarget(
         userId, tenantId, organizationId, deletedAt: null,
       }, { fields: ['id'] }, targetScope)
       if (!member?.id) return false
+      const ownerField = policy.ownerField ?? 'member'
       if (batch) {
-        batch.leaveTarget ??= findOneWithDecryption(readEm, entity, where, { fields: ['id', 'member'] }, targetScope)
-        const record = await batch.leaveTarget
-        const owner = record?.member
+        batch.ownerTarget ??= findOneWithDecryption(readEm, entity, where, { fields: ['id', ownerField] }, targetScope)
+        const record = await batch.ownerTarget
+        const owner = record?.[ownerField]
         const memberId = typeof owner === 'string' ? owner
           : owner && typeof owner === 'object' && 'id' in owner ? owner.id : null
         if (memberId !== member.id) return false
       } else {
-        where.member = member.id
+        where[ownerField] = member.id
       }
     }
 
@@ -533,9 +544,42 @@ async function canReadTarget(
 export type RecordLockNotificationChanges = { changedFields: string; changedRowsJson: string }
 
 const notificationChangeRows = z.array(z.object({
-  field: z.string(), fieldKey: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+  field: z.string(), fieldKey: z.string(),
   current: z.string(), incoming: z.string(),
 })).max(12)
+
+type NotificationSnapshot = {
+  recordSection: string
+  profile?: { entity: string; entityId: string }
+}
+
+const personNotificationSnapshot: NotificationSnapshot = {
+  recordSection: 'entity',
+  profile: { entity: 'CustomerPersonProfile', entityId: 'customers:customer_person_profile' },
+}
+
+const notificationSnapshots = new Map<string, NotificationSnapshot>([
+  ['customers.company', {
+    recordSection: 'entity',
+    profile: { entity: 'CustomerCompanyProfile', entityId: 'customers:customer_company_profile' },
+  }],
+  ['customers.person', personNotificationSnapshot],
+  ['customers.people', personNotificationSnapshot],
+  ['customers.deal', { recordSection: 'deal' }],
+])
+
+const notificationFieldPath = /^([A-Za-z_][A-Za-z0-9_]*)(?:[.]([A-Za-z_][A-Za-z0-9_]*))?$/
+
+function resolveNotificationField(fieldKey: string, snapshot: NotificationSnapshot | undefined):
+  { source: 'record' | 'profile'; key: string } | null {
+  const match = notificationFieldPath.exec(fieldKey)
+  if (!match) return null
+  const [, section, key] = match
+  if (!key) return { source: 'record', key: section }
+  if (section === snapshot?.recordSection) return { source: 'record', key }
+  if (section === 'profile' && snapshot?.profile) return { source: 'profile', key }
+  return null
+}
 
 export function projectRecordLockNotificationChanges(
   em: EntityManager,
@@ -573,9 +617,19 @@ async function projectNotificationChanges(
       if (typeof record?.entityType !== 'string') return result
       entityId = record.entityType
     }
-    if (!fieldHookAppliesTo(access.fieldHook, entityId)) return new Map(userIds.map((id) => [id, changes]))
+    const snapshot = notificationSnapshots.get(input.resourceKind)
+    const profilePolicy = snapshot?.profile
+    if (
+      !fieldHookAppliesTo(access.fieldHook, entityId)
+      && !(profilePolicy && fieldHookAppliesTo(access.fieldHook, profilePolicy.entityId))
+    ) return new Map(userIds.map((id) => [id, changes]))
     const parsed = notificationChangeRows.safeParse(JSON.parse(changes.changedRowsJson || '[]'))
     if (!parsed.success) return result
+    const fields = parsed.data.flatMap((row) => {
+      const field = resolveNotificationField(row.fieldKey, snapshot)
+      return field ? [{ label: row.field, ...field }] : []
+    })
+    if (!fields.length) return result
     const metadata = readEm.getMetadata().getByClassName(policy.entity, false)
     if (!metadata) return result
     const context = await findOneWithDecryption(readEm, metadata.class as EntityName<Record<string, unknown>>, {
@@ -586,6 +640,15 @@ async function projectNotificationChanges(
       ...policy.filters,
     }, {}, targetScope)
     if (!context) return result
+    const profileMetadata = profilePolicy && fields.some(({ source }) => source === 'profile')
+      ? readEm.getMetadata().getByClassName(profilePolicy.entity, false)
+      : null
+    const profile = profileMetadata
+      ? await findOneWithDecryption(readEm, profileMetadata.class as EntityName<Record<string, unknown>>, {
+          entity: input.resourceId, ...targetScope,
+        }, {}, targetScope)
+      : null
+
     for (const userId of userIds) {
       const subject = buildAccessSubject({
         auth: { sub: userId, tenantId: input.tenantId, orgId: targetScope.organizationId },
@@ -593,11 +656,17 @@ async function projectNotificationChanges(
         requiredFeatures: policy.ownerFeatures ? [] : [policy.feature],
       })
       const [current] = await access.projectRows(entityId, subject, [{ ...context }])
-      const rows = parsed.data.flatMap((row) => {
-        if (!current || !Object.hasOwn(current, row.fieldKey)) return []
-        const value = current[row.fieldKey]
+      if (!current) continue
+      const [currentProfile] = profile && profilePolicy
+        ? await access.projectRows(profilePolicy.entityId, subject, [{ ...profile }])
+        : []
+      const rows = fields.flatMap(({ label, key, source }) => {
+        const projected = source === 'record' ? current : currentProfile
+        const properties = (source === 'record' ? metadata : profileMetadata)?.properties
+        if (!projected || properties?.[key]?.hidden || !Object.hasOwn(projected, key)) return []
+        const value = projected[key]
         if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) return []
-        return [{ field: row.field, current: value === null ? '-' : String(value), incoming: '-' }]
+        return [{ field: label, current: value === null ? '-' : String(value), incoming: '-' }]
       })
       result.set(userId, {
         changedFields: rows.map((row) => row.field).join(', ') || '-',

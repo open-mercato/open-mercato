@@ -187,7 +187,7 @@ describe('sales.returns.create shipment guard (issue #3034)', () => {
     })
     const { em } = makeEm()
     const calc = {
-      calculateDocumentTotals: jest.fn(async () => ({ totals: {}, lines: [{}] })),
+      calculateDocumentTotals: jest.fn(async () => ({ currencyCode: 'USD', totals: {}, lines: [{ line: { currencyCode: 'USD' } }] })),
     }
     const handler = commandRegistry.get('sales.returns.create')!
     const ctx = makeCtx(em, calc)

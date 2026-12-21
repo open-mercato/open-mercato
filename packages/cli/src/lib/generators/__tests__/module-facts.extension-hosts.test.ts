@@ -116,6 +116,7 @@ describe('module-facts extension host extraction', () => {
       'catalog.prices.list',
       'catalog.products.list',
       'catalog.services.list',
+      'catalog.variants.list',
     ])
 
     const sales = extractModuleFacts({ moduleId: 'sales', coreSrcRoot })
