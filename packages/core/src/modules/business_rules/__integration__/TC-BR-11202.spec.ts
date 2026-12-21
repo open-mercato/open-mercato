@@ -16,7 +16,7 @@ import {
 import { buildBusinessRulePayload } from './helpers/businessRulesApi'
 
 export const integrationMeta = {
-  dependsOnModules: ['business_rules', 'audit_logs'],
+  dependsOnModules: ['business_rules', 'audit_logs', 'example'],
 }
 
 const rules = '/api/business_rules/rules'
@@ -34,6 +34,10 @@ test.describe('TC-BR-11202: Business rule command history', () => {
     const token = await getAuthToken(request, 'admin')
     const stamp = crypto.randomUUID()
     const expected: AuditEntry[] = []
+    const capture = '/api/example/qa-events?prefix=business_rules.'
+    type Event = { event: string; payload: { id: string; tenantId: string; organizationId: string } }
+    // Install the consumer before the first write. Other tests share this tap.
+    expect((await apiRequest(request, 'GET', capture, { token })).status()).toBe(200)
     let ruleId: string | null = null
     let setId: string | null = null
     let memberId: string | null = null
@@ -50,6 +54,10 @@ test.describe('TC-BR-11202: Business rule command history', () => {
       const rule = await apiRequest(request, 'POST', rules, { token, data: buildBusinessRulePayload(stamp) })
       ruleId = await createdId(rule)
       record(rule, 'business_rules.rule.create', ruleId)
+      const detail = await apiRequest(request, 'GET', `${rules}/${ruleId}`, { token })
+      const scope = await readJsonSafe<{ tenantId: string; organizationId: string }>(detail)
+      const tenantId = expectId(scope?.tenantId, 'Expected rule tenant')
+      const organizationId = expectId(scope?.organizationId, 'Expected rule organization')
       const ruleUpdate = await apiRequest(request, 'PUT', rules, { token, data: { id: ruleId, priority: 12 } })
       record(ruleUpdate, 'business_rules.rule.update', ruleId)
 
@@ -80,6 +88,17 @@ test.describe('TC-BR-11202: Business rule command history', () => {
 
       const ids = expected.map((entry) => entry.id)
       expect(new Set(ids).size).toBe(9)
+      const actions: Record<string, string> = {
+        create: 'created', update: 'updated', delete: 'deleted', add: 'created', remove: 'deleted',
+      }
+      const events = expected.map(({ commandId, resourceId }) => {
+        const [moduleId, entity, action] = commandId.split('.')
+        return { event: `${moduleId}.${entity}.${actions[action]}`, payload: { id: resourceId, tenantId, organizationId } }
+      })
+      const captured = await apiRequest(request, 'GET', capture, { token })
+      const deliveries = await readJsonSafe<{ items: Event[] }>(captured)
+      const resources = new Set(expected.map(({ resourceId }) => resourceId))
+      expect(deliveries?.items.filter(({ payload }) => resources.has(payload.id))).toMatchObject(events)
       const logs = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?ids=${ids.join(',')}`, { token })
       expect(logs.status()).toBe(200)
       const body = await readJsonSafe<{ items: AuditEntry[] }>(logs)

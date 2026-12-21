@@ -40,11 +40,24 @@ async function add(state: WriteContext, input: Record<string, unknown>, restoreI
 async function update(state: WriteContext, input: Record<string, unknown>) {
   const { memberId, ruleSetId, sequence, enabled } = updateMemberCommandSchema.parse(input)
   const member = await loadMember(state, memberId, ruleSetId)
-  const before = snapshot(member, ruleSetId)
-  if (sequence !== undefined) member.sequence = sequence
-  if (enabled !== undefined) member.enabled = enabled
+  const expected = state.expectedMember
+  if (expected && (
+    (expected.sequence !== undefined && member.sequence !== expected.sequence)
+    || (expected.enabled !== undefined && member.enabled !== expected.enabled)
+  )) throw conflict(state.t('business_rules.errors.undoConflict'))
+
+  const reorder = sequence !== undefined && member.sequence !== sequence
+  const toggle = enabled !== undefined && member.enabled !== enabled
+  const capture = () => ({
+    id: memberId, memberId, ruleSetId,
+    ...(reorder ? { sequence: member.sequence } : {}),
+    ...(toggle ? { enabled: member.enabled } : {}),
+  })
+  const before = capture()
+  if (reorder) member.sequence = sequence
+  if (toggle) member.enabled = enabled
   await state.em.persist(member).flush()
-  return finishWrite(state, 'rule_set_member', 'updated', member, before)
+  return finishWrite(state, 'rule_set_member', 'updated', member, before, capture())
 }
 
 async function remove(state: WriteContext, input: Record<string, unknown>) {

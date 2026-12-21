@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
@@ -12,11 +13,12 @@ import { isRecord } from '@open-mercato/shared/lib/utils'
 import type { RbacService } from '../../auth/services/rbacService'
 import type { BusinessRule, RuleSet, RuleSetMember } from '../data/entities'
 import { invalidateBusinessRuleDiscoveryCache, resolveBusinessRuleDiscoveryCache } from '../lib/rule-engine'
+import { canonicalJson } from './rule-validation'
 
 type Entity = 'rule' | 'rule_set' | 'rule_set_member'
 type Snapshot = Record<string, unknown> & { id: string }
 type Change = { id: string }
-type History = UndoPayload<Snapshot> & { updatedAt?: string }
+type History = UndoPayload<Snapshot> & { updatedAt?: string; expectedState?: string }
 
 type Write = (state: WriteContext, input: Record<string, unknown>, restoreId?: string) => Promise<Change>
 type Reverse = (state: WriteContext, saved: Snapshot) => Promise<unknown>
@@ -40,6 +42,7 @@ async function writeContext(ctx: CommandRuntimeContext) {
 
 export type WriteContext = Awaited<ReturnType<typeof writeContext>> & {
   saved?: ReturnType<typeof readHistory>
+  expectedMember?: Snapshot
 }
 
 function readHistory(log: CommandUndoLogEntry, t: Awaited<ReturnType<typeof resolveTranslations>>['t']) {
@@ -48,7 +51,7 @@ function readHistory(log: CommandUndoLogEntry, t: Awaited<ReturnType<typeof reso
   })
   const saved = payload?.before ?? payload?.after
   if (!saved || saved.id !== log.resourceId) throw conflict(t('business_rules.errors.undoConflict'))
-  return { snapshot: saved, updatedAt: payload?.updatedAt }
+  return { snapshot: saved, updatedAt: payload?.updatedAt, expectedState: payload?.expectedState, after: payload?.after }
 }
 
 export function writeHandlers(
@@ -92,21 +95,42 @@ export function writeHandlers(
     async undo({ ctx, logEntry }) {
       const state = await writeContext(ctx)
       const saved = readHistory(logEntry, state.t)
-      await reverse({ ...state, saved }, saved.snapshot)
+      if (entity === 'rule_set_member' && action === 'update' && !saved.after) {
+        throw conflict(state.t('business_rules.errors.undoConflict'))
+      }
+      await reverse({ ...state, saved, expectedMember: saved.after ?? undefined }, saved.snapshot)
     },
     async redo({ ctx, input, logEntry }) {
       const state = await writeContext(ctx)
-      const { snapshot: saved } = readHistory(logEntry, state.t)
+      const { snapshot: saved, after } = readHistory(logEntry, state.t)
       if (!isRecord(input)) throw forbidden()
       if (!create && (input.memberId ?? input.id) !== saved.id) throw forbidden()
       if (!create && entity === 'rule_set_member' && input.ruleSetId !== saved.ruleSetId) throw forbidden()
+      if (entity === 'rule_set_member' && action === 'update') {
+        if (!after || after.memberId !== saved.id || after.ruleSetId !== saved.ruleSetId) throw forbidden()
+        return write({ ...state, expectedMember: saved }, after)
+      }
       return create ? write(state, saved, saved.id) : write(state, input)
     },
   }
 }
 
+// Undo advances audit timestamps. Compare configuration, including untouched
+// fields, without duplicating sensitive action payloads in the log.
+function configurationHash(record: BusinessRule | RuleSet) {
+  const values = 'setId' in record
+    ? [record.setId, record.setName]
+    : [record.ruleId, record.ruleName, record.ruleType, record.ruleCategory, record.entityType,
+      record.eventType, record.conditionExpression, record.successActions, record.failureActions,
+      record.priority, record.version, record.effectiveFrom, record.effectiveTo]
+  return createHash('sha256').update(canonicalJson([...values, record.description, record.enabled, record.deletedAt])).digest('hex')
+}
+
 export async function checkVersion(state: WriteContext, entity: 'rule' | 'rule_set', record: BusinessRule | RuleSet) {
-  if (state.saved?.updatedAt && record.updatedAt?.toISOString() !== state.saved.updatedAt) {
+  const stale = state.saved?.expectedState
+    ? configurationHash(record) !== state.saved.expectedState
+    : state.saved?.updatedAt && record.updatedAt?.toISOString() !== state.saved.updatedAt
+  if (stale) {
     throw conflict(state.t('business_rules.errors.undoConflict'))
   }
   await enforceCommandOptimisticLockWithGuards(state.ctx.container, {
@@ -131,6 +155,7 @@ export async function finishWrite(
   action: 'created' | 'updated' | 'deleted',
   record: BusinessRule | RuleSet | RuleSetMember,
   snapshot: Snapshot = { id: record.id },
+  after?: Snapshot,
 ): Promise<Change> {
   const { ctx, em, scope, actor } = state
   const id = record.id
@@ -154,8 +179,8 @@ export async function finishWrite(
   const result = { id }
   if (!state.saved) {
     history.set(result, {
-      ...(action === 'created' ? { after: snapshot } : { before: snapshot }),
-      ...('updatedAt' in record ? { updatedAt: record.updatedAt.toISOString() } : {}),
+      ...(action === 'created' ? { after: snapshot } : { before: snapshot, after }),
+      ...('updatedAt' in record ? { expectedState: configurationHash(record) } : {}),
     })
   }
   return result

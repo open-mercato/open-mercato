@@ -1,4 +1,8 @@
 import { asValue, createContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createEventBus } from '@open-mercato/events/bus'
+import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
+import { transactionCommitSubscriber } from '@open-mercato/shared/lib/db/afterCommit'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands/types'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -8,6 +12,12 @@ import { eventsConfig } from '../../events'
 import '../rules'
 import '../sets'
 import '../members'
+
+// Keep the real event bus and inline consumers, isolate the local disk queue.
+const mockEnqueue = jest.fn(async (_job: unknown) => {})
+jest.mock('@open-mercato/queue', () => ({
+  createQueue: () => ({ enqueue: mockEnqueue }),
+}))
 
 const tenantId = '123e4567-e89b-12d3-a456-426614174001'
 const organizationId = '123e4567-e89b-12d3-a456-426614174002'
@@ -56,6 +66,64 @@ function fixture() {
   return { em, cache, mark, userHasAllFeatures, execute, ctx }
 }
 
+test.each(['rule', 'rule_set', 'rule_set_member'])('subscribers receive scoped %s events only on commit, including undo', async (entity) => {
+  const { em, ctx, execute } = fixture()
+  const rule = Object.assign(new BusinessRule(), { ...scope, id })
+  const ruleSet = Object.assign(new RuleSet(), { ...scope, id: ruleSetId })
+  const member = Object.assign(new RuleSetMember(), { ...scope, id: memberId, rule, ruleSet })
+  const row = { rule, rule_set: ruleSet, rule_set_member: member }[entity]!
+  const removal = entity === 'rule_set_member'
+  const command = `business_rules.${entity}.${removal ? 'remove' : 'delete'}`
+  const input = removal ? { memberId, ruleSetId } : { id: row.id }
+  em.findOne.mockResolvedValue(row)
+
+  let transaction = {}
+  const manager = Object.assign(em, {
+    getContext: () => manager,
+    getTransactionContext: () => transaction,
+    getEventManager: () => ({ getSubscribers: () => new Set([transactionCommitSubscriber]) }),
+  }) as unknown as EntityManager
+  ctx.transactionalEm = manager
+  const bus = createEventBus({ resolve: ctx.container.resolve.bind(ctx.container), queueStrategy: 'local' })
+  const engine = new DefaultDataEngine(manager, ctx.container)
+  ctx.container.register({ dataEngine: asValue(engine), eventBus: asValue(bus) })
+  const received: unknown[] = []
+  mockEnqueue.mockClear()
+  for (const action of ['deleted', 'created']) {
+    bus.on(`business_rules.${entity}.${action}`, async (payload) => { received.push({ action, payload }) })
+  }
+  const flush = async (commit: boolean) => {
+    const args = { em: manager, transaction }
+    if (commit) await transactionCommitSubscriber.afterTransactionCommit!(args)
+    else await transactionCommitSubscriber.afterTransactionRollback!(args)
+    await engine.flushOrmEntityChanges()
+    transaction = {}
+  }
+  ctx.beforeTransactionalWrite = async () => { throw new Error('veto') }
+  await expect(execute(command, input)).rejects.toThrow('veto')
+  await flush(false)
+  expect(em.flush).not.toHaveBeenCalled()
+  ctx.beforeTransactionalWrite = undefined
+  await execute(command, input)
+  await flush(false)
+  expect(received).toEqual([])
+  expect(mockEnqueue).not.toHaveBeenCalled()
+  if ('deletedAt' in row) row.deletedAt = null
+  const change = await execute(command, input)
+  await engine.flushOrmEntityChanges()
+  expect(received).toEqual([])
+  await flush(true)
+  const payload = { ...scope, id: row.id }
+  expect(received).toEqual([{ action: 'deleted', payload }])
+  if (removal) em.findOne.mockResolvedValueOnce(ruleSet).mockResolvedValueOnce(rule).mockResolvedValueOnce(null)
+  await change.undo()
+  await flush(true)
+  expect(received).toEqual([{ action: 'deleted', payload }, { action: 'created', payload }])
+  for (const action of ['deleted', 'created']) {
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ event: `business_rules.${entity}.${action}`, payload }))
+  }
+})
+
 test('updates and undo restore rule dates without returning configuration in the command result', async () => {
   const { em, execute, mark, cache } = fixture()
   const date = new Date('2025-01-01T00:00:00Z')
@@ -89,10 +157,51 @@ test('replay checks current access, tenant, organization and version before chan
   ctx.auth!.tenantId = id
   await expect(change.undo()).rejects.toMatchObject({ status: 403 })
   ctx.auth!.tenantId = tenantId
+  set.description = 'Competing change'
   set.updatedAt = new Date(set.updatedAt.getTime() + 1000)
   await expect(change.undo()).rejects.toMatchObject({ status: 409 })
   expect(set.enabled).toBe(false)
   expect(mark).toHaveBeenCalledTimes(1)
+})
+
+test.each(['rule', 'rule_set'])('successive %s undos accept restored state but reject a competing edit', async (entity) => {
+  const { em, execute } = fixture()
+  const row = Object.assign(entity === 'rule' ? new BusinessRule() : new RuleSet(), {
+    ...scope, id, description: 'original',
+  })
+  em.findOne.mockResolvedValue(row)
+  em.flush.mockImplementation(async () => { row.updatedAt = new Date(row.updatedAt.getTime() + 1000) })
+  const edit = (description: string) => execute(`business_rules.${entity}.update`, { id, description })
+  const a = await edit('A')
+  const b = await edit('B')
+  await b.undo()
+  expect(row.description).toBe('A')
+  await a.undo()
+  expect(row.description).toBe('original')
+  const c = await edit('C')
+  await edit('D')
+  await expect(c.undo()).rejects.toMatchObject({ status: 409 })
+  expect(row.description).toBe('D')
+})
+
+test('member replay preserves another manager’s toggle and rejects a conflicting reorder', async () => {
+  const { em, ctx, execute } = fixture()
+  const member = Object.assign(new RuleSetMember(), { ...scope, id: memberId, sequence: 1, enabled: true })
+  em.findOne.mockResolvedValue(member)
+  const edit = (patch: Record<string, unknown>) => execute('business_rules.rule_set_member.update', { memberId, ruleSetId, ...patch })
+  const reorder = await edit({ sequence: 2, enabled: true })
+  ctx.auth!.sub = 'other'
+  await edit({ enabled: false })
+  ctx.auth!.sub = 'actor'
+  await reorder.undo()
+  expect(member).toMatchObject({ sequence: 1, enabled: false })
+  await reorder.redo()
+  expect(member).toMatchObject({ sequence: 2, enabled: false })
+  ctx.auth!.sub = 'other'
+  await edit({ sequence: 3 })
+  ctx.auth!.sub = 'actor'
+  await expect(reorder.undo()).rejects.toMatchObject({ status: 409 })
+  expect(member.sequence).toBe(3)
 })
 
 test.each(['rule', 'rule_set'])('stale %s edits and deletes do not commit or enqueue effects', async (entity) => {

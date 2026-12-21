@@ -10,7 +10,7 @@ function hasOpenMercatoCallAction(actions: unknown): boolean {
     && actions.some((action) => action && typeof action === 'object' && (action as { type?: unknown }).type === 'CALL_OPEN_MERCATO')
 }
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   return JSON.stringify(value ?? null, (_key, entry: unknown) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry
     return Object.fromEntries(

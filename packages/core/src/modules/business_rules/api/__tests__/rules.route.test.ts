@@ -611,7 +611,8 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       })
       expect(existingRule.effectiveFrom).toEqual(new Date('2026-01-29T00:00:00.000Z'))
       expect(existingRule.effectiveTo).toEqual(new Date('2026-12-31T00:00:00.000Z'))
-      expect(mockEm.flush).toHaveBeenCalled()
+        expect(mockEm.findOne).toHaveBeenCalledTimes(1)
+        expect(mockEm.flush).toHaveBeenCalledTimes(1)
     })
 
     test('should return 404 if rule not found', async () => {
