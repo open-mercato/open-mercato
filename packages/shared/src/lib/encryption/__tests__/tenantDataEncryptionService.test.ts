@@ -1030,6 +1030,103 @@ describe('TenantDataEncryptionService requireEncryption fail-closed writes (issu
     await expect(
       service.encryptEntityPayload(entityId, liveEmptyObject, tenantId, organizationId, { requireEncryption: true }),
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    const snakeCaseErasedPayload = { deleted_at: new Date(), secret: null, metadata: {} }
+    await expect(
+      service.encryptEntityPayload(entityId, snakeCaseErasedPayload, tenantId, organizationId, { requireEncryption: true }),
+    ).resolves.toBe(snakeCaseErasedPayload)
+
+    const snakeCaseNonEmptyPayload = { deleted_at: new Date(), secret: null, metadata: { note: 'kept' } }
+    await expect(
+      service.encryptEntityPayload(entityId, snakeCaseNonEmptyPayload, tenantId, organizationId, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('still fails closed for falsy non-null mapped values', async () => {
+    const entityId = 'test:fail_closed_falsy'
+    const { service } = makeService({ entityId, healthy: false })
+
+    for (const value of ['', 0, false]) {
+      await expect(
+        service.encryptEntityPayload(entityId, { secret: value }, tenantId, organizationId, { requireEncryption: true }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    }
+  })
+
+  it('fails closed when keyScope is system and KMS is unavailable or returns null DEK', async () => {
+    const entityId = 'test:fail_closed_system'
+    const execute = jest.fn(async () => [])
+    const defaultEncryptionMaps = [{ entityId, keyScope: 'system' as const, fields: [{ field: 'secret' }] }]
+
+    const unhealthyService = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        defaultEncryptionMaps,
+        kms: {
+          getTenantDek: jest.fn(async () => null),
+          createTenantDek: jest.fn(async () => null),
+          isHealthy: () => false,
+        },
+      } as never,
+    )
+    await expect(
+      unhealthyService.encryptEntityPayload(entityId, { secret: 'sys-secret' }, null, null, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    const nullDekService = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        defaultEncryptionMaps,
+        kms: {
+          getTenantDek: jest.fn(async () => null),
+          createTenantDek: jest.fn(async () => null),
+          isHealthy: () => true,
+        },
+      } as never,
+    )
+    await expect(
+      nullDekService.encryptEntityPayload(entityId, { secret: 'sys-secret' }, null, null, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('fails closed for a tenant-less payload matching a non-system global policy', async () => {
+    const entityId = 'test:fail_closed_tenantless_global'
+    const execute = jest.fn(async () => [{
+      entity_id: entityId,
+      tenant_id: null,
+      organization_id: null,
+      fields_json: [{ field: 'secret' }],
+    }])
+    const service = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        kms: {
+          getTenantDek: jest.fn(async () => null),
+          createTenantDek: jest.fn(async () => null),
+          isHealthy: () => true,
+        },
+      } as never,
+    )
+
+    await expect(
+      service.encryptEntityPayload(entityId, { secret: 'global-secret' }, null, null, { requireEncryption: true }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('still fails closed when both requireEncryption and createMissingDek: false are passed without a DEK', async () => {
+    const entityId = 'test:fail_closed_no_create'
+    const { service, createTenantDek } = makeService({ entityId, healthy: true, dek: null })
+
+    await expect(
+      service.encryptEntityPayload(
+        entityId,
+        { secret: 'sensitive-value' },
+        tenantId,
+        organizationId,
+        { requireEncryption: true, createMissingDek: false },
+      ),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(createTenantDek).not.toHaveBeenCalled()
   })
 
   it('preserves read-only preview behavior when requireEncryption is omitted and createMissingDek is false', async () => {

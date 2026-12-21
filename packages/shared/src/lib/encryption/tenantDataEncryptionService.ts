@@ -635,11 +635,12 @@ export class TenantDataEncryptionService {
         debug('⚠️ encrypt.skip.no-dek', { entityId, tenantId, keyScope: map?.keyScope ?? 'tenant' })
         return payload
       }
+      const isSoftDeleted = payload.deletedAt instanceof Date || payload.deleted_at instanceof Date
       const hasMappedValue = fields.some(({ field }) => {
         const key = findKey(payload, field)
         if (key === null) return false
         const value = payload[key]
-        const erasedObject = payload.deletedAt instanceof Date
+        const erasedObject = isSoftDeleted
           && value !== null && typeof value === 'object'
           && Object.getPrototypeOf(value) === Object.prototype && Object.keys(value).length === 0
         return value != null && !erasedObject

@@ -8,7 +8,7 @@
 // subscriber's own per-operation `service.isEnabled()` check. These tests pin
 // that contract: a subscriber registered while the KMS is down must start
 // encrypting the moment the KMS recovers, with no re-registration, and must
-// leave an ongoing (throttled) signal while it is failing open.
+// leave an ongoing (throttled) signal while encrypted writes are refused.
 
 const warn = jest.fn()
 
@@ -25,7 +25,8 @@ jest.mock('../../logger', () => {
 
 import { TenantEncryptionSubscriber, resetEncryptionPausedWarnThrottle } from '../subscriber'
 import { registerEntityIds } from '../entityIds'
-import type { TenantDataEncryptionService } from '../tenantDataEncryptionService'
+import { EncryptionUnavailableError } from '../encryptionUnavailableError'
+import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
 const META = {
   className: 'Thing',
@@ -119,5 +120,39 @@ describe('TenantEncryptionSubscriber KMS recovery (issue #5948)', () => {
 
     expect(entity.secret).toBe('plain')
     expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('rejects beforeCreate and beforeUpdate with EncryptionUnavailableError using a real TenantDataEncryptionService', async () => {
+    const entityId = 'test:thing'
+    const execute = jest.fn(async () => [{
+      entity_id: entityId,
+      tenant_id: 't-real',
+      organization_id: null,
+      fields_json: [{ field: 'secret' }],
+    }])
+    const service = new TenantDataEncryptionService(
+      { execute } as never,
+      {
+        kms: {
+          getTenantDek: jest.fn(async () => null),
+          createTenantDek: jest.fn(async () => null),
+          isHealthy: () => false,
+        },
+      } as never,
+    )
+    const subscriber = new TenantEncryptionSubscriber(service)
+
+    const em = { ...makeEm(), execute }
+    const created: Record<string, unknown> = { tenantId: 't-real', secret: 'new-secret' }
+    await expect(
+      subscriber.beforeCreate({ entity: created, meta: META, em } as any),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(created.secret).toBe('new-secret')
+
+    const updated: Record<string, unknown> = { tenantId: 't-real', secret: 'updated-secret' }
+    await expect(
+      subscriber.beforeUpdate({ entity: updated, meta: META, em } as any),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect(updated.secret).toBe('updated-secret')
   })
 })

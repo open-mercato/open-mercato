@@ -179,4 +179,32 @@ describe('encryption/indexDoc', () => {
       { requireEncryption: true },
     )
   })
+
+  test('encryptIndexDocForStorage fails closed on the secondary customers:customer_entity call', async () => {
+    const err = new Error('encryption unavailable')
+    const service = {
+      isEnabled: () => false,
+      encryptEntityPayload: jest.fn(async (entityId: string, payload: Record<string, unknown>) => {
+        if (entityId === 'customers:customer_entity') throw err
+        return payload
+      }),
+    }
+
+    await expect(
+      encryptIndexDocForStorage(
+        'customers:customer_person_profile',
+        { display_name: 'Acme' },
+        { tenantId: 't1', organizationId: 'org1' },
+        service as any,
+      ),
+    ).rejects.toBe(err)
+
+    expect(service.encryptEntityPayload).toHaveBeenCalledWith(
+      'customers:customer_entity',
+      expect.any(Object),
+      't1',
+      'org1',
+      { requireEncryption: true },
+    )
+  })
 })
