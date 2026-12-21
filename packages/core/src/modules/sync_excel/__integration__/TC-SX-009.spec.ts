@@ -2,12 +2,11 @@ import path from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { createOrganizationInDb, deleteOrganizationInDb } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { drainIntegrationQueue, shouldDrainIntegrationQueues } from '@open-mercato/core/helpers/integration/queue'
 import {
   ENTITY_TYPE,
   INTEGRATION_ID,
@@ -195,7 +194,7 @@ async function importCsv(
   token: string,
   input: { fileName: string; csv: string; mapping: JsonRecord; runIds: string[] },
 ): Promise<RunCounts> {
-  const shouldDrainQueues = parseBooleanToken(process.env.AUTO_SPAWN_WORKERS) !== true
+  const shouldDrainQueues = shouldDrainIntegrationQueues()
   const upload = await uploadMultipart(request, token, {
     entityType: ENTITY_TYPE,
     file: csvFilePart({ name: input.fileName, content: input.csv }),

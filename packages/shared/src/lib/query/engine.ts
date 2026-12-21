@@ -71,12 +71,13 @@ import {
   resolveEncryptedFieldNames,
   resolveEncryptedSortFields,
   resolveEncryptedSortMaxRows,
-  sortRowsInMemory,
+  selectSortedPage,
 } from './encrypted-sort'
 import { resolveListCountCap } from './count-cap'
 import { registerExportContinuation, type ExportPage } from './export-continuation'
+import type { ScopedIdRead } from './scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
-import { mapWithConcurrency } from './bounded-decrypt'
+import { decryptSortCandidatesLean, mapWithConcurrency, mapWithConcurrencyYielding } from './bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
 import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from './field-access'
 import {
@@ -84,8 +85,9 @@ import {
   DECRYPT_REFUSAL_LOG_MESSAGE,
   DecryptRefusalTally,
   resolveDecryptEnabled,
-  resolveDecryptScope,
+  resolveRowDecryptScope,
 } from '../encryption/decryptScope'
+import type { TenantFieldDecryptor } from '../encryption/tenantDataEncryptionService'
 import { parseNumberWithDefault } from '../number'
 import { createLogger } from '../logger'
 import { listEntityMetadataFromRegistry } from '../db/entityMetadata'
@@ -115,6 +117,12 @@ type EncryptionServiceLike = {
     organizationId?: string | null,
     options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<Record<string, unknown>>
+  createFieldDecryptor?: (
+    entityId: EntityId,
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+  ) => Promise<TenantFieldDecryptor>
   getEncryptedFieldNames?: (
     entityId: EntityId,
     tenantId?: string | null,
@@ -454,7 +462,7 @@ export class BasicQueryEngine implements QueryEngine {
     private resolveAccessScopeFieldHookFn?: AccessScopeFieldHookResolver,
   ) {
     if (new.target === BasicQueryEngine) {
-      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => runReadWithFallback(() => this.executeQuery(entity, opts, true)))
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts, readIds) => runReadWithFallback(() => this.executeQuery(entity, opts, true, readIds)))
     }
   }
 
@@ -494,6 +502,20 @@ export class BasicQueryEngine implements QueryEngine {
           ) => decrypt(
             entityId,
             payload,
+            tenantId,
+            organizationId,
+            { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
+          )
+        }
+        if (prop === 'createFieldDecryptor' && typeof target.createFieldDecryptor === 'function') {
+          const createFieldDecryptor = target.createFieldDecryptor.bind(target)
+          return (
+            entityId: EntityId,
+            tenantId?: string | null,
+            organizationId?: string | null,
+            options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
+          ) => createFieldDecryptor(
+            entityId,
             tenantId,
             organizationId,
             { ...options, em: options?.em ?? em, trx: options?.trx ?? trx },
@@ -567,8 +589,8 @@ export class BasicQueryEngine implements QueryEngine {
   }
 
   private executeQuery<T>(entity: EntityId, opts: QueryOptions): Promise<QueryResult<T>>
-  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true): Promise<ExportPage<T>>
-  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false): Promise<ExportPage<T>> {
+  private executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly: true, readIds?: ScopedIdRead): Promise<ExportPage<T>>
+  private async executeQuery<T>(entity: EntityId, opts: QueryOptions, rowsOnly = false, readIds?: ScopedIdRead): Promise<ExportPage<T>> {
     await validateQueryFieldAccess(
       resolveAccessScopeFieldHook(this.resolveAccessScopeFieldHookFn),
       String(entity),
@@ -601,7 +623,7 @@ export class BasicQueryEngine implements QueryEngine {
     }
     // Strip extensions from effectiveOpts so they don't propagate to sub-queries
     const { extensions: _ext, ...coreOpts } = effectiveOpts
-    if (rowsOnly) return this.queryCore<T>(entity, coreOpts, false, true)
+    if (rowsOnly) return this.queryCore<T>(entity, coreOpts, false, true, readIds)
     let queryResult = await this.queryCore<T>(entity, coreOpts, false)
 
     // --- UMES query extension: after-query pipeline ---
@@ -627,12 +649,13 @@ export class BasicQueryEngine implements QueryEngine {
   }
 
   private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean): Promise<QueryResult<T>>
-  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean, rowsOnly: boolean): Promise<ExportPage<T>>
+  private queryCore<T>(entity: EntityId, opts: QueryOptions, retriedSearchTokenMode: boolean, rowsOnly: boolean, readIds?: ScopedIdRead): Promise<ExportPage<T>>
   private async queryCore<T = any>(
     entity: EntityId,
     opts: QueryOptions,
     retriedSearchTokenMode: boolean,
     rowsOnly = false,
+    readIds?: ScopedIdRead,
   ): Promise<ExportPage<T>> {
     // Heuristic: map '<module>:user' -> table 'users'
     const table = resolveEntityTableName(this.em, entity)
@@ -1948,19 +1971,13 @@ export class BasicQueryEngine implements QueryEngine {
     const decryptPayload = svc?.decryptEntityPayload?.bind(svc) ?? null
 
     const refusalTally = new DecryptRefusalTally()
+    const resolveRowScope = (item: ResultRow) =>
+      resolveRowDecryptScope(item, { tenantId: opts.tenantId, organizationId: fallbackOrgId }, refusalTally)
 
     const decryptRow = async (item: ResultRow): Promise<ResultRow> => {
       if (!decryptPayload) return item
-      const decision = resolveDecryptScope({
-        rowTenantId: (item?.tenant_id ?? item?.tenantId ?? null) as string | null,
-        rowOrganizationId: (item?.organization_id ?? item?.organizationId ?? null) as string | null,
-        callerTenantId: opts.tenantId ?? null,
-        callerOrganizationId: fallbackOrgId ?? null,
-      })
-      if (!decision.decrypt) {
-        refusalTally.record(decision, item?.id == null ? null : String(item.id))
-        return item
-      }
+      const decision = resolveRowScope(item)
+      if (!decision.decrypt) return item
       try {
         const decrypted = activeDecryptTrx
           ? await decryptPayload(entity, item, decision.tenantId, decision.organizationId, { em: this.em, trx: activeDecryptTrx })
@@ -2018,8 +2035,8 @@ export class BasicQueryEngine implements QueryEngine {
     let encryptedSortRowCapWarning: EncryptedSortRowCapWarning | undefined
 
     if (requiresPlaintextSort) {
-      // Phase 1: slim id+sort-columns candidate scan, bounded-concurrency decrypt,
-      // in-memory sort over the full candidate set, then slice to the page's ids.
+      // Phase 1: slim id+sort-columns candidate scan, decrypt with one decryptor per scope
+      // (per row when the service has none), then select the page's ids from all candidates.
       const cap = resolveEncryptedSortMaxRows()
       let qSort = (await buildQuery('sortKeys')).builder
       if (cap !== null) {
@@ -2031,12 +2048,22 @@ export class BasicQueryEngine implements QueryEngine {
       const candidateRowsRaw = await qSort.execute() as ResultRow[]
       const sortTruncated = cap !== null && candidateRowsRaw.length > cap
       const candidateRows = sortTruncated && cap !== null ? candidateRowsRaw.slice(0, cap) : candidateRowsRaw
-      const decryptedCandidates = decryptPayload
-        ? await mapWithConcurrency(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
-        : candidateRows
-      const orderedCandidates = sortRowsInMemory(decryptedCandidates, resolvedSorts)
-      const pageIds = orderedCandidates
-        .slice((page - 1) * pageSize, page * pageSize)
+      const createFieldDecryptor = svc?.createFieldDecryptor?.bind(svc) ?? null
+      const decryptedCandidates = !decryptPayload
+        ? candidateRows
+        : createFieldDecryptor
+          ? await decryptSortCandidatesLean(candidateRows, {
+            resolveScope: resolveRowScope,
+            createDecryptor: (tenantId, organizationId) => activeDecryptTrx
+              ? createFieldDecryptor(entity, tenantId, organizationId, { em: this.em, trx: activeDecryptTrx })
+              : createFieldDecryptor(entity, tenantId, organizationId),
+            slowDecrypt: decryptRow,
+            isFatal: isEncryptionUnavailableError,
+            onError: (err) => logger.error('Error decrypting entity payload', { err }),
+            concurrency: DECRYPT_CONCURRENCY,
+          })
+          : await mapWithConcurrencyYielding(candidateRows, DECRYPT_CONCURRENCY, decryptRow)
+      const pageIds = selectSortedPage(decryptedCandidates, resolvedSorts, page, pageSize)
         .map((row) => row.id)
 
       if (sortTruncated && cap !== null) {
@@ -2067,7 +2094,11 @@ export class BasicQueryEngine implements QueryEngine {
       }
     } else {
       const dataQuery = qFull.limit(pageSize).offset((page - 1) * pageSize)
-      const items = await dataQuery.execute() as ResultRow[]
+      const items = readIds && opts.decryptEncryptedFields === false && requestedFields?.length === 1 && requestedFields[0] === 'id'
+        ? (await readIds(db, dataQuery, 'id', async () =>
+          (await dataQuery.execute() as ResultRow[]).map((row) => row.id).filter((id): id is string => typeof id === 'string')))
+          .map((id) => ({ id }))
+        : await dataQuery.execute() as ResultRow[]
       normalizeCfJsonAliases(items)
       stripCfSortAliases(items)
       pagedItems = decryptPayload
@@ -2119,7 +2150,7 @@ export class BasicQueryEngine implements QueryEngine {
           this.searchAvailabilityInstance = null
           clearSearchTokenDictionaryCache()
           clearSearchTokenPresenceCache()
-          return this.queryCore<T>(entity, opts, true, rowsOnly)
+          return this.queryCore<T>(entity, opts, true, rowsOnly, readIds)
         }
       }
       throw err

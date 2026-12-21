@@ -13,6 +13,8 @@ import {
 import { resolveUserLabels } from '../../../lib/userLabels'
 import { resolveCollaborationUserColor } from '../../../lib/collaborationAwareness'
 import { resolveDocumentsCollaborationEndpoint } from '../../../lib/collabEndpoint'
+import { withCollaborationGeneration } from '../../../lib/collabCloseEvents'
+import { loadDocumentCollaborationGeneration } from '../../../lib/contentService'
 import { resolvePermission } from '../../../lib/permissions'
 import {
   loadDocumentArchivedState,
@@ -144,6 +146,13 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     if (process.env.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL && !collaborationEndpoint) {
       warnCollabEndpointInvalidOnce()
     }
+    // Missing legacy content rows are initialized by the sidecar at generation 1.
+    const url = collaborationEndpoint
+      ? withCollaborationGeneration(collaborationEndpoint, await loadDocumentCollaborationGeneration(ctx.em, id, {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+      }) ?? 1)
+      : null
     const token = mintCollabTokenV2({
       userId,
       tenantId: ctx.tenantId,
@@ -161,7 +170,7 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     return NextResponse.json(
       {
         token,
-        url: collaborationEndpoint,
+        url,
         documentId: id,
         tier: relationshipTier,
         expiresInSec: COLLAB_TOKEN_TTL_SECONDS,

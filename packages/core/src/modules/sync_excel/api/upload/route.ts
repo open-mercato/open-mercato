@@ -172,6 +172,7 @@ export async function POST(request: Request) {
     entityType: upload.entityType,
     headers: upload.headers,
     sampleRows: upload.sampleRows,
+    sampleRowValues: preview.sampleRowValues,
     totalRows: upload.totalRows,
     suggestedMapping,
   }))
