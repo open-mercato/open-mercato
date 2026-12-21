@@ -337,4 +337,109 @@ describe('inline WAIT idle-in-transaction timeout guard (#7929)', () => {
     expect(results[1]).toEqual(expect.objectContaining({ activityId: 'set', success: true, async: false }))
     await expect(executeWait({ duration: 'P90D' })).rejects.toThrow('cannot be slept in-process')
   })
+
+  test('enforces exact threshold boundary under a 30s DB timeout (22500ms inline, 22501ms queued/refused)', async () => {
+    process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = '30000'
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+
+    const atLimit = executeActivities(
+      em,
+      container,
+      [{ activityId: 'at-limit', activityType: 'WAIT', config: { until: '2026-01-01T00:00:22.500Z' } }],
+      makeContext(),
+      { queueLongInlineWaits: true }
+    )
+    await jest.advanceTimersByTimeAsync(22_500)
+    const atLimitResults = await atLimit
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(atLimitResults[0]).toEqual(expect.objectContaining({ success: true, async: false }))
+
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    const overLimitQueued = await executeActivities(
+      em,
+      container,
+      [{ activityId: 'over-limit', activityType: 'WAIT', config: { until: '2026-01-01T00:00:22.501Z' } }],
+      makeContext(),
+      { queueLongInlineWaits: true }
+    )
+    expect(overLimitQueued[0]).toEqual(expect.objectContaining({ success: true, async: true, jobId: 'job-long-wait' }))
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+    expect(enqueueMock.mock.calls[0][1]).toEqual({ delayMs: 22_501 })
+
+    jest.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    const overLimitRefused = await executeActivities(
+      em,
+      container,
+      [{ activityId: 'over-refused', activityType: 'WAIT', config: { until: '2026-01-01T00:00:22.501Z' } }, followUpActivity],
+      makeContext(),
+      { queueLongInlineWaits: true }
+    )
+    expect(overLimitRefused[0]).toEqual(expect.objectContaining({ success: false, retryCount: 1 }))
+    expect(overLimitRefused[0].error).toContain('cannot be slept in-process')
+  })
+
+  test('handles non-numeric, empty, negative, and small DB_IDLE_IN_TRANSACTION_TIMEOUT_MS values', async () => {
+    for (const raw of ['', 'abc', '  ']) {
+      process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = raw
+      const refused = await executeActivities(
+        em,
+        container,
+        [wait('default-limit', 'PT130S'), followUpActivity],
+        makeContext(),
+        { queueLongInlineWaits: true }
+      )
+      expect(refused[0].error).toContain('idle_in_transaction_session_timeout=120000ms')
+    }
+
+    process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = '-5000'
+    await expect(executeWait({ duration: 'P90D' })).rejects.toThrow('cannot be slept in-process')
+
+    process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = '500'
+    await expect(executeWait({ duration: 'PT1S' })).rejects.toThrow('limit 375ms with idle_in_transaction_session_timeout=500ms')
+  })
+
+  test('refuses non-consecutive cumulative WAITs (ignoring retryPolicy) and honours interpolated durations', async () => {
+    process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = '30000'
+    const ctx = makeContext()
+    ctx.workflowContext = { delay: 'PT20S' }
+
+    const pending = executeActivities(
+      em,
+      container,
+      [
+        wait('first', '{{context.delay}}'),
+        { activityId: 'mid', activityType: 'SET_VARIABLE', config: { assignments: [{ path: 'mid', value: true }] } },
+        {
+          ...wait('second', '{{context.delay}}'),
+          retryPolicy: { maxAttempts: 3, initialIntervalMs: 5_000, backoffCoefficient: 2, maxIntervalMs: 30_000 },
+        },
+        followUpActivity,
+      ],
+      ctx,
+      { queueLongInlineWaits: true }
+    )
+    await jest.advanceTimersByTimeAsync(20_000)
+    const results = await pending
+
+    expect(results).toHaveLength(3)
+    expect(results[0]).toEqual(expect.objectContaining({ activityId: 'first', success: true, async: false }))
+    expect(results[1]).toEqual(expect.objectContaining({ activityId: 'mid', success: true, async: false }))
+    expect(results[2]).toEqual(expect.objectContaining({ activityId: 'second', success: false, retryCount: 1 }))
+    expect(results[2].error).toContain('cumulative inline wait of 40000ms')
+  })
+
+  test('dry run never refuses or queues long WAITs under a 30s DB timeout', async () => {
+    process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = '30000'
+
+    const results = await executeActivities(
+      em,
+      container,
+      [wait('hold', 'PT1M'), followUpActivity],
+      makeContext({ isDryRun: true }),
+      { queueLongInlineWaits: true }
+    )
+
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(results[0]).toEqual(expect.objectContaining({ activityId: 'hold', success: true, async: false }))
+  })
 })

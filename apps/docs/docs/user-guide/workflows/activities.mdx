@@ -355,7 +355,7 @@ automatically once it exceeds the inline threshold (one minute by default, or lo
 `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS` is tighter — e.g. 22.5 s with a 30 s database timeout), so a
 wait of minutes, weeks, or months (for example `"P90D"`) holds the run for its full length without
 keeping a database transaction open. A synchronous WAIT that cannot be queued (followed by other
-activities, or inside an `AUTOMATED` step) is refused immediately when it — or consecutive inline
+activities, or inside an `AUTOMATED` step) is refused immediately when it — or combined inline
 WAITs in the same activity batch — would outlive the safe database idle-in-transaction limit or
 Node's ~24.8-day timer ceiling; move it to the end of the transition, mark it async, or use a
 `WAIT_FOR_TIMER` step.

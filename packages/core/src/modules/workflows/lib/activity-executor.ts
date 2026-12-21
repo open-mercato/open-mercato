@@ -773,8 +773,10 @@ export async function executeActivity(
 
 export interface ExecuteActivitiesOptions {
   /**
-   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT over
-   * `MAX_INLINE_WAIT_MS`) to the activity queue instead of sleeping in-process.
+   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT exceeding
+   * `resolveInlineWaitQueueThresholdMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)`,
+   * including combined inline WAIT duration already consumed in this batch) to
+   * the activity queue instead of sleeping in-process.
    * Only the transition's LAST activity qualifies, so nothing authored after the
    * wait can run before it elapses. Only callers that park on an `async` result
    * (the transition handler) may opt in — a caller that does not would let the

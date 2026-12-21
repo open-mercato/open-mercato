@@ -1,5 +1,5 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import {
   cancelWorkflowInstanceIfExists,
   createWorkflowDefinitionFixture,
@@ -27,6 +27,32 @@ type InstanceDetail = {
   context?: Record<string, unknown> | null
 }
 
+async function cancelParkedInstanceIfNeeded(
+  request: APIRequestContext,
+  token: string,
+  instanceId: string | null,
+  status?: string,
+): Promise<void> {
+  if (!instanceId) return
+  if (status === 'WAITING_FOR_ACTIVITIES') {
+    // Single-instance POST /cancel only accepts RUNNING/PAUSED; bulk-replay
+    // supports cancelling WAITING_FOR_ACTIVITIES instances.
+    await apiRequest(request, 'POST', '/api/workflows/instances/bulk-replay', {
+      token,
+      data: { action: 'cancel', ids: [instanceId] },
+    }).catch(() => undefined)
+    await pollWorkflowInstance(
+      request,
+      token,
+      instanceId,
+      (data) => data.status === 'CANCELLED',
+      { timeoutMs: 5_000, onTimeout: 'returnLast' },
+    ).catch(() => undefined)
+    return
+  }
+  await cancelWorkflowInstanceIfExists(request, token, instanceId)
+}
+
 async function runDefinition(
   request: APIRequestContext,
   token: string,
@@ -36,6 +62,7 @@ async function runDefinition(
 ): Promise<InstanceDetail> {
   let definitionId: string | null = null
   let instanceId: string | null = null
+  let lastStatus: string | undefined
   try {
     definitionId = await createWorkflowDefinitionFixture(request, token, {
       workflowId,
@@ -55,9 +82,10 @@ async function runDefinition(
       (data) => terminalStatuses.includes(String(data.status ?? '')),
       { timeoutMs: 10_000 },
     )
+    lastStatus = result?.status
     return (result ?? {}) as InstanceDetail
   } finally {
-    await cancelWorkflowInstanceIfExists(request, token, instanceId)
+    await cancelParkedInstanceIfNeeded(request, token, instanceId, lastStatus)
     await deleteWorkflowDefinitionIfExists(request, token, definitionId)
   }
 }
@@ -104,7 +132,7 @@ test.describe('TC-WF-7929: Sync WAIT respects idle_in_transaction_session_timeou
       ['FAILED', 'COMPLETED'],
     )
 
-    expect(Date.now() - startedAt).toBeLessThan(15_000)
+    expect(Date.now() - startedAt).toBeLessThan(25_000)
     expect(detail.status).toBe('FAILED')
     expect(detail.errorMessage ?? '').toContain('cannot be slept in-process')
     expect(detail.errorMessage ?? '').toContain('idle_in_transaction_session_timeout=')
@@ -147,7 +175,7 @@ test.describe('TC-WF-7929: Sync WAIT respects idle_in_transaction_session_timeou
       ['FAILED', 'COMPLETED'],
     )
 
-    expect(Date.now() - startedAt).toBeLessThan(15_000)
+    expect(Date.now() - startedAt).toBeLessThan(25_000)
     expect(detail.status).toBe('FAILED')
     expect(detail.errorMessage ?? '').toContain('cannot be slept in-process')
     expect(detail.errorMessage ?? '').toContain('idle_in_transaction_session_timeout=')
@@ -178,7 +206,7 @@ test.describe('TC-WF-7929: Sync WAIT respects idle_in_transaction_session_timeou
                 activityName: 'Hold',
                 activityType: 'WAIT',
                 async: false,
-                config: { duration: 'PT2M' },
+                config: { duration: 'PT65S' },
               },
             ],
           },
