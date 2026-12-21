@@ -869,6 +869,7 @@ describe('MfaService', () => {
 
   test.each([
     { name: 'overlapping allowlists', organizationEnforced: true, organizationMethods: ['passkey', 'otp_email'], expected: ['passkey'] },
+    { name: 'a disjoint organization allowlist', organizationEnforced: true, organizationMethods: ['otp_email'], expected: ['totp', 'passkey'] },
     { name: 'an unrestricted organization policy', organizationEnforced: true, organizationMethods: null, expected: ['totp', 'passkey'] },
     { name: 'a disabled organization policy', organizationEnforced: false, organizationMethods: ['passkey'], expected: ['totp', 'passkey'] },
   ])('getAvailableProviders combines backoffice policies with $name', async ({
@@ -895,6 +896,30 @@ describe('MfaService', () => {
     const providers = await service.getAvailableProviders('tenant-1', 'org-1')
 
     expect(providers.map((provider) => provider.type)).toEqual(expected)
+  })
+
+  test('getAvailableProviders delegates backoffice policy resolution to injected mfaEnforcementService', async () => {
+    const { em, registry } = createServiceContext()
+    registry.register(createProvider({ type: 'passkey' }))
+    registry.register(createProvider({ type: 'otp_email' }))
+    const resolveEffectivePolicy = jest.fn()
+      .mockResolvedValueOnce({ isEnforced: true, allowedMethods: ['passkey'] } as MfaEnforcementPolicy)
+      .mockResolvedValueOnce({ isEnforced: false, allowedMethods: ['passkey'] } as MfaEnforcementPolicy)
+    const service = new MfaService(
+      em as unknown as EntityManager,
+      registry,
+      defaultSecurityModuleConfig,
+      null,
+      { resolveEffectivePolicy },
+    )
+
+    const enforced = await service.getAvailableProviders('tenant-1', 'org-1')
+    const unenforced = await service.getAvailableProviders('tenant-1', 'org-1')
+
+    expect(resolveEffectivePolicy).toHaveBeenNthCalledWith(1, 'tenant-1', 'org-1', EnforcementAudience.BACKOFFICE, em)
+    expect(resolveEffectivePolicy).toHaveBeenNthCalledWith(2, 'tenant-1', 'org-1', EnforcementAudience.BACKOFFICE, em)
+    expect(enforced.map((provider) => provider.type)).toEqual(['passkey'])
+    expect(unenforced.map((provider) => provider.type)).toEqual(['totp', 'passkey', 'otp_email'])
   })
 
   test('getAvailableProviders ignores portal policies for the backoffice audience and vice versa', async () => {

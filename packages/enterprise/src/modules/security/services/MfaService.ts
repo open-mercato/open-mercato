@@ -302,8 +302,8 @@ export class MfaService {
       return this.getProviderDisplays(audience, policy?.isEnforced ? policy.allowedMethods ?? null : null)
     }
 
-    const effective = await resolveEffectiveBackofficeEnforcement(this.em, tenantId, orgId)
-    return this.getProviderDisplays(audience, effective.allowedMethods)
+    const allowedMethods = await this.resolveBackofficeAllowedMethods(this.em, tenantId, orgId)
+    return this.getProviderDisplays(audience, allowedMethods)
   }
 
   getProviderDisplays(audience: EnforcementAudience, allowedMethods: string[] | null): ProviderDisplay[] {
@@ -553,6 +553,25 @@ export class MfaService {
   private resolvePortalPolicy(em: EntityManager, tenantId: string, orgId?: string | null) {
     return this.mfaEnforcementService?.resolveEffectivePolicy(tenantId, orgId, EnforcementAudience.PORTAL, em)
       ?? resolveEffectivePortalPolicy(em, tenantId, orgId)
+  }
+
+  private async resolveBackofficeAllowedMethods(
+    em: EntityManager,
+    tenantId: string,
+    orgId?: string | null,
+  ): Promise<string[] | null> {
+    if (this.mfaEnforcementService) {
+      const policy = await this.mfaEnforcementService.resolveEffectivePolicy(
+        tenantId,
+        orgId,
+        EnforcementAudience.BACKOFFICE,
+        em,
+      )
+      return policy?.isEnforced ? policy.allowedMethods ?? null : null
+    }
+
+    const effective = await resolveEffectiveBackofficeEnforcement(em, tenantId, orgId)
+    return effective.allowedMethods
   }
 }
 
