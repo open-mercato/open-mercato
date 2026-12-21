@@ -36,41 +36,60 @@ export type AccessScopeQueryHook = {
   decide: (entityId: string, subject: AccessSubject) => Promise<{ kind: string; terms?: unknown[]; [key: string]: unknown }> | { kind: string; terms?: unknown[]; [key: string]: unknown }
 }
 
+export type RecordAccessIdQuery = {
+  entityId: string
+  ids: string[]
+  decision: { kind: string; terms?: unknown[]; [key: string]: unknown }
+}
+
+export type RecordAccessIdQueryRunner = (query: RecordAccessIdQuery) => Promise<string[]>
+
 export type RecordAccess = {
   queryHook?: AccessScopeQueryHook | null
   fieldHook?: RecordAccessFieldHook | null
   assertReadable: (entityId: string, subject: AccessSubject, ids: readonly string[]) => Promise<boolean>
+  projectRecord: <T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, record: T) => Promise<T>
   projectRows: <T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]) => Promise<T[]>
 }
 
 export function createRecordAccess(options?: {
   queryHook?: AccessScopeQueryHook | null
   fieldHook?: RecordAccessFieldHook | null
-  runIdQuery?: (entityId: string, subject: AccessSubject, terms: unknown[], ids: readonly string[]) => Promise<string[]>
+  runIdQuery?: RecordAccessIdQueryRunner
 }): RecordAccess {
   const queryHook = options?.queryHook ?? null
   const fieldHook = options?.fieldHook ?? null
   const runIdQuery = options?.runIdQuery
+  const projectRows = async <T extends Record<string, unknown>>(
+    entityId: string,
+    subject: AccessSubject,
+    rows: T[],
+  ): Promise<T[]> => {
+    if (!fieldHook || rows.length === 0 || !fieldHookAppliesTo(fieldHook, entityId) || !fieldHook.projectRows) return rows
+    return await fieldHook.projectRows(entityId, subject, rows)
+  }
   return {
     queryHook,
     fieldHook,
     async assertReadable(entityId: string, subject: AccessSubject, ids: readonly string[]): Promise<boolean> {
-      if (!ids.length) return false
+      const candidates = Array.from(new Set(ids.filter((id) => typeof id === 'string' && id.length > 0)))
+      if (!candidates.length) return false
       if (!queryHook || !queryHook.governs(entityId)) return true
       const decision = await queryHook.decide(entityId, subject)
       if (decision.kind === 'unrestricted' || decision.kind === 'allow') return true
       if (decision.kind === 'deny') return false
       if (decision.kind === 'terms') {
         if (typeof runIdQuery !== 'function') return false
-        const matched = await runIdQuery(entityId, subject, decision.terms ?? [], ids)
-        return ids.every((id) => matched.includes(id))
+        const matched = await runIdQuery({ entityId, ids: candidates, decision })
+        return candidates.every((id) => matched.includes(id))
       }
       return false
     },
-    async projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]> {
-      if (!fieldHook || !fieldHookAppliesTo(fieldHook, entityId) || !fieldHook.projectRows) return rows
-      return await fieldHook.projectRows(entityId, subject, rows)
+    async projectRecord<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, record: T): Promise<T> {
+      const [projected] = await projectRows(entityId, subject, [record])
+      return projected ?? record
     },
+    projectRows,
   }
 }
 
