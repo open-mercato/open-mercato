@@ -5,18 +5,13 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { planScopedSearch, resolveSearchReadScope } from '@open-mercato/core/modules/directory/utils/searchReadScope'
 import type { SearchService } from '@open-mercato/search'
 import type { EmbeddingService } from '../../../../../vector'
 import { resolveEmbeddingRuntimeConfig } from '../../../lib/embedding-config'
 import { UnsafeOllamaBaseUrlError } from '../../../../../vector/lib/ollama-url-safety'
 import { resolveGlobalSearchStrategies } from '../../../lib/global-search-config'
-import {
-  filterSearchResultsByEntityAccess,
-  resolveReadableEntityTypes,
-  type SearchEntityConfigLookup,
-} from '../../../lib/entity-access'
+import type { SearchEntityConfigLookup } from '../../../lib/entity-access'
 import { searchDebug, searchError } from '../../../../../lib/debug'
 import { globalSearchOpenApi } from '../../openapi'
 
@@ -30,13 +25,6 @@ import { globalSearchOpenApi } from '../../openapi'
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['search.global'] },
-}
-
-type RbacLike = {
-  loadAcl: (
-    userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<{ isSuperAdmin: boolean; features: string[]; organizations: string[] | null }>
 }
 
 function parseLimit(value: string | null): number {
@@ -100,7 +88,6 @@ export async function GET(req: Request) {
         { status: 503 }
       )
     }
-    const rbac = container.resolve('rbacService') as RbacLike
     const searchIndexer = container.resolve('searchIndexer') as SearchEntityConfigLookup
 
     // Fetch saved global search strategies (per-tenant; falls back to the instance default)
@@ -138,32 +125,11 @@ export async function GET(req: Request) {
 
     const startTime = Date.now()
 
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (Array.isArray(scope.filterIds) && scope.filterIds.length === 0) {
-      return NextResponse.json({
-        results: [],
-        strategiesUsed: [],
-        strategiesEnabled: strategies,
-        timing: 0,
-        query,
-        limit,
-      })
-    }
-
-    const scopeFilter = resolveOrganizationScopeFilter(scope, auth)
-    const organizationId =
-      typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0 ? scope.selectedId.trim() : undefined
-
-    // `search.global` authorizes using the palette, not reading every indexed
-    // record. Narrow the query to the entity types this caller may read so the
-    // result budget is not spent on records that would only be filtered out.
-    const acl = await rbac.loadAcl(auth.sub, {
-      tenantId: scope.tenantId ?? auth.tenantId ?? null,
-      organizationId: organizationId ?? null,
-    })
-    const subject = { grantedFeatures: acl.features, isSuperAdmin: acl.isSuperAdmin }
-    const readableEntityTypes = resolveReadableEntityTypes(searchIndexer, subject, entityTypes)
-    if (readableEntityTypes && readableEntityTypes.length === 0) {
+    const tenantId = auth.tenantId
+    const viewer = { auth, container }
+    const scope = await resolveSearchReadScope(viewer, { request: req })
+    const plan = planScopedSearch(scope, searchIndexer, entityTypes)
+    if (!plan) {
       return NextResponse.json({
         results: [],
         strategiesUsed: [],
@@ -174,30 +140,15 @@ export async function GET(req: Request) {
       })
     }
 
-    const searchOptions = {
-      tenantId: auth.tenantId,
-      organizationId,
-      organizationIds: scopeFilter.organizationIds,
+    const rawResults = await withReadReplica(() => searchService.search(query, {
+      tenantId,
+      organizationIds: plan.organizationIds,
       limit,
       strategies,
-      entityTypes: readableEntityTypes,
-      viewer: { auth, container },
-    }
-
-    const rawResults = await withReadReplica(() => searchService.search(query, searchOptions), { source: 'api', module: 'search' })
-
-    // Defense in depth: a strategy that ignores `entityTypes` must still not leak
-    // a presenter title, subtitle or deep link past the per-entity gate.
-    const results = filterSearchResultsByEntityAccess(
-      rawResults,
-      searchIndexer,
-      { grantedFeatures: acl.features, isSuperAdmin: acl.isSuperAdmin },
-      {
-        onDeny: (deniedEntityId, reason) => {
-          searchDebug('search.api.global', 'entity-filtered', { entityId: deniedEntityId, reason })
-        },
-      },
-    )
+      entityTypes: plan.entityTypes,
+      viewer,
+    }), { source: 'api', module: 'search' })
+    const results = plan.filterResults(rawResults)
 
     const timing = Date.now() - startTime
 
