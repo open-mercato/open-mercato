@@ -246,7 +246,11 @@ describe('catalog product-list decoration', () => {
     expect(readCount()).toBe(6)
     finish(5, 6)
     await afterIoTurn()
-    expect(entities()).toEqual(reads.map(([entity]) => entity))
+    expect(entities()).toEqual([
+      ...reads.slice(0, 6).map(([entity]) => entity),
+      CatalogProductUnitConversion,
+      CatalogProductPrice,
+    ])
     expect(payload.items).toEqual([
       { id: 'quote-1', is_quote_only: true },
       { title: 'No id' },
@@ -271,7 +275,7 @@ describe('catalog product-list decoration', () => {
       { organizationId: 'auth-org', tenantId: 'tenant-1' },
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
-      em, CatalogProductPrice, { $or: [productFilter, { variant: { $in: ['variant-1'] } }], ...scope },
+      em, CatalogProductPrice, { $or: [{ product: { $in: ['product-1'] } }, { variant: { $in: ['variant-1'] } }], ...scope },
       { populate: ['offer', 'variant', 'product', 'priceKind'] }, scope,
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
@@ -279,7 +283,7 @@ describe('catalog product-list decoration', () => {
       { fields: ['id', 'product', 'unitCode', 'toBaseFactor'] }, scope,
     )
     expect(fork).toHaveBeenCalledTimes(1)
-    expect(resolve.mock.calls).toEqual([['em'], ['rbacService'], ['catalogCommerceLookup'], ['catalogPricingService']])
+    expect(resolve.mock.calls).toEqual([['em'], ['catalogCommerceLookup'], ['rbacService'], ['catalogPricingService']])
     expect(payload.items).toEqual([
       { ...quote, offers: [], channelIds: [], categories: [], categoryIds: [], tags: [], pricing: null },
       { title: 'No id' },

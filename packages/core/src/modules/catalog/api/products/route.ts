@@ -263,7 +263,7 @@ async function loadProductDecorationReads(
   em: EntityManager,
   requestInTransaction: boolean,
   productIds: string[],
-  pricedProductIds: string[],
+  items: ProductListItem[],
   ctx: CrudCtx & { query: ProductsQuery },
 ) {
   // Admit at most one extra in-flight read per driver and leave room in small pools.
@@ -372,9 +372,19 @@ async function loadProductDecorationReads(
         scope,
       );
 
-    const pricedProductSet = new Set(pricedProductIds);
+    let pricingAccessResult: PricingViewAccess | null = null;
+    const resolvePricingAccessOnce = async () => {
+      if (pricingAccessResult) return pricingAccessResult;
+      pricingAccessResult = await resolvePricingViewAccess(ctx, items);
+      return pricingAccessResult;
+    };
     const readPrices = async (variantToProduct: Map<string, string>) => {
-      if (!pricedProductIds.length) return [];
+      const pricingAccess = await resolvePricingAccessOnce();
+      const pricedProductIds = items
+        .filter((item) => typeof item.id === "string" && item.is_quote_only !== true && canViewPricingForItem(item, pricingAccess))
+        .map((item) => item.id as string);
+      if (!pricedProductIds.length) return { rows: [] as CatalogProductPrice[], pricedProductIds };
+      const pricedProductSet = new Set(pricedProductIds);
       const variantIds: string[] = [];
       for (const [variantId, productId] of variantToProduct.entries()) {
         if (pricedProductSet.has(productId)) variantIds.push(variantId);
@@ -388,13 +398,14 @@ async function loadProductDecorationReads(
               ],
             }
           : { product: { $in: pricedProductIds } };
-      return findWithDecryption<CatalogProductPrice>(
+      const rows = await findWithDecryption<CatalogProductPrice>(
         em,
         CatalogProductPrice,
         { ...priceWhere, ...scope },
         { populate: ["offer", "variant", "product", "priceKind"] },
         scope,
       );
+      return { rows, pricedProductIds };
     };
 
     const readConversions = async (requestQuantityUnitKey: string | null) => {
@@ -533,13 +544,15 @@ async function loadProductDecorationReads(
     }
 
     const requestQuantityUnitKey = toUnitLookupKey(ctx.query.quantityUnit);
-    const [priceRows, prefetchedConversions] = await readProductPair(
+    const [priceRead, prefetchedConversions] = await readProductPair(
       parallel,
       () => readPrices(variantToProduct),
       () => readConversions(requestQuantityUnitKey),
     );
+    const pricedProductIds = priceRead.pricedProductIds;
+    const pricedProductSet = new Set(pricedProductIds);
     const pricesByProduct = new Map<string, PriceRow[]>();
-    for (const price of priceRows) {
+    for (const price of priceRead.rows) {
       let productId: string | null = null;
       if (price.product) {
         productId =
@@ -574,7 +587,7 @@ async function loadProductDecorationReads(
       conversionsByProduct.set(productId, bucket);
     }
 
-    return { offersByProduct, categoriesByProduct, tagsByProduct, pricesByProduct, conversionsByProduct, requestQuantityUnitKey };
+    return { offersByProduct, categoriesByProduct, tagsByProduct, pricesByProduct, pricedProductSet, conversionsByProduct, requestQuantityUnitKey };
   } finally {
     if (parallel) driversWithParallelProductReads.delete(driver);
   }
@@ -595,26 +608,22 @@ async function decorateProductsAfterList(
     const requestInTransaction = requestEm.isInTransaction();
     // Keep decoration reads detached from the caller's transaction.
     const em = requestEm.fork();
-    const pricingAccess = await resolvePricingViewAccess(ctx, items);
-    const pricedProductIds = items
-      .filter((item) => typeof item.id === "string" && item.is_quote_only !== true && canViewPricingForItem(item, pricingAccess))
-      .map((item) => item.id as string);
     const {
       offersByProduct,
       categoriesByProduct,
       tagsByProduct,
       pricesByProduct,
+      pricedProductSet,
       conversionsByProduct,
       requestQuantityUnitKey,
-    } = await loadProductDecorationReads(em, requestInTransaction, productIds, pricedProductIds, ctx);
+    } = await loadProductDecorationReads(em, requestInTransaction, productIds, items, ctx);
 
     const channelFilterIds = parseIdList(ctx.query.channelIds);
     const channelContext =
       ctx.query.channelId ??
       (channelFilterIds.length === 1 ? channelFilterIds[0] : null);
     const pricingContext = buildPricingContext(ctx.query, channelContext);
-    const pricedProductSet = new Set(pricedProductIds);
-    const pricingService = pricedProductIds.length > 0
+    const pricingService = pricedProductSet.size > 0
       ? ctx.container.resolve<CatalogPricingService>("catalogPricingService")
       : null;
 
