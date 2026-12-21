@@ -1,7 +1,12 @@
 import { NextRequest } from 'next/server'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+
+const hasGeneratedFacades = existsSync(path.resolve(__dirname, '../../.mercato/generated/api-route-shards.generated.ts'))
 
 beforeEach(() => {
   jest.resetModules()
+  if (hasGeneratedFacades) jest.requireActual('@/.mercato/generated/api-route-shards.generated')
 
   jest.doMock('@/bootstrap-api', () => ({
     bootstrap: jest.fn(() => {
@@ -33,7 +38,7 @@ beforeEach(() => {
         metadata: { GET: { requireAuth: true } },
       })),
     }],
-  }), { virtual: true })
+  }), { virtual: !hasGeneratedFacades })
 })
 
 async function loadHostRoute() {
@@ -53,7 +58,7 @@ it('re-exports the core helpers and the same unreadable-tenant sentinel', async 
   expect(route.TENANT_CANDIDATE_UNREADABLE).toBe(dispatcher.TENANT_CANDIDATE_UNREADABLE)
 })
 
-it('registers host facades after bootstrap and authorizes lazily loaded routes in core', async () => {
+it('registers mocked host facades after generated-module resolution and authorizes lazy routes in core', async () => {
   const { registry, bootstrap, apiRouteFacades, route } = await loadHostRoute()
   expect(registry.getApiRouteManifests()).toEqual(apiRouteFacades)
   expect(apiRouteFacades[0].load).not.toHaveBeenCalled()
