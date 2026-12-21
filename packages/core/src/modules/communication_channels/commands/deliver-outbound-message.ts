@@ -75,8 +75,9 @@ export class ChannelSendTimeoutError extends Error {
 }
 
 export function resolveChannelSendTimeoutMs(): number {
-  const parsed = Number.parseInt(process.env.OM_CHANNEL_SEND_TIMEOUT_MS ?? '', 10)
-  return Number.isFinite(parsed) && parsed >= MIN_CHANNEL_SEND_TIMEOUT_MS
+  const configured = process.env.OM_CHANNEL_SEND_TIMEOUT_MS?.trim() ?? ''
+  const parsed = Number(configured)
+  return /^\d+$/.test(configured) && parsed >= MIN_CHANNEL_SEND_TIMEOUT_MS && parsed <= 2_147_483_647
     ? parsed
     : DEFAULT_CHANNEL_SEND_TIMEOUT_MS
 }

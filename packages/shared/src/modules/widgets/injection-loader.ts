@@ -819,6 +819,11 @@ export async function loadInjectionDataWidgetsForSpot(spotId: InjectionSpotId): 
 }
 
 /** Read explicitly bound widget dependencies without the fail-soft rendering fallback. */
+export async function loadConfiguredMutationWidgetsForSpot(spotId: InjectionSpotId): Promise<LoadedInjectionWidget[]> {
+  const widgets = await loadConfiguredFormWidgetsForSpot(spotId, 'render')
+  return widgets.filter((widget): widget is LoadedInjectionWidget => isLoadedInjectionWidget(widget))
+}
+
 export async function loadConfiguredFormWidgetsForSpot(
   spotId: InjectionSpotId,
   kind: 'render' | 'data',

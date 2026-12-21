@@ -15,7 +15,7 @@ const mockLoad = jest.fn()
 const mockApiCall = jest.fn()
 
 jest.mock('@open-mercato/shared/modules/widgets/injection-loader', () => ({
-  loadInjectionWidgetsForSpot: (spot: string) => mockLoad(spot),
+  loadConfiguredMutationWidgetsForSpot: (spot: string) => mockLoad(spot),
 }))
 jest.mock('../InjectionSpot', () => ({ useInjectionSpotEvents: jest.fn() }))
 jest.mock('../../utils/apiCall', () => ({
@@ -117,4 +117,19 @@ it('reports an after-save failure while keeping the committed write successful',
   await expect(save()).resolves.toBe('saved')
   expect(operation).toHaveBeenCalledTimes(1)
   expect(reportTelemetryError).toHaveBeenCalledWith(error, { module: 'ui', code: 'ui.mutation_after_save_failed' })
+})
+
+it('blocks a rejected before-save handler and exposes a retry', async () => {
+  const error = new Error('Guard failed')
+  const onBeforeSave = jest.fn().mockRejectedValueOnce(error).mockResolvedValueOnce(undefined)
+  mockLoad.mockResolvedValue([{ moduleId: 'customers', metadata: { id: 'guard' }, eventHandlers: { onBeforeSave } }])
+  const events: BackendMutationErrorEventDetail[] = []
+  window.addEventListener(BACKEND_MUTATION_ERROR_EVENT, (event) => {
+    events.push((event as CustomEvent<BackendMutationErrorEventDetail>).detail)
+  }, { once: true })
+  await expect(save()).rejects.toBe(error)
+  expect(operation).not.toHaveBeenCalled()
+  expect(events[0]).toMatchObject({ contextId: 'notes', error })
+  await expect(events[0].retryMutation?.()).resolves.toBe(true)
+  expect(operation).toHaveBeenCalledTimes(1)
 })

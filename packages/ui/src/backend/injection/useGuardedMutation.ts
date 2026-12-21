@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import type { InjectionSpotId, WidgetBeforeSaveResult, WidgetInjectionEventHandlers } from '@open-mercato/shared/modules/widgets/injection'
-import { loadInjectionWidgetsForSpot } from '@open-mercato/shared/modules/widgets/injection-loader'
+import { loadConfiguredMutationWidgetsForSpot } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { useInjectionSpotEvents } from './InjectionSpot'
 import { GLOBAL_MUTATION_INJECTION_SPOT_ID, dispatchBackendMutationError, type BackendMutationErrorEventDetail } from './mutationEvents'
 import { getWidgetSharedState } from './WidgetSharedState'
@@ -274,11 +274,9 @@ export async function runGuardedMutationDirect<
     }
   }
 
-  let loadedWidgets: Awaited<ReturnType<typeof loadInjectionWidgetsForSpot>>
+  let loadedWidgets: Awaited<ReturnType<typeof loadConfiguredMutationWidgetsForSpot>>
   try {
-    const enabled = (await loadInjectionWidgetsForSpot(spotId)).filter(
-      (widget) => widget.metadata.enabled !== false,
-    )
+    const enabled = await loadConfiguredMutationWidgetsForSpot(spotId)
     const features = [...new Set(enabled.flatMap(({ metadata }) => metadata.features ?? []))]
     if (features.length === 0) {
       loadedWidgets = enabled
@@ -314,7 +312,14 @@ export async function runGuardedMutationDirect<
     const onBeforeSave = eventHandlers?.onBeforeSave
     if (!onBeforeSave) continue
     const widgetContext = withDirectSharedState(context, widget.moduleId)
-    const normalized = normalizeDirectBeforeSave(await onBeforeSave(payload, widgetContext))
+    let normalized: ReturnType<typeof normalizeDirectBeforeSave>
+    try {
+      normalized = normalizeDirectBeforeSave(await onBeforeSave(payload, widgetContext))
+    } catch (error) {
+      reportTelemetryError(error, { module: 'ui', code: 'ui.mutation_before_save_failed' })
+      emitMutationSaveError(error)
+      throw error
+    }
     if (normalized.requestHeaders) {
       Object.assign(mergedRequestHeaders, normalized.requestHeaders)
       hasRequestHeaders = true
