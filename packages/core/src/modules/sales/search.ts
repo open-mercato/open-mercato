@@ -197,6 +197,8 @@ const SALES_CONFIG_URL = '/backend/config/sales'
 const SALES_CHANNELS_URL = '/backend/sales/channels'
 const SALES_ORDERS_URL = '/backend/sales/orders'
 const SALES_QUOTES_URL = '/backend/sales/quotes'
+const SALES_INVOICES_URL = '/backend/sales/invoices'
+const SALES_CREDIT_MEMOS_URL = '/backend/sales/credit-memos'
 
 function normalizeText(value: unknown): string | null {
   if (value === null || value === undefined) return null
@@ -295,6 +297,16 @@ function buildOrderUrl(orderId: string | null): string | null {
   return `${SALES_ORDERS_URL}/${encodeURIComponent(orderId)}`
 }
 
+function buildInvoiceUrl(invoiceId: string | null): string | null {
+  if (!invoiceId) return null
+  return `${SALES_INVOICES_URL}/${encodeURIComponent(invoiceId)}`
+}
+
+function buildCreditMemoUrl(creditMemoId: string | null): string | null {
+  if (!creditMemoId) return null
+  return `${SALES_CREDIT_MEMOS_URL}/${encodeURIComponent(creditMemoId)}`
+}
+
 function buildQuoteUrl(quoteId: string | null): string | null {
   if (!quoteId) return null
   return `${SALES_QUOTES_URL}/${encodeURIComponent(quoteId)}`
@@ -323,6 +335,8 @@ function resolveDocumentUrl(kind: SalesDocumentKind | null, documentId: string |
   if (!documentId) return null
   if (kind === 'quote') return buildQuoteUrl(documentId)
   if (kind === 'order') return buildOrderUrl(documentId)
+  if (kind === 'invoice') return buildInvoiceUrl(documentId)
+  if (kind === 'credit_memo') return buildCreditMemoUrl(documentId)
   return null
 }
 
@@ -839,7 +853,7 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildInvoicePresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildOrderUrl(resolveOrderId(ctx.record)),
+      resolveUrl: async (ctx) => buildInvoiceUrl(readRecordText(ctx.record, 'id')) ?? buildOrderUrl(resolveOrderId(ctx.record)),
     },
     {
       entityId: 'sales:sales_invoice_line',
@@ -866,7 +880,7 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildInvoiceLinePresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildOrderUrl(resolveOrderId(ctx.record)),
+      resolveUrl: async (ctx) => buildInvoiceUrl(readRecordText(ctx.record, 'invoice_id', 'invoiceId')) ?? buildOrderUrl(resolveOrderId(ctx.record)),
     },
     {
       entityId: 'sales:sales_credit_memo',
@@ -891,7 +905,7 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildCreditMemoPresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildOrderUrl(resolveOrderId(ctx.record)),
+      resolveUrl: async (ctx) => buildCreditMemoUrl(readRecordText(ctx.record, 'id')) ?? buildOrderUrl(resolveOrderId(ctx.record)),
     },
     {
       entityId: 'sales:sales_credit_memo_line',
@@ -918,7 +932,7 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildCreditMemoLinePresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildOrderUrl(resolveOrderId(ctx.record)),
+      resolveUrl: async (ctx) => buildCreditMemoUrl(readRecordText(ctx.record, 'credit_memo_id', 'creditMemoId')) ?? buildOrderUrl(resolveOrderId(ctx.record)),
     },
     {
       entityId: 'sales:sales_payment',
