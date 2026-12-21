@@ -62,6 +62,8 @@
   "sales.audit.tax-rates.demoteDefault": "Remove default from tax rate",
   "sales.audit.tax-rates.restoreDefault": "Restore default tax rate",
   "sales.audit.tax-rates.update": "Update tax rate",
+  "sales.billing.errors.notFound": "Document not found.",
+  "sales.billing.errors.unexpected": "Something went wrong. Try again.",
   "sales.channels.actions.backToList": "Back to channels",
   "sales.channels.actions.create": "Add channel",
   "sales.channels.create": "Create sales channel",

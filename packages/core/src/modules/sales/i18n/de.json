@@ -62,6 +62,8 @@
   "sales.audit.tax-rates.demoteDefault": "Standard für Steuersatz aufheben",
   "sales.audit.tax-rates.restoreDefault": "Standardsteuersatz wiederherstellen",
   "sales.audit.tax-rates.update": "Update tax rate",
+  "sales.billing.errors.notFound": "Dokument nicht gefunden.",
+  "sales.billing.errors.unexpected": "Etwas ist schiefgelaufen. Versuchen Sie es erneut.",
   "sales.channels.actions.backToList": "Zurück zu Kanälen",
   "sales.channels.actions.create": "Kanal hinzufügen",
   "sales.channels.create": "Vertriebskanal erstellen",

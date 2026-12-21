@@ -62,6 +62,8 @@
   "sales.audit.tax-rates.demoteDefault": "Odebranie stawce statusu domyślnej",
   "sales.audit.tax-rates.restoreDefault": "Przywrócenie domyślnej stawki podatku",
   "sales.audit.tax-rates.update": "Aktualizacja stawki podatku",
+  "sales.billing.errors.notFound": "Nie znaleziono dokumentu.",
+  "sales.billing.errors.unexpected": "Coś poszło nie tak. Spróbuj ponownie.",
   "sales.channels.actions.backToList": "Powrót do kanałów",
   "sales.channels.actions.create": "Dodaj kanał",
   "sales.channels.create": "Utwórz kanał sprzedaży",

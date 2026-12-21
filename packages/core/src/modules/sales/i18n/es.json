@@ -62,6 +62,8 @@
   "sales.audit.tax-rates.demoteDefault": "Quitar el tipo de impuesto predeterminado",
   "sales.audit.tax-rates.restoreDefault": "Restaurar el tipo de impuesto predeterminado",
   "sales.audit.tax-rates.update": "Actualizar tipo de impuesto",
+  "sales.billing.errors.notFound": "Documento no encontrado.",
+  "sales.billing.errors.unexpected": "Algo salió mal. Inténtalo de nuevo.",
   "sales.channels.actions.backToList": "Volver a canales",
   "sales.channels.actions.create": "Añadir canal",
   "sales.channels.create": "Crear canal de ventas",

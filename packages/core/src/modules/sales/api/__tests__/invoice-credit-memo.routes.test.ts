@@ -73,3 +73,27 @@ describe('invoice and credit memo route modules', () => {
     expect(metadata.DELETE.requireFeatures).toContain('sales.credit_memos.manage')
   })
 })
+
+describe('invoice and credit memo detail routes', () => {
+  it('read one invoice with invoices.view, or the legacy manage feature', () => {
+    const route = require('../../api/invoices/[id]/route')
+    expect(route.metadata.GET).toEqual({
+      requireAuth: true,
+      requireFeatures: ['sales.invoices.view'],
+      legacyRequireFeatures: [['sales.invoices.manage']],
+    })
+    expect(typeof route.GET).toBe('function')
+    expect(route.openApi.methods.GET).toBeDefined()
+  })
+
+  it('read one credit memo with credit_memos.view, or the legacy manage feature', () => {
+    const route = require('../../api/credit-memos/[id]/route')
+    expect(route.metadata.GET).toEqual({
+      requireAuth: true,
+      requireFeatures: ['sales.credit_memos.view'],
+      legacyRequireFeatures: [['sales.credit_memos.manage']],
+    })
+    expect(typeof route.GET).toBe('function')
+    expect(route.openApi.methods.GET).toBeDefined()
+  })
+})
