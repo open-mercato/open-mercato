@@ -1029,22 +1029,27 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         )
 
         const emailChanged = 'email' in replayInput && current?.email !== before.email
-        updated = await de.updateOrmEntity({
-          entity: User,
-          where: { id: userId, deletedAt: null } as FilterQuery<User>,
-          apply: (entity) => {
-            if ('email' in replayInput) {
-              entity.email = before.email
-              entity.emailHash = computeEmailHash(before.email)
-            }
-            if ('organizationId' in replayInput) {
-              entity.organizationId = before.organizationId ?? null
-              entity.tenantId = before.tenantId ?? null
-            }
-            if ('name' in replayInput) entity.name = before.name ?? null
-            if ('isConfirmed' in replayInput) entity.isConfirmed = before.isConfirmed
-          },
-        })
+        try {
+          updated = await de.updateOrmEntity({
+            entity: User,
+            where: { id: userId, deletedAt: null } as FilterQuery<User>,
+            apply: (entity) => {
+              if ('email' in replayInput) {
+                entity.email = before.email
+                entity.emailHash = computeEmailHash(before.email)
+              }
+              if ('organizationId' in replayInput) {
+                entity.organizationId = before.organizationId ?? null
+                entity.tenantId = before.tenantId ?? null
+              }
+              if ('name' in replayInput) entity.name = before.name ?? null
+              if ('isConfirmed' in replayInput) entity.isConfirmed = before.isConfirmed
+            },
+          })
+        } catch (error) {
+          if (isUniqueViolation(error)) await throwDuplicateEmailError()
+          throw error
+        }
         if (updated && emailChanged) {
           await em.nativeDelete(Session, { user: userId })
           await em.nativeDelete(PasswordReset, { user: userId, usedAt: null })

@@ -137,14 +137,18 @@ export async function PUT(req: Request) {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
     const authService = container.resolve('authService') as AuthService
-    const actorTenantId = typeof auth.actorTenantId === 'string' ? auth.actorTenantId : auth.tenantId
-    const actorOrganizationId = typeof auth.actorOrgId === 'string' ? auth.actorOrgId : auth.orgId
+    const actorTenantId = 'actorTenantId' in auth && (auth.actorTenantId === null || typeof auth.actorTenantId === 'string')
+      ? auth.actorTenantId
+      : (auth.tenantId ?? null)
+    const actorOrganizationId = 'actorOrgId' in auth && (auth.actorOrgId === null || typeof auth.actorOrgId === 'string')
+      ? auth.actorOrgId
+      : (auth.orgId ?? null)
     const user = await findOneWithDecryption(
       em,
       User,
       { id: auth.sub, deletedAt: null },
       undefined,
-      { tenantId: actorTenantId ?? null, organizationId: actorOrganizationId ?? null },
+      { tenantId: actorTenantId, organizationId: actorOrganizationId },
     )
     if (!user) {
       return NextResponse.json({ error: translate('auth.users.form.errors.notFound', 'User not found') }, { status: 404 })

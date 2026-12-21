@@ -61,6 +61,26 @@ beforeEach(() => {
 })
 
 describe('profile email step-up (#8678)', () => {
+  it('uses explicit null actorTenantId/actorOrgId instead of falling back to switched scope', async () => {
+    mockGetAuth.mockResolvedValueOnce({
+      sub: USER_ID,
+      sid: 'old-session',
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+      actorTenantId: null,
+      actorOrgId: null,
+    })
+    const response = await update({ email: 'before@example.test' })
+    expect(response.status).toBe(200)
+    expect(mockFindUser).toHaveBeenCalledWith(
+      mockEm,
+      expect.anything(),
+      { id: USER_ID, deletedAt: null },
+      undefined,
+      { tenantId: null, organizationId: null },
+    )
+  })
+
   it('rejects API key and cross-site browser requests before mutation or notice', async () => {
     mockGetAuth.mockResolvedValueOnce({ sub: USER_ID, isApiKey: true, tenantId: TENANT_ID, orgId: ORG_ID })
     expect((await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })).status).toBe(403)
