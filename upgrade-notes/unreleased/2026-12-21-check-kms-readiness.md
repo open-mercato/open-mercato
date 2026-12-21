@@ -19,6 +19,7 @@ yarn mercato entities check-kms-readiness
   neither key (`neither`), needs reindexing (`reindex_needed`), or could not be inspected.
 - In Phase 1, if `agent_orchestrator` is enabled and any off-database agent artifact reference
   exists, a fail-closed stub reports `INCOMPLETE` until Phase 2 inspects object storage directly.
+- **Additive DI contract:** `kmsReadinessSource:<moduleId>` (`@open-mercato/shared/lib/encryption/kmsReadiness`) is a STABLE, additive DI key for modules storing tenant-sealed values outside the primary database to register a read-only `KmsReadinessSource`.
 - Recommended operator sequence: upgrade to a release with KMS Phase 3 and #11662 (#11818), run
   `yarn mercato entities rotate-encryption-key` with `TENANT_DATA_ENCRYPTION_OLD_KEY` injected via
   your secret manager (dry-run first), rebuild indexes, drain pending background queue jobs, run
