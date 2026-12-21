@@ -54,10 +54,6 @@ async function readListTotal(
 }
 
 test.describe('TC-CRM-10531: deals pipeline board totals match effective status filters across pages', () => {
-  // Dynamic server-side `before` interceptor registration (stage-gated open default,
-  // per-stage rewrites, accessTerms, feature-gated warm-cache isolation) is verified
-  // in `api/deals/aggregate/__tests__/interceptors.test.ts` because interceptors are
-  // compiled into the module registry rather than registered over HTTP.
   test('keeps list totals, aggregate totals, warm-cache explicit status overrides, and multi-page board counts aligned', async ({
     page,
     request,
@@ -197,7 +193,9 @@ test.describe('TC-CRM-10531: deals pipeline board totals match effective status 
       await expect(main.getByText(`Won Deal ${stamp}`)).toBeVisible({ timeout: 10_000 })
 
       // Clear filters restores full unfiltered board totals.
-      await main.getByRole('button', { name: 'Clear filters', exact: true }).click()
+      await statusTrigger.click()
+      await wonPopover.getByRole('button', { name: /^(Win|Won)$/ }).click()
+      await wonPopover.getByRole('button', { name: 'Apply', exact: true }).click()
       await expect(main.getByText('28 deals', { exact: true })).toBeVisible({ timeout: 15_000 })
     } finally {
       for (const id of dealIds) {

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -11,8 +11,8 @@ export const integrationMeta = { dependsOnModules: ['catalog', 'auth'] }
 
 test.describe('TC-CAT-8866: Catalog price kinds read access for variant/pricing managers', () => {
   test('allows employee to read price kinds and load variant forms while keeping writes restricted', async ({ page, request }) => {
-    const adminToken = await getAuthToken(request, 'admin')
-    const employeeToken = await getAuthToken(request, 'employee')
+    const adminToken = await withCredentialIsolatedRequest((actor) => getAuthToken(actor, 'admin'))
+    const employeeToken = await withCredentialIsolatedRequest((actor) => getAuthToken(actor, 'employee'))
     const stamp = Date.now()
     let priceKindId: string | null = null
     let productId: string | null = null
@@ -20,13 +20,13 @@ test.describe('TC-CAT-8866: Catalog price kinds read access for variant/pricing 
     const organizationId = getTokenContext(adminToken).organizationId
     const name = `cat-8866-no-catalog-${stamp}`
     const email = `${name}@example.com`
-    const password = randomUUID()
+    const password = `Aa1!${randomUUID()}`
     const roleId = await createRoleFixture(request, adminToken, { name })
     let userId: string | null = null
     try {
       await setRoleAclFeatures(request, adminToken, { roleId, features: ['auth.roles.list'], organizations: [organizationId] })
-      userId = await createUserFixture(request, adminToken, { email, password, organizationId, roles: [name] })
-      const noCatalogToken = await getAuthToken(request, email, password)
+      userId = await createUserFixture(request, adminToken, { email, password, organizationId, roles: [roleId] })
+      const noCatalogToken = await withCredentialIsolatedRequest((actor) => getAuthToken(actor, email, password))
       const pkCreate = await apiRequest(request, 'POST', '/api/catalog/price-kinds', {
         token: adminToken,
         data: {

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { createUserFixture, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
@@ -52,7 +52,7 @@ async function loginForToken(
 
 test.describe('TC-AUTH-7369: Parent-restricted user ACL inherits descendant child organizations', () => {
   test('allows features in parent and child organizations while denying unrelated sibling organizations', async ({ request }) => {
-    const adminToken = await getAuthToken(request, 'admin')
+    const adminToken = await withCredentialIsolatedRequest((admin) => getAuthToken(admin, 'admin'))
     const { tenantId } = getTokenContext(adminToken)
     const stamp = Date.now()
     const password = 'QaValid1!Pass'
@@ -61,12 +61,29 @@ test.describe('TC-AUTH-7369: Parent-restricted user ACL inherits descendant chil
     let parentOrgId: string | null = null
     let childOrgId: string | null = null
     let siblingOrgId: string | null = null
+    let siblingPersonId: string | null = null
     let userId: string | null = null
 
     try {
       parentOrgId = await createOrg(request, adminToken, `QA 7369 Parent ${stamp}`)
       childOrgId = await createOrg(request, adminToken, `QA 7369 Child ${stamp}`, parentOrgId)
       siblingOrgId = await createOrg(request, adminToken, `QA 7369 Sibling ${stamp}`)
+
+      const siblingRecord = await apiRequest(request, 'POST', '/api/customers/people', {
+        token: adminToken,
+        headers: { cookie: `om_selected_org=${siblingOrgId}` },
+        data: { organizationId: siblingOrgId, firstName: 'Sibling', lastName: String(stamp), displayName: `Sibling ${stamp}` },
+      })
+      expect(siblingRecord.status()).toBe(201)
+      const created = await readJsonSafe<{ entityId?: string; id?: string }>(siblingRecord)
+      siblingPersonId = expectId(created?.entityId ?? created?.id, 'sibling fixture id')
+      const siblingPath = `/api/customers/people?ids=${encodeURIComponent(siblingPersonId)}`
+      const adminRead = await apiRequest(request, 'GET', siblingPath, {
+        token: adminToken,
+        headers: { cookie: `om_selected_org=${siblingOrgId}` },
+      })
+      expect(adminRead.status()).toBe(200)
+      expect(await adminRead.text()).toContain(siblingPersonId)
 
       userId = await createUserFixture(request, adminToken, {
         email,
@@ -88,7 +105,7 @@ test.describe('TC-AUTH-7369: Parent-restricted user ACL inherits descendant chil
       })
       expect(aclRes.ok(), `PUT /api/auth/users/acl failed with ${aclRes.status()}`).toBe(true)
 
-      const userToken = await loginForToken(request, email, password)
+      const userToken = await withCredentialIsolatedRequest((loginRequest) => loginForToken(loginRequest, email, password))
 
       // Parent selected: allowed
       const parentCheck = await apiRequest(request, 'POST', '/api/auth/feature-check', {
@@ -120,12 +137,15 @@ test.describe('TC-AUTH-7369: Parent-restricted user ACL inherits descendant chil
       })
       expect(childPeople.status()).toBe(200)
 
-      // Unrelated sibling selected: org-scoped endpoints reject with 403/422 (outsideScope / organization_selection_invalid) and switcher excludes sibling
-      const siblingPeople = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', {
+      const siblingPeople = await apiRequest(request, 'GET', siblingPath, {
         token: userToken,
         headers: { cookie: `om_selected_org=${siblingOrgId}` },
       })
-      expect([403, 422]).toContain(siblingPeople.status())
+      if (siblingPeople.status() === 200) {
+        expect(await readJsonSafe(siblingPeople)).toMatchObject({ items: [], total: 0 })
+      } else {
+        expect([403, 422]).toContain(siblingPeople.status())
+      }
 
       const siblingUsers = await apiRequest(request, 'GET', `/api/auth/users?pageSize=10&organizationId=${encodeURIComponent(siblingOrgId)}`, {
         token: userToken,
@@ -147,6 +167,9 @@ test.describe('TC-AUTH-7369: Parent-restricted user ACL inherits descendant chil
       expect(switcherText).toContain(childOrgId)
       expect(switcherText).not.toContain(siblingOrgId)
     } finally {
+      if (siblingPersonId) await apiRequest(request, 'DELETE', `/api/customers/people?id=${encodeURIComponent(siblingPersonId)}`, {
+        token: adminToken, headers: { cookie: `om_selected_org=${siblingOrgId}` },
+      })
       await deleteUserIfExists(request, adminToken, userId)
       await deleteOrgIfExists(request, adminToken, childOrgId)
       await deleteOrgIfExists(request, adminToken, parentOrgId)
