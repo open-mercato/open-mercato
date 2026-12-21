@@ -438,6 +438,58 @@ case too. The checkout pay-link routes do: `enforceCheckoutRateLimit`
 when `rateLimiterService` is not registered, and skips the check only under `fail-open`. Either
 way, log the misconfiguration so the operator can find the cause.
 
+### Failure Posture Rule & Repository Inventory
+
+The repo-wide rule (decided in [#5083](https://github.com/open-mercato/open-mercato/issues/5083)) is:
+
+- **Public user-triggered state mutations** (`failClosed: true`): callers can safely retry a `503`, while an unmetered outage would allow brute-force, resource creation, payment, cart, or quote/order state mutations.
+- **Third-party provider inbound webhooks** (fail-open, with `try/catch` so unexpected limiter throws never emit an unhandled `500`): signature verification, bounded request bodies, and replay-window checks are the primary authorization gates. Rejecting valid deliveries with `5xx` during a transient limiter outage risks dropped events or providers disabling the webhook endpoint. (Exception: `inbox_ops` uses its own cache-backed limiter that falls back to a bounded in-memory limiter instead of failing open or returning `503`.)
+- **Read-only public endpoints** (fail-open): a limiter outage must not take down login, portal, checkout view, or storefront pages.
+- **Authenticated / internal endpoints** (fail-open unless noted): exceptions that run paid/external loops or queue writes (`ai_assistant` agent tools, `agent_orchestrator` OTEL export test) fail closed.
+- **Absent vs degraded**: unless a route explicitly documents rejecting an unregistered limiter (checkout fail-closed, cart, SCIM), resolving a `null` / unregistered `rateLimiterService` logs the misconfiguration and skips the check rather than returning `503`.
+
+#### Public & Unauthenticated Endpoints
+
+| Endpoint / Helper | Source | Mutates State | Posture | Absent Limiter | Rationale |
+|---|---|---|---|---|---|
+| `POST /api/sales/quotes/accept` | `packages/core/src/modules/sales/api/quotes/accept/route.ts` | Yes | `fail-closed` (`{ failClosed: true }`, both IP and `!clientIp` quote/fallback branches) | Log error & skip | User-triggered quote-to-order conversion; client can retry `503`. |
+| `POST /api/checkout/pay/[slug]/submit` | `packages/checkout/src/modules/checkout/api/pay/[slug]/submit/route.ts` | Yes | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Payment submission (#5030). |
+| `POST /api/checkout/pay/[slug]/verify-password` | `packages/checkout/src/modules/checkout/api/pay/[slug]/verify-password/route.ts` | Yes (brute-force target) | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Password verification (#5030). |
+| `POST /api/checkout/sessions` & `current` write | `packages/checkout/src/modules/checkout/api/sessions/route.ts`, `lib/currentSessionWrite.ts` | Yes | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Public session creation and mutation. |
+| `GET /api/checkout/pay/[slug]`, `/logo`, `/status/[transactionId]`, `/sessions/current` | `packages/checkout/src/modules/checkout/api/pay/[slug]/**`, `api/sessions/current/route.ts` | No | `fail-open` | Log error & skip | Read-only public checkout views. |
+| Cart create/mutate/read & promotion attempts | `packages/cart/src/modules/cart/lib/{rateLimit,promotionRateLimit}.ts` | Yes / No | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false` for cart) | Public cart creation, mutation, and promo brute-force protection. |
+| `POST /api/webhooks/inbound/[endpointId]` | `packages/webhooks/src/modules/webhooks/api/inbound/[endpointId]/route.ts` | Yes | `fail-open` (`try/catch` guards throws) | Log error & skip | Third-party webhook; signature verification, body bounds, and replay window enforce auth; avoid dropping deliveries on transient limiter outage. |
+| `POST /api/payment_gateways/webhook/[provider]` | `packages/core/src/modules/payment_gateways/api/webhook/[provider]/route.ts` | Yes | `fail-open` | Skip | Third-party payment webhook; per-tenant signature verification is primary gate. (Uncaught throw handling tracked in PR #13659 / #4184.) |
+| `POST /api/shipping-carriers/webhook/[provider]` | `packages/core/src/modules/shipping_carriers/api/webhook/[provider]/route.ts` | Yes | `fail-open` | Skip | Third-party carrier webhook; per-tenant signature verification is primary gate. (Uncaught throw handling tracked in PR #13659 / #4184.) |
+| `GET/POST /api/gateway_autopay/{launch,return}` | `packages/gateway-autopay/src/modules/gateway_autopay/lib/public-route.ts` | Yes (return) / No (launch) | `fail-open` | Skip | Provider redirect/launch flow; launch token or return hash signature authenticates candidates; dropping return loses browser completion. |
+| `POST /api/communication_channels/webhook/[provider]` | `packages/core/src/modules/communication_channels/api/post/webhook/[provider]/route.ts` (`metadata.rateLimit`) | Yes | `fail-open` | Skip | Dispatcher-level limit for signed third-party provider webhook. |
+| `POST /api/communication_channels/webhooks/gmail` | `packages/core/src/modules/communication_channels/api/post/webhooks/gmail/route.ts` (`metadata.rateLimit`) | Yes | `fail-open` | Skip | Dispatcher-level limit for Google-signed Pub/Sub push webhook. |
+| `POST /api/channel_discord/interactions` | `packages/channel-discord/src/modules/channel_discord/api/interactions/route.ts` (`metadata.rateLimit`) | Yes | `fail-open` | Skip | Dispatcher-level limit for Ed25519-signed Discord interactions webhook. |
+| `POST /api/inbox_ops/webhook/inbound` | `packages/core/src/modules/inbox_ops/api/webhook/inbound.ts` (`inbox_ops/lib/rateLimiter.ts`) | Yes | Separate cache limiter (bounded in-memory fallback) | Falls back to process-local bucket | Does not use shared `checkRateLimit`; cache errors never fail open or return `503`. |
+| `GET /api/directory/tenants/lookup`, `/organizations/lookup` | `packages/core/src/modules/directory/api/get/{tenants,organizations}/lookup.ts` | No | `fail-open` | Skip | Read-only unauthenticated login/portal bootstrap resolvers. |
+| `GET /api/customer_accounts/domain-resolve/all` | `packages/core/src/modules/customer_accounts/api/domain-resolve/all.ts` | No | `fail-open` (via `checkAuthRateLimit`) | Skip | Read-only secret-gated domain lookup. |
+| Auth routes (`login`, `reset`, `reset/confirm`, `reset/validate`) | `packages/core/src/modules/auth/lib/rateLimitCheck.ts` | Yes | `fail-open` by default; `fail-closed` when `RATE_LIMIT_LOGIN_REQUIRE_SHARED=true` | Skip (or `503` when `requireShared`) | Explicit operator opt-in for shared enforcement on staff sign-in. |
+| Storefront public reads (`context`, `products`, `categories`, `searchSuggest`) | `packages/ecommerce/src/modules/ecommerce/lib/storefrontRateLimit.ts` | No | `fail-open` (`try/catch`) | Skip | Read-only storefront catalog browsing. |
+| SCIM provisioning & discovery | `packages/enterprise/src/modules/sso/api/scim/rate-limit.ts` | Yes / No | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Pre-auth admission budget before bcrypt verification; IdPs honor `Retry-After`. |
+| Agent orchestrator public identity & trace ingest | `packages/enterprise/src/modules/agent_orchestrator/lib/guardrails/publicEndpointRateLimit.ts` | Yes | `fail-closed` (`broken` → `503`, `degraded` → `503`) | Skip (`absent`) | Pre-auth credential verification and ingest endpoints. |
+
+#### Authenticated & Internal Endpoints
+
+| Endpoint / Helper | Source | Posture | Absent Limiter | Rationale |
+|---|---|---|---|---|
+| `POST /api/attachments` | `packages/core/src/modules/attachments/api/route.ts` | `fail-open` | Log warning & skip | Authenticated upload throttling. |
+| `POST`/`PUT /api/warranty_claims/portal/attachments` | `packages/core/src/modules/warranty_claims/api/portal/attachments/route.ts` | `fail-open` | Log warning & skip | Authenticated customer-portal upload throttling. |
+| `POST /api/warranty_claims/external/claims` | `packages/core/src/modules/warranty_claims/api/external/claims/route.ts` | `fail-open` | Skip | Authenticated API-key intake throttling. |
+| Support portal actions (`create`, `message`, `upload`) | `packages/core/src/modules/staff/lib/support/portalRoute.ts` | `fail-open` | Skip | Authenticated customer-portal throttling. |
+| Communication channels inbound sources | `packages/core/src/modules/communication_channels/lib/inbound-sources-route.ts` | `fail-open` | Skip | Authenticated admin mailbox-folder listing. |
+| Privacy intake | `packages/enterprise/src/modules/privacy/lib/access.ts` | `fail-open` | Skip | Authenticated portal DSAR intake. |
+| AI chat dispatch | `packages/ai-assistant/src/modules/ai_assistant/lib/rate-limit.ts` | `fail-open` | Skip | Interactive authenticated chat turns. |
+| AI agent tools (MCP / `POST /api/ai_assistant/tools/execute`) | `packages/ai-assistant/src/modules/ai_assistant/lib/agent-tool-rate-limit.ts` | `fail-closed` | Skip (absent / unregistered); `503` / `RATE_LIMIT_UNAVAILABLE` when registered & throws/degraded | Paid agent loop; can queue mutations in approval mode. |
+| `POST /api/agent_orchestrator/otel-export/test` | `packages/enterprise/src/modules/agent_orchestrator/api/otel-export/test/route.ts` | `fail-closed` (`broken` → `503`, `degraded` → `503`) | Skip (`absent`) | Sends outbound network test span. |
+| Generic `metadata.rateLimit` routes (`dispatcher.ts`) | `packages/core/src/api/dispatcher.ts` | `fail-open` | Skip | Default automatic IP-based dispatcher protection. |
+
+> **Note on active refactors:** Open PR #13659 (`#4184`) consolidates several IP rate-limit preambles into a shared `enforceIpRateLimit` helper in `packages/shared/src/lib/ratelimit/helpers.ts` (including adding `try/catch` fail-open guards on payment and shipping webhooks). Open PR #13169 (`#10973`) makes inbound webhook limits configurable. Neither changes the posture decisions recorded above.
+
 ## Testing
 
 Rate limiting is automatically disabled when `OM_INTEGRATION_TEST=true` is set in the environment. The ephemeral integration-test runtime (`yarn test:integration`, `yarn test:integration:ephemeral`) sets this for you, so test suites do not have to disable limits by hand or flush counters between cases.

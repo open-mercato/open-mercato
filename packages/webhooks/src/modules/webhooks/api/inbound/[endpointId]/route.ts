@@ -82,14 +82,34 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
   const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
 
   if (rateLimiterService) {
-    const rateLimitResponse = await checkRateLimit(
-      rateLimiterService,
-      { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
-      buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
-      translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
-    )
+    let rateLimitResponse: Response | null = null
+    try {
+      rateLimitResponse = await checkRateLimit(
+        rateLimiterService,
+        { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
+        buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
+        translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+      )
+    } catch (error) {
+      // Fail-open: signature verification, bounded bodies, and replay checks
+      // remain enforced; letting a limiter failure return 5xx risks dropped
+      // deliveries or disabled provider webhooks.
+      logger.warn('Inbound webhook rate limit check failed; allowing request (fail-open)', {
+        endpointId: params.endpointId,
+        err: error,
+      })
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'webhooks',
+        code: 'webhooks.inbound_rate_limit_failed',
+        attributes: { endpointId: params.endpointId },
+      })
+    }
 
     if (rateLimitResponse) return rateLimitResponse
+  } else {
+    logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping inbound webhook rate limit check', {
+      endpointId: params.endpointId,
+    })
   }
 
   let body: string

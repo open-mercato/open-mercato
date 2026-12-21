@@ -58,6 +58,11 @@ export async function POST(req: Request) {
     }
 
     const rateLimiterService = getCachedRateLimiterService()
+    if (!rateLimiterService) {
+      logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping rate limit check', {
+        route: 'sales.quotes.accept',
+      })
+    }
     const limitConfig = rateLimiterService?.sharedEnabled
       ? { ...quoteAcceptRateLimitConfig, requireShared: true }
       : quoteAcceptRateLimitConfig
