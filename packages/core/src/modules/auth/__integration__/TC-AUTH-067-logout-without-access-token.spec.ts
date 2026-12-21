@@ -7,6 +7,7 @@ import {
   deleteRoleIfExists,
   deleteUserIfExists,
 } from '@open-mercato/core/helpers/integration/authFixtures';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 
 /**
@@ -173,14 +174,33 @@ test.describe('TC-AUTH-067: logout revokes the refresh session without a valid a
         return { token: body?.token ?? '', refreshToken: body?.refreshToken ?? '' };
       });
       const otherRefreshToken = await loginWithRememberMe(fixture.email);
-      const profileStatus = () => withCredentialIsolatedRequest(async (isolated) => {
+      const profile = () => withCredentialIsolatedRequest(async (isolated) => {
         const response = await isolated.get('/api/auth/profile', {
           headers: { authorization: `Bearer ${credentials.token}` },
         });
-        return response.status();
+        const body = await readJsonSafe<{ roles?: string[] }>(response);
+        return { status: response.status(), roles: body?.roles };
       });
-      expect(await profileStatus(), 'access JWT works before logout').toBe(200);
-      expect(await profileStatus(), 'repeat the authenticated read before revoking the warm session (#2978)').toBe(200);
+      const originalRole = `qa-auth-067-${suffix}`;
+      const renamedRole = `${originalRole}-updated`;
+      const started = Date.now();
+      expect(await profile()).toEqual({ status: 200, roles: [originalRole] });
+      const { tenantId } = getTokenContext(credentials.token);
+      await withClient(async (client) => {
+        const result = await client.query(
+          'update roles set name = $1 where id = $2 and tenant_id = $3 and name = $4 returning id',
+          [renamedRole, fixture.roleId, tenantId, originalRole],
+        );
+        expect(result.rows).toHaveLength(1);
+      });
+      const ttl = Number(process.env.OM_STAFF_AUTH_TTL_MS ?? 0);
+      const repeated = await profile();
+      expect(repeated.status).toBe(200);
+      if (!Number.isSafeInteger(ttl) || ttl <= 0) {
+        expect(repeated.roles).toEqual([renamedRole]);
+      } else if (ttl >= 30000 || Date.now() - started < ttl) {
+        expect(repeated.roles).toEqual([originalRole]);
+      }
       await withCredentialIsolatedRequest(async (isolated) => {
         const response = await isolated.post('/api/auth/logout', {
           headers: { authorization: `Bearer ${credentials.token}` },
@@ -188,7 +208,7 @@ test.describe('TC-AUTH-067: logout revokes the refresh session without a valid a
         });
         expect(response.status()).toBe(303);
       });
-      expect(await profileStatus(), 'the logged-out bearer session is rejected').toBe(401);
+      expect((await profile()).status, 'the logged-out bearer session is rejected').toBe(401);
       expect(await refreshStatus(credentials.refreshToken), 'its refresh session is revoked').toBe(401);
       expect(await refreshStatus(otherRefreshToken), 'another session remains usable').toBe(200);
     } finally {

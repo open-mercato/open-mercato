@@ -17,7 +17,7 @@ Set OM_STAFF_AUTH_TTL_MS to a positive integer in milliseconds to opt in. Values
 
 - Run staffAuthCache.integration.test.ts with OM_PG_INTEGRATION=1 against isolated PostgreSQL. Separate managers reuse grants for one token, isolate another token, refresh after invalidation and reject revoked sessions and inactive tenants.
 - Run sessionIntegrity.test.ts and server.test.ts for TTL, actor scope, email, SSO, legacy and MFA handling, cookies and bearer dispatch.
-- With caching enabled, run TC-AUTH-067 for POST /api/auth/login, repeated GET /api/auth/profile, POST /api/auth/logout and POST /api/auth/session/refresh. A revoked token must fail immediately while the second session remains valid. No UI changes.
+- Run `OM_STAFF_AUTH_TTL_MS=30000 yarn test:integration:ephemeral TC-AUTH-067` for POST /api/auth/login, repeated GET /api/auth/profile, POST /api/auth/logout and POST /api/auth/session/refresh. The fixture renames its role directly in PostgreSQL after the first read. The warm token must still see the original role, while a default-off run must see the new name. A revoked token must fail immediately while the second session remains valid. No UI changes.
 
 ## Changelog
 
