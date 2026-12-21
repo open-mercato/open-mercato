@@ -60,6 +60,8 @@ const moduleLogger = createLogger('communication_channels').child({ component: '
 const MAX_EMAIL_REPLY_REFERENCES = 40
 export const DEFAULT_CHANNEL_SEND_TIMEOUT_MS = 60_000
 export const MIN_CHANNEL_SEND_TIMEOUT_MS = 5_000
+const OUTBOUND_SEND_CLAIM_TTL_MS = 5 * 60_000
+const MAX_CHANNEL_SEND_TIMEOUT_MS = OUTBOUND_SEND_CLAIM_TTL_MS - 60_000
 export const CHANNEL_SEND_TIMEOUT_CODE = 'send_timeout'
 
 export class ChannelSendTimeoutError extends Error {
@@ -77,7 +79,7 @@ export class ChannelSendTimeoutError extends Error {
 export function resolveChannelSendTimeoutMs(): number {
   const configured = process.env.OM_CHANNEL_SEND_TIMEOUT_MS?.trim() ?? ''
   const parsed = Number(configured)
-  return /^\d+$/.test(configured) && parsed >= MIN_CHANNEL_SEND_TIMEOUT_MS && parsed <= 2_147_483_647
+  return /^\d+$/.test(configured) && parsed >= MIN_CHANNEL_SEND_TIMEOUT_MS && parsed <= MAX_CHANNEL_SEND_TIMEOUT_MS
     ? parsed
     : DEFAULT_CHANNEL_SEND_TIMEOUT_MS
 }
@@ -174,7 +176,6 @@ function omitRawMessage(metadata: Record<string, unknown> | undefined): Record<s
 }
 
 const DELIVERED_LINK_STATUSES = ['queued', 'sent', 'delivered', 'read']
-const OUTBOUND_SEND_CLAIM_TTL_MS = 5 * 60_000
 const DELIVERY_CLAIM_TOKEN_KEY = 'deliveryClaimToken'
 const DELIVERY_CLAIM_EXPIRES_AT_KEY = 'deliveryClaimExpiresAt'
 

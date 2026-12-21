@@ -197,14 +197,14 @@ describe('deliverOutboundMessageCommand send timeout (#11198)', () => {
     expect(MIN_CHANNEL_SEND_TIMEOUT_MS).toBe(5_000)
   })
 
-  it.each(['2147483648', '12000.5', '12000ms'])('uses the default for invalid timeout %s', (value) => {
+  it.each(['240001', '300000', '2147483648', '12000.5', '12000ms'])('uses the default for invalid timeout %s', (value) => {
     process.env.OM_CHANNEL_SEND_TIMEOUT_MS = value
     expect(resolveChannelSendTimeoutMs()).toBe(DEFAULT_CHANNEL_SEND_TIMEOUT_MS)
   })
 
-  it('accepts the largest supported timer delay', () => {
-    process.env.OM_CHANNEL_SEND_TIMEOUT_MS = '2147483647'
-    expect(resolveChannelSendTimeoutMs()).toBe(2_147_483_647)
+  it('accepts a send deadline one minute before the lease expires', () => {
+    process.env.OM_CHANNEL_SEND_TIMEOUT_MS = '240000'
+    expect(resolveChannelSendTimeoutMs()).toBe(240_000)
   })
 
   it('fails as retryable and aborts signal when adapter.sendMessage hangs past OM_CHANNEL_SEND_TIMEOUT_MS', async () => {
