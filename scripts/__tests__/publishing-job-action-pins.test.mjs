@@ -40,8 +40,9 @@ test('AC-2: every job holding an npm token or id-token: write is covered by the 
     if (!entry.isFile() || !/\.ya?ml$/.test(entry.name)) continue
     const workflow = parse(fs.readFileSync(path.join(WORKFLOWS_DIR, entry.name), 'utf8'))
     for (const [jobId, job] of Object.entries(workflow?.jobs ?? {})) {
-      const holdsIdToken = job?.permissions?.['id-token'] === 'write'
-      const holdsNpmToken = /NPM_[A-Z_]*TOKEN/.test(JSON.stringify(job ?? {}))
+      const permissions = job?.permissions ?? workflow?.permissions
+      const holdsIdToken = permissions === 'write-all' || permissions?.['id-token'] === 'write'
+      const holdsNpmToken = /NPM_[A-Z_]*TOKEN/.test(JSON.stringify({ workflowEnv: workflow?.env ?? {}, job: job ?? {} }))
       if (!holdsIdToken && !holdsNpmToken) continue
       if (!covered.has(`${entry.name}#${jobId}`)) uncovered.push(`${entry.name}#${jobId}`)
     }
