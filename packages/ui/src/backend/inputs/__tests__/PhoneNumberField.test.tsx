@@ -283,23 +283,23 @@ describe('PhoneNumberField source options', () => {
 })
 
 describe('PhoneNumberField surface tokens', () => {
-  it('uses bg-control on the enabled wrapper and keeps the inner country trigger transparent', () => {
+  it('uses bg-background on the enabled wrapper and keeps the inner country trigger transparent', () => {
     const { container } = render(<PhoneFieldHarness />)
 
     const wrapper = container.querySelector('[data-slot="phone-input-wrapper"]')
-    expect(wrapper).toHaveClass('bg-control')
-    expect(wrapper).not.toHaveClass('bg-background')
+    expect(wrapper).toHaveClass('bg-background')
+    expect(wrapper).not.toHaveClass('bg-control')
 
     const trigger = screen.getByRole('combobox', { name: 'Country code' })
     expect(trigger).toHaveClass('bg-transparent')
-    expect(trigger).not.toHaveClass('bg-control')
+    expect(trigger).not.toHaveClass('bg-background')
   })
 
-  it('uses bg-bg-disabled without bg-control on the disabled wrapper', () => {
+  it('uses bg-bg-disabled without bg-background on the disabled wrapper', () => {
     const { container } = render(<PhoneFieldHarness disabled />)
 
     const wrapper = container.querySelector('[data-slot="phone-input-wrapper"]')
     expect(wrapper).toHaveClass('bg-bg-disabled')
-    expect(wrapper).not.toHaveClass('bg-control')
+    expect(wrapper).not.toHaveClass('bg-background')
   })
 })

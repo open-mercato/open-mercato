@@ -86,6 +86,9 @@ function makeDelivery({
     const link = structuredClone(committedLink)
     let externalMessage: Record<string, unknown> | undefined
     const em = {
+      begin: jest.fn(async () => undefined),
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
       link,
       create: jest.fn((entity: unknown, row: Record<string, unknown>) => {
         expect(entity).toBe(ExternalMessage)
@@ -98,6 +101,28 @@ function makeDelivery({
         }
         if (externalMessage) persistedMessages.push(externalMessage)
         committedLink = structuredClone(link)
+      }),
+      execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('SELECT delivery_status')) {
+          return [{ delivery_status: committedLink.deliveryStatus }]
+        }
+        if (sql.includes("SET delivery_status = 'pending'")) {
+          const [claimToken, expiresAtIso] = params as string[]
+          committedLink.deliveryStatus = 'pending'
+          committedLink.channelMetadata = {
+            ...committedLink.channelMetadata,
+            deliveryClaimToken: claimToken,
+            deliveryClaimExpiresAt: expiresAtIso,
+          }
+          return [{ id: committedLink.id }]
+        }
+        if (sql.includes("SET delivery_status = 'failed'")) {
+          const [metadataJson] = params as string[]
+          committedLink.deliveryStatus = 'failed'
+          committedLink.channelMetadata = JSON.parse(metadataJson) as Record<string, unknown>
+          return [{ id: committedLink.id }]
+        }
+        return []
       }),
     }
     return em

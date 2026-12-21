@@ -209,6 +209,8 @@
   "search.settings.reindexErrorLabel": "재인덱싱 실패",
   "search.settings.reindexInProgress": "재인덱싱 진행 중",
   "search.settings.reindexInProgressDetails": "현재 재인덱싱 작업이 실행 중입니다. 완료될 때까지 기다려 주세요.",
+  "search.settings.reindexQueuedLabel": "재인덱싱 시작됨({{count}}개 작업 대기 중)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}}개 문서 인덱싱됨",
   "search.settings.reindexSuccessLabel": "재인덱싱 완료",
   "search.settings.status.configured": "벡터 검색이 구성됨",
   "search.settings.status.notConfigured": "벡터 검색이 구성되지 않음",

@@ -119,6 +119,7 @@ interface ScheduleActivityDialogProps {
   onClose: () => void
   entityId: string
   dealId?: string | null
+  organizationId?: string | null
   entityName?: string
   companyName?: string | null
   entityType: 'company' | 'person' | 'deal'
@@ -134,6 +135,7 @@ export function ScheduleActivityDialog({
   onClose,
   entityId,
   dealId = null,
+  organizationId = null,
   entityName,
   companyName,
   entityType,
@@ -446,6 +448,7 @@ export function ScheduleActivityDialog({
         ? buildRecurrenceRule(state.recurrenceDays, state.recurrenceEndType, state.recurrenceCount, state.recurrenceEndDate)
         : null
 
+      const normalizedOrganizationId = organizationId?.trim()
       const isSaveEdit = Boolean(editData?.id)
       const customValues: Record<string, unknown> = {}
       if (presentationType === 'call') {
@@ -463,6 +466,7 @@ export function ScheduleActivityDialog({
       const preservesSchedule = keepsCustomType && isSaveEdit && !visibleFields.has('date')
       const payload = {
         ...(isSaveEdit ? { id: editData!.id } : {}),
+        ...(!isSaveEdit && normalizedOrganizationId ? { organizationId: normalizedOrganizationId } : {}),
         entityId: payloadEntityId,
         dealId,
         interactionType: keepsCustomType ? editData!.interactionType : state.activityType,

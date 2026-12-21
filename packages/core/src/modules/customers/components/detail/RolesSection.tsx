@@ -14,6 +14,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionaries/lib/clientEntries'
 import { RoleAssignmentRow, type RoleAssignment } from './RoleAssignmentRow'
 import { AssignRoleDialog } from './AssignRoleDialog'
+import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -46,6 +47,7 @@ export function RolesSection(props: RolesSectionProps) {
   return (
     <RolesSectionContent
       {...props}
+      canManageRoles={hasFeature(features, 'customers.roles.manage')}
       canReadRoleTypes={hasFeature(features, 'customers.people.view')}
       canManageRoleTypes={hasFeature(features, 'customers.settings.manage')}
     />
@@ -57,8 +59,9 @@ function RolesSectionContent({
   entityId,
   entityName,
   canReadRoleTypes,
+  canManageRoles,
   canManageRoleTypes,
-}: RolesSectionProps & { canReadRoleTypes: boolean; canManageRoleTypes: boolean }) {
+}: RolesSectionProps & { canManageRoles: boolean; canReadRoleTypes: boolean; canManageRoleTypes: boolean }) {
   const t = useT()
   const [roles, setRoles] = React.useState<RoleAssignment[]>([])
   const [roleTypes, setRoleTypes] = React.useState<DictionaryEntryOption[]>([])
@@ -66,6 +69,10 @@ function RolesSectionContent({
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [initialRoleType, setInitialRoleType] = React.useState<string | null>(null)
   const [editingAssignment, setEditingAssignment] = React.useState<RoleAssignment | null>(null)
+  const rolesRequest = React.useRef<AbortController | null>(null)
+  const sectionRef = React.useRef<HTMLDivElement>(null)
+  const lastDialogTriggerRef = React.useRef<HTMLElement | null>(null)
+  const lastDialogRoleTypeRef = React.useRef<string | null>(null)
   const hasConfiguredRoleTypes = roleTypes.length > 0
 
   const basePath = entityType === 'company' ? 'companies' : 'people'
@@ -178,6 +185,7 @@ function RolesSectionContent({
   )
 
   const handleDialogAssign = React.useCallback(async (roleType: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.assignError', 'Failed to assign role')
     try {
       await runMutationWithContext(
         () =>
@@ -191,7 +199,11 @@ function RolesSectionContent({
     } catch (error) {
       logger.error('customers.roles.assign failed', { err: error })
       reportRoleMutationError(error, 'customers.role_assign_failed')
-      flash(t('customers.roles.assignError', 'Failed to assign role'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.assigned', 'Role assigned'), 'success')
@@ -199,6 +211,7 @@ function RolesSectionContent({
   }, [basePath, entityId, loadRoles, runMutationWithContext, t])
 
   const handleDialogReassign = React.useCallback(async (assignmentId: string, userId: string) => {
+    const fallbackMessage = t('customers.roles.updateFailed', 'Failed to update role assignment.')
     try {
       await runMutationWithContext(
         () =>
@@ -213,7 +226,11 @@ function RolesSectionContent({
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
       reportRoleMutationError(error, 'customers.role_reassign_failed')
-      flash(t('customers.roles.updateFailed', 'Failed to update role assignment.'), 'error')
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
+      if (isStaleRoleMutationError(error)) {
+        await loadRoles()
+        return
+      }
       throw error
     }
     flash(t('customers.roles.reassigned', 'Assignee changed'), 'success')
@@ -245,16 +262,45 @@ function RolesSectionContent({
   }, [getRoleTypeLabel, roleTypes, roles])
 
   const openDialog = React.useCallback((roleType?: string | null) => {
-    if (!hasConfiguredRoleTypes) return
+    if (!canManageRoles || !hasConfiguredRoleTypes) return
+    lastDialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lastDialogRoleTypeRef.current = roleType ?? null
     setEditingAssignment(null)
     setInitialRoleType(roleType ?? null)
     setDialogOpen(true)
-  }, [hasConfiguredRoleTypes])
+  }, [canManageRoles, hasConfiguredRoleTypes])
 
   const openReassignDialog = React.useCallback((assignment: RoleAssignment) => {
+    if (!canManageRoles) return
+    lastDialogTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    lastDialogRoleTypeRef.current = assignment.roleType
     setEditingAssignment(assignment)
     setInitialRoleType(assignment.roleType)
     setDialogOpen(true)
+  }, [canManageRoles])
+
+  const restoreDialogFocus = React.useCallback((): boolean => {
+    const trigger = lastDialogTriggerRef.current
+    if (trigger?.isConnected) {
+      trigger.focus()
+      return true
+    }
+    const roleType = lastDialogRoleTypeRef.current
+    if (roleType && sectionRef.current) {
+      const card = Array.from(sectionRef.current.querySelectorAll<HTMLElement>('[data-role-card]'))
+        .find((el) => el.dataset.roleCard === roleType)
+      const focusable = card?.querySelector<HTMLElement>('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
+      if (focusable) {
+        focusable.focus()
+        return true
+      }
+    }
+    const fallbackButton = sectionRef.current?.querySelector<HTMLElement>('button:not([disabled])')
+    if (fallbackButton) {
+      fallbackButton.focus()
+      return true
+    }
+    return false
   }, [])
 
   if (loading) {
@@ -277,7 +323,7 @@ function RolesSectionContent({
       : t('customers.roles.groupTitle.person', 'My roles with {{name}}', { name: resolvedEntityName })
 
   return (
-    <div className="space-y-4">
+    <div ref={sectionRef} className="space-y-4">
       <div className="space-y-1">
         <div className="text-sm font-semibold">{groupTitle}</div>
         <p className="text-xs text-muted-foreground">
@@ -295,19 +341,20 @@ function RolesSectionContent({
           {cards.map((entry) => {
             const assignment = entry.role
             return assignment ? (
-              <RoleAssignmentRow
-                key={assignment.id}
-                role={assignment}
-                roleTypeLabel={entry.roleTypeLabel}
-                runMutationWithContext={runMutationWithContext}
-                entityType={entityType}
-                entityId={entityId}
-                onRemoved={loadRoles}
-                onUpdated={loadRoles}
-                onChangeUser={() => openReassignDialog(assignment)}
-              />
+              <div key={assignment.id} data-role-card={entry.roleType} className="min-w-0">
+                <RoleAssignmentRow
+                  role={assignment}
+                  roleTypeLabel={entry.roleTypeLabel}
+                  runMutationWithContext={runMutationWithContext}
+                  entityType={entityType}
+                  entityId={entityId}
+                  onRemoved={loadRoles}
+                  onUpdated={loadRoles}
+                  onChangeUser={canManageRoles ? () => openReassignDialog(assignment) : undefined}
+                />
+              </div>
             ) : (
-              <div key={entry.roleType} className="flex h-full min-w-0 flex-col rounded-xl border border-dashed bg-muted/20 p-4">
+              <div key={entry.roleType} data-role-card={entry.roleType} className="flex h-full min-w-0 flex-col rounded-xl border border-dashed bg-muted/20 p-4">
                 <div className="break-words text-overline font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                   {entry.roleTypeLabel}
                 </div>
@@ -317,7 +364,7 @@ function RolesSectionContent({
                 <p className="mt-2 text-xs text-muted-foreground">
                   {t('customers.roles.emptyState', 'No roles assigned yet. Click below to assign a person.')}
                 </p>
-                <Button
+                {canManageRoles && <Button
                   type="button"
                   variant="outline"
                   size="sm"
@@ -325,7 +372,7 @@ function RolesSectionContent({
                   onClick={() => openDialog(entry.roleType)}
                 >
                   {t('customers.roles.choosePerson', 'Choose person')}
-                </Button>
+                </Button>}
               </div>
             )
           })}
@@ -335,7 +382,7 @@ function RolesSectionContent({
           size="sm"
           icon={<UserCheck className="h-8 w-8" aria-hidden="true" />}
           title={t('customers.roles.emptyState', 'No roles assigned yet. Click below to assign a person.')}
-          actions={
+          actions={canManageRoles &&
             <Button
               type="button"
               variant="outline"
@@ -356,7 +403,7 @@ function RolesSectionContent({
             'customers.roles.noRoleTypesDescription',
             'Create role types in Customers config before assigning owners here.',
           )}
-          actions={
+          actions={canManageRoles &&
             <Button asChild type="button" variant="outline" size="sm">
               <Link href="/backend/config/customers">
                 {t('customers.roles.configureRoleTypes', 'Configure role types')}
@@ -367,7 +414,7 @@ function RolesSectionContent({
       )}
 
       {hasConfiguredRoleTypes ? (
-        unassignedRoleTypes.length > 0 ? (
+        canManageRoles && unassignedRoleTypes.length > 0 ? (
           <Button
             type="button"
             variant="ghost"
@@ -408,6 +455,7 @@ function RolesSectionContent({
         existingAssignments={roles}
         initialRoleType={initialRoleType}
         canManageRoleTypes={canManageRoleTypes}
+        onRestoreFocus={restoreDialogFocus}
       />
     </div>
   )

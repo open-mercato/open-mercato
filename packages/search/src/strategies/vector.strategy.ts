@@ -10,6 +10,7 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { VectorDriver, VectorDriverDocument, VectorDriverListParams } from '../vector/types'
 import { searchDebugWarn } from '../lib/debug'
 import { plaintextSearchFields } from '../lib/plaintext-fields'
+import { STRATEGY_AVAILABILITY_CACHE_KEY, type StrategyAvailabilityCacheKey } from '../service'
 
 /** @internal Marks an explicit vector opt-out returned by a configured source. */
 export const VECTOR_SOURCE_EXCLUDED = Symbol('vectorSourceExcluded')
@@ -64,6 +65,14 @@ export class VectorSearchStrategy implements SearchStrategy {
     config?: VectorStrategyConfig,
   ) {
     this.defaultLimit = config?.defaultLimit ?? 20
+  }
+
+  /** @internal */
+  [STRATEGY_AVAILABILITY_CACHE_KEY](): StrategyAvailabilityCacheKey {
+    return {
+      target: this.vectorDriver,
+      variant: this.embeddingService.available ? 'embedding-ready' : 'embedding-unavailable',
+    }
   }
 
   async isAvailable(): Promise<boolean> {

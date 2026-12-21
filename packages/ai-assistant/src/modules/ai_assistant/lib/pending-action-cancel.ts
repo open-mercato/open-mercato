@@ -28,6 +28,7 @@ import type {
   AiAssistantEventId,
 } from '../events'
 import type { AiPendingActionExecutionResult } from './pending-action-types'
+import { AiPendingActionStateError } from './pending-action-types'
 import {
   clearPendingActionNotifications,
   isPendingActionNotifiable,
@@ -100,6 +101,27 @@ async function clearNotificationsForResolvedRow(
   })
 }
 
+async function reconcileCancelStateError(
+  repo: AiPendingActionRepository,
+  action: AiPendingAction,
+  scope: { tenantId: string; organizationId: string | null; userId: string },
+  error: AiPendingActionStateError,
+): Promise<PendingActionCancelResult> {
+  const current = await repo.getByIdForApprover(
+    action.id,
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+  )
+  if (!current) throw error
+  if (current.status === 'cancelled') {
+    return { row: current, status: 'cancelled' }
+  }
+  if (current.status === 'expired') {
+    return { row: current, status: 'expired' }
+  }
+  throw error
+}
+
 /**
  * Atomic `pending → cancelled` transition with TTL-race safety.
  *
@@ -140,7 +162,16 @@ export async function executePendingActionCancel(
   const expiresAt =
     action.expiresAt instanceof Date ? action.expiresAt : new Date(action.expiresAt)
   if (expiresAt.getTime() <= clock.getTime()) {
-    const expiredRow = await repo.setStatus(action.id, 'expired', scope, { now: clock })
+    let expiredRow: AiPendingAction
+    try {
+      expiredRow = await repo.setStatus(action.id, 'expired', scope, {
+        expectedStatus: 'pending',
+        now: clock,
+      })
+    } catch (error) {
+      if (!(error instanceof AiPendingActionStateError)) throw error
+      return reconcileCancelStateError(repo, action, scope, error)
+    }
     const resolvedAtIso =
       (expiredRow.resolvedAt ?? clock).toISOString?.() ?? new Date(clock).toISOString()
     const expiresAtIso =
@@ -175,11 +206,18 @@ export async function executePendingActionCancel(
     },
   }
 
-  const cancelledRow = await repo.setStatus(action.id, 'cancelled', scope, {
-    resolvedByUserId: ctx.userId,
-    executionResult,
-    now: clock,
-  })
+  let cancelledRow: AiPendingAction
+  try {
+    cancelledRow = await repo.setStatus(action.id, 'cancelled', scope, {
+      expectedStatus: 'pending',
+      resolvedByUserId: ctx.userId,
+      executionResult,
+      now: clock,
+    })
+  } catch (error) {
+    if (!(error instanceof AiPendingActionStateError)) throw error
+    return reconcileCancelStateError(repo, action, scope, error)
+  }
   const cancelledPayload: AiActionCancelledPayload = {
     pendingActionId: cancelledRow.id,
     agentId: cancelledRow.agentId,

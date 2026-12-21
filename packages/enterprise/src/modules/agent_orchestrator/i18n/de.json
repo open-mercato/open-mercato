@@ -275,6 +275,7 @@
   "agent_orchestrator.audit.traceCapturePolicy.update": "Trace-Erfassungsrichtlinie aktualisieren",
   "agent_orchestrator.caseload.actions.approveAria": "Vorschlag genehmigen",
   "agent_orchestrator.caseload.actions.rejectAria": "Vorschlag ablehnen",
+  "agent_orchestrator.caseload.agentNameUnavailable": "Agentenname nicht verfügbar",
   "agent_orchestrator.caseload.bulk.clear": "Zurücksetzen",
   "agent_orchestrator.caseload.bulk.needsOption": "{count} benötigen eine gewählte Option, bevor sie genehmigt werden können.",
   "agent_orchestrator.caseload.bulk.selectAll": "Alle auswählen",
