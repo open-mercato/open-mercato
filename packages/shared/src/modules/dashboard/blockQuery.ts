@@ -106,4 +106,3 @@ export function normalizePersonalViewFilters(raw: unknown): Record<string, Dashb
   const kept = entries.slice(-MAX_PERSONAL_VIEW_FILTER_SETS)
   return Object.fromEntries(kept.map(([viewId, value]) => [viewId, normalizeViewFilters(value)]))
 }
-

@@ -126,4 +126,3 @@ describe('normalizePersonalViewFilters', () => {
     expect(kept[0]).toBe('view-2')
   })
 })
-

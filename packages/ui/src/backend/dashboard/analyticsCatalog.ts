@@ -105,4 +105,3 @@ export async function loadDimensionValues(entityTypes: string[], dimension: stri
     (item): item is AnalyticsFilterValue => typeof item?.value === 'string' && typeof item?.label === 'string',
   )
 }
-

@@ -1,5 +1,6 @@
 import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { format } from 'date-fns/format'
+import { resolveWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
 import {
   DATE_RANGE_OPTIONS,
   resolveDateRange,
@@ -42,7 +43,7 @@ export function resolveGlobalDateRange(
   to?: string,
 ): ResolvedRange {
   if (preset === 'custom') return assertCustomRange(from, to)
-  const range = resolveDateRange(preset as DateRangePreset)
+  const range = resolveDateRange(preset as DateRangePreset, new Date(), { weekStartsOn: resolveWeekStartsOn() })
   return {
     from: toIsoDate(range.start),
     to: toIsoDate(range.end),

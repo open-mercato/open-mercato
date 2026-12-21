@@ -201,4 +201,3 @@ describe('view filters in the layout state', () => {
     expect(state.preferences).not.toHaveProperty('viewFilters')
   })
 })
-

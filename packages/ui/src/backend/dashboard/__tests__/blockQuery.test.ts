@@ -179,4 +179,3 @@ describe('useBlockQueryController', () => {
     expect(other.result.current.observation).toBe(EMPTY_BLOCK_OBSERVATION)
   })
 })
-

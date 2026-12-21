@@ -2,20 +2,17 @@
 
 import * as React from 'react'
 import { CalendarDays, Check } from 'lucide-react'
-import type { Locale } from 'date-fns/locale'
-import { enUS } from 'date-fns/locale/en-US'
-import { pl } from 'date-fns/locale/pl'
-import { de } from 'date-fns/locale/de'
-import { es } from 'date-fns/locale/es'
 import type { DateRange as RDPRange } from 'react-day-picker'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useIsMobile } from '@open-mercato/ui/hooks/useIsMobile'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Calendar } from '@open-mercato/ui/primitives/calendar'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
-import { formatWithPublicDateFormat, resolvePublicDateFormat } from '@open-mercato/ui/primitives/date-format'
+import { formatLocalDisplayValue } from '@open-mercato/ui/primitives/date-format'
+import { useDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import {
   Select,
   SelectContent,
@@ -38,8 +35,6 @@ type DateRangePickerProps = {
   onChange: (next: DashboardGlobalDateRange) => void
 }
 
-const DATE_FNS_LOCALES: Record<string, Locale> = { en: enUS, pl, de, es }
-
 function isoToDate(iso: string): Date {
   const [year, month, day] = iso.split('-').map(Number)
   return new Date(year, month - 1, day)
@@ -52,9 +47,8 @@ function dateToIso(date: Date): string {
 
 export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
   const t = useT()
-  const appLocale = useLocale()
-  const dateFnsLocale = DATE_FNS_LOCALES[appLocale] ?? enUS
-  const publicFormat = resolvePublicDateFormat(dateFnsLocale)
+  const dateFnsLocale = useDateFnsLocale()
+  const settings = useDateLocaleSettings()
   const isMobile = useIsMobile()
   const [open, setOpen] = React.useState(false)
   const [preset, setPreset] = React.useState<DashboardDateRangePreset>(value.preset)
@@ -63,8 +57,8 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
   const [compare, setCompare] = React.useState<DashboardDateRangeCompare>(value.compare)
 
   const formatIso = React.useCallback((iso: string) => {
-    return formatWithPublicDateFormat(isoToDate(iso), publicFormat, dateFnsLocale) ?? iso
-  }, [dateFnsLocale, publicFormat])
+    return formatLocalDisplayValue(isoToDate(iso), { locale: dateFnsLocale, settings }) ?? iso
+  }, [dateFnsLocale, settings])
 
   const resetDraft = React.useCallback(() => {
     setPreset(value.preset)
@@ -78,17 +72,11 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
     setOpen(next)
   }, [resetDraft])
 
-  const applyRange = React.useCallback((nextPreset: DashboardDateRangePreset, nextFrom: string, nextTo: string, nextCompare: DashboardDateRangeCompare) => {
+  const applyRange = React.useCallback((nextPreset: DashboardDateRangePreset, nextFrom?: string, nextTo?: string) => {
     const resolved = resolveGlobalDateRange(nextPreset, nextFrom, nextTo)
-    onChange({ preset: nextPreset, from: resolved.from, to: resolved.to, compare: nextCompare })
+    onChange({ preset: nextPreset, from: resolved.from, to: resolved.to, compare })
     setOpen(false)
-  }, [onChange])
-
-  // A preset click is the fast path: it applies immediately and closes.
-  const handlePreset = React.useCallback((nextPreset: Exclude<DashboardDateRangePreset, 'custom'>) => {
-    const resolved = resolveGlobalDateRange(nextPreset)
-    applyRange(nextPreset, resolved.from, resolved.to, compare)
-  }, [applyRange, compare])
+  }, [onChange, compare])
 
   // Clicking days in the calendar implicitly switches to a custom range.
   const handleCalendarSelect = React.useCallback((range: RDPRange | undefined) => {
@@ -102,8 +90,8 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
 
   const handleApply = React.useCallback(() => {
     if (!canApply) return
-    applyRange(preset, from, to, compare)
-  }, [applyRange, canApply, compare, from, preset, to])
+    applyRange(preset, from, to)
+  }, [applyRange, canApply, from, preset, to])
 
   const handleCancel = React.useCallback(() => {
     resetDraft()
@@ -147,20 +135,18 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
             {listPresets.map((option) => {
               const active = preset === option
               return (
-                <button
+                <Button
                   key={option}
                   type="button"
-                  onClick={() => handlePreset(option)}
-                  className={cn(
-                    'inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-2.5 text-left text-sm transition-colors',
-                    'hover:bg-accent hover:text-accent-foreground',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
-                    active && 'bg-muted font-medium text-foreground',
-                  )}
+                  variant="ghost"
+                  size="sm"
+                  aria-pressed={active}
+                  onClick={() => applyRange(option)}
+                  className={cn('justify-start gap-2 px-2.5 text-left', active && 'bg-muted text-foreground')}
                 >
                   <span className="flex-1 truncate">{t(`dashboard.v2.dateRange.preset.${option}`)}</span>
                   {active ? <Check className="size-4 shrink-0" aria-hidden="true" /> : null}
-                </button>
+                </Button>
               )
             })}
           </div>

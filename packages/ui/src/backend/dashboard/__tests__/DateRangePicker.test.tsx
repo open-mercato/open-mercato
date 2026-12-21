@@ -1,11 +1,15 @@
 import * as React from 'react'
 import { fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
+import { DateLocaleSettingsProvider } from '@open-mercato/ui/primitives/date-locale-settings'
 import { DateRangePicker } from '../v2/DateRangePicker'
 
 const dict = {
   'dashboard.v2.dateRange.apply': 'Apply',
   'dashboard.v2.dateRange.cancel': 'Cancel',
+  'dashboard.v2.dateRange.preset.this_week': 'This week',
+  'dashboard.v2.dateRange.preset.last_week': 'Last week',
   'dashboard.v2.dateRange.invalidCustomRange': 'Choose a date range of 1 to 366 days.',
 }
 
@@ -67,6 +71,41 @@ it('applies a custom range of a full leap year', () => {
 
 describe('calendar layout', () => {
   const value = { preset: 'custom' as const, from: '2026-11-19', to: '2026-12-18', compare: 'none' as const }
+
+  it('uses the configured date format and names calendar months in Korean', () => {
+    const settings = resolveDateLocaleSettings({ tenant: { dateFormat: 'yyyy/MM/dd' } })
+    renderWithProviders(
+      <DateLocaleSettingsProvider value={settings}>
+        <DateRangePicker value={value} onChange={jest.fn()} />
+      </DateLocaleSettingsProvider>,
+      { dict, locale: 'ko' },
+    )
+    expect(screen.getByRole('button', { name: '2026/11/19 – 2026/12/18' })).toBeVisible()
+    openPicker()
+    expect(screen.getAllByRole('grid')[0]).toHaveAccessibleName(/11월/)
+  })
+
+  it.each([
+    ['This week', '2026-12-20', '2026-12-26'],
+    ['Last week', '2026-12-13', '2026-12-19'],
+  ])('uses the tenant’s Sunday week start for %s', (label, from, to) => {
+    jest.useFakeTimers().setSystemTime(new Date(2026, 11, 20, 12))
+    try {
+      const onChange = jest.fn()
+      const settings = resolveDateLocaleSettings({ tenant: { firstDayOfWeek: 0 } })
+      renderWithProviders(
+        <DateLocaleSettingsProvider value={settings}>
+          <DateRangePicker value={value} onChange={onChange} />
+        </DateLocaleSettingsProvider>,
+        { dict },
+      )
+      openPicker()
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ from, to }))
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 
   it('shows one month ending on the range end on a phone, without days of neighbouring months', () => {
     mockViewport(true)

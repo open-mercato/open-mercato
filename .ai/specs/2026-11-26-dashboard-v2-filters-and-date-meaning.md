@@ -636,4 +636,3 @@ Known limits after phase 3: the owner dimension is offered only when a block on 
 Found outside the scope and fixed on 2026-11-27: a background reload of the layout (organization scope change) swapped the grid for the skeleton, also in edit mode, so every block remounted and an open filter panel closed. The draft itself was kept. See the changelog of `2026-08-05-dashboard-v2-editor-draft-undo-sharing.md`.
 
 Deviations from the draft, all recorded above: quotes declare `createdAt` and `validUntil` only (the meaning of `placedAt` on a quote is not established); the catalog returns `dimension` plus `shared` instead of a nullable dimension; filter values read 100 values per entity instead of 500.
-
