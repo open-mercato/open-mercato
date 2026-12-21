@@ -32,6 +32,20 @@ type IntegrationCredentialsService = {
 }
 
 const logger = createLogger('webhooks').child({ component: 'inbound-webhook' })
+let loggedMissingRateLimiter = false
+
+function logMissingRateLimiterOnce(endpointId: string): void {
+  if (loggedMissingRateLimiter) return
+  loggedMissingRateLimiter = true
+  logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping inbound webhook rate limit check', {
+    endpointId,
+  })
+}
+
+/** @internal Reset the one-time absent rate-limiter diagnostic flag in unit tests. */
+export function resetMissingRateLimiterDiagnostic(): void {
+  loggedMissingRateLimiter = false
+}
 
 const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
 
@@ -113,9 +127,7 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
     if (rateLimitResponse) return rateLimitResponse
   } else {
-    logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping inbound webhook rate limit check', {
-      endpointId: params.endpointId,
-    })
+    logMissingRateLimiterOnce(params.endpointId)
   }
 
   let body: string

@@ -2,7 +2,7 @@ import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { RATE_LIMIT_FALLBACK_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
-import { POST } from '../route'
+import { POST, resetMissingRateLimiterDiagnostic } from '../route'
 
 const mockExecute = jest.fn()
 const mockFlush = jest.fn()
@@ -76,6 +76,7 @@ it('keeps unresolved requests and verified quote resources in separate budgets',
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resetMissingRateLimiterDiagnostic()
 })
 
 it('returns 503 when the rate limiter is degraded on the trusted client-IP path', async () => {
@@ -129,21 +130,34 @@ it('returns 503 when the rate limiter is degraded on the quote/fallback path wit
   }
 })
 
-it('logs the misconfiguration and skips rate limiting instead of returning 503 when no limiter is registered', async () => {
+it('logs the misconfiguration once per process and skips rate limiting instead of returning 503 when no limiter is registered', async () => {
   jest.mocked(getCachedRateLimiterService).mockReturnValue(null)
-  jest.mocked(findOneWithDecryption).mockResolvedValueOnce({
-    id: 'quote-id',
-    tenantId: 'tenant-id',
-    organizationId: 'organization-id',
-    status: 'sent',
-  })
+  jest.mocked(findOneWithDecryption)
+    .mockResolvedValueOnce({
+      id: 'quote-id-1',
+      tenantId: 'tenant-id',
+      organizationId: 'organization-id',
+      status: 'sent',
+    })
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({
+      id: 'quote-id-2',
+      tenantId: 'tenant-id',
+      organizationId: 'organization-id',
+      status: 'sent',
+    })
+    .mockResolvedValueOnce(null)
   mockExecute.mockResolvedValue({ orderId: 'order-id' })
 
-  const response = await accept('00000000-0000-4000-8000-000000000012')
-  expect(response.status).toBe(200)
+  const firstResponse = await accept('00000000-0000-4000-8000-000000000012')
+  const secondResponse = await accept('00000000-0000-4000-8000-000000000013')
+
+  expect(firstResponse.status).toBe(200)
+  expect(secondResponse.status).toBe(200)
+  expect(mockLoggerError).toHaveBeenCalledTimes(1)
   expect(mockLoggerError).toHaveBeenCalledWith(
     expect.stringContaining('Rate limiter service is not registered'),
     expect.objectContaining({ route: 'sales.quotes.accept' }),
   )
-  expect(mockExecute).toHaveBeenCalledTimes(1)
+  expect(mockExecute).toHaveBeenCalledTimes(2)
 })

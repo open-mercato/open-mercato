@@ -120,7 +120,7 @@ jest.mock('../../../helpers', () => ({
 }))
 
 import type { WebhookEndpointAdapter } from '../../../../lib/adapter-registry'
-import { POST, buildInboundRateLimitKey, resolveInboundReceiptMessageId } from '../route'
+import { POST, buildInboundRateLimitKey, resetMissingRateLimiterDiagnostic, resolveInboundReceiptMessageId } from '../route'
 
 const routeContext = { params: Promise.resolve({ endpointId: 'mock_inbound' }) }
 
@@ -509,6 +509,7 @@ describe('POST', () => {
 describe('POST rate-limit failure posture', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    resetMissingRateLimiterDiagnostic()
     mockEmitWebhooksEvent.mockReset()
     mockEmitWebhooksEvent.mockResolvedValue(undefined)
     mockPersistedEntities.length = 0
@@ -607,12 +608,17 @@ describe('POST rate-limit failure posture', () => {
     )
   })
 
-  it('logs the misconfiguration and skips rate limiting instead of returning 503 when no limiter is registered', async () => {
+  it('logs the misconfiguration once per process and skips rate limiting instead of returning 503 when no limiter is registered', async () => {
     mockCreateRequestContainer.mockResolvedValue(mockContainer)
 
-    const response = await POST(createRequest('{"ok":true}'), routeContext)
-    expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({ ok: true })
+    const firstResponse = await POST(createRequest('{"ok":true}', { 'webhook-id': 'msg-missing-1' }), routeContext)
+    const secondResponse = await POST(createRequest('{"ok":true}', { 'webhook-id': 'msg-missing-2' }), routeContext)
+
+    expect(firstResponse.status).toBe(200)
+    await expect(firstResponse.json()).resolves.toEqual({ ok: true })
+    expect(secondResponse.status).toBe(200)
+    await expect(secondResponse.json()).resolves.toEqual({ ok: true })
+    expect(mockLoggerError).toHaveBeenCalledTimes(1)
     expect(mockLoggerError).toHaveBeenCalledWith(
       expect.stringContaining('Rate limiter service is not registered'),
       expect.objectContaining({ endpointId: 'mock_inbound' }),
