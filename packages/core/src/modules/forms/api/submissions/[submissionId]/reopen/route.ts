@@ -10,7 +10,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { SubmissionService } from '../../../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../../../lib/submission-commands'
+import { withMutationGuard } from '../../../helpers'
 import { mapSubmissionError, serializeSubmission } from '../../../runtime-helpers'
 
 export const metadata = {
@@ -32,16 +33,27 @@ export async function POST(
   const submissionId = String(params.submissionId)
 
   const container = await createRequestContainer()
-  const service = container.resolve('formsSubmissionService') as SubmissionService
+  const scope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const ctx = submissionContext(container, req, { ...scope, auth })
 
   try {
-    const submission = await service.reopen({
-      submissionId,
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
-      reopenedBy: auth.sub,
+    return await withMutationGuard({
+      ctx,
+      ...scope,
+      resourceKind: 'forms.submission',
+      resourceId: submissionId,
+      operation: 'update',
+      request: req,
+      payload: { submissionId },
+      run: async () => {
+        const submission = await executeSubmissionCommand(ctx, 'reopen', {
+          ...scope,
+          submissionId,
+          reopenedBy: auth.sub,
+        })
+        return NextResponse.json({ submission: serializeSubmission(submission) })
+      },
     })
-    return NextResponse.json({ submission: serializeSubmission(submission) })
   } catch (error) {
     return mapSubmissionError(error)
   }

@@ -32,7 +32,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type FilterQuery } from '@mikro-orm/core'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
 import {
@@ -1571,6 +1571,33 @@ export class WmsReservationService {
     const position = new Map(input.ids.map((id, index) => [id, index]))
     return [...rows].sort(
       (left, right) => (position.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (position.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+    )
+  }
+
+  /**
+   * @internal — availability's drift check (b) only; not part of the frozen contract.
+   * One page of the tenant's active rows of a source type created before `createdBefore`, across
+   * organizations, ordered by id after `cursor`. Tenant-wide by its `tenant_id` filter: each row
+   * carries its own organization, and the caller builds that row's scope before it writes.
+   */
+  async listActiveReservationsBySourceType(
+    trx: EntityManager,
+    input: { tenantId: string; sourceType: string; createdBefore: Date; cursor?: string | null; limit: number },
+  ): Promise<InventoryReservation[]> {
+    const where: FilterQuery<InventoryReservation> = {
+      tenantId: input.tenantId,
+      sourceType: input.sourceType as InventoryReservationSourceType,
+      status: 'active',
+      createdAt: { $lt: input.createdBefore },
+      deletedAt: null,
+      ...(input.cursor ? { id: { $gt: input.cursor } } : {}),
+    }
+    return findWithDecryption(
+      trx,
+      InventoryReservation,
+      where,
+      { orderBy: { id: 'asc' }, limit: input.limit },
+      { tenantId: input.tenantId },
     )
   }
 

@@ -32,6 +32,7 @@ export const extensionPoints = defineModuleExtensionPoints({
       tableId: 'catalog.category-suggestions.list',
       source: 'components/categorySuggestions/CategorySuggestionsDataTable.tsx',
     }),
+    variantsTable: dataTableExtensionHost({ tableId: 'catalog.variants.list', source: 'components/products/ProductVariantsDataTable.tsx' }),
   },
 })
 

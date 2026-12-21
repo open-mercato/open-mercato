@@ -40,6 +40,7 @@
   "availability.optionalRequires.catalog": "Durchsuchbare Produkt- und Variantenauswahl auf den Bildschirmen für Verfügbarkeitsrichtlinien und -prüfungen",
   "availability.optionalRequires.notifications": "Warnungen, wenn eine Bestellung ihren reservierten Bestand vor der Übernahme verliert",
   "availability.optionalRequires.sales": "Links von Warnungen zu verlorenem Bestand auf die betroffene Bestellung",
+  "availability.optionalRequires.scheduler": "Ablauf der Bestandsreservierungen abgebrochener Checkouts und stündliche Abgleichsprüfung der Reservierungen",
   "availability.policies.create.title": "Verfügbarkeitsrichtlinie erstellen",
   "availability.policies.edit.notFound": "Verfügbarkeitsrichtlinie nicht gefunden",
   "availability.policies.edit.readOnly": "Diese Richtlinie ist schreibgeschützt. Sie haben keine Berechtigung, sie zu ändern.",
@@ -112,5 +113,9 @@
   "availability.states.not_tracked": "Nicht erfasst",
   "availability.states.out_of_stock": "Nicht vorrätig",
   "availability.states.preorder": "Vorbestellung",
+  "availability.upgradeActions.reservationSweepSchedules.cta": "Bereinigung der Bestandsreservierungen planen",
+  "availability.upgradeActions.reservationSweepSchedules.loading": "Bereinigung der Bestandsreservierungen wird geplant…",
+  "availability.upgradeActions.reservationSweepSchedules.message": "Registriert die Zeitpläne, die jede Minute die Bestandsreservierungen abgebrochener Checkouts freigeben und stündlich die Reservierungen mit den Lagerreservierungen abgleichen.",
+  "availability.upgradeActions.reservationSweepSchedules.success": "Die Bereinigung der Bestandsreservierungen ist geplant.",
   "notifications.categories.availability": "Verfügbarkeit"
 }
