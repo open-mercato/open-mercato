@@ -594,3 +594,55 @@ test('lazy MCP proxy answers 503 when the server never becomes ready', async () 
     await proxy.close()
   }
 })
+
+test('hybrid Compose maps only non-root Linux developers to the bind-mount owner', async () => {
+  const { hybridComposeEnv } = await import('../../packages/starter/src/infra.mjs')
+  assert.equal(hybridComposeEnv({}, 'linux', 12345, 23456).OM_HYBRID_OPENCODE_USER, '12345:23456')
+  assert.equal(hybridComposeEnv({}, 'linux', 0, 0).OM_HYBRID_OPENCODE_USER, 'opencode')
+  assert.equal(hybridComposeEnv({}, 'darwin', 501, 20).OM_HYBRID_OPENCODE_USER, 'opencode')
+})
+
+test('OpenCode starts with a private Linux key owned by a different uid from the image account', {
+  skip: !process.env.OM_TEST_OPENCODE_IMAGE,
+}, async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { hybridComposeEnv } = await import('../../packages/starter/src/infra.mjs')
+  const root = fileURLToPath(new URL('../../', import.meta.url))
+  const config = JSON.parse(execFileSync('docker', [
+    'compose', '--env-file', '/dev/null', '--project-directory', root, '-f', 'starters/docker/compose.infra.yml',
+    'config', '--format', 'json',
+  ], { cwd: root, env: hybridComposeEnv({ PATH: process.env.PATH, HOME: process.env.HOME }, 'linux', 12345, 23456), encoding: 'utf8', timeout: 10000 }))
+  const service = config.services.opencode
+  assert.equal(service.user, '12345:23456')
+  assert.ok(service.volumes.some(volume => volume.target === '/run/mcp-shared' && volume.read_only))
+  const startup = service.volumes.find(volume => volume.target === '/home/opencode/entrypoint.sh')
+  assert.ok(startup?.read_only)
+  assert.deepEqual(service.entrypoint, ['/bin/bash', startup.target])
+  const output = execFileSync('docker', [
+    'run', '--rm', '--network', 'none', '--user', service.user, '--entrypoint', '/bin/bash',
+    '--tmpfs', '/run/mcp-shared:uid=12345,gid=23456,mode=0700',
+    '--mount', `type=bind,src=${startup.source},dst=${startup.target},readonly`,
+    '-e', `MCP_SERVER_API_KEY_FILE=${service.environment.MCP_SERVER_API_KEY_FILE}`,
+    '-e', 'OPENCODE_SERVER_PASSWORD=synthetic-fixture-only', '-e', 'OPENCODE_MCP_KEY_WAIT_SECONDS=1',
+    process.env.OM_TEST_OPENCODE_IMAGE, '-ec', `
+      test "$(id -u)" != "$(id -u opencode)"
+      umask 077
+      echo synthetic-private-key > "$MCP_SERVER_API_KEY_FILE"
+      test "$(stat -c %a "$MCP_SERVER_API_KEY_FILE")" = 600
+      bash /home/opencode/entrypoint.sh > /tmp/startup.log 2>&1 &
+      pid=$!
+      trap 'kill "$pid" 2>/dev/null || true' EXIT
+      for attempt in {1..30}; do
+        if curl -fsS -u "opencode:$OPENCODE_SERVER_PASSWORD" http://localhost:4096/global/health >/dev/null 2>&1; then
+          grep -q 'MCP API key loaded from file' /tmp/startup.log
+          grep -qF -f "$MCP_SERVER_API_KEY_FILE" /tmp/tmp.*/.config/opencode/opencode.jsonc
+          echo healthy
+          exit 0
+        fi
+        sleep 0.3
+      done
+      exit 1
+    `,
+  ], { encoding: 'utf8', timeout: 18000 })
+  assert.match(output, /healthy/)
+})
