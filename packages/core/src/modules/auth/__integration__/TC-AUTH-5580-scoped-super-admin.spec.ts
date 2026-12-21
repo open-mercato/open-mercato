@@ -29,6 +29,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
     let roleId: string | null = null
     let userId: string | null = null
     let apiKeyId: string | null = null
+    let revokedKeyId: string | null = null
     let apiKeySecret: string | null = null
     const keyContexts: APIRequestContext[] = []
 
@@ -103,6 +104,7 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
       const keyBody = await readJsonSafe<{ id?: string; secret?: string }>(keyCreate)
       if (keyBody?.id) apiKeyId = keyBody.id
       expect(keyCreate.status()).toBe(201)
+      expect(typeof keyBody?.id).toBe('string')
       expect(typeof keyBody?.secret).toBe('string')
       apiKeySecret = keyBody!.secret!
 
@@ -125,6 +127,16 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
       expect(keyFeatureOrgB.status()).toBe(200)
       expect(keyFeatureOrgBBody?.ok, 'API key with org-restricted super-admin role must not access Org B').toBe(false)
 
+      const keyFeatureOrgA = await retryApiKeyVerification(() =>
+        keyContext.post('/api/auth/feature-check', {
+          headers: { cookie: `om_selected_org=${orgAId}` },
+          data: { features: ['auth.users.list'] },
+        }),
+      )
+      const keyFeatureOrgABody = await readJsonSafe<{ ok?: boolean }>(keyFeatureOrgA)
+      expect(keyFeatureOrgA.status()).toBe(200)
+      expect(keyFeatureOrgABody?.ok, 'API key with org-restricted super-admin role should still work in Org A before revocation').toBe(true)
+
       // 3. Soft-deleted RoleAcl must not resurrect in API-key ACL resolution.
       await withClient(async (client) => {
         const updated = await client.query(
@@ -134,7 +146,6 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
         expect(updated.rowCount).toBe(1)
       })
 
-      // Bust RBAC cache by issuing a no-op ACL lookup via a fresh API key context with the revoked role.
       const revokedKeyCreate = await apiRequest(request, 'POST', '/api/api_keys/keys', {
         token: superadminToken,
         data: {
@@ -144,35 +155,32 @@ test.describe('TC-AUTH-5580: organization-restricted super-admin grants stay sco
         },
       })
       const revokedKeyBody = await readJsonSafe<{ id?: string; secret?: string }>(revokedKeyCreate)
-      if (revokedKeyBody?.id) {
-        const revokedKeyId = revokedKeyBody.id
-        try {
-          expect(revokedKeyCreate.status()).toBe(201)
-          const revokedContext = await playwrightRequest.newContext({
-            baseURL: process.env.BASE_URL,
-            extraHTTPHeaders: { 'x-api-key': revokedKeyBody!.secret! },
-          })
-          keyContexts.push(revokedContext)
-          const revokedFeature = await retryApiKeyVerification(() =>
-            revokedContext.post('/api/auth/feature-check', {
-              data: { features: ['auth.users.list'] },
-            }),
-          )
-          const revokedFeatureBody = await readJsonSafe<{ ok?: boolean }>(revokedFeature)
-          expect(revokedFeature.status()).toBe(200)
-          expect(revokedFeatureBody?.ok, 'soft-deleted RoleAcl must not grant features to a fresh API key').toBe(false)
-        } finally {
-          await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(revokedKeyId)}`, {
-            token: superadminToken,
-          })
-        }
-      }
+      if (revokedKeyBody?.id) revokedKeyId = revokedKeyBody.id
+      expect(revokedKeyCreate.status()).toBe(201)
+      expect(typeof revokedKeyBody?.id).toBe('string')
+      expect(typeof revokedKeyBody?.secret).toBe('string')
+
+      const revokedContext = await playwrightRequest.newContext({
+        baseURL: process.env.BASE_URL,
+        extraHTTPHeaders: { 'x-api-key': revokedKeyBody!.secret! },
+      })
+      keyContexts.push(revokedContext)
+      const revokedFeature = await retryApiKeyVerification(() =>
+        revokedContext.post('/api/auth/feature-check', {
+          data: { features: ['auth.users.list'] },
+        }),
+      )
+      const revokedFeatureBody = await readJsonSafe<{ ok?: boolean }>(revokedFeature)
+      expect(revokedFeature.status()).toBe(200)
+      expect(revokedFeatureBody?.ok, 'soft-deleted RoleAcl must not grant features to a fresh API key').toBe(false)
     } finally {
       for (const ctx of keyContexts) await ctx.dispose()
-      if (apiKeyId) {
-        await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(apiKeyId)}`, {
+      for (const keyId of [revokedKeyId, apiKeyId]) {
+        if (!keyId) continue
+        const deleted = await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(keyId)}`, {
           token: superadminToken,
         })
+        expect(deleted.ok(), `cleanup for API key ${keyId} should succeed`).toBeTruthy()
       }
       await deleteUserIfExists(request, superadminToken, userId)
       await deleteRoleIfExists(request, superadminToken, roleId)

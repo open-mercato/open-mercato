@@ -40,8 +40,12 @@ export async function resolveIsSuperAdmin(ctx: TenantGuardCtx): Promise<boolean>
   }
   try {
     const rbac = (ctx.container.resolve('rbacService') as RbacService)
-    const tenantId = auth.actorTenantId !== undefined ? auth.actorTenantId ?? null : auth.tenantId ?? null
-    const organizationId = auth.actorOrgId !== undefined ? auth.actorOrgId ?? null : auth.orgId ?? null
+    const tenantId = auth.actorTenantId !== undefined
+      ? (normalizeTenantId(auth.actorTenantId) ?? null)
+      : (normalizeTenantId(auth.tenantId) ?? null)
+    const organizationId = auth.actorOrgId !== undefined
+      ? (normalizeTenantId(auth.actorOrgId) ?? null)
+      : (normalizeTenantId(auth.orgId) ?? null)
     const acl = await rbac.loadAcl(auth.sub, {
       tenantId,
       organizationId,

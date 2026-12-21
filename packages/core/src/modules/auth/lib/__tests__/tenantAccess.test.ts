@@ -106,6 +106,29 @@ describe('enforceTenantSelection', () => {
     })
   })
 
+  it('normalizes whitespace actorTenantId and actorOrgId to null (#5580)', async () => {
+    const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: false, features: [], organizations: [] })
+    const resolve = jest.fn(() => ({ loadAcl }))
+
+    const result = await resolveIsSuperAdmin({
+      auth: {
+        sub: 'user-whitespace',
+        tenantId: 'tenant-fallback',
+        orgId: 'org-fallback',
+        actorTenantId: '   ',
+        actorOrgId: '  ',
+        isSuperAdmin: true,
+      },
+      container: { resolve },
+    })
+
+    expect(result).toBe(false)
+    expect(loadAcl).toHaveBeenCalledWith('user-whitespace', {
+      tenantId: null,
+      organizationId: null,
+    })
+  })
+
   it('rejects requireSuperAdmin when RBAC denies a raw auth.isSuperAdmin flag (#5580)', async () => {
     const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: false, features: [], organizations: ['org-1'] })
     const resolve = jest.fn(() => ({ loadAcl }))
