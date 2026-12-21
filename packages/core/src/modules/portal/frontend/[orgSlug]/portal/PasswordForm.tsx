@@ -118,9 +118,11 @@ export function PortalPasswordForm({ params, verify = false, beforeForm, afterFo
   if (success) {
     const successMessage = success.passwordSet === true
       ? t('portal.resetPassword.success.message', 'You can now sign in with your new password.')
-      : success.passwordSet === false
-        ? t('portal.verify.success.passwordNotSet', 'No new password was set. Use your existing sign-in method or reset your password.')
-        : null
+      : emailChangeConfirmOnly
+        ? t('portal.verify.emailChange.success.message', 'Your existing password has not changed. You can now sign in with your updated email address.')
+        : success.passwordSet === false
+          ? t('portal.verify.success.passwordNotSet', 'No new password was set. Use your existing sign-in method or reset your password.')
+          : null
 
     return (
       <div className="mx-auto w-full max-w-sm">
