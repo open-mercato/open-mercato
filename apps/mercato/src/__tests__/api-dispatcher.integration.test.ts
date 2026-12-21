@@ -1,36 +1,40 @@
 import { NextRequest } from 'next/server'
 
-jest.mock('@/bootstrap-api', () => ({
-  bootstrap: jest.fn(() => {
-    const { setGlobalEventBus } = jest.requireActual<typeof import('@open-mercato/shared/modules/events')>(
-      '@open-mercato/shared/modules/events',
-    )
-    const { registerApiRouteManifests } = jest.requireActual<typeof import('@open-mercato/shared/modules/registry')>(
-      '@open-mercato/shared/modules/registry',
-    )
-    setGlobalEventBus({ emit: async () => {} })
-    registerApiRouteManifests([{
-      moduleId: 'worker-probe',
-      kind: 'route-file',
-      path: '/worker-probe',
-      methods: ['GET'],
-      load: jest.fn(async () => ({})),
-    }])
-  }),
-}))
+beforeEach(() => {
+  jest.resetModules()
 
-jest.mock('@/.mercato/generated/api-route-shards.generated', () => ({
-  apiRouteFacades: [{
-    moduleId: 'probe',
-    kind: 'route-file',
-    path: '/probe',
-    methods: ['GET'],
-    load: jest.fn(async () => ({
-      GET: () => new Response('protected'),
-      metadata: { GET: { requireAuth: true } },
-    })),
-  }],
-}), { virtual: true })
+  jest.doMock('@/bootstrap-api', () => ({
+    bootstrap: jest.fn(() => {
+      const { setGlobalEventBus } = jest.requireActual<typeof import('@open-mercato/shared/modules/events')>(
+        '@open-mercato/shared/modules/events',
+      )
+      const { registerApiRouteManifests } = jest.requireActual<typeof import('@open-mercato/shared/modules/registry')>(
+        '@open-mercato/shared/modules/registry',
+      )
+      setGlobalEventBus({ emit: async () => {} })
+      registerApiRouteManifests([{
+        moduleId: 'worker-probe',
+        kind: 'route-file',
+        path: '/worker-probe',
+        methods: ['GET'],
+        load: jest.fn(async () => ({})),
+      }])
+    }),
+  }))
+
+  jest.doMock('@/.mercato/generated/api-route-shards.generated', () => ({
+    apiRouteFacades: [{
+      moduleId: 'probe',
+      kind: 'route-file',
+      path: '/probe',
+      methods: ['GET'],
+      load: jest.fn(async () => ({
+        GET: () => new Response('protected'),
+        metadata: { GET: { requireAuth: true } },
+      })),
+    }],
+  }), { virtual: true })
+})
 
 async function loadHostRoute() {
   const dispatcher = await import('@open-mercato/core/api/dispatcher')
@@ -40,10 +44,6 @@ async function loadHostRoute() {
   const route = await import('@/app/api/[...slug]/route')
   return { dispatcher, registry, bootstrap, apiRouteFacades, route }
 }
-
-beforeEach(() => {
-  jest.resetModules()
-})
 
 it('re-exports the core helpers and the same unreadable-tenant sentinel', async () => {
   const { dispatcher, route } = await loadHostRoute()
