@@ -30,5 +30,13 @@ Searched: `grep -rn "crmPersonId\|crmVisibility"` and `grep -rn "channelMetadata
 - WHEN a caller posts to `/api/communication_channels/send-as-user` with `channelMetadata` containing `crmPersonId` and/or `crmVisibility`
 - THEN those keys are dropped before the `sendAsUser` facade persists the link, and the other caller-supplied metadata keys are kept
 
+## Migration & Backward Compatibility
+
+- **Surface:** `POST /api/communication_channels/send-as-user` (API route, STABLE), request field `channelMetadata`. The route URL, method, request schema and response schema are unchanged. The behavior change is that the `crmPersonId` and `crmVisibility` keys are no longer honored when sent over HTTP; every other caller-defined key is still persisted.
+- **Why no bridge:** honoring these keys over HTTP is the vulnerability itself. Any deprecation window, flag or opt-in that keeps accepting them leaves the confused-deputy path reachable, so deprecation steps 1-3 are requested under the Emergency Security Exception in `BACKWARD_COMPATIBILITY.md`. Steps 4-5 apply: upgrade note `upgrade-notes/unreleased/2026-12-18-send-as-user-crm-metadata-hints.md`, record `upgrade-notes/security-exceptions/2026-12-18-send-as-user-crm-metadata-hints.md`, and this section.
+- **Unchanged:** the in-process facade (`communicationChannelsSendAsUser` in DI, `lib/send-as-user.ts`) still accepts the hints from trusted server-side callers, and the customers compose route (`POST /api/customers/people/{id}/emails`) still anchors outbound mail to the Person after its own authorization.
+- **Client migration:** an HTTP client that wants a sent email on a Person's CRM timeline calls `POST /api/customers/people/{id}/emails` (requires `customers.email.compose` and access to the Person) instead of passing `crmPersonId` to send-as-user. Server-side module code may keep calling the DI facade with the hints, but MUST authorize the Person itself first.
+- **Operator migration:** no settings, data migration or restart steps. Links persisted before the upgrade keep their stored metadata; operators who suspect abuse can review `MessageChannelLink.channel_metadata` rows with `crmPersonId` on outbound links not created by the customers compose route.
+
 ## Follow-ups
 - Customers link subscriber trusts persisted `crmPersonId`/`crmVisibility` hints without checking the sender may access the Person (defense-in-depth): https://github.com/open-mercato/open-mercato/issues/13193

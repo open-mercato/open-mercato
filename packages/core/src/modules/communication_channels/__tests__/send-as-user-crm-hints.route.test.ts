@@ -4,6 +4,7 @@ import { POST as sendAsUserRoute } from '../api/post/send-as-user/route'
 
 const mockGetAuthFromRequest = jest.fn()
 const mockSendAsUser = jest.fn()
+const mockValidateRouteMutationGuard = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn((request: Request) => mockGetAuthFromRequest(request)),
@@ -14,7 +15,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('../lib/route-mutation-guard', () => ({
-  validateRouteMutationGuard: jest.fn(async () => ({ afterSuccess: jest.fn(async () => undefined) })),
+  validateRouteMutationGuard: jest.fn((...args: unknown[]) => mockValidateRouteMutationGuard(...args)),
 }))
 
 jest.mock('../lib/send-as-user', () => ({
@@ -44,6 +45,7 @@ function makeRequest(channelMetadata: Record<string, unknown>): Request {
 describe('POST /communication_channels/send-as-user — CRM anchoring hints', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockValidateRouteMutationGuard.mockResolvedValue({ afterSuccess: jest.fn(async () => undefined) })
     mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID })
     mockSendAsUser.mockResolvedValue({
       ok: true,
@@ -63,5 +65,15 @@ describe('POST /communication_channels/send-as-user — CRM anchoring hints', ()
     expect(mockSendAsUser).toHaveBeenCalledTimes(1)
     const input = mockSendAsUser.mock.calls[0][2] as { channelMetadata?: Record<string, unknown> }
     expect(input.channelMetadata).toEqual({ fromName: 'Orders' })
+  })
+
+  it('AC-1: mutation guards see the sanitized metadata that will actually be sent', async () => {
+    await sendAsUserRoute(makeRequest({ crmPersonId: VICTIM_PERSON_ID, crmVisibility: 'private', fromName: 'Orders' }))
+
+    expect(mockValidateRouteMutationGuard).toHaveBeenCalledTimes(1)
+    const guardArgs = mockValidateRouteMutationGuard.mock.calls[0][0] as {
+      input: { mutationPayload: { channelMetadata?: Record<string, unknown> } }
+    }
+    expect(guardArgs.input.mutationPayload.channelMetadata).toEqual({ fromName: 'Orders' })
   })
 })

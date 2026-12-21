@@ -75,7 +75,8 @@ export async function POST(req: Request): Promise<Response> {
 
   let body: z.infer<typeof bodySchema>
   try {
-    body = bodySchema.parse(await readJsonSafe(req, null))
+    const parsed = bodySchema.parse(await readJsonSafe(req, null))
+    body = { ...parsed, channelMetadata: omitInProcessOnlyMetadataKeys(parsed.channelMetadata) }
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Invalid request body' },
@@ -101,7 +102,7 @@ export async function POST(req: Request): Promise<Response> {
   const result = await sendAsUser(
     container,
     { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId, auth },
-    { ...body, channelMetadata: omitInProcessOnlyMetadataKeys(body.channelMetadata) },
+    body,
   )
 
   if (!result.ok) {
